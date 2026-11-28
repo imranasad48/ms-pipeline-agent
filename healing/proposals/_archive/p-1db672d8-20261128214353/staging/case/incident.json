@@ -1,0 +1,44 @@
+{
+ "incident_id": "inc_1db672d8278b6823",
+ "detected_at": "2026-11-28T16:43:52+00:00",
+ "business_date": "2026-11-11",
+ "pipeline_id": "crm_sales_orders",
+ "source_id": "crm_sales_orders_csv",
+ "check_id": "duplicates.key:order_line_id",
+ "check_family": "duplicates",
+ "severity": "critical",
+ "expected_json": "{\"max_duplicate_keys\": 0}",
+ "observed_json": "{\"files_affected\": 1, \"per_file\": {\"crm/sales_orders_2026-11-11.csv\": {\"duplicate_keys\": 3, \"examples\": [\"('SO-20261111-0053-L1',)\", \"('SO-20261111-0053-L2',)\", \"('SO-20261111-0053-L3',)\"], \"extra_copies\": 3}}}",
+ "affected_files_json": "[\"crm/sales_orders_2026-11-11.csv\"]",
+ "status": "open",
+ "same_day": [
+  {
+   "incident_id": "inc_94aa66f8ca0737b2",
+   "detected_at": "2026-11-28T16:15:49+00:00",
+   "business_date": "2026-11-11",
+   "pipeline_id": "crm_sales_orders",
+   "source_id": "airflow.crm_sales_orders",
+   "check_id": "run_health.dag_paused",
+   "check_family": "run_health",
+   "severity": "info",
+   "expected_json": "{\"dag_paused\": false}",
+   "observed_json": "{\"dag_id\": \"crm_sales_orders\", \"latest_run_id\": \"scheduled__2026-11-12T00:00:00+00:00\", \"paused\": true}",
+   "affected_files_json": "[\"dag:crm_sales_orders\"]",
+   "status": "open"
+  },
+  {
+   "incident_id": "inc_2421dce86a13d3f9",
+   "detected_at": "2026-11-28T16:43:52+00:00",
+   "business_date": "2026-11-11",
+   "pipeline_id": "crm_sales_orders",
+   "source_id": "crm_sales_orders_csv",
+   "check_id": "duplicates.key:order_id+line_no",
+   "check_family": "duplicates",
+   "severity": "critical",
+   "expected_json": "{\"max_duplicate_keys\": 0}",
+   "observed_json": "{\"files_affected\": 1, \"per_file\": {\"crm/sales_orders_2026-11-11.csv\": {\"duplicate_keys\": 3, \"examples\": [\"('SO-20261111-0053', '1')\", \"('SO-20261111-0053', '2')\", \"('SO-20261111-0053', '3')\"], \"extra_copies\": 3}}}",
+   "affected_files_json": "[\"crm/sales_orders_2026-11-11.csv\"]",
+   "status": "open"
+  }
+ ]
+}

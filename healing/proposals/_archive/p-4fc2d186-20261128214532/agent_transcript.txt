@@ -1,0 +1,27 @@
+  [tool] Bash: {'command': 'cd case; cat incident.json baseline.json scope.json; ls -la raw_files data_root; find data_root -
+  [tool] Bash: {'command': 'cd ..; f=case/raw_files/crm/sales_orders_2026-11-11.csv; head -3 $f; wc -l $f; grep -n "SO-202611
+  [tool] Edit: {'replace_all': False, 'file_path': '/Users/imranasad48/Desktop/IBA/5th_Semester/MS_Project/pipeline-agent/hea
+  [tool] Bash: {'command': 'mkdir -p agent_out; /Users/imranasad48/Desktop/IBA/5th_Semester/MS_Project/.venv/bin/python /User
+line_count_reconciles now passes. The only failures left (event_orders_exist_in_crm, all_events_accounted, step:validate) are the listed scope artifacts and match the control run exactly.
+  [tool] Bash: {'command': 'cat > agent_out/diagnosis.md <<\'EOF\'\n# inc_4fc2d1869edb08ba — delivery_performance — duplicate
+I patched the staged pipeline to drop exact duplicate order lines. The self-test passes the check this incident broke. The overall validate step still fails, but only on the two checks that also fail in the control run without this incident's file.
+
+**What happened:** in `crm/sales_orders_2026-11-11.csv`, the 3 lines of order SO-20261111-0053 (L1–L3) appear twice: lines 128–130 are repeated exactly as lines 131–133. Every field is identical, so this looks like a block written twice during export, not a new or changed order. Two things went wrong:
+- **Line count:** `line_count_reconciles` failed, because the raw row count included the copies but the table counts each `order_line_id` once.
+- **Order total:** `order_total_reconciles` still passed, but only because both sides it compares were inflated by the same copies. The table would have shown that order's total doubled, overstated by about 350,733 PKR.
+
+**Why FIX:** throwing away an identical copy of a row doesn't change what the data means, and it doesn't need a business decision.
+
+**The change:** one edit to `extract_orders` in `dags/delivery_performance/pipeline.py`:
+- After the CRM files are combined, rows that are identical in every CRM column are dropped, keeping the first. The step logs how many it dropped and records it in its stats as `exact_duplicate_lines_dropped`.
+- If an `order_line_id` still repeats with *different* content, the step now stops with an error rather than guessing which version is right.
+- I didn't change any validation checks or the manifest.
+
+**Self-test (first attempt):** every step through load passes, and `line_count_reconciles` now passes. The two remaining failures, `event_orders_exist_in_crm` and `all_events_accounted`, are the listed scope artifacts: they come from the partial data slice and fail the same way in the control run.
+
+Files are in `agent_out/`:
+- `diagnosis.md`
+- `decision.json`
+- `selftest.json`
+
+DECISION: FIX

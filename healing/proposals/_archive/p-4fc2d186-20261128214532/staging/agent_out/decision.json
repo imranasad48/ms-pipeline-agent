@@ -1,0 +1,1 @@
+{"decision": "FIX", "root_cause": "The CRM sales_orders file for 2026-11-11 contains an exact duplicated block of the 3 lines of order SO-20261111-0053 (export/append glitch), which inflated line counts and order totals.", "attempts": 1, "files_changed": ["dags/delivery_performance/pipeline.py"]}

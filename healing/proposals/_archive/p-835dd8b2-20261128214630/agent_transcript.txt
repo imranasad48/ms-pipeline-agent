@@ -1,0 +1,27 @@
+  [tool] Bash: {'command': 'cat case/incident.json case/baseline.json case/scope.json; ls -R case/raw_files case/data_root | 
+  [tool] Bash: {'command': 'cat dags/delivery_performance/pipeline.py; cat manifests/delivery_performance.yaml | head -80; gr
+  [tool] Edit: {'replace_all': False, 'file_path': '/Users/imranasad48/Desktop/IBA/5th_Semester/MS_Project/pipeline-agent/hea
+  [tool] Bash: {'command': 'mkdir -p agent_out; /Users/imranasad48/Desktop/IBA/5th_Semester/MS_Project/.venv/bin/python /User
+`line_count_reconciles` passes now. The two checks still failing are the listed `scope_artifacts` (they fail in the control run too, because only one day's data is in the slice).
+  [tool] Bash: {'command': 'cat > agent_out/diagnosis.md <<\'EOF\'\n# Incident inc_835dd8b21c86fa58 — delivery_performance, 2
+I patched the staged pipeline to drop exact duplicate order lines, and the self-test passes on the first attempt, apart from the two checks that already failed without this incident's file.
+
+**Root cause:** in `crm/sales_orders_2026-11-11.csv`, order `SO-20261111-0053` appears twice. Rows 131–133 are identical copies of rows 128–130 (lines L1–L3) in every field. That looks like the CRM export repeating a block, not a second real order.
+
+**Impact on the unpatched run:**
+- `line_count_reconciles` failed: the pipeline counted 3 distinct lines for the order but 6 raw rows.
+- A hidden error: that order's total and quantity were doubled in the warehouse, about 350,733 PKR too high. `order_total_reconciles` still passed only because both sides of that check counted the copies twice.
+
+**Classification: FIX.** Removing identical copies loses no information and needs no business decision.
+
+**Patch** (`dags/delivery_performance/pipeline.py`, in `extract_orders`):
+- It drops rows that match another row in every column; which file they came from is ignored.
+- It logs how many rows it dropped and records the count in the run stats.
+- Rows that share an ID but differ in content are kept, so the existing reconciliation checks will still catch a real conflict.
+- I did not change any validation checks or the manifest.
+
+**Self-test:** `line_count_reconciles` now passes, along with every other check except `event_orders_exist_in_crm` and `all_events_accounted`. Those two fail in the control run as well, because the case data holds only one day of files, so they come from the partial data and not from this incident or the patch.
+
+I wrote `agent_out/diagnosis.md` and `agent_out/decision.json`.
+
+DECISION: FIX

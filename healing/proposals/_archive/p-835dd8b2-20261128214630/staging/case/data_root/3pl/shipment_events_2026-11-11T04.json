@@ -1,0 +1,36 @@
+{
+  "api_version": "1.4",
+  "provider": "SwiftPharma Logistics",
+  "endpoint": "/v1/shipments/events",
+  "request_id": "req-20261111T04-0001",
+  "generated_at": "2026-11-11T05:08:00+05:00",
+  "window_start": "2026-11-11T04:00:00+05:00",
+  "window_end": "2026-11-11T05:00:00+05:00",
+  "page": 1,
+  "page_size": 500,
+  "has_more": false,
+  "record_count": 1,
+  "events": [
+    {
+      "event_id": "EVT-TRK202611090010-4",
+      "tracking_id": "TRK202611090010",
+      "sales_order_id": "SO-20261109-0010",
+      "customer_id": "CUST-00196",
+      "status": "delivered",
+      "event_timestamp": "2026-11-11T04:51:49+05:00",
+      "recorded_at": "2026-11-11T04:56:49+05:00",
+      "vehicle_id": "VEH-033",
+      "driver_id": "DRV-104",
+      "hub_code": "HUB-FAI",
+      "origin_warehouse_id": "WH-05",
+      "destination_city": "Multan",
+      "temperature_controlled": false,
+      "service_level": "ambient_standard",
+      "promised_delivery_at": "2026-11-13T17:00:00+05:00",
+      "pieces": 6,
+      "weight_kg": 40.18,
+      "notes": "",
+      "is_late": 0
+    }
+  ]
+}

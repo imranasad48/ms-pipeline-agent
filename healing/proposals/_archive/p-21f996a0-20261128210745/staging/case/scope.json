@@ -1,0 +1,32 @@
+{
+ "business_date": "2026-11-10",
+ "files_copied": 25,
+ "copied": [
+  "3pl/shipment_events_2026-11-10T00.json",
+  "3pl/shipment_events_2026-11-10T01.json",
+  "3pl/shipment_events_2026-11-10T02.json",
+  "3pl/shipment_events_2026-11-10T03.json",
+  "3pl/shipment_events_2026-11-10T04.json",
+  "3pl/shipment_events_2026-11-10T05.json",
+  "3pl/shipment_events_2026-11-10T06.json",
+  "3pl/shipment_events_2026-11-10T07.json",
+  "3pl/shipment_events_2026-11-10T08.json",
+  "3pl/shipment_events_2026-11-10T09.json",
+  "3pl/shipment_events_2026-11-10T10.json",
+  "3pl/shipment_events_2026-11-10T11.json",
+  "3pl/shipment_events_2026-11-10T12.json",
+  "3pl/shipment_events_2026-11-10T13.json",
+  "3pl/shipment_events_2026-11-10T14.json",
+  "3pl/shipment_events_2026-11-10T15.json",
+  "3pl/shipment_events_2026-11-10T16.json",
+  "3pl/shipment_events_2026-11-10T17.json",
+  "3pl/shipment_events_2026-11-10T18.json",
+  "3pl/shipment_events_2026-11-10T19.json",
+  "3pl/shipment_events_2026-11-10T20.json",
+  "3pl/shipment_events_2026-11-10T21.json",
+  "3pl/shipment_events_2026-11-10T22.json",
+  "3pl/shipment_events_2026-11-10T23.json",
+  "crm/sales_orders_2026-11-10.csv"
+ ],
+ "quarantined": []
+}

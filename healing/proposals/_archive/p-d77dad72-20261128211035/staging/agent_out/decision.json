@@ -1,0 +1,1 @@
+{"decision": "FIX", "root_cause": "The CRM export crm/sales_orders_2026-11-10.csv re-emitted all three lines of order SO-20261110-0051 as byte-identical duplicate rows, which the pipeline counted twice.", "attempts": 1, "files_changed": ["dags/delivery_performance/pipeline.py"]}

@@ -1,0 +1,24 @@
+  [tool] Bash: {'command': 'cd case; cat incident.json baseline.json scope.json; ls -R raw_files data_root | head -50'}
+  [tool] Bash: {'command': 'cd ..; cat dags/crm_sales_orders/pipeline.py; cat manifests/crm_sales_orders.yaml; grep -n "SO-20
+  [tool] Edit: {'replace_all': False, 'file_path': '/Users/imranasad48/Desktop/IBA/5th_Semester/MS_Project/pipeline-agent/hea
+  [tool] Edit: {'replace_all': False, 'file_path': '/Users/imranasad48/Desktop/IBA/5th_Semester/MS_Project/pipeline-agent/hea
+  [tool] Bash: {'command': 'mkdir -p agent_out; /Users/imranasad48/Desktop/IBA/5th_Semester/MS_Project/.venv/bin/python /User
+All checks pass on the first attempt. Writing outputs.
+  [tool] Bash: {'command': 'cat > agent_out/diagnosis.md <<\'EOF\'\n# Incident inc_2421dce86a13d3f9 — crm_sales_orders, 2026-
+I patched the staged pipeline so the 2026-11-11 run now loads, and every step and validation check passed on the first self-test. The change still needs your review before it goes live.
+
+**What went wrong:** The 2026-11-11 CRM file lists the three lines of order SO-20261111-0053 twice, as six rows with every column identical. That looks like the batch was sent twice by the CRM export. The unpatched pipeline crashed at the load step because the same `order_line_id` appeared twice. This also explains the other incident raised that day, `duplicates.key:order_line_id`.
+
+**Why I classed it as FIX:** The copies are exact, so the order's quantities, prices and status are the same with or without them. Removing them loses nothing.
+
+**What I changed (`dags/crm_sales_orders/pipeline.py`, extract step only):**
+- Within each file, rows that match another row in every column are dropped, keeping the first copy.
+- The number of rows dropped per file is printed and saved with the run's extract stats.
+- Rows that share a key but differ in any column are still kept. They will still hit the database's unique-key rule and the two uniqueness checks, so a real conflict still stops the run.
+- I didn't touch any validation checks or the manifest, because the data contract hasn't changed.
+
+**Self-test:** extract, transform, load and validate passed, along with all 15 checks. That includes the two row-count checks, which failed in the control run only because of the partial data slice.
+
+I wrote `agent_out/diagnosis.md` and `agent_out/decision.json`. It's worth asking whoever owns the CRM export why the order was sent twice, in case it happens again.
+
+DECISION: FIX

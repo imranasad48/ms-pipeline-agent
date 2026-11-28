@@ -1,0 +1,1 @@
+{"decision": "FIX", "root_cause": "The CRM export for 2026-11-11 contains exact full-row duplicate copies of order SO-20261111-0053's three lines, which double-counted the order's quantity/total and broke line_count reconciliation.", "attempts": 1, "files_changed": ["dags/delivery_performance/pipeline.py"]}

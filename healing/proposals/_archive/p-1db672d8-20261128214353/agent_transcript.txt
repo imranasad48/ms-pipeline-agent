@@ -1,0 +1,17 @@
+  [tool] Bash: {'command': 'cd case; cat incident.json baseline.json scope.json; ls -la raw_files data_root; find data_root |
+  [tool] Bash: {'command': 'cd ..; F=case/data_root/crm/sales_orders_2026-11-11.csv; head -3 $F; wc -l $F; grep -n "SO-202611
+  [tool] Bash: {'command': 'python3 - <<\'EOF\'\np=\'dags/crm_sales_orders/pipeline.py\'\ns=open(p).read()\nold=\'\'\'       
+  [tool] Bash: {'command': 'cat > agent_out/diagnosis.md <<\'EOF\'\n# Incident inc_1db672d8278b6823 — crm_sales_orders, 2026-
+I've patched the staged pipeline to drop exact duplicate rows, and the self-test passed on the first attempt: all 4 steps and all 15 validation checks.
+
+**What went wrong:** the 2026-11-11 sales orders file has 3 extra rows at the end. They are exact copies of the 3 lines of order SO-20261111-0053 (L1, L2, L3), the same in every column. The order was most likely sent or exported twice. The load step failed because `order_line_id` must be unique. The same-day incident on `order_id+line_no` has the same cause.
+
+**Why FIX:** the copies match field for field and add no new information. A genuine second order would have its own order ID and line IDs. If the copies were kept, this order's revenue would be counted twice.
+
+**What I changed:**
+- **`dags/crm_sales_orders/pipeline.py`**: `extract()` now removes exact duplicate rows within each file before counting. It logs how many it dropped and records that number in the extract stats. Rows that share a key but differ in any field are not removed, so they still fail the uniqueness check and go to a human.
+- **`manifests/crm_sales_orders.yaml`**: version is now 2, with a `change_log` entry and an updated extract step description. The contract changed because the two row-count checks now compare against the de-duplicated count: 129 rows instead of 132.
+
+No validation checks were weakened or removed. The diagnosis, decision record and self-test results are in `agent_out/`.
+
+DECISION: FIX

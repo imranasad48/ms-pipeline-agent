@@ -1,0 +1,1 @@
+{"decision": "FIX", "root_cause": "The 2026-11-11 CRM file contains a byte-identical re-sent copy of order SO-20261111-0053's 3 lines, which violated the order_line_id primary key at load.", "attempts": 1, "files_changed": ["dags/crm_sales_orders/pipeline.py"]}
