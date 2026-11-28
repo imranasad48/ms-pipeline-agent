@@ -131,3 +131,18 @@ def test_static_build_includes_governance(tmp_path):
     assert out.exists() and (p.site / "governance.html").exists()
     assert "governance.html" in out.read_text()
     assert "index.html" in (p.site / "governance.html").read_text()
+
+
+def test_removed_history_line_is_never_provenance_and_ends_the_old_one(tmp_path):
+    from dashboard.data import load_history, provenance
+    h = tmp_path / "generation_history.jsonl"
+    lines = [{"pipeline_id": "po", "outcome": "succeeded", "job_id": "g-old", "actor": "a"},
+             {"pipeline_id": "keep", "outcome": "succeeded", "job_id": "g-keep", "actor": "a"},
+             {"pipeline_id": "po", "outcome": "removed", "actor": "b", "channel": "cli",
+              "timestamp": "2026-11-28T21:00:00", "reason": "removed to rebuild live in demo"}]
+    h.write_text("".join(json.dumps(r) + "\n" for r in lines))
+    prov = provenance(load_history(h))
+    assert "po" not in prov and prov["keep"]["job_id"] == "g-keep"
+    with open(h, "a") as f:                                  # rebuilt: only the new job is provenance
+        f.write(json.dumps({"pipeline_id": "po", "outcome": "succeeded", "job_id": "g-new"}) + "\n")
+    assert provenance(load_history(h))["po"]["job_id"] == "g-new"

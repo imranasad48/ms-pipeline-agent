@@ -225,11 +225,15 @@ def load_history(path: Path) -> list[dict]:
 
 
 def provenance(history: list[dict]) -> dict:
-    """pipeline_id -> the record of the job that created it (latest succeeded line)."""
+    """pipeline_id -> the record of the job that created it (latest succeeded line).
+    A later "removed" line ends that provenance (the pipeline was deleted); it is never
+    provenance itself, so a rebuilt pipeline shows only the job that rebuilt it."""
     out = {}
     for r in history:
         if r.get("outcome") == "succeeded":
             out[r["pipeline_id"]] = r
+        elif r.get("outcome") == "removed":
+            out.pop(r["pipeline_id"], None)
     return out
 
 
