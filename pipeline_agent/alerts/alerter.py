@@ -20,12 +20,11 @@ from pipeline_agent.healing.proposals import list_proposals, proposal_dir
 from pipeline_agent.healing.settings import Settings
 
 from .ledger import Ledger
-from .mailer import PACKAGE_DIR, FileMailer, build_message, select_backend
+from .mailer import FileMailer, build_message, select_backend
 
 BROKE, STAGED, HUMAN = "PIPELINE BROKE", "FIX STAGED", "NEEDS A HUMAN"
 HEAL_TRIGGERS = {"READY_FOR_APPROVAL": STAGED, "ESCALATED": HUMAN,
                  "FAILED_VALIDATION": HUMAN, "FAILED": HUMAN}
-DEFAULT_LEDGER = PACKAGE_DIR / "alerts.db"
 
 
 def diagnosis_summary(settings: Settings, proposal_id: str, limit: int = 600) -> str:
@@ -43,16 +42,35 @@ def diagnosis_summary(settings: Settings, proposal_id: str, limit: int = 600) ->
     return "(no diagnosis available)"
 
 
+def for_workspace(ws, settings, prefixes, business_date: str | None = None, env=None) -> "Alerter":
+    """The Alerter wired to a workspace: backend from workspace.yaml (env overrides), ledger and
+    outbox in <ws>/state."""
+    from .mailer import from_workspace
+    a = ws.alerts
+    smtp = a.get("smtp") or {}
+    mailer = from_workspace(ws, env)
+    al = Alerter(settings, prefixes, mailer=mailer, ledger_path=ws.alerts_db,
+                 dashboard_url=a.get("dashboard_url"), business_date=business_date, env=env or {},
+                 fallback_outbox=ws.outbox)
+    if smtp.get("from") and not (env or os.environ).get("ALERT_FROM"):
+        al.sender = str(smtp["from"])
+    elif getattr(mailer, "sender", None):
+        al.sender = mailer.sender
+    return al
+
+
 class Alerter:
     def __init__(self, settings: Settings, prefixes, mailer=None, ledger_path: Path | None = None,
                  dashboard_url: str | None = None, business_date: str | None = None, env=None,
                  fallback_outbox: Path | None = None):
         env = os.environ if env is None else env
         self.s, self.prefixes, self.business_date = settings, tuple(prefixes), business_date
-        self.mailer = mailer or select_backend(env)
+        self.mailer = mailer or select_backend(env, fallback_outbox)
         self.dashboard = (dashboard_url or env.get("DASHBOARD_URL") or "http://localhost:8099").rstrip("/")
         self.sender = env.get("ALERT_FROM") or env.get("ALERT_SMTP_USER") or "pipeline-agent@localhost"
-        self.ledger = Ledger(ledger_path or DEFAULT_LEDGER)
+        if ledger_path is None:
+            raise ValueError("Alerter needs a ledger path (the workspace's state/alerts.db)")
+        self.ledger = Ledger(ledger_path)
         self.fallback_outbox = fallback_outbox
         self.warnings: list[str] = []
         if self.ledger.first_run():          # backlog guard: what is on record NOW never alerts

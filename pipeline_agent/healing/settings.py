@@ -1,28 +1,86 @@
-"""Paths and knobs for one healing session (injectable so tests can use a toy repo)."""
+"""Paths and knobs for one healing session (injectable so tests can use a toy repo).
+
+Live pipeline files are addressed by repo-style relative paths, as the contracts write them:
+``dags/<pid>/pipeline.py``, ``dags/<pid>_dag.py``, ``manifests/<pid>.yaml``. ``live_path`` maps
+them onto the workspace (``pipelines/``, ``contracts/``); case staging keeps the dags/ + manifests/
+layout so the agent's view does not change.
+
+Proposals: the full working folder (originals, staging, work, transcripts) lives in
+``proposals_dir`` (the workspace's state/proposals, git-ignored); the small decision record
+(proposal.md, case/validation/baseline json, diff.patch, transcript, rejection) and index.json are
+published to ``records_dir`` (the workspace's tracked proposals/). Without a records_dir both are
+the same folder (toy repos in tests).
+"""
 from __future__ import annotations
 
-import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
-REPO_ROOT = PACKAGE_DIR.parent.parent
 RUNNER = PACKAGE_DIR / "_runner.py"
+DETECTION_DEFAULTS = PACKAGE_DIR.parent / "detection" / "config.yaml"
 
 
 @dataclass
 class Settings:
-    repo_root: Path = REPO_ROOT
-    data_root: Path = field(default_factory=lambda: Path(
-        os.environ.get("HEAL_DATA_ROOT", REPO_ROOT.parent / "data_generation" / "data")))
-    incidents_db: Path = PACKAGE_DIR.parent / "detection" / "incidents.db"
-    proposals_dir: Path = PACKAGE_DIR / "proposals"
-    warehouse_db: Path = REPO_ROOT / "warehouse" / "warehouse.db"   # live; read-only here
+    repo_root: Path                       # root of dags/ + manifests/ (toy repos), or the workspace
+    data_root: Path
+    incidents_db: Path
+    proposals_dir: Path
+    warehouse_db: Path                    # live; read-only here
     python: str = sys.executable
     max_attempts: int = 4
-    include_manifest: bool = True    # False: ablation -- agent gets no manifest in its case file
+    include_manifest: bool = True         # False: ablation -- agent gets no manifest in its case file
+    pipelines_dir: Path | None = None     # where dags/... lives (default repo_root/dags)
+    contracts_dir: Path | None = None     # where manifests/... lives (default repo_root/manifests)
+    records_dir: Path | None = None       # tracked proposal records + index (default proposals_dir)
+    detection_overlay: Path | None = None
+    baselines: Path | None = None
+    airflow_snapshot: Path | None = None
+    restricted_files: tuple = ()          # glob patterns no component may read (workspace.yaml)
+    actor: str | None = None
+
+    @classmethod
+    def from_workspace(cls, ws, **over) -> "Settings":
+        kw = dict(repo_root=ws.root, data_root=ws.data_root, incidents_db=ws.incidents_db,
+                  proposals_dir=ws.proposals_work, warehouse_db=ws.warehouse,
+                  pipelines_dir=ws.pipelines, contracts_dir=ws.contracts, records_dir=ws.proposals,
+                  detection_overlay=ws.detection_config, baselines=ws.baselines,
+                  airflow_snapshot=ws.airflow_snapshot,
+                  restricted_files=ws.restricted_files, actor=ws.user)
+        kw.update(over)
+        return cls(**kw)
+
+    @classmethod
+    def active(cls, workspace=None, **over) -> "Settings":
+        from .. import workspace as W
+        ws = W.resolve(workspace)
+        ws.apply_timezone()
+        return cls.from_workspace(ws, **over)
 
     @property
     def index_path(self) -> Path:
-        return self.proposals_dir / "index.json"
+        return (self.records_dir or self.proposals_dir) / "index.json"
+
+    def live_path(self, rel) -> Path:
+        """Live file for a repo-style relative path (dags/..., manifests/...)."""
+        rel = str(rel)
+        head, _, tail = rel.partition("/")
+        if head in ("dags", "pipelines"):
+            return (self.pipelines_dir or self.repo_root / "dags") / tail
+        if head in ("manifests", "contracts"):
+            return (self.contracts_dir or self.repo_root / "manifests") / tail
+        return self.repo_root / rel
+
+    def live_dirs(self) -> list:
+        return [self.pipelines_dir or self.repo_root / "dags",
+                self.contracts_dir or self.repo_root / "manifests"]
+
+    def detection_config(self) -> dict:
+        """Detection settings for this session: package defaults + the workspace overlay."""
+        from pipeline_agent.detection import config as dcfg
+        cfg = dcfg.load_config(overlay=self.detection_overlay, baselines=self.baselines, workspace=False)
+        if self.airflow_snapshot:
+            cfg["run_health"]["airflow_snapshot"] = str(self.airflow_snapshot)
+        return cfg

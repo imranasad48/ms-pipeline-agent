@@ -1,0 +1,18 @@
+#!/bin/sh
+# pa: the pipeline-agent command. Works from any directory without installing anything:
+# it finds the repository from its own location and uses ../.venv next to the repo if present.
+set -e
+self="$0"
+while [ -h "$self" ]; do                      # follow symlinks (e.g. ~/bin/pa -> repo/bin/pa)
+  link=$(readlink "$self")
+  case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+repo=$(cd "$(dirname "$self")/.." && pwd -P)
+if [ -n "$PA_PYTHON" ]; then py="$PA_PYTHON"
+elif [ -x "$repo/../.venv/bin/python" ]; then py="$repo/../.venv/bin/python"
+elif [ -x "$repo/.venv/bin/python" ]; then py="$repo/.venv/bin/python"
+else py=python3
+fi
+export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONDONTWRITEBYTECODE=1
+exec "$py" -m pipeline_agent "$@"

@@ -8,8 +8,9 @@ The snapshot is written by the dashboard's background Airflow status refresh and
                            "latest_run": {"run_id", "logical_date", "state", "start", "end",
                                           "failed_tasks": [...]} | null}}}
 
-Path: ``config.yaml -> run_health.airflow_snapshot`` (repo-relative), overridden by the
-environment variable DETECTION_AIRFLOW_SNAPSHOT. A missing, unreadable or too old snapshot
+Path: ``run_health.airflow_snapshot`` (the workspace's state/airflow_runs.json, filled in by
+config.load_config), overridden by the environment variable DETECTION_AIRFLOW_SNAPSHOT. No path
+(no workspace) is treated like a missing snapshot. A missing, unreadable or too old snapshot
 (``airflow_snapshot_max_age_hours``) gives no incidents and exactly one log line per run context:
 absence of evidence is not a failure.
 """
@@ -21,15 +22,13 @@ import os
 import sys
 from pathlib import Path
 
-from .config import PACKAGE_DIR
 
-
-def snapshot_path(cfg: dict) -> Path:
+def snapshot_path(cfg: dict) -> Path | None:
     env = os.environ.get("DETECTION_AIRFLOW_SNAPSHOT")
     if env:
         return Path(env)
-    p = Path(cfg["run_health"].get("airflow_snapshot", "detection/airflow_runs.json"))
-    return p if p.is_absolute() else PACKAGE_DIR.parent / p
+    p = cfg.get("run_health", {}).get("airflow_snapshot")
+    return Path(p) if p else None
 
 
 def _ts(text) -> dt.datetime | None:
@@ -43,6 +42,8 @@ def _ts(text) -> dt.datetime | None:
 def read_snapshot(cfg: dict, now: dt.datetime) -> tuple[dict | None, str]:
     """(dags, "") when usable, else (None, why)."""
     path = snapshot_path(cfg)
+    if path is None:
+        return None, "no Airflow run-state snapshot configured (no workspace)"
     max_age = float(cfg["run_health"].get("airflow_snapshot_max_age_hours", 6))
     try:
         doc = json.loads(path.read_text())

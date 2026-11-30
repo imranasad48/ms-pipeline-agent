@@ -1,8 +1,8 @@
 """Step 1 -- deterministic case assembly (no LLM).
 
-SAFETY: only files named by the incident / manifest are ever copied. The
-evaluation answer key (error_manifest.json|.xlsx in the data folder) is never
-read, listed or copied; `_guard` refuses any path that mentions it.
+SAFETY: only files named by the incident / manifest are ever copied. Files matching the
+workspace's `restricted_files` (the evaluation answer key) are never read, listed or
+copied; `_guard` refuses any such path.
 """
 from __future__ import annotations
 
@@ -16,16 +16,16 @@ from pathlib import Path
 
 import yaml
 
-from pipeline_agent.detection import config as dcfg
 from pipeline_agent.detection.manifest import load_manifest
 from pipeline_agent.detection.schedule import expected_files
 
+from ..workspace import is_restricted
 from .settings import Settings
 
 
-def _guard(path) -> None:
-    if "error_manifest" in str(path):
-        raise PermissionError(f"healing must never touch the answer key: {path}")
+def _guard(path, patterns) -> None:
+    if is_restricted(path, patterns):
+        raise PermissionError(f"healing must never touch a restricted file: {path}")
 
 
 def sha256(path: Path) -> str:
@@ -97,12 +97,12 @@ def quarantine_files(incident: dict) -> set:
 def build_scoped_root(settings: Settings, det_manifest, business_date: dt.date,
                       dest: Path, quarantine: set) -> dict:
     """Copy the business date's files for the pipeline's sources into `dest`."""
-    dcfg_ = dcfg.load_config()
+    dcfg_ = settings.detection_config()
     copied, quarantined = [], []
     for spec in det_manifest.sources:
         for slot in expected_files(spec, business_date, settings.data_root, dcfg_):
             rel = _clean_rel(slot.rel)
-            _guard(slot.path)
+            _guard(slot.path, settings.restricted_files)
             if not slot.path.exists():
                 continue
             if rel in quarantine:
@@ -120,7 +120,7 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     """Create proposals/<id>/ with originals, staged copies, scoped data and raw evidence."""
     inc = load_incident(settings, incident_id)
     pid = inc["pipeline_id"]
-    mpath = settings.repo_root / "manifests" / f"{pid}.yaml"
+    mpath = settings.live_path(f"manifests/{pid}.yaml")
     raw_manifest = yaml.safe_load(mpath.read_text())
     steps = []
     for s in raw_manifest["steps"]:
@@ -130,7 +130,7 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     for s in raw_manifest["steps"]:
         live.add(s["file"])
         init = Path(s["file"]).parent / "__init__.py"
-        if (settings.repo_root / init).exists():
+        if settings.live_path(init).exists():
             live.add(str(init))
     manifest_rel = f"manifests/{pid}.yaml"
     if not settings.include_manifest:      # ablation: the agent never sees (or edits) the manifest
@@ -143,23 +143,23 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     case = Case(prop_id, root, inc, pid, steps, live_files,
                 dt.date.fromisoformat(inc["business_date"]))
     for rel in live_files:
-        src = settings.repo_root / rel
+        src = settings.live_path(rel)
         for base in (case.originals, case.staging):
             (base / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, base / rel)
     if not settings.include_manifest:      # detection/validation still need it, in originals only
         (case.originals / manifest_rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(settings.repo_root / manifest_rel, case.originals / manifest_rel)
+        shutil.copy2(settings.live_path(manifest_rel), case.originals / manifest_rel)
     case.work.mkdir(parents=True, exist_ok=True)
     (case.staging / "agent_out").mkdir(exist_ok=True)
 
-    det_manifest = load_manifest(mpath, dcfg.load_config())
+    det_manifest = load_manifest(mpath, settings.detection_config())
     scope = build_scoped_root(settings, det_manifest, case.business_date, case.scoped_root,
                               quarantine_files(inc))
     raw_dir = case.staging / "case" / "raw_files"
     for f in json.loads(inc["affected_files_json"]):
         src = settings.data_root / _clean_rel(f)
-        _guard(src)
+        _guard(src, settings.restricted_files)
         if src.exists() and src.is_file():
             (raw_dir / _clean_rel(f)).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, raw_dir / _clean_rel(f))

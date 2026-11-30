@@ -1,7 +1,7 @@
-"""Assemble everything the dashboard shows from the repo's own files (read-only).
+"""Assemble everything the dashboard shows from the workspace's files (read-only).
 
-Each loader takes explicit paths so tests can point it at fixtures; defaults mirror the
-repo layout and the same environment variables detection uses.
+Each loader takes explicit paths so tests can point them at fixtures; `Paths.from_workspace`
+gives the real ones.
 """
 from __future__ import annotations
 
@@ -16,20 +16,33 @@ import pandas as pd
 import yaml
 
 PKG = Path(__file__).resolve().parent.parent
-REPO = PKG.parent
 SEVERITIES = ("critical", "warn", "info")
 
 
 @dataclass
 class Paths:
-    manifests: Path = field(default_factory=lambda: Path(os.environ.get("DETECTION_MANIFESTS", REPO / "manifests")))
-    warehouse: Path = field(default_factory=lambda: Path(os.environ.get("WAREHOUSE_DB", REPO / "warehouse" / "warehouse.db")))
-    incidents: Path = field(default_factory=lambda: Path(os.environ.get("DETECTION_DB", PKG / "detection" / "incidents.db")))
-    proposals: Path = PKG / "healing" / "proposals" / "index.json"
-    eval_summary: Path = PKG / "evaluation" / "results" / "summary.md"
-    site: Path = PKG / "dashboard" / "site"
-    orch_status: Path = PKG / "orchestrator" / "status.json"
-    history: Path = PKG / "agent" / "generation_history.jsonl"
+    manifests: Path
+    warehouse: Path
+    incidents: Path
+    proposals: Path                      # index.json of the proposal records
+    eval_summary: Path | None = None     # optional: no evaluation configured
+    site: Path | None = None             # static build output (pa dashboard build)
+    orch_status: Path | None = None      # orchestrator banner state
+    history: Path | None = None          # generation_history.jsonl
+    pipelines: Path | None = None        # default: <manifests>/../pipelines
+
+    @property
+    def pipelines_dir(self) -> Path:
+        return Path(self.pipelines) if self.pipelines else Path(self.manifests).parent / "pipelines"
+
+    @classmethod
+    def from_workspace(cls, ws) -> "Paths":
+        ev = ws.evaluation_dir
+        return cls(manifests=ws.contracts, warehouse=ws.warehouse, incidents=ws.incidents_db,
+                   proposals=ws.proposals / "index.json",
+                   eval_summary=(ev / "results" / "summary.md") if ev else ws.state / "no_evaluation.md",
+                   site=ws.site, orch_status=ws.orchestrator_status, history=ws.history,
+                   pipelines=ws.pipelines)
 
 
 # ---------------------------------------------------------------- pipelines
@@ -189,7 +202,9 @@ def load_proposal_detail(index_path: Path, proposal_id: str) -> dict:
     return out
 
 
-def load_orchestrator_status(path: Path) -> dict:
+def load_orchestrator_status(path: Path | None) -> dict:
+    if path is None:
+        return {}
     try:
         return json.loads(Path(path).read_text())
     except (OSError, ValueError):
@@ -199,18 +214,19 @@ def load_orchestrator_status(path: Path) -> dict:
 # --------------------------------------------------------------- evaluation
 def load_eval_summary(path: Path) -> dict | None:
     """The latest evaluation summary (markdown) split into {'generated', 'markdown'}; None if absent."""
-    p = Path(path)
-    if not p.exists():
+    if path is None or not Path(path).exists():
         return None
-    text = p.read_text()
+    text = Path(path).read_text()
     m = re.search(r"generated:\s*(\S+)", text)
     return {"generated": m.group(1) if m else "", "markdown": text}
 
 
 # ------------------------------------------------------- generation history
 def load_history(path: Path) -> list[dict]:
-    """agent/generation_history.jsonl (append-only, one JSON object per line); bad lines skipped."""
+    """<workspace>/history/generation_history.jsonl (append-only, one JSON object per line); bad lines skipped."""
     out = []
+    if path is None:
+        return out
     try:
         lines = Path(path).read_text().splitlines()
     except OSError:
@@ -310,7 +326,9 @@ def summarize_audit(rows: list[dict]) -> dict:
 # ------------------------------------------------------------------ one call
 def assemble(paths: Paths | None = None) -> dict:
     """Everything the page needs, as plain data."""
-    paths = paths or Paths()
+    if paths is None:
+        from .. import workspace as W
+        paths = Paths.from_workspace(W.resolve())
     inc = load_incidents(paths.incidents)
     props = load_proposals(paths.proposals)
     status_of = dict(zip(inc["incident_id"], inc["status"])) if len(inc) else {}

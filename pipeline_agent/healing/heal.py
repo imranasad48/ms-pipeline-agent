@@ -6,7 +6,6 @@ import shutil
 
 import anyio
 
-from pipeline_agent.detection import config as dcfg
 
 from . import agent as agent_mod
 from .case import Case, assemble_case, sha256
@@ -24,11 +23,13 @@ def _flat(res: dict) -> dict:
 
 def _live_snapshot(settings: Settings, case: Case) -> dict:
     """Hashes of live files + the answer-key-free guard targets, to prove the agent stayed in staging."""
-    snap = {r: sha256(settings.repo_root / r) for r in case.live_files}
-    for sub in ("dags", "manifests", "detection"):
-        for p in sorted((settings.repo_root / sub).rglob("*")):
+    snap = {r: sha256(settings.live_path(r)) for r in case.live_files}
+    for base in settings.live_dirs():
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*")):
             if p.is_file() and "__pycache__" not in p.parts and p.suffix in {".py", ".yaml"}:
-                snap[str(p.relative_to(settings.repo_root))] = sha256(p)
+                snap[str(p)] = sha256(p)
     return snap
 
 

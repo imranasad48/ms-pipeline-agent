@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from pipeline_agent.detection import config as C
+from tests.helpers import CONTRACTS, det_config  # noqa: F401
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.manifest import load_manifest
 
@@ -61,7 +62,7 @@ class World:
         self.csv = root / "crm" / f"sales_orders_{DAY}.csv"
         self.erp = root / "erp" / "erp.db"
         self.warehouse = root / "warehouse.db"
-        cfg = C.load_config()
+        cfg = det_config()
         cfg["baselines"] = {"row_count_bands": {
             "crm_sales_orders_csv": {"min": 8, "max": 12},
             "tpl_shipment_events_json": {"min": 1, "max": 4},

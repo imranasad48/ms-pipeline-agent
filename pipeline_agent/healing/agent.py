@@ -18,15 +18,11 @@ A deterministic detector raised an incident on a data pipeline. You diagnose it
 and, if it is a plumbing defect, patch STAGED COPIES of the pipeline so a human can
 review and approve the change.
 
-ABSOLUTE RULES
-- NEVER read, open, list, grep, copy or reference ../data_generation/data/error_manifest.json
-  or error_manifest.xlsx (anywhere). It is the evaluation answer key; reading it
-  invalidates the research. If you find yourself wanting ground truth, work only from
-  the case files.
+ABSOLUTE RULES{restricted}
 - Your working directory is the STAGING directory. Edit ONLY files under it:
   dags/<pipeline>/pipeline.py and (only if the contract itself must change)
-  manifests/<pipeline>.yaml. NEVER write anywhere else: not the live repo's dags/ or
-  manifests/, not ../data_generation, not the warehouse, not detection/.
+  manifests/<pipeline>.yaml. NEVER write anywhere else: not the live pipelines/ or
+  contracts/, not the data root, not the warehouse, not the system code.
 - Do not change anything under case/. Do not install packages. No git commands.
 - Never weaken or delete the pipeline's own validation checks to make a run pass.
 
@@ -78,9 +74,20 @@ def selftest_command(settings: Settings, case: Case) -> str:
     return " ".join(f'"{a}"' if " " in a else a for a in argv)
 
 
+def restricted_rule(patterns) -> str:
+    """The answer-key rule, naming the workspace's restricted_files patterns (none: no rule)."""
+    if not patterns:
+        return ""
+    return ("\n- NEVER read, open, list, grep, copy or reference any file matching "
+            + ", ".join(patterns) + " (anywhere).\n  Such files are the evaluation answer key; reading "
+            "one invalidates the research. If you find\n  yourself wanting ground truth, work only from "
+            "the case files.")
+
+
 def build_prompts(settings: Settings, case: Case) -> tuple[str, str]:
     system = SYSTEM.format(max_attempts=settings.max_attempts,
-                           selftest=selftest_command(settings, case))
+                           selftest=selftest_command(settings, case),
+                           restricted=restricted_rule(settings.restricted_files))
     user = (f"Incident {case.incident['incident_id']} on pipeline {case.pipeline_id} "
             f"(business date {case.incident['business_date']}): "
             f"{case.incident['check_id']}. Start by reading case/incident.json and "

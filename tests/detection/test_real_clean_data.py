@@ -1,21 +1,51 @@
-"""Integration smoke test against the real clean testbed (skipped if not present)."""
-import datetime as dt
-from pathlib import Path
+"""`pa check calibration` (replaces the old real-testbed smoke test, which read
+../data_generation/data_clean from the repo): detection over a workspace's whole data range must
+report 0 incidents on clean data and exit non-zero as soon as there is one. Runs on a fixture
+workspace built from the detection test world; the real dataset is checked with
+`pa check calibration` against its workspace (see README)."""
+import yaml
 
-import pytest
-
-from pipeline_agent.detection import config as C
-from pipeline_agent.detection.checks.context import Context
-from pipeline_agent.detection.engine import run_date
-from pipeline_agent.detection.manifest import load_manifests
-
-CLEAN = C.REPO_ROOT.parent / "data_generation" / "data_clean"
+from pipeline_agent import workspace as W
+from pipeline_agent.cli import main as pa
+from tests.detection.conftest import DAY, MANIFEST, World
+from tests.helpers import OVERLAY
 
 
-@pytest.mark.skipif(not CLEAN.exists() or not C.DEFAULT_MANIFESTS.exists(),
-                    reason="clean testbed not available")
-@pytest.mark.parametrize("day", ["2026-08-14", "2026-09-30", "2026-11-11"])
-def test_clean_days_have_zero_incidents(day):
-    cfg = C.load_config()
-    ctx = Context(CLEAN, C.DEFAULT_WAREHOUSE, cfg)
-    assert run_date(load_manifests(C.DEFAULT_MANIFESTS, cfg), dt.date.fromisoformat(day), ctx) == []
+def _workspace(tmp_path, monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")               # the world stamps naive local times; match the workspace
+    __import__("time").tzset()
+    (tmp_path / "data").mkdir()
+    w = World(tmp_path / "data")
+    ws = W.init(tmp_path / "ws", w.root, name="calib", timezone="UTC", git=False,
+                extra={"warehouse": str(w.warehouse)})
+    (ws.contracts / "orders.yaml").write_text(yaml.safe_dump(MANIFEST, sort_keys=False))
+    (ws.root / "detection.yaml").write_text(OVERLAY.read_text())
+    ws.baselines.write_text(yaml.safe_dump(w.cfg["baselines"]))
+    (w.root / "manifest.yaml").unlink()             # the world's own copy is not data
+    return w, ws
+
+
+def test_calibration_passes_on_clean_data_and_fails_on_one_incident(tmp_path, monkeypatch, capsys):
+    w, ws = _workspace(tmp_path, monkeypatch)
+    argv = ["--workspace", str(ws.root), "check", "calibration", "--from", str(DAY), "--to", str(DAY)]
+    assert pa(argv) == 0
+    out = capsys.readouterr().out
+    assert "TOTAL INCIDENTS: 0" in out and "CALIBRATED" in out and str(w.root) in out
+    w.write_csv(header=["order_line_id", "order_id", "qty", "unit_price", "order_date"])  # a rename
+    assert pa(argv) == 1
+    out = capsys.readouterr().out
+    assert "NOT CALIBRATED" in out and "schema." in out
+
+
+def test_calibration_defaults_to_the_whole_data_range(tmp_path, monkeypatch, capsys):
+    w, ws = _workspace(tmp_path, monkeypatch)
+    assert pa(["--workspace", str(ws.root), "check", "calibration"]) == 0
+    out = capsys.readouterr().out
+    assert f"calibration over {DAY}..{DAY} (1 days)" in out
+
+
+def test_calibration_needs_a_workspace(capsys):
+    import pytest
+    with pytest.raises(SystemExit) as ex:
+        pa(["check", "calibration"])
+    assert "no workspace" in str(ex.value)

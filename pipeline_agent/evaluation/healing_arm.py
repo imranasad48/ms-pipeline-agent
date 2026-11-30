@@ -35,7 +35,7 @@ def build_eval_repo(ref: str, dest: Path | None = None) -> Path:
     import subprocess
     sha = subprocess.run(["git", "rev-parse", "--short", ref], cwd=S.REPO_ROOT, capture_output=True,
                          text=True, check=True).stdout.strip()
-    dest = dest or (S.RESULTS_DIR / "eval_repo" / sha)
+    dest = dest or (S.require("RESULTS_DIR") / "eval_repo" / sha)
     if (dest / ".complete").exists():
         return dest
     shutil.rmtree(dest, ignore_errors=True)
@@ -117,12 +117,14 @@ def run_one(failure_type: str, seed: int, incident_db: Path, incident_id: str, s
     from pipeline_agent.healing.heal import run_heal
     from pipeline_agent.healing.settings import Settings
 
-    s = Settings()
-    s.data_root, s.incidents_db = (sdir / "data").resolve(), incident_db.resolve()
-    s.proposals_dir = (S.RESULTS_DIR / "healing_runs" / failure_type / str(seed)).resolve()
-    s.include_manifest = not no_manifest
-    if eval_repo is not None:
-        s.repo_root = eval_repo.resolve()
+    from pipeline_agent import workspace as W
+    ws = W.load(S.require("WORKSPACE"))
+    over = dict(data_root=(sdir / "data").resolve(), incidents_db=incident_db.resolve(),
+                proposals_dir=(S.require("RESULTS_DIR") / "healing_runs" / failure_type / str(seed)).resolve(),
+                records_dir=None, include_manifest=not no_manifest)
+    if eval_repo is not None:           # pinned snapshot with the repo-era dags/ + manifests/ layout
+        over.update(repo_root=eval_repo.resolve(), pipelines_dir=None, contracts_dir=None)
+    s = Settings.from_workspace(ws, **over)
     rec = _Recorder()
     real_query = agent_mod.query
     agent_mod.query = rec.wrap(real_query)
@@ -188,7 +190,7 @@ def run_healing(failure_type: str, seed: int, repeats: int = 1, no_manifest: boo
     runs = [run_one(failure_type, seed, db, inc["incident_id"], sdir, i + 1, no_manifest, expected, synthetic,
                     eval_repo, pipeline_ref)
             for i in range(repeats)]
-    out = S.RESULTS_DIR / "healing"
+    out = S.require("RESULTS_DIR") / "healing"
     out.mkdir(parents=True, exist_ok=True)
     (out / f"{failure_type}__{'no_manifest' if no_manifest else 'manifest'}.json").write_text(json.dumps(runs, indent=1))
     costs = [r["cost_usd"] for r in runs if r["cost_usd"] is not None]

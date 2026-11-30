@@ -64,10 +64,10 @@ sources:
     format: csv
     path_pattern: "${{DATA_ROOT}}/crm/customers_*.csv"
 steps:
-  - {{id: extract, file: dags/{pid}/pipeline.py, function: extract}}
-  - {{id: transform, file: dags/{pid}/pipeline.py, function: transform}}
-  - {{id: load, file: dags/{pid}/pipeline.py, function: load}}
-  - {{id: validate, file: dags/{pid}/pipeline.py, function: validate}}
+  - {{id: extract, file: pipelines/{pid}/pipeline.py, function: extract}}
+  - {{id: transform, file: pipelines/{pid}/pipeline.py, function: transform}}
+  - {{id: load, file: pipelines/{pid}/pipeline.py, function: load}}
+  - {{id: validate, file: pipelines/{pid}/pipeline.py, function: validate}}
 validation_checks:
   - {{id: has_rows, type: row_count, description: "table not empty", params: {{}}}}
 destination: {{type: sqlite, table: {table}, path: "${{WAREHOUSE_DB}}"}}
@@ -91,12 +91,12 @@ def main():
     table = "customers" if a.mode == "table_clash" else f"{pid}_t"
     load_body = 'raise RuntimeError("disk full (fake)")' if a.mode == "bad_load" else "pass"
     root = Path.cwd()
-    (root / "dags" / pid).mkdir(parents=True, exist_ok=True)
-    (root / "dags" / pid / "__init__.py").write_text("")
-    (root / "dags" / pid / "pipeline.py").write_text(PIPELINE.format(pid=pid, table=table, load_body=load_body))
+    (root / "pipelines" / pid).mkdir(parents=True, exist_ok=True)
+    (root / "pipelines" / pid / "__init__.py").write_text("")
+    (root / "pipelines" / pid / "pipeline.py").write_text(PIPELINE.format(pid=pid, table=table, load_body=load_body))
     sys.stdout.flush()
     if a.mode in ("report_fail", "crash", "sleep"):
-        (root / "manifests" / f"{pid}.yaml").write_text("partial: true\n")
+        (root / "contracts" / f"{pid}.yaml").write_text("partial: true\n")
         if a.mode == "report_fail":
             print("FINAL STATUS: FAILED could not infer a key")
             return 0
@@ -107,10 +107,10 @@ def main():
             print(f"working {i}", flush=True)
             time.sleep(0.1)
         return 0
-    (root / "dags" / f"{pid}_dag.py").write_text(f"# fake DAG for {pid}\n")
-    (root / "manifests" / f"{pid}.yaml").write_text(MANIFEST.format(pid=pid, table=table))
+    (root / "pipelines" / f"{pid}_dag.py").write_text(f"# fake DAG for {pid}\n")
+    (root / "contracts" / f"{pid}.yaml").write_text(MANIFEST.format(pid=pid, table=table))
     if a.mode == "touch":
-        victim = [m for m in sorted((root / "manifests").glob("*.yaml")) if m.stem != pid][0]
+        victim = [m for m in sorted((root / "contracts").glob("*.yaml")) if m.stem != pid][0]
         victim.write_text(victim.read_text() + "# edited by fake\n")
     if a.mode != "no_status":
         print("FINAL STATUS: SUCCESS")

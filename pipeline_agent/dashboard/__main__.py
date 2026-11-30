@@ -1,12 +1,10 @@
-"""CLI:  python -m dashboard {build,serve,dump}
+"""CLI:  pa dashboard {build,serve,dump,airflow-snapshot}   (alias: python -m pipeline_agent.dashboard)
 
-build  -> dashboard/site/*.html: every page that can be static (index, pipelines, pipeline-<id>,
-          incidents[-<severity>], proposals[-<status>], governance), relative links between them
-serve  -> live server on http://localhost:8099: /, /pipelines, /pipeline/<id>, /incidents, /proposals,
-          /governance; rebuilt per request, approve (two-step) / reject; and (live only) /new + /jobs to
-          generate a pipeline from a prompt (data root: $HEAL_DATA_ROOT, time limit:
-          $PIPELINE_GEN_TIME_LIMIT_MIN, default 20)
-dump   -> the same data as plain text (what the page shows), for terminals and tests
+build             -> <workspace>/state/site/*.html: every page that can be static
+serve             -> the live service (same as `pa up` without starting Airflow): dashboard on
+                     http://localhost:<dashboard.port>, alerting, Airflow status refresh
+dump              -> the same data as plain text (what the page shows), for terminals and tests
+airflow-snapshot  -> query Airflow once and write <workspace>/state/airflow_runs.json
 """
 from __future__ import annotations
 
@@ -14,6 +12,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from .. import workspace as W
 from .data import Paths, assemble
 from .pages import build_site
 
@@ -56,13 +55,16 @@ def dump(paths: Paths) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m dashboard")
+    ap = argparse.ArgumentParser(prog="pa dashboard")
     ap.add_argument("cmd", choices=["build", "serve", "dump", "airflow-snapshot"])
-    ap.add_argument("--port", type=int, default=8099)
+    ap.add_argument("--workspace", type=Path, help="workspace (default: $PA_WORKSPACE / nearest workspace.yaml)")
+    ap.add_argument("--port", type=int, default=None, help="serve: port (default: workspace dashboard.port)")
     ap.add_argument("--out", default=None, help="airflow-snapshot: file to write "
-                                                 "(default detection/airflow_runs.json)")
+                                                 "(default <workspace>/state/airflow_runs.json)")
     a = ap.parse_args(argv)
-    paths = Paths()
+    ws = W.resolve(a.workspace)
+    ws.apply_timezone()
+    paths = Paths.from_workspace(ws)
     if a.cmd == "dump":
         print(dump(paths))
         return 0
@@ -70,32 +72,16 @@ def main(argv=None) -> int:
         out = build(paths)
         print(f"built {out} (+ {len(list(paths.site.glob('*.html'))) - 1} more pages in {paths.site})")
         return 0
-    from .airflow import DEFAULT_SNAPSHOT, AirflowCLI, AirflowError, StatusCache, export_snapshot
     if a.cmd == "airflow-snapshot":
+        from .airflow import AirflowCLI, AirflowError, export_snapshot
         try:
-            print(f"wrote {export_snapshot(AirflowCLI(), a.out or DEFAULT_SNAPSHOT)}")
+            print(f"wrote {export_snapshot(AirflowCLI.for_workspace(ws), a.out or ws.airflow_snapshot)}")
         except AirflowError as ex:
             print(f"airflow-snapshot: {ex}", file=sys.stderr)
             return 1
         return 0
-    from pipeline_agent.healing.settings import Settings
-    from .jobs import GenConfig, JobManager
-    from .server import make_server
-    jobs = JobManager(GenConfig(warehouse=paths.warehouse))
-    srv = make_server(paths, Settings(), a.port, jobs=jobs,
-                      airflow_status=StatusCache(jobs.airflow, snapshot_path=DEFAULT_SNAPSHOT))
-    print(f"live dashboard http://localhost:{a.port}  (rebuilds per request; Ctrl-C to stop)")
-    print(f"  new pipelines: data root {jobs.cfg.data_root}  ->  warehouse {jobs.cfg.warehouse}  "
-          f"(time limit {jobs.cfg.time_limit_s / 60:g} min; generator: {' '.join(jobs.cfg.generator_argv())})")
-    print(f"  Airflow runs read {jobs.cfg.airflow_data_container} (host {jobs.cfg.airflow_data}) and write "
-          f"{jobs.cfg.airflow_warehouse}")
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        srv.server_close()
-    return 0
+    from ..service import run_service
+    return run_service(ws, a.port)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,88 @@
+manifest_version: 1
+pipeline_id: dim_suppliers
+brief: "Load the ERP suppliers into the warehouse as a supplier dimension with one row per supplier. Keep all source columns with sensible types. Add a loaded_at column holding the UTC timestamp of the load. Name the table dim_suppliers."
+created: "2026-11-28"
+sources:
+  - id: erp_suppliers
+    format: sqlite
+    path_pattern: "${DATA_ROOT}/erp/erp.db#suppliers"
+    expected_schema:
+      supplier_id: string
+      supplier_name: string
+      country: string
+      city: string
+      contact_person: string
+      contact_email: string
+      contact_phone: string
+      gln: string
+      lead_time_days: int64
+      quality_rating: float64
+      gdp_certified: int64
+      is_active: int64
+    observed:
+      files: 1
+      total_rows: 25
+      null_rates:
+        supplier_id: 0.0
+        supplier_name: 0.0
+        country: 0.0
+        city: 0.0
+        contact_person: 0.0
+        contact_email: 0.0
+        contact_phone: 0.0
+        gln: 0.0
+        lead_time_days: 0.0
+        quality_rating: 0.0
+        gdp_certified: 0.0
+        is_active: 0.0
+steps:
+  - id: extract
+    file: dags/dim_suppliers/pipeline.py
+    function: extract
+    description: "Read erp.db suppliers table (read-only) and stage it."
+  - id: transform
+    file: dags/dim_suppliers/pipeline.py
+    function: transform
+    description: "Enforce column types, trim strings, drop null keys, dedupe on supplier_id."
+  - id: load
+    file: dags/dim_suppliers/pipeline.py
+    function: load
+    description: "Stamp loaded_at (UTC ISO 8601 with offset), drop and recreate warehouse table dim_suppliers (full reload) with supplier_id primary key."
+  - id: validate
+    file: dags/dim_suppliers/pipeline.py
+    function: validate
+    description: "Run all validation_checks; raise on failure."
+validation_checks:
+  - id: row_count_equals_source
+    type: row_count
+    description: "Row count equals distinct supplier_id in ERP suppliers (and > 0)."
+    params: {table: dim_suppliers, expected: distinct_source_supplier_id, build_value: 25}
+  - id: pk_unique_supplier_id
+    type: unique
+    description: "supplier_id is unique (one row per supplier)."
+    params: {columns: [supplier_id]}
+  - id: schema_columns_present
+    type: schema
+    description: "All 12 source columns exist, in order, followed by loaded_at."
+    params: {columns: [supplier_id, supplier_name, country, city, contact_person, contact_email, contact_phone, gln, lead_time_days, quality_rating, gdp_certified, is_active, loaded_at]}
+  - id: not_null_required
+    type: not_null
+    description: "No NULLs/empty strings in supplier_id, supplier_name, loaded_at."
+    params: {columns: [supplier_id, supplier_name, loaded_at]}
+  - id: flags_boolean
+    type: accepted_values
+    description: "gdp_certified and is_active only contain 0 or 1."
+    params: {columns: [gdp_certified, is_active], values: [0, 1]}
+  - id: loaded_at_utc_iso8601
+    type: format
+    description: "loaded_at is a single ISO 8601 UTC timestamp with +00:00 offset per load."
+    params: {column: loaded_at, format: "iso8601_utc_offset", distinct_values: 1}
+destination:
+  type: sqlite
+  table: dim_suppliers
+  path: "${WAREHOUSE_DB}"
+build:
+  test_db: ./warehouse/test_build.db
+  attempts_used: 1
+  status: success
+version: 1

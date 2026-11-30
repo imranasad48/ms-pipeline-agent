@@ -2,7 +2,7 @@ import copy
 
 import pytest
 
-from pipeline_agent.evaluation import builder, settings as S
+from pipeline_agent.evaluation import builder
 
 BASE = {"seed": 1, "end_date": "today", "history_days": 90, "guarantee_min_occurrences": False,
         "output": {"clean_baseline": True, "data_dir": "data"},
@@ -45,9 +45,12 @@ def test_scenario_dir_layout(tmp_path):
     assert builder.scenario_dir("a", 7, tmp_path) == tmp_path / "a" / "7"
 
 
-@pytest.mark.skipif(not (S.GENERATOR_DIR / "config.yaml").exists(), reason="generator not present")
 def test_real_generator_has_27_types_all_mapped():
+    """Fixture copies of the generator's config.yaml and the evaluation mapping (both live outside
+    the repo now): every one of the 27 failure types has a mapping entry."""
+    import yaml
     from pipeline_agent.evaluation.scorer import load_mapping
-    types = builder.all_failure_types()
+    from tests.helpers import FIXTURES
+    types = builder.all_failure_types(yaml.safe_load((FIXTURES / "generator_config.yaml").read_text()))
     assert len(types) == 27
-    assert set(types) == set(load_mapping()["types"])
+    assert set(types) == set(load_mapping(FIXTURES / "evaluation_mapping.yaml")["types"])

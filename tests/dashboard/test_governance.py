@@ -7,14 +7,15 @@ from pathlib import Path
 import pytest
 
 from pipeline_agent.dashboard.__main__ import build
-from pipeline_agent.dashboard.data import REPO, Paths
+from pipeline_agent.dashboard.data import Paths
+from tests.helpers import CONTRACTS
 from pipeline_agent.dashboard.governance import assemble_governance, load_audit, render_governance
 from tests.dashboard.test_server import _req, live  # noqa: F401  (fixture re-use)
 from pipeline_agent.healing.proposals import reject_proposal
 from pipeline_agent.orchestrator.watcher import ALL_PROPOSAL_STATUSES, load_config
 
 
-def _paths(tmp_path, proposals_index: Path, manifests: Path = REPO / "manifests") -> Paths:
+def _paths(tmp_path, proposals_index: Path, manifests: Path = CONTRACTS) -> Paths:
     return Paths(manifests=manifests, warehouse=tmp_path / "none.db", incidents=tmp_path / "none.db",
                  proposals=proposals_index, eval_summary=tmp_path / "none.md", site=tmp_path / "site",
                  orch_status=tmp_path / "st.json")
@@ -36,7 +37,7 @@ def _mk_proposal(base: Path, pid: str, status: str, verdict: str, archived=False
 def test_governance_renders_every_manifest(tmp_path):
     g = assemble_governance(_paths(tmp_path, tmp_path / "index.json"))
     html = render_governance(g)
-    manifests = sorted((REPO / "manifests").glob("*.yaml"))
+    manifests = sorted((CONTRACTS).glob("*.yaml"))
     assert len(g["contracts"]) == len(manifests) >= 5
     assert html.count('<details class="card">') == len(manifests)
     for c in g["contracts"]:

@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+from tests.helpers import inert_settings
 from pipeline_agent.dashboard.airflow import NOT_RUNNING, StatusCache, orchestrate
 from pipeline_agent.dashboard.jobs import JobManager, Refused, compose_brief, validate_request
 from pipeline_agent.dashboard.layout import fmt_utc
@@ -33,23 +34,19 @@ def test_preflight_refuses_when_airflow_is_down_before_any_agent_usage(gw):
     before = tree(gw.repo)
     with pytest.raises(Refused) as ex:
         m.submit(form())
-    assert ex.value.args[0] == [NOT_RUNNING] and "docker compose up -d" in NOT_RUNNING
+    assert ex.value.args[0] == [NOT_RUNNING] and "pa up" in NOT_RUNNING
     assert m.list() == [] and tree(gw.repo) == before                # no job, the agent never started
     assert not gw.cfg.history.exists()
 
 
-def test_preflight_refuses_when_sources_differ_from_what_airflow_reads(gw, tmp_path):
-    other = tmp_path / "airflow_data"
-    shutil.copytree(gw.data, other)
-    gw.cfg.airflow_data = other
-    assert validate_request(gw.cfg, form())[1] == []                  # identical copies are fine
-    (other / "crm" / "customers_2026-08-15.csv").write_text("id,name\nzz,changed\n")
-    _, errors = validate_request(gw.cfg, form())
-    assert any("differ between the data root" in e and "crm/customers_2026-08-15.csv" in e for e in errors), errors
-    _, errors = validate_request(gw.cfg, form(sources=["erp/erp.db#products"]))
-    assert errors == []                                              # only the selected sources count
-    (other / "erp" / "erp.db").unlink()
-    assert any("erp/erp.db" in e for e in validate_request(gw.cfg, form(sources=["erp/erp.db#products"]))[1])
+def test_agent_and_airflow_read_the_one_data_root(gw, tmp_path):
+    """R1 replaced the byte-identical preflight: there is one data root per workspace, the agent
+    inspects it and Airflow mounts it, so there is no second copy to compare or to drift."""
+    assert gw.cfg.airflow_data == gw.cfg.data_root
+    with pytest.raises(AttributeError):
+        gw.cfg.airflow_data = tmp_path / "airflow_data"              # a second root cannot be configured
+    (gw.data / "crm" / "customers_2026-08-15.csv").write_text("id,name\nzz,changed\n")
+    assert validate_request(gw.cfg, form())[1] == []                  # data changes never block a job
 
 
 def test_preflight_refuses_a_warehouse_airflow_does_not_write(gw, tmp_path):
@@ -80,7 +77,7 @@ def test_happy_path_goes_through_orchestrating(gw):
     assert _actions(gw.af) == ["unpause", "trigger"]
     assert job["rows_loaded"] == 12 and "customers_daily_t" in tables(gw.wh)
     assert job["airflow_schedule"] == "0 0 * * *" and job["airflow_catchup"] is False and job["dag_enabled"]
-    assert job["airflow_data"].startswith("/opt/testbed/data_clean")
+    assert job["airflow_data"].startswith("/opt/pa/data") and str(gw.data) in job["airflow_data"]
     assert job["warnings"] == []                                     # the table has loaded_at
     names = [c[0] for c in gw.af.calls]
     assert names.index("parse") < names.index("unpause") < names.index("trigger") < names.index("run")
@@ -112,7 +109,7 @@ def test_airflow_failures_fail_pause_and_roll_back(gw, knob, needle, unpaused):
     assert gw.af.paused.get("customers_daily", True) is True         # never left enabled
     assert _actions(gw.af) == (["unpause", "trigger", "pause"] if unpaused else [])
     assert tree(gw.repo) == before and tables(gw.wh) == tables_before
-    assert (gw.cfg.jobs_dir / job["job_id"] / "quarantine" / "dags" / "customers_daily" / "pipeline.py").exists()
+    assert (gw.cfg.jobs_dir / job["job_id"] / "quarantine" / "pipelines" / "customers_daily" / "pipeline.py").exists()
     assert job["dag_enabled"] is False
     h = json.loads(gw.cfg.history.read_text().splitlines()[-1])
     assert h["outcome"] == "failed" and h["airflow_run_id"] == f"dashboard__{job['job_id']}"
@@ -145,20 +142,20 @@ def test_cancel_while_orchestrating_pauses_and_rolls_back(gw):
     m.cancel(jid)
     job = m.wait(jid, 30)
     assert job["status"] == "cancelled" and gw.af.paused["customers_daily"] is True
-    assert not (gw.repo / "manifests" / "customers_daily.yaml").exists()
+    assert not (gw.repo / "contracts" / "customers_daily.yaml").exists()
 
 
 def test_orchestrate_never_touches_protected_dags():
     af = FakeAirflow()
-    res = orchestrate(af, "stock_counts", "dashboard__x", time.monotonic() + 5, log=lambda t: None)
-    assert not res["ok"] and "original DAGs" in res["error"] and af.calls == []
+    res = orchestrate(af, "detection_watch", "dashboard__x", time.monotonic() + 5, log=lambda t: None)
+    assert not res["ok"] and "system DAG" in res["error"] and af.calls == []
 
 
 # ------------------------------------------------------------------ existing pipelines
 @pytest.fixture
 def server(gw):
     m = JobManager(gw.cfg, gw.af)
-    srv = make_server(gw.paths, Settings(), 0, jobs=m)
+    srv = make_server(gw.paths, inert_settings(gw.tmp), 0, jobs=m)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield gw, m, srv.server_address[1]
     srv.shutdown()
@@ -205,7 +202,7 @@ def test_orchestrate_failure_pauses_and_keeps_the_existing_table(server):
 
 def test_orchestrate_route_refusals(server):
     gw, m, port = server
-    for path, needle in [("/pipeline/stock_counts/orchestrate", "original DAGs"),
+    for path, needle in [("/pipeline/detection_watch/orchestrate", "system DAG"),
                          ("/pipeline/nosuch/orchestrate", "No pipeline")]:
         status, loc, _ = _req(port, "POST", path, {})
         assert status == 303 and "err=1" in loc and needle.replace(" ", "+") in loc, loc
@@ -233,7 +230,7 @@ class SlowAirflow(FakeAirflow):
 def test_pages_never_call_airflow_synchronously(gw):
     af = SlowAirflow(gw.repo, gw.data, gw.wh)
     m = JobManager(gw.cfg, af)
-    srv = make_server(gw.paths, Settings(), 0, jobs=m)
+    srv = make_server(gw.paths, inert_settings(gw.tmp), 0, jobs=m)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_address[1]
     try:
@@ -313,6 +310,9 @@ def test_status_cache_without_a_path_writes_nothing(tmp_path, monkeypatch):
 def test_airflow_snapshot_cli_refuses_cleanly_when_airflow_is_down(tmp_path, monkeypatch, capsys):
     import pipeline_agent.dashboard.__main__ as dm
     import pipeline_agent.dashboard.airflow as da
+    from pipeline_agent import workspace as W
+    (tmp_path / "data").mkdir()
+    ws = W.init(tmp_path / "ws", tmp_path / "data", git=False)
     monkeypatch.setattr(da.AirflowCLI, "is_available", lambda self: (False, NOT_RUNNING))
-    assert dm.main(["airflow-snapshot", "--out", str(tmp_path / "s.json")]) == 1
+    assert dm.main(["airflow-snapshot", "--workspace", str(ws.root), "--out", str(tmp_path / "s.json")]) == 1
     assert "Airflow is not running" in capsys.readouterr().err and not (tmp_path / "s.json").exists()

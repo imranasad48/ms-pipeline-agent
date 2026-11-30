@@ -1,9 +1,8 @@
-"""CLI:  python -m healing {heal,heal-next,list,show,apply,reject} ...
+"""CLI:  pa heal {heal,heal-next,list,show,apply,reject} ...   (alias: python -m pipeline_agent.healing)
 
-NOTE (research design): healing code and the healing agent must NEVER read
-../data_generation/data/error_manifest.json (or .xlsx) -- it is the evaluation
-answer key. Nothing here opens it; case assembly copies only files named by
-the incident/manifest, and refuses any path containing "error_manifest".
+NOTE (research design): healing code and the healing agent must NEVER read a file matching the
+workspace's `restricted_files` (the evaluation answer key). Nothing here opens one; case assembly
+copies only files named by the incident/manifest and refuses any restricted path.
 """
 from __future__ import annotations
 
@@ -17,8 +16,9 @@ from .settings import Settings
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m healing")
-    ap.add_argument("--data-root", type=Path, help="dirty data root (default ../data_generation/data)")
+    ap = argparse.ArgumentParser(prog="pa heal")
+    ap.add_argument("--workspace", type=Path, help="workspace (default: $PA_WORKSPACE / nearest workspace.yaml)")
+    ap.add_argument("--data-root", type=Path, help="data root override (default: the workspace's)")
     ap.add_argument("--incidents-db", type=Path)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("heal"); p.add_argument("--incident-id", required=True)
@@ -37,7 +37,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("reject"); p.add_argument("proposal_id"); p.add_argument("--reason", required=True)
     a = ap.parse_args(argv)
 
-    s = Settings()
+    s = Settings.active(a.workspace)
     if a.data_root:
         s.data_root = a.data_root.resolve()
     if a.incidents_db:
@@ -67,7 +67,7 @@ def main(argv=None) -> int:
         root = proposal_dir(s, a.proposal_id)
         print((root / "proposal.md").read_text())
     elif a.cmd == "apply":
-        from pipeline_agent.dashboard.jobs import refuse_if_generating; refuse_if_generating()  # noqa: E702 (dashboard job active)
+        from pipeline_agent.dashboard.jobs import refuse_if_generating; refuse_if_generating(s.proposals_dir.parent / "jobs")  # noqa: E702 (dashboard job active)
         files = apply_proposal(s, a.proposal_id, a.force_drift)
         print(f"applied {a.proposal_id}: " + ", ".join(files))
         print("incident status -> resolved_pending_verification (if it was open)")

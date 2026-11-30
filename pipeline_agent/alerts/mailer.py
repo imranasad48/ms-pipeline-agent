@@ -1,6 +1,16 @@
-"""Pluggable mail backends. 'file' is the default and always works; 'smtp' needs every env var set.
+"""Pluggable mail backends. 'file' is the default and always works; 'smtp' needs host, port, user,
+recipient and a password.
 
-Credentials come only from the environment and are never stored, logged or written to the ledger.
+Settings: the workspace's workspace.yaml (alerts.smtp: host, port, user, from, to; alerts.enabled,
+alerts.dashboard_url) -- see `from_workspace`. The ALERT_* environment variables still work and
+override it (`select_backend(env)`).
+
+Password lookup (see secrets.py): $ALERT_SMTP_PASSWORD, else the macOS Keychain (service
+"pipeline-agent", account "<workspace>:smtp"), else <workspace>/secrets.env (mode 0600, git-ignored).
+It is never stored by this module, logged, printed or written to the ledger.
+
+TLS: verification is always on. When Python's default context has no CA roots (python.org builds on
+macOS without SSL_CERT_FILE), the system bundle /etc/ssl/cert.pem is loaded instead.
 """
 from __future__ import annotations
 
@@ -12,15 +22,17 @@ import ssl
 from email.message import EmailMessage
 from pathlib import Path
 
-PACKAGE_DIR = Path(__file__).resolve().parent
+SYSTEM_CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt")
 SMTP_VARS = ("ALERT_SMTP_HOST", "ALERT_SMTP_PORT", "ALERT_SMTP_USER", "ALERT_SMTP_PASSWORD", "ALERT_TO")
 
 
 class FileMailer:
     name = "file"
 
-    def __init__(self, outbox: Path | None = None, recipient: str = ""):
-        self.outbox = Path(outbox or PACKAGE_DIR / "outbox")
+    def __init__(self, outbox: Path, recipient: str = ""):
+        if outbox is None:
+            raise ValueError("FileMailer needs an outbox folder (the workspace's state/outbox)")
+        self.outbox = Path(outbox)
         self.recipient = recipient or "(outbox file)"
 
     def send(self, msg: EmailMessage) -> str:
@@ -34,6 +46,17 @@ class FileMailer:
         return f"file -> {self.outbox}"
 
 
+def tls_context(ca_files=SYSTEM_CA_FILES) -> ssl.SSLContext:
+    """Default verifying context; if it has no CA roots, load the system bundle. Never unverified."""
+    ctx = ssl.create_default_context()
+    if not ctx.cert_store_stats().get("x509_ca"):
+        for f in ca_files:
+            if Path(f).is_file():
+                ctx.load_verify_locations(cafile=f)
+                break
+    return ctx
+
+
 class SmtpMailer:
     name = "smtp"
 
@@ -43,12 +66,12 @@ class SmtpMailer:
 
     def send(self, msg: EmailMessage) -> str:
         if self.port == 465:
-            with smtplib.SMTP_SSL(self.host, self.port, context=ssl.create_default_context(), timeout=20) as s:
+            with smtplib.SMTP_SSL(self.host, self.port, context=tls_context(), timeout=20) as s:
                 s.login(self.user, self._password)
                 s.send_message(msg)
         else:
             with smtplib.SMTP(self.host, self.port, timeout=20) as s:
-                s.starttls(context=ssl.create_default_context())
+                s.starttls(context=tls_context())
                 s.login(self.user, self._password)
                 s.send_message(msg)
         return f"{self.host}:{self.port}"
@@ -58,6 +81,28 @@ class SmtpMailer:
 
     def __repr__(self) -> str:                # never expose the password
         return f"SmtpMailer({self.host}:{self.port}, user={self.user}, to={self.recipient})"
+
+
+def from_workspace(ws, env=None):
+    """Backend for a workspace: ALERT_* env vars if they are all set (unchanged behaviour), else
+    workspace.yaml alerts.smtp + the password from env / Keychain / secrets.env, else the file
+    backend writing to <ws>/state/outbox."""
+    env = os.environ if env is None else env
+    if all(env.get(k) for k in SMTP_VARS):
+        return select_backend(env, ws.outbox)
+    a = ws.alerts
+    smtp = a.get("smtp") or {}
+    if a.get("backend") == "smtp" and smtp.get("host") and smtp.get("user") and smtp.get("to"):
+        from .secrets import smtp_password
+        pw = smtp_password(ws, env)
+        try:
+            port = int(smtp.get("port") or 587)
+        except (TypeError, ValueError):
+            port = 0
+        if pw and port:
+            return SmtpMailer(str(smtp["host"]), port, str(smtp["user"]), pw, str(smtp["to"]),
+                              smtp.get("from") or None)
+    return FileMailer(ws.outbox)
 
 
 def select_backend(env=None, outbox: Path | None = None):

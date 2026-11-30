@@ -32,7 +32,7 @@ from .builder import scenario_dir
 
 
 def load_mapping(path: Path | None = None) -> dict:
-    return yaml.safe_load(Path(path or S.MAPPING_PATH).read_text())
+    return yaml.safe_load(Path(path or S.require("MAPPING_PATH")).read_text())
 
 
 def load_incidents(db: Path) -> list[dict]:
@@ -196,10 +196,19 @@ def aggregate(results: list) -> dict:
             "incidents_total": inc, "incidents_matched": mat}
 
 
+def mapped_sources(mapping: dict) -> set:
+    """Detection source ids the evaluation injects into (mapping.yaml artifact_sources)."""
+    return {v for v in (mapping.get("artifact_sources") or {}).values() if v}
+
+
 def score_types(types: list, seed: int, root: Path | None = None, mapping: dict | None = None,
-                out_dir: Path | None = None) -> list:
+                out_dir: Path | None = None, mapped_sources_only: bool = False) -> list:
+    """mapped_sources_only: score only incidents on sources named in artifact_sources. A workspace
+    may watch more sources than the generator injects into (14 contracts vs the 5 original); their
+    incidents are neither true nor false positives for this experiment."""
     mapping = mapping or load_mapping()
-    out = (out_dir or S.RESULTS_DIR) / "detection"
+    keep = mapped_sources(mapping) if mapped_sources_only else None
+    out = (out_dir or S.require("RESULTS_DIR")) / "detection"
     out.mkdir(parents=True, exist_ok=True)
     results = []
     for t in types:
@@ -211,8 +220,12 @@ def score_types(types: list, seed: int, root: Path | None = None, mapping: dict 
         if not db.exists():
             raise SystemExit(f"scenario {t}/{seed}: run `run-detection` first")
         entries = json.loads(gt.read_text())["entries"]      # <-- the one and only read of the answer key
-        res = score_scenario(t, entries, load_incidents(db), mapping, sdir / "data")
+        incidents = load_incidents(db)
+        if keep is not None:
+            incidents = [i for i in incidents if i["source_id"] in keep]
+        res = score_scenario(t, entries, incidents, mapping, sdir / "data")
         res["seed"] = seed
+        res["precision_scope"] = "mapped sources" if keep is not None else "all sources"
         (out / f"{t}.json").write_text(json.dumps(res, indent=1))
         results.append(res)
     return results

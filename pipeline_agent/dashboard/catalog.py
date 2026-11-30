@@ -4,8 +4,8 @@ A source is either a *file group* (files in one folder whose names differ only b
 part, e.g. ``crm/customers_*.csv``) or a *SQLite table* (``erp/erp.db#products``). Catalog keys are
 the only thing a generation request may name, so no free path ever reaches the job runner.
 
-Files named ``error_manifest.*`` (the evaluation ground truth) are dropped by name before
-anything else looks at them: never opened, never counted, never shown.
+Files matching the workspace's ``restricted_files`` patterns (the evaluation ground truth) are
+dropped by name before anything else looks at them: never opened, never counted, never shown.
 """
 from __future__ import annotations
 
@@ -16,17 +16,18 @@ from pathlib import Path
 
 import yaml
 
-HIDDEN_PREFIX = "error_manifest."
+from ..workspace import is_restricted
+
 SQLITE_EXT = {".db", ".sqlite", ".sqlite3"}
 # 2026-08-14, 2026-08-14T05, 2026-08-14T05:00, 2026-W33, 20260814
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}(?::?\d{2})?)?|\d{4}-W\d{2}|(?<!\d)\d{8}(?!\d)")
 
 
-def withheld(name: str) -> bool:
-    return name.startswith(HIDDEN_PREFIX) or name.startswith(".")
+def withheld(name: str, restricted=()) -> bool:
+    return name.startswith(".") or is_restricted(name, restricted)
 
 
-def _files(root: Path):
+def _files(root: Path, restricted=()):
     """Relative file paths under root, skipping withheld names and hidden dirs (no symlink escape)."""
     root = root.resolve()
     if not root.is_dir():
@@ -39,7 +40,7 @@ def _files(root: Path):
         except OSError:
             continue
         for p in entries:
-            if withheld(p.name) or p.is_symlink():
+            if withheld(p.name, restricted) or p.is_symlink():
                 continue
             if p.is_dir():
                 stack.append(p)
@@ -80,12 +81,12 @@ def manifest_patterns(manifests_dir: Path) -> list[tuple[str, str]]:
     return out
 
 
-def build_catalog(data_root: Path, manifests_dir: Path) -> list[dict]:
+def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[dict]:
     """Every source, uncovered first, then by key."""
     root = Path(data_root)
     groups: dict[str, dict] = {}
     tables = []
-    for rel in _files(root):
+    for rel in _files(root, restricted):
         folder, name = rel.rsplit("/", 1) if "/" in rel else ("", rel)
         if Path(name).suffix.lower() in SQLITE_EXT:
             for t, ncols in _sqlite_tables(root / rel):

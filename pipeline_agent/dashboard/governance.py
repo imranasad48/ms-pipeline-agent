@@ -1,7 +1,7 @@
 """Governance page: data contracts, autonomy policy, and the proposal audit trail.
 
 Claim made checkable here: "nothing touches production without a logged human decision."
-Everything is read from existing state (manifests/*.yaml, healing/proposals/**), the autonomy
+Everything is read from existing state (contracts/*.yaml, proposals/**), the autonomy
 policy is imported from the orchestrator's own constants, and no LLM is involved.
 """
 from __future__ import annotations
@@ -199,7 +199,7 @@ def render_governance(g: dict, now: dt.datetime | None = None, live: bool = Fals
     body = [heading("Governance", "Claim: <b>nothing touches production without a logged human decision.</b> "
                     "No auto-refresh on this page."),
             '<section class=card><h2>Data contracts</h2>'
-            '<p class="sub">Rendered from <code>manifests/*.yaml</code>; fields a manifest lacks are omitted.</p>',
+            '<p class="sub">Rendered from <code>contracts/*.yaml</code>; fields a manifest lacks are omitted.</p>',
             "".join(_contract_html(c, c["pipeline_id"] == open_pid) for c in g["contracts"])
             or '<p class="empty">No manifests found.</p>',
             "</section>", _provenance_section(g["contracts"], g.get("provenance", {}), links),

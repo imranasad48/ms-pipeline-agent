@@ -20,7 +20,6 @@ from pipeline_agent.healing.settings import Settings
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG = PACKAGE_DIR / "config.yaml"
-STATUS_PATH = PACKAGE_DIR / "status.json"      # read by the dashboard banner
 ALL_PROPOSAL_STATUSES = ("READY_FOR_APPROVAL", "ESCALATED", "APPLIED", "FAILED", "FAILED_VALIDATION", "REJECTED")
 DEFAULT_PREFIXES = ("schema.", "value_range.", "duplicates.", "volume.", "nulls.")
 
@@ -57,7 +56,10 @@ def _now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-def write_status(path: Path, **fields) -> None:
+def write_status(path: Path | None, **fields) -> None:
+    """The banner state the dashboard reads (<workspace>/state/orchestrator_status.json)."""
+    if path is None:
+        return
     try:
         tmp = Path(str(path) + ".tmp")
         tmp.write_text(json.dumps({"updated_at": _now(), **fields}))
@@ -73,7 +75,7 @@ def log(msg: str) -> None:
 class Orchestrator:
     def __init__(self, settings: Settings, cfg: dict, business_date: str | None = None,
                  detect_every: float | None = None, detect_fn=None, heal_fn=None, alerter=None,
-                 status_path: Path = STATUS_PATH, sleep=time.sleep, clock=time.monotonic):
+                 status_path: Path | None = None, sleep=time.sleep, clock=time.monotonic):
         self.s, self.cfg = settings, cfg
         self.business_date, self.detect_every = business_date, detect_every
         self.detect_fn, self.heal_fn = detect_fn, heal_fn

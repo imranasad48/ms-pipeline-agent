@@ -87,7 +87,7 @@ def heal_table_rows(summary):
 
 
 def load_results(seed: int, results_dir: Path | None = None):
-    rd = results_dir or S.RESULTS_DIR
+    rd = results_dir or S.require("RESULTS_DIR")
     det = [json.loads(p.read_text()) for p in sorted((rd / "detection").glob("*.json"))] if (rd / "detection").exists() else []
     det = [d for d in det if d.get("seed", seed) == seed]
     heal = []
@@ -99,7 +99,7 @@ def load_results(seed: int, results_dir: Path | None = None):
 
 def write_report(seed: int, results_dir: Path | None = None) -> Path:
     from .scorer import aggregate
-    rd = results_dir or S.RESULTS_DIR
+    rd = results_dir or S.require("RESULTS_DIR")
     det, heal = load_results(seed, rd)
     rd.mkdir(parents=True, exist_ok=True)
     L = ["# Evaluation summary", "",

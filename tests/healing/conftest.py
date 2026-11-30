@@ -95,7 +95,8 @@ class Toy:
         con.commit(); con.close()
         self.settings = Settings(repo_root=self.repo, data_root=self.data, incidents_db=self.db,
                                  proposals_dir=self.repo / "proposals",
-                                 warehouse_db=root / "none.db")
+                                 warehouse_db=root / "none.db",
+                                 restricted_files=("error_manifest.*",))
 
     @staticmethod
     def _add(con, iid, source, check, sev, files):

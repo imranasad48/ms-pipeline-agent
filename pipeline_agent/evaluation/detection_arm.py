@@ -1,6 +1,7 @@
 """Detection arm: replay the watcher over a scenario's full date range (deterministic, 1 run)."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -23,10 +24,13 @@ def run_detection(failure_type: str, seed: int, root: Path | None = None) -> Pat
     db = sdir / "incidents.db"
     db.unlink(missing_ok=True)                      # fresh store -> reruns identical
     lo, hi = date_range_of(sdir / "data")
+    ws = S.require("WORKSPACE")         # contracts, detection.yaml, baselines, warehouse, timezone
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(S.PACKAGE_DIR.parent.parent),
+                                                                        os.environ.get("PYTHONPATH")]))}
     proc = subprocess.run(
         [S.PYTHON, "-m", "pipeline_agent.detection", "replay", "--from", lo, "--to", hi,
-         "--data-root", str(sdir / "data"), "--incidents-db", str(db)],
-        cwd=S.REPO_ROOT, capture_output=True, text=True)
+         "--workspace", str(ws), "--data-root", str(sdir / "data"), "--incidents-db", str(db)],
+        cwd=str(sdir), env=env, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"detection replay failed for {failure_type}:\n{proc.stderr[-1500:]}")
     print(f"[detect] {failure_type}/{seed}: {lo}..{hi} -> {db}")

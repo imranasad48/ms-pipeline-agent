@@ -11,7 +11,7 @@ background thread. Only jobs (background threads) call the adapter directly.
 wait until Airflow has parsed the DAG (import errors fail it) -> refuse catchup=True -> unpause ->
 trigger one run -> poll it to success/failed. Any unsuccessful end pauses the DAG again.
 
-Tests use a fake with the same methods (dashboard/tests/fake_airflow.py).
+Tests use a fake with the same methods (tests/dashboard/fake_airflow.py).
 """
 from __future__ import annotations
 
@@ -25,12 +25,30 @@ import urllib.request
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent.parent
-REPO = PKG.parent
+SYSTEM_DAGS_DIR = PKG / "airflow" / "dags"           # ship with the package, mounted read-only
+CONTAINER_DAGS = "/opt/airflow/dags"
+CONTAINER_PIPELINES = CONTAINER_DAGS + "/pipelines"   # the workspace's pipelines/
+CONTAINER_DATA = "/opt/pa/data"                       # the workspace's data_root (read-only)
+NOT_RUNNING = "Airflow is not running; start it with: pa up"
 
-# DAGs the dashboard must never pause, unpause or trigger.
-PROTECTED = frozenset({"crm_sales_orders", "delivery_performance", "dim_products", "sensor_readings",
-                       "stock_counts", "detection_watch", "smoke_test"})
-NOT_RUNNING = "Airflow is not running; start it with: docker compose up -d"
+
+def manageable(pipelines_dir, dag_id: str) -> bool:
+    """The dashboard may pause, unpause or trigger a DAG only if it is a workspace pipeline
+    (pipelines/<id>_dag.py exists). System DAGs live in the package, so they never qualify."""
+    if pipelines_dir is None or not dag_id or "/" in dag_id or dag_id.startswith("."):
+        return False
+    return (Path(pipelines_dir) / f"{dag_id}_dag.py").is_file()
+
+
+def system_dag_ids() -> set:
+    """DAG ids shipped with the package (pipeline_agent/airflow/dags/<id>.py, dag_id == file stem)."""
+    return {p.stem for p in SYSTEM_DAGS_DIR.glob("*.py") if not p.name.startswith("_")}
+
+
+def not_manageable_msg(dag_id: str) -> str:
+    if dag_id in system_dag_ids():
+        return f"'{dag_id}' is a system DAG; the dashboard never changes it."
+    return f"'{dag_id}' is not a workspace pipeline (system DAG or unknown); the dashboard never changes it."
 TERMINAL_RUN = ("success", "failed")
 
 _PARSE = r'''
@@ -83,8 +101,9 @@ with create_session() as s:
 '''
 
 
-def _withhold(line: str) -> str:
-    return "[line withheld: mentions the evaluation answer key]" if "error_manifest" in line else line
+def _withhold(line: str, patterns=()) -> str:
+    from ..workspace import mentions_restricted
+    return "[line withheld: mentions a restricted file]" if mentions_restricted(line, patterns) else line
 
 
 class AirflowError(Exception):
@@ -92,14 +111,25 @@ class AirflowError(Exception):
 
 
 class AirflowCLI:
-    data_dir_container = "/opt/testbed/data_clean"
+    data_dir_container = CONTAINER_DATA
 
-    def __init__(self, compose_dir: Path = REPO, service: str = "airflow-scheduler",
+    def __init__(self, compose_dir: Path, pipelines_dir: Path | None = None, service: str = "airflow-scheduler",
                  health_url: str = "http://localhost:8080/health", logs_dir: Path | None = None,
-                 timeout: float = 90):
+                 timeout: float = 90, restricted: tuple = ()):
         self.compose_dir, self.service, self.health_url = Path(compose_dir), service, health_url
+        self.restricted = tuple(restricted)
+        self.pipelines_dir = Path(pipelines_dir) if pipelines_dir else None
         self.logs_dir = Path(logs_dir or Path(compose_dir) / "logs")
         self.timeout = timeout
+
+    @classmethod
+    def for_workspace(cls, ws) -> "AirflowCLI":
+        port = int(ws.airflow.get("webserver_port", 8080))
+        return cls(ws.airflow_dir, ws.pipelines, health_url=f"http://localhost:{port}/health",
+                   logs_dir=ws.logs / "airflow", restricted=ws.restricted_files)
+
+    def manageable(self, dag_id: str) -> bool:
+        return manageable(self.pipelines_dir, dag_id)
 
     # ------------------------------------------------------------ plumbing
     def _exec(self, args: list, timeout: float | None = None) -> str:
@@ -134,9 +164,9 @@ class AirflowCLI:
         return True, ""
 
     def parse(self, dag_id: str, sync: bool = False) -> dict:
-        """Parse dags/<dag_id>_dag.py with Airflow's own DagBag in the container (import errors,
+        """Parse pipelines/<dag_id>_dag.py with Airflow's own DagBag in the container (import errors,
         catchup, schedule). With sync, register just this DAG in Airflow's database."""
-        return self._py(_PARSE, f"/opt/airflow/dags/{dag_id}_dag.py", dag_id, "sync" if sync else "-")
+        return self._py(_PARSE, f"{CONTAINER_PIPELINES}/{dag_id}_dag.py", dag_id, "sync" if sync else "-")
 
     def status_all(self) -> dict:
         return self._py(_STATUS)
@@ -169,12 +199,11 @@ class AirflowCLI:
         if not logs:
             return f"(no task log found under logs/dag_id={dag_id}/run_id={run_id}/task_id={task_id}/)"
         text = logs[-1].read_text(errors="replace").splitlines()[-lines:]
-        return "\n".join(_withhold(ln) for ln in text)
+        return "\n".join(_withhold(ln, self.restricted) for ln in text)
 
-    @staticmethod
-    def _guard(dag_id: str) -> None:
-        if dag_id in PROTECTED:
-            raise AirflowError(f"'{dag_id}' is one of the original DAGs; the dashboard never changes it.")
+    def _guard(self, dag_id: str) -> None:
+        if not self.manageable(dag_id):
+            raise AirflowError(not_manageable_msg(dag_id))
 
 
 # ---------------------------------------------------------------- the sequence
@@ -217,17 +246,17 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
             return "timeout", "Time limit reached while waiting for Airflow."
         return None
 
-    if dag_id in PROTECTED:
-        return stop("failed", f"'{dag_id}' is one of the original DAGs; the dashboard never changes it.")
+    if not af.manageable(dag_id):
+        return stop("failed", not_manageable_msg(dag_id))
     try:
         # 1. parsed by Airflow (and registered in its database)
-        log(f"airflow: parsing dags/{dag_id}_dag.py with Airflow")
+        log(f"airflow: parsing pipelines/{dag_id}_dag.py with Airflow")
         while True:
             p = af.parse(dag_id)
             if p.get("errors"):
                 msg = "; ".join(f"{Path(k).name}: {v.strip().splitlines()[-1] if v.strip() else v}"
                                 for k, v in p["errors"].items())
-                res["log_tail"] = "\n".join(_withhold(ln) for ln in "\n\n".join(p["errors"].values()).splitlines()[-40:])
+                res["log_tail"] = "\n".join(_withhold(ln, getattr(af, "restricted", ())) for ln in "\n\n".join(p["errors"].values()).splitlines()[-40:])
                 return stop("failed", f"Airflow cannot import the DAG: {msg}")
             if not p.get("found"):
                 return stop("failed", f"dags/{dag_id}_dag.py parses but defines no DAG with dag_id '{dag_id}'.")
@@ -284,9 +313,6 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
 
 
 # ---------------------------------------------------------------- run-state snapshot
-DEFAULT_SNAPSHOT = PKG / "detection" / "airflow_runs.json"
-
-
 def snapshot_doc(dags: dict, now: dt.datetime | None = None) -> dict:
     """The JSON detection reads (detection/checks/run_health.py): one entry per DAG with its
     paused flag and latest run (run id, logical date, state, start/end, failed tasks)."""
@@ -302,7 +328,7 @@ def snapshot_doc(dags: dict, now: dt.datetime | None = None) -> dict:
             "source": "airflow", "dags": out}
 
 
-def write_snapshot(dags: dict, path: Path = DEFAULT_SNAPSHOT, now: dt.datetime | None = None) -> Path:
+def write_snapshot(dags: dict, path: Path, now: dt.datetime | None = None) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -311,8 +337,8 @@ def write_snapshot(dags: dict, path: Path = DEFAULT_SNAPSHOT, now: dt.datetime |
     return path
 
 
-def export_snapshot(af, path: Path = DEFAULT_SNAPSHOT) -> Path:
-    """On demand (`python -m dashboard airflow-snapshot`): query Airflow once and write the file."""
+def export_snapshot(af, path: Path) -> Path:
+    """On demand (`pa airflow snapshot`): query Airflow once and write the file."""
     ok, msg = af.is_available()
     if not ok:
         raise AirflowError(msg)

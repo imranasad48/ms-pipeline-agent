@@ -1,36 +1,34 @@
 """Pipeline generation jobs started from the dashboard (POST /generate).
 
-One job at a time. A job:
-  1. snapshots dags/ and manifests/ (copies + hashes, in the job dir),
+One job at a time. All paths are the workspace's (see pipeline_agent/workspace.py). A job:
+  1. snapshots pipelines/ and contracts/ (copies + hashes, in the job dir),
   2. runs the generation agent as a background subprocess in its own process group, with an
      argument list (never a shell; the user's prompt is one argv element), streaming its output
      into log.txt,
-  3. checks what it produced (FINAL STATUS line, the three expected files, the manifest, and that
-     nothing else under dags/ or manifests/ was created or changed),
+  3. checks what it produced (FINAL STATUS line, the three expected files, the contract, and that
+     nothing else under pipelines/ or contracts/ was created or changed),
   4. runs it through Airflow ("orchestrating", see airflow.orchestrate): waits until Airflow has
      parsed the DAG, refuses catchup=True, unpauses it (from then on it runs on its schedule),
      triggers one run `dashboard__<job_id>` and waits for it; the run writes the warehouse,
-  5. appends one line to agent/generation_history.jsonl.
+  5. appends one line to the workspace's history/generation_history.jsonl.
 Any unsuccessful end (failure, cancel, time limit, server restart) pauses the DAG again, drops the
-table the run created, and restores dags/ and manifests/ to the snapshot; whatever the job wrote
-there is moved into <job>/quarantine/.
+table the run created, and restores pipelines/ and contracts/ to the snapshot; whatever the job
+wrote there is moved into <job>/quarantine/.
 
-Preflight at submit (before any agent usage): Airflow must be healthy, the warehouse must be the
-file Airflow writes, and every selected source must be byte-identical between the job's data root
-(what the agent inspects) and the folder Airflow reads (../data_generation/data_clean, mounted at
-/opt/testbed/data_clean); otherwise the job is refused.
+Preflight at submit (before any agent usage): Airflow must be healthy and the warehouse must be the
+file Airflow writes. The agent and Airflow read the same data root (the workspace has exactly one;
+Airflow mounts it read-only), so there is nothing to compare.
 
 "Enable schedule and run now" for an existing pipeline (submit_orchestrate) runs only step 4, as a
 tracked job; on failure its DAG is paused again and nothing else is touched.
 
 Auth: the subprocess inherits the server's environment (the Claude subscription login). No API
-key is read, set or required here. Files named error_manifest.* are never listed, and log lines
-mentioning them are withheld.
+key is read, set or required here. Files matching the workspace's restricted_files are never
+listed, and log lines mentioning them are withheld.
 """
 from __future__ import annotations
 
 import datetime as dt
-import filecmp
 import getpass
 import hashlib
 import json
@@ -53,8 +51,9 @@ from . import airflow as afl
 from .catalog import build_catalog
 from .data import read_manifest
 
+from ..workspace import is_restricted, mentions_restricted
+
 PKG = Path(__file__).resolve().parent.parent
-REPO = PKG.parent
 RUNNER = PKG / "healing" / "_runner.py"
 
 ACTIVE = ("queued", "generating", "loading", "orchestrating")
@@ -67,8 +66,9 @@ MAX_SOURCES = 10
 # ids that would shadow an importable module once dags/ is on sys.path (Airflow does that)
 RESERVED = set(getattr(sys, "stdlib_module_names", ())) | {
     "airflow", "pandas", "numpy", "yaml", "pytest", "dags", "agent", "detection", "healing",
-    "orchestrator", "alerts", "dashboard", "evaluation", "pipeline", "tests", "test", "smoke_test"}
-WATCHED = ("dags", "manifests")
+    "orchestrator", "alerts", "dashboard", "evaluation", "pipeline", "tests", "test", "smoke_test",
+    "pipeline_agent", "pipelines", "system", "detection_watch"}
+WATCHED = ("pipelines", "contracts")
 
 
 def _default_limit() -> float:
@@ -80,38 +80,51 @@ def _default_limit() -> float:
 
 @dataclass
 class GenConfig:
-    repo_root: Path = REPO                       # cwd of the agent; it writes ./dags and ./manifests
-    data_root: Path = field(default_factory=lambda: Path(
-        os.environ.get("HEAL_DATA_ROOT", REPO.parent / "data_generation" / "data")))
-    warehouse: Path = field(default_factory=lambda: Path(
-        os.environ.get("WAREHOUSE_DB", REPO / "warehouse" / "warehouse.db")))
-    jobs_dir: Path = PKG / "dashboard" / "jobs"
-    history: Path = PKG / "agent" / "generation_history.jsonl"
+    repo_root: Path                              # the workspace: cwd of the agent; it writes ./pipelines, ./contracts
+    data_root: Path
+    warehouse: Path
+    jobs_dir: Path
+    history: Path
     generator: list | None = None                # argv prefix; "--data-root <dir> --brief <text>" appended
     python: str = sys.executable
     time_limit_s: float = field(default_factory=_default_limit)
     kill_grace_s: float = 5.0
-    # what Airflow reads and writes, as host paths (docker-compose.yaml mounts)
-    airflow_data: Path = field(default_factory=lambda: Path(
-        os.environ.get("PIPELINE_AIRFLOW_DATA", REPO.parent / "data_generation" / "data_clean")))
+    # what Airflow writes, as a host path (the generated compose file mounts the workspace warehouse)
+    airflow_warehouse: Path | None = None
     airflow_data_container: str = afl.AirflowCLI.data_dir_container
-    airflow_warehouse: Path = REPO / "warehouse" / "warehouse.db"
     airflow_poll_s: float = 5.0
+    restricted_files: tuple = ()
+    user: str | None = None
+
+    @classmethod
+    def from_workspace(cls, ws, **over) -> "GenConfig":
+        kw = dict(repo_root=ws.root, data_root=ws.data_root, warehouse=ws.warehouse, jobs_dir=ws.jobs,
+                  history=ws.history, airflow_warehouse=ws.warehouse, restricted_files=ws.restricted_files,
+                  user=ws.user, time_limit_s=float(ws.limits["generation_time_limit_min"]) * 60)
+        if os.environ.get("PIPELINE_GEN_TIME_LIMIT_MIN"):
+            kw["time_limit_s"] = _default_limit()
+        kw.update(over)
+        return cls(**kw)
+
+    @property
+    def airflow_data(self) -> Path:
+        """The one data root: the agent inspects it and Airflow reads it (mounted read-only)."""
+        return Path(self.data_root)
 
     @property
     def manifests(self) -> Path:
-        return Path(self.repo_root) / "manifests"
+        return Path(self.repo_root) / "contracts"
 
     @property
     def dags(self) -> Path:
-        return Path(self.repo_root) / "dags"
+        return Path(self.repo_root) / "pipelines"
 
     def generator_argv(self) -> list:
         return list(self.generator or [self.python, str(PKG / "agent" / "generate_pipeline.py")])
 
     def job_argv(self, brief: str) -> list:
         """The full generator command: the agent inspects and self-tests against the SAME data
-        root the load uses, never its built-in default under ../data_generation."""
+        root Airflow loads from: the workspace's one data root."""
         return self.generator_argv() + ["--data-root", str(Path(self.data_root).resolve()), "--brief", brief]
 
 
@@ -119,38 +132,46 @@ def now_iso() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-def actor() -> str:
+def actor(default: str | None = None) -> str:
     try:
-        return os.environ.get("PIPELINE_AGENT_USER") or getpass.getuser()
+        return os.environ.get("PIPELINE_AGENT_USER") or default or getpass.getuser()
     except Exception:
         return "unknown"
 
 
-def _withhold(line: str) -> str:
-    return ("[dashboard] (line withheld: it refers to the evaluation ground-truth file)\n"
-            if "error_manifest" in line.lower() else line)
+def _withhold(line: str, restricted=()) -> str:
+    return ("[dashboard] (line withheld: it refers to a restricted file)\n"
+            if mentions_restricted(line, restricted) else line)
 
 
 # ------------------------------------------------------------------ guards
-def answer_key_present(data_root: Path) -> bool:
-    """True if any file named error_manifest.* exists beneath data_root. Names only: nothing is
-    opened, and the location is never reported."""
+def answer_key_present(data_root: Path, restricted=()) -> bool:
+    """True if any file matching a restricted pattern exists beneath data_root. Names only:
+    nothing is opened, and the location is never reported."""
+    if not restricted:
+        return False
     for _dir, _dirs, files in os.walk(Path(data_root)):
-        if any(f.startswith("error_manifest.") for f in files):
+        if any(is_restricted(f, restricted) for f in files):
             return True
     return False
 
 
-ANSWER_KEY_REFUSAL = ("The data root contains an evaluation answer key (a file named error_manifest.*). "
-                      "Generation is refused so the agent can never read it: point HEAL_DATA_ROOT at a data "
-                      "root without it (e.g. demo_root) and restart the dashboard.")
+ANSWER_KEY_REFUSAL = ("The data root contains a restricted file (an evaluation answer key, see restricted_files "
+                      "in workspace.yaml). Generation is refused so the agent can never read it: point the "
+                      "workspace's data_root at a folder without it.")
 GENERATING_REFUSAL = "A pipeline is being generated; approve after it finishes."
 
 
 def active_job_on_disk(jobs_dir: Path | None = None) -> dict | None:
     """An active generation job recorded under jobs_dir, from any process. A job whose recorded
     process has died is not counted (the next dashboard start marks it interrupted)."""
-    for jf in sorted(Path(jobs_dir or GenConfig.jobs_dir).glob("g-*/job.json"), reverse=True):
+    if jobs_dir is None:
+        from .. import workspace as W
+        ws = W.resolve_or_none()
+        if ws is None:
+            return None
+        jobs_dir = ws.jobs
+    for jf in sorted(Path(jobs_dir).glob("g-*/job.json"), reverse=True):
         try:
             job = json.loads(jf.read_text())
         except (OSError, ValueError):
@@ -167,8 +188,8 @@ def active_job_on_disk(jobs_dir: Path | None = None) -> dict | None:
 
 
 def refuse_if_generating(jobs_dir: Path | None = None) -> None:
-    """For `python -m healing apply`: refuse while a dashboard generation job is active, because a
-    failed job restores dags/ and manifests/ and would undo the applied fix."""
+    """For `pa heal apply`: refuse while a dashboard generation job is active, because a
+    failed job restores pipelines/ and contracts/ and would undo the applied fix."""
     job = active_job_on_disk(jobs_dir)
     if job:
         raise SystemExit(f"{GENERATING_REFUSAL} (job {job['job_id']}, pipeline {job['pipeline_id']}; "
@@ -196,16 +217,16 @@ def id_problem(cfg: GenConfig, pid: str) -> str:
     if pid in RESERVED:
         return f"Pipeline id “{pid}” would shadow a Python module; choose another."
     if pid in existing_pipeline_ids(cfg):
-        return f"A pipeline “{pid}” already exists in manifests/ or dags/; it will not be overwritten."
+        return f"A pipeline “{pid}” already exists in contracts/ or pipelines/; it will not be overwritten."
     return ""
 
 
 def validate_request(cfg: GenConfig, form: dict) -> tuple[dict, list[str]]:
     """form is parse_qs-shaped. Returns (clean request, errors)."""
     errors = []
-    if answer_key_present(cfg.data_root):
+    if answer_key_present(cfg.data_root, cfg.restricted_files):
         errors.append(ANSWER_KEY_REFUSAL)
-    catalog = {s["key"]: s for s in build_catalog(cfg.data_root, cfg.manifests)}
+    catalog = {s["key"]: s for s in build_catalog(cfg.data_root, cfg.manifests, cfg.restricted_files)}
     raw = [s for s in (form.get("source") or []) if s]
     sources = list(dict.fromkeys(raw))
     if not sources:
@@ -233,41 +254,22 @@ def validate_request(cfg: GenConfig, form: dict) -> tuple[dict, list[str]]:
             "source_info": picked}, errors
 
 
-def data_differences(cfg: GenConfig, sources: list[dict]) -> list[str]:
-    """Files of the selected catalog sources that are not byte-identical between the job's data root
-    and the folder Airflow reads (relative paths). Catalog file lists never include error_manifest.*."""
-    a, b = Path(cfg.data_root).resolve(), Path(cfg.airflow_data).resolve()
-    if a == b:
-        return []
-    out = []
-    for s in sources:
-        for rel in s.get("files") or []:
-            x, y = a / rel, b / rel
-            if not (y.is_file() and filecmp.cmp(x, y, shallow=False)):
-                out.append(rel)
-    return sorted(set(out))
-
-
 def preflight_problems(cfg: GenConfig, sources: list[dict]) -> list[str]:
-    """Reasons the Airflow run could not use the same data / warehouse as this dashboard."""
+    """Reasons the Airflow run could not use the same warehouse as this dashboard. (Data needs no
+    check: the agent and Airflow read the workspace's one data root.)"""
     errors = []
-    if Path(cfg.warehouse).resolve() != Path(cfg.airflow_warehouse).resolve():
+    if cfg.airflow_warehouse and Path(cfg.warehouse).resolve() != Path(cfg.airflow_warehouse).resolve():
         errors.append(f"The dashboard's warehouse ({cfg.warehouse}) is not the file Airflow writes "
-                      f"({cfg.airflow_warehouse}); unset WAREHOUSE_DB and restart the dashboard.")
-    diff = data_differences(cfg, sources)
-    if diff:
-        errors.append(f"{len(diff)} selected source file(s) differ between the data root ({cfg.data_root}) and "
-                      f"the folder Airflow reads ({cfg.airflow_data}), so the Airflow run would not read what "
-                      "the agent inspected: " + ", ".join(diff[:8]) + (" ..." if len(diff) > 8 else ""))
+                      f"({cfg.airflow_warehouse}); regenerate the Airflow files with `pa up`.")
     return errors
 
 
-def compose_brief(req: dict) -> str:
+def compose_brief(req: dict, restricted=()) -> str:
     """The --brief text: the user's prompt verbatim, then the id and sources it must use."""
     pid = req["pipeline_id"]
     lines = [req["prompt"], "",
-             f"Pipeline id: {pid}  (write exactly dags/{pid}/pipeline.py, dags/{pid}_dag.py and "
-             f"manifests/{pid}.yaml; do not create or modify any other pipeline's files).",
+             f"Pipeline id: {pid}  (write exactly pipelines/{pid}/pipeline.py, pipelines/{pid}_dag.py and "
+             f"contracts/{pid}.yaml; do not create or modify any other pipeline's files).",
              "Source(s), relative to DATA_ROOT:"]
     for s in req["source_info"]:
         if s["kind"] == "table":
@@ -280,7 +282,10 @@ def compose_brief(req: dict) -> str:
               "catchup=False and a fixed start_date in the past.",
               "The destination table must have a loaded_at column holding the UTC load timestamp "
               "(ISO 8601 with offset, e.g. 2026-11-28T02:30:00+00:00).",
-              "Never open or list files named error_manifest.* (evaluation ground truth)."]
+              ]
+    if restricted:
+        lines.append("Never open or list files matching " + ", ".join(restricted)
+                     + " (restricted: evaluation ground truth).")
     return "\n".join(lines)
 
 
@@ -331,7 +336,7 @@ def changes(root: Path, snap: dict) -> dict:
 
 
 def restore(root: Path, job_dir: Path) -> dict:
-    """Put dags/ and manifests/ back to the snapshot; move what the job wrote into quarantine/."""
+    """Put pipelines/ and contracts/ back to the snapshot; move what the job wrote into quarantine/."""
     snap = json.loads((job_dir / "before.json").read_text())
     ch = changes(root, snap)
     q = job_dir / "quarantine"
@@ -440,9 +445,10 @@ class Refused(Exception):
 
 
 class JobManager:
-    def __init__(self, cfg: GenConfig | None = None, airflow=None):
-        self.cfg = cfg or GenConfig()
-        self.airflow = airflow if airflow is not None else afl.AirflowCLI(Path(self.cfg.repo_root))
+    def __init__(self, cfg: GenConfig, airflow=None):
+        self.cfg = cfg
+        self.airflow = airflow if airflow is not None else afl.AirflowCLI(
+            Path(self.cfg.repo_root) / "airflow", self.cfg.dags, restricted=self.cfg.restricted_files)
         self._lock = threading.RLock()
         self._active: str | None = None
         self._cancel: set = set()
@@ -529,10 +535,10 @@ class JobManager:
             job_id = self._new_id()
             d = Path(self.cfg.jobs_dir) / job_id
             d.mkdir(parents=True)
-            brief = compose_brief(req)
+            brief = compose_brief(req, self.cfg.restricted_files)
             job = {"job_id": job_id, "kind": "generate", "pipeline_id": req["pipeline_id"], "sources": req["sources"],
                    "prompt": req["prompt"], "brief": brief, "covered_by": req["covered"],
-                   "actor": actor(), "channel": "dashboard", "created_at": now_iso(),
+                   "actor": actor(self.cfg.user), "channel": "dashboard", "created_at": now_iso(),
                    "started_at": None, "finished_at": None, "status": "queued", "exit_code": None,
                    "error": "", "rows_loaded": None, "destination_table": None, "created_table": None,
                    "pid": None, "warnings": [], "time_limit_s": self.cfg.time_limit_s,
@@ -546,15 +552,16 @@ class JobManager:
         with self._lock:
             if self._active or active_job_on_disk(self.cfg.jobs_dir):
                 raise Refused(["A generation job is running; try again after it finishes."])
-            if pid in afl.PROTECTED:
-                raise Refused([f"'{pid}' is one of the original DAGs; the dashboard does not change it."])
+            if pid in afl.system_dag_ids():
+                raise Refused([afl.not_manageable_msg(pid)])
             man = read_manifest(self.cfg.manifests / f"{pid}.yaml") if ID_RE.match(pid or "") else None
-            if not man or not (self.cfg.dags / f"{pid}_dag.py").is_file():
-                raise Refused([f"No pipeline '{pid}' with manifests/{pid}.yaml and dags/{pid}_dag.py."])
+            if not man or not afl.manageable(self.cfg.dags, pid):
+                raise Refused([f"No pipeline '{pid}' with contracts/{pid}.yaml and pipelines/{pid}_dag.py."])
             ok, msg = self.airflow.is_available()
             if not ok:
                 raise Refused([msg])
-            used = [s for s in build_catalog(self.cfg.data_root, self.cfg.manifests) if pid in s["covered_by"]]
+            used = [s for s in build_catalog(self.cfg.data_root, self.cfg.manifests, self.cfg.restricted_files)
+                    if pid in s["covered_by"]]
             errors = preflight_problems(self.cfg, used)
             if errors:
                 raise Refused(errors)
@@ -562,7 +569,7 @@ class JobManager:
             (Path(self.cfg.jobs_dir) / job_id).mkdir(parents=True)
             table = str((man.get("destination") or {}).get("table", "")) if isinstance(man.get("destination"), dict) else ""
             job = {"job_id": job_id, "kind": "orchestrate", "pipeline_id": pid, "sources": [s["key"] for s in used],
-                   "prompt": "", "brief": "", "covered_by": [], "actor": actor(), "channel": "dashboard",
+                   "prompt": "", "brief": "", "covered_by": [], "actor": actor(self.cfg.user), "channel": "dashboard",
                    "created_at": now_iso(), "started_at": None, "finished_at": None, "status": "queued",
                    "exit_code": None, "error": "", "rows_loaded": None, "destination_table": table,
                    "created_table": None, "pid": None, "warnings": [], "time_limit_s": self.cfg.time_limit_s,
@@ -624,7 +631,7 @@ class JobManager:
     def _pump(self, stream, log: Path) -> None:
         with open(log, "a", encoding="utf-8") as f:
             for raw in iter(stream.readline, b""):
-                f.write(_withhold(raw.decode("utf-8", errors="replace")))
+                f.write(_withhold(raw.decode("utf-8", errors="replace"), self.cfg.restricted_files))
                 f.flush()
         stream.close()
 
@@ -632,7 +639,8 @@ class JobManager:
         """Run argv in its own process group; ('exit'|'cancelled'|'timeout', returncode)."""
         if job_id in self._cancel:
             return "cancelled", None
-        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PA_WORKSPACE": str(self.cfg.repo_root),
+               "PA_RESTRICTED_FILES": "\n".join(self.cfg.restricted_files)}
         proc = subprocess.Popen(argv, cwd=str(self.cfg.repo_root), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                                 start_new_session=True)
@@ -674,7 +682,7 @@ class JobManager:
             job = self._update(job_id, status="generating", started_at=now_iso())
             self._log(job_id, f"generating pipeline '{pid}' (time limit {self.cfg.time_limit_s / 60:g} min)")
             self._log(job_id, "command: " + " ".join(job["command"]))
-            if answer_key_present(self.cfg.data_root):          # re-checked right before the agent starts
+            if answer_key_present(self.cfg.data_root, self.cfg.restricted_files):   # re-checked right before the agent starts
                 error = ANSWER_KEY_REFUSAL
                 return
             outcome, rc = self._spawn(job_id, self.cfg.job_argv(job["brief"]), deadline)
@@ -712,30 +720,30 @@ class JobManager:
             return f"The generation agent exited with code {rc}." + (f" Last output: {' | '.join(tail)}" if tail else "")
         if not re.search(r"FINAL STATUS:\s*SUCCESS", text):
             return "The generation agent finished without reporting 'FINAL STATUS: SUCCESS'."
-        need = [f"dags/{pid}/pipeline.py", f"dags/{pid}_dag.py", f"manifests/{pid}.yaml"]
+        need = [f"pipelines/{pid}/pipeline.py", f"pipelines/{pid}_dag.py", f"contracts/{pid}.yaml"]
         missing = [n for n in need if not (Path(self.cfg.repo_root) / n).is_file()]
         if missing:
             return "The agent reported success but these files are missing: " + ", ".join(missing)
         ch = changes(Path(self.cfg.repo_root), snap)
         if ch["modified"] or ch["deleted"]:
             return "The agent changed existing files, which is not allowed: " + ", ".join(ch["modified"] + ch["deleted"])
-        ok = lambda r: (r.startswith(f"dags/{pid}/") or r in need or _is_pyc(r))  # noqa: E731
+        ok = lambda r: (r.startswith(f"pipelines/{pid}/") or r in need or _is_pyc(r))  # noqa: E731
         stray = [r for r in ch["new"] if not ok(r)]
         if stray:
             return "The agent wrote files outside its pipeline id: " + ", ".join(stray)
         try:
             man = yaml.safe_load((self.cfg.manifests / f"{pid}.yaml").read_text())
         except yaml.YAMLError as ex:
-            return f"manifests/{pid}.yaml is not valid YAML: {ex}"
+            return f"contracts/{pid}.yaml is not valid YAML: {ex}"
         if not isinstance(man, dict):
-            return f"manifests/{pid}.yaml is not a mapping."
+            return f"contracts/{pid}.yaml is not a mapping."
         if not isinstance(man.get("destination"), dict) or not isinstance(man.get("steps") or [], list):
-            return f"manifests/{pid}.yaml needs a destination mapping and a steps list."
+            return f"contracts/{pid}.yaml needs a destination mapping and a steps list."
         if man.get("pipeline_id") != pid:
-            return f"manifests/{pid}.yaml has pipeline_id {man.get('pipeline_id')!r}, expected {pid!r}."
+            return f"contracts/{pid}.yaml has pipeline_id {man.get('pipeline_id')!r}, expected {pid!r}."
         table = str((man.get("destination") or {}).get("table", ""))
         if not TABLE_RE.match(table):
-            return f"manifests/{pid}.yaml has no valid destination.table ({table!r})."
+            return f"contracts/{pid}.yaml has no valid destination.table ({table!r})."
         if table in _claimed_tables(self.cfg.manifests, pid):
             return f"Destination table '{table}' belongs to another pipeline; refusing to overwrite it."
         if table in _tables(self.cfg.warehouse):
@@ -746,7 +754,8 @@ class JobManager:
     def _airflow_run(self, job_id: str, pid: str, table: str, deadline: float) -> tuple[str, str, list]:
         """The Airflow sequence for job_id; (status, error, warnings)."""
         job = self.get(job_id)
-        used = [s for s in build_catalog(self.cfg.data_root, self.cfg.manifests) if s["key"] in set(job["sources"])]
+        used = [s for s in build_catalog(self.cfg.data_root, self.cfg.manifests, self.cfg.restricted_files)
+                if s["key"] in set(job["sources"])]
         problems = preflight_problems(self.cfg, used)          # re-checked: data may change during generation
         if problems:
             return "failed", " ".join(problems), []
@@ -828,10 +837,10 @@ class JobManager:
             moved = ch["new"] + [r + " (restored)" for r in ch["modified"] + ch["deleted"]]
             self._update(job_id, quarantined=moved)
             if moved:
-                self._log(job_id, "dags/ and manifests/ restored; moved into this job's quarantine/: "
+                self._log(job_id, "pipelines/ and contracts/ restored; moved into this job's quarantine/: "
                                   + ", ".join(moved))
             else:
-                self._log(job_id, "dags/ and manifests/ unchanged")
+                self._log(job_id, "pipelines/ and contracts/ unchanged")
 
     # ---------------------------------------------------------- restart
     def recover(self) -> None:

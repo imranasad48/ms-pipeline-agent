@@ -1,6 +1,6 @@
 """Scenario builder: one failure type per scenario, generated from a scratch COPY of the generator.
 
-../data_generation is never modified: its source is copied to a scratch dir, a config with
+The generator folder (evaluation.yaml generator_dir) is never modified: its source is copied to a scratch dir, a config with
 ONLY the requested injector enabled is written there, generate.py runs there, and the dirty
 data is harvested into evaluation/scenarios/<type>/<seed>/.
 
@@ -27,7 +27,7 @@ from . import settings as S
 
 
 def base_config() -> dict:
-    return yaml.safe_load((S.GENERATOR_DIR / "config.yaml").read_text())
+    return yaml.safe_load((S.require("GENERATOR_DIR") / "config.yaml").read_text())
 
 
 def all_failure_types(base: dict | None = None) -> list[str]:
@@ -60,7 +60,7 @@ def make_config(base: dict, failure_type: str, seed: int, end_date: str) -> dict
 
 
 def scenario_dir(failure_type: str, seed: int, root: Path | None = None) -> Path:
-    return (root or S.SCENARIOS_DIR) / failure_type / str(seed)
+    return (root or S.require("SCENARIOS_DIR")) / failure_type / str(seed)
 
 
 def build_scenario(failure_type: str, seed: int = S.DEFAULT_SEED,
@@ -74,7 +74,7 @@ def build_scenario(failure_type: str, seed: int = S.DEFAULT_SEED,
     with tempfile.TemporaryDirectory(prefix=f"evalbuild_{failure_type}_") as tmp:
         scratch = Path(tmp)
         for name in S.GENERATOR_SOURCE:
-            src = S.GENERATOR_DIR / name
+            src = S.require("GENERATOR_DIR") / name
             if src.is_dir():
                 shutil.copytree(src, scratch / name,
                                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))

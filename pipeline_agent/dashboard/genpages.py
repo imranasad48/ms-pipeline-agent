@@ -87,7 +87,7 @@ def render_new(jobs: JobManager, manifests_dir, pipelines: set, form: dict | Non
                errors: list | None = None, now=None) -> str:
     links = Links(True, pipelines)
     cfg = jobs.cfg
-    catalog = build_catalog(cfg.data_root, manifests_dir)
+    catalog = build_catalog(cfg.data_root, manifests_dir, cfg.restricted_files)
     form = form or {}
     selected = set(form.get("source") or [])
     pid = (form.get("pipeline_id") or [""])[0]
@@ -117,15 +117,15 @@ def render_new(jobs: JobManager, manifests_dir, pipelines: set, form: dict | Non
           'existing one, which is left untouched.</p>',
           table(hdr, _source_rows(cov, selected, links), empty="None of the sources is used yet."),
           "" if catalog else f'<p class="empty">No sources found under <code>{e(str(cfg.data_root))}</code>. '
-                             'Start the server with <code>HEAL_DATA_ROOT</code> pointing at the data.</p>',
+                             'Set <code>data_root</code> in <code>workspace.yaml</code> to the folder with the data.</p>',
           "</section>",
           '<section class="card"><h2>2. Pipeline</h2>',
           '<p id="covered-note" class="warn" hidden>Note: already used by another pipeline: <span></span></p>',
           '<p><label>Pipeline id<br><input type="text" name="pipeline_id" required pattern="[a-z][a-z0-9_]{1,47}" '
           f'maxlength="48" value="{e(pid)}" placeholder="e.g. customers" autocomplete="off"></label><br>'
           '<span class="muted">Lowercase letters, digits and underscores. Becomes '
-          '<code>dags/&lt;id&gt;/</code>, <code>dags/&lt;id&gt;_dag.py</code> and '
-          '<code>manifests/&lt;id&gt;.yaml</code>. Existing pipelines are never overwritten.</span></p>',
+          '<code>pipelines/&lt;id&gt;/</code>, <code>pipelines/&lt;id&gt;_dag.py</code> and '
+          '<code>contracts/&lt;id&gt;.yaml</code>. Existing pipelines are never overwritten.</span></p>',
           f'<p><label>What should the pipeline produce?<br><textarea name="prompt" required maxlength="{PROMPT_MAX}" '
           'class="prompt-input" placeholder="e.g. Load the daily customer snapshots into a table named customers, '
           f'one row per customer with the latest values.">{e(prompt)}</textarea></label></p>',
@@ -166,7 +166,7 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
         if job.get("airflow_state") is not None or job.get("airflow_schedule") is not None:
             undo.append(f'the Airflow DAG <code>{e(job["pipeline_id"])}</code> is paused')
         if gen:
-            undo.append("dags/ and manifests/ were restored to how they were before this job"
+            undo.append("pipelines/ and contracts/ were restored to how they were before this job"
                         + (f'; {len(job["quarantined"])} file(s) it wrote were moved to '
                            f'<code>dashboard/jobs/{e(job["job_id"])}/quarantine/</code>' if job.get("quarantined") else ""))
         out.append(f'<section class="card notice {"err" if st == "failed" else "warn"}"><b>'

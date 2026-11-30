@@ -7,7 +7,7 @@ Scenario knobs (attributes):
   outcome       "success" | "failed" | "hang"   what a triggered run ends as
   register_after  number of dag_info() calls before the DAG shows up as registered
 On "success" the fake does what the real DAG run would: runs the pipeline's step functions from
-repo_root/dags/<id>/pipeline.py with DATA_ROOT / WAREHOUSE_DB set, so the warehouse gets the table.
+repo_root/pipelines/<id>/pipeline.py with DATA_ROOT / WAREHOUSE_DB set, so the warehouse gets the table.
 Every call is recorded in .calls; the time of each call in .call_threads (to prove pages never call it).
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ import os
 import threading
 from pathlib import Path
 
-from pipeline_agent.dashboard.airflow import NOT_RUNNING, PROTECTED
+from pipeline_agent.dashboard.airflow import NOT_RUNNING, manageable
 
 
 class FakeAirflow:
@@ -33,6 +33,11 @@ class FakeAirflow:
         self.runs: dict = {}
         self._info_calls = 0
         self.logs: dict = {}
+
+    restricted = ("error_manifest.*",)
+
+    def manageable(self, dag_id):
+        return manageable(Path(self.repo_root) / "pipelines" if self.repo_root else None, dag_id)
 
     def _rec(self, *c):
         self.calls.append(c)
@@ -66,17 +71,17 @@ class FakeAirflow:
                     "has_import_errors": False} for d, p in self.paused.items()}
 
     def unpause(self, dag_id):
-        assert dag_id not in PROTECTED
+        assert self.manageable(dag_id)
         self._rec("unpause", dag_id)
         self.paused[dag_id] = False
 
     def pause(self, dag_id):
-        assert dag_id not in PROTECTED
+        assert self.manageable(dag_id)
         self._rec("pause", dag_id)
         self.paused[dag_id] = True
 
     def trigger(self, dag_id, run_id):
-        assert dag_id not in PROTECTED
+        assert self.manageable(dag_id)
         self._rec("trigger", dag_id, run_id)
         if self.outcome == "success":
             try:
@@ -104,7 +109,7 @@ class FakeAirflow:
 
     def _execute(self, dag_id):
         """What the Airflow run does: the pipeline's steps, against the data Airflow reads."""
-        path = Path(self.repo_root) / "dags" / dag_id / "pipeline.py"
+        path = Path(self.repo_root) / "pipelines" / dag_id / "pipeline.py"
         old = {k: os.environ.get(k) for k in ("DATA_ROOT", "WAREHOUSE_DB", "STAGING_DIR")}
         os.environ.update(DATA_ROOT=str(self.data_root), WAREHOUSE_DB=str(self.warehouse),
                           STAGING_DIR=str(Path(self.warehouse).parent / f"stage_{dag_id}"))

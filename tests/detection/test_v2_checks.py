@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from pipeline_agent.detection import config as C
+from tests.helpers import CONTRACTS, det_config  # noqa: F401
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.engine import run_date
 from pipeline_agent.detection.manifest import load_manifest, load_manifests
@@ -77,7 +78,7 @@ MANIFEST = {
 class World2:
     def __init__(self, root: Path):
         self.root = root
-        cfg = C.load_config()
+        cfg = det_config()
         cfg["baselines"] = {
             "row_count_bands": {"crm_sales_orders_csv": {"min": 8, "max": 12},
                                 "tpl_shipment_events_json": {"min": 0, "max": 4},
@@ -214,7 +215,7 @@ def test_unnamed_unique_in_multi_source_manifest_is_not_a_source_key(tmp_path):
     raw = yaml.safe_load(yaml.safe_dump(MANIFEST))
     raw["validation_checks"] = [{"id": "x", "type": "unique", "params": {"columns": ["order_id"]}}]
     (tmp_path / "a.yaml").write_text(yaml.safe_dump(raw))
-    m = load_manifests(tmp_path, C.load_config())[0]
+    m = load_manifests(tmp_path, det_config())[0]
     assert all(s.unique_keys == () for s in m.sources)
 
 

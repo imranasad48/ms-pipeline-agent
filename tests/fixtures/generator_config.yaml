@@ -1,0 +1,271 @@
+# =====================================================================
+# Pharma Supply-Chain Synthetic Data Generator -- master configuration
+# ---------------------------------------------------------------------
+# Everything the generator does is controlled from this file.
+# Run:  python generate.py            (uses this file)
+#       python generate.py --config other.yaml
+#       python generate.py --only iot_flatline     (isolate one failure)
+# =====================================================================
+
+# Fully reproducible: the same seed + same config == byte-identical output.
+seed: 20260904
+
+# "historical"  -> one batch run covering `history_days` ending at `end_date`
+# "continuous"  -> run_continuous.py appends live data at natural cadences
+mode: historical
+
+history_days: 90
+end_date: today            # ISO date (YYYY-MM-DD) or the literal "today"
+
+output:
+  data_dir: data           # dirty run (errors injected)
+  clean_dir: data_clean    # clean baseline run (error_rate = 0)
+  review_pack_dir: review_pack
+  clean_baseline: true            # also produce the clean run
+  clean_include_domain_events: false  # keep the baseline pristine for threshold calibration
+
+# ---------------------------------------------------------------------
+# Size of the simulated business
+# ---------------------------------------------------------------------
+scale:
+  n_suppliers: 25
+  n_products: 120
+  cold_chain_share: 0.35
+  n_warehouses: 6
+  n_cold_warehouses: 3
+  zones_per_warehouse: 3
+  n_customers: 200
+  n_vehicles: 40
+  n_reefer_vehicles: 12
+  n_cold_iot_vehicles: 10          # reefers actually fitted with a logger
+  n_cold_iot_zones: 6              # cold warehouse zones with a logger
+  sales_order_lines_per_day: [90, 150]
+  purchase_orders_per_day: [4, 9]
+  po_lines_per_order: [2, 5]
+  batches_per_day: [5, 12]
+  opening_batches: 220
+  inventory_movements_per_day: [120, 220]
+  iot_interval_minutes: 5
+  vehicle_trip_hours: [6, 11]      # reefer loggers only report while on a trip
+  stock_count_rows_per_week: [60, 110]
+  price_sheet_rows_per_week: [40, 80]
+
+# ---------------------------------------------------------------------
+# ERROR INJECTION
+# ---------------------------------------------------------------------
+# error_rate  : global default probability that a given failure type fires
+#               on a given artifact (file / table). Used whenever a failure
+#               below leaves `rate: null`.
+# guarantee_min_occurrences:
+#               after the Bernoulli draw, force any *enabled* injector that
+#               drew zero occurrences onto one randomly chosen eligible
+#               artifact, so the ground-truth manifest always contains at
+#               least one example of every enabled failure type.
+error_rate: 0.05
+guarantee_min_occurrences: true
+
+# Per failure type:
+#   enabled   : on/off toggle  -> lets each failure be tested in ISOLATION
+#   rate      : per-artifact firing probability (null = use global error_rate)
+#   intensity : fraction of rows affected once it fires
+#   targets   : artifact ids it may fire on
+#   params    : injector-specific knobs
+#
+# artifact ids:
+#   erp.products erp.suppliers erp.warehouses erp.warehouse_zones
+#   erp.purchase_orders erp.purchase_order_lines erp.batches
+#   erp.inventory_movements
+#   crm.customers crm.sales_orders
+#   tpl.shipments
+#   iot.readings
+#   manual.vendor_prices manual.stock_count
+failures:
+
+  # ---------------- SCHEMA DRIFT ----------------
+  schema_rename_column:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [crm.customers, crm.sales_orders, tpl.shipments,
+              manual.vendor_prices, manual.stock_count,
+              erp.inventory_movements, erp.products]
+  schema_drop_column:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [crm.customers, crm.sales_orders, tpl.shipments,
+              manual.vendor_prices, manual.stock_count,
+              erp.inventory_movements, erp.products]
+  schema_type_change:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [crm.sales_orders, tpl.shipments, manual.stock_count,
+              erp.inventory_movements]
+  schema_new_column:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [crm.sales_orders, tpl.shipments, manual.vendor_prices,
+              erp.products]
+  schema_reorder_columns:          # CSV / Excel only -- key-value formats are immune
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [crm.customers, crm.sales_orders,
+              manual.vendor_prices, manual.stock_count]
+
+  # ---------------- DATA QUALITY ----------------
+  dq_null_spike:
+    enabled: true
+    rate: null
+    intensity: 0.25
+    targets: [crm.customers, crm.sales_orders, tpl.shipments, iot.readings,
+              manual.stock_count, erp.inventory_movements]
+  dq_duplicate_rows:
+    enabled: true
+    rate: null
+    intensity: 0.06
+    targets: [crm.sales_orders, tpl.shipments, iot.readings,
+              manual.stock_count, erp.inventory_movements]
+  dq_negative_quantity:
+    enabled: true
+    rate: null
+    intensity: 0.05
+    targets: [crm.sales_orders, manual.stock_count, erp.inventory_movements]
+  dq_out_of_range:
+    enabled: true
+    rate: null
+    intensity: 0.05
+    targets: [crm.sales_orders, iot.readings, manual.vendor_prices]
+  dq_referential_break:
+    enabled: true
+    rate: null
+    intensity: 0.04
+    targets: [tpl.shipments, crm.sales_orders, iot.readings, manual.stock_count]
+  dq_unit_change:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [iot.readings, manual.vendor_prices, crm.sales_orders]
+
+  # ---------------- TIMING / DELIVERY ----------------
+  timing_late_file:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [tpl.shipments, crm.sales_orders, crm.customers, iot.readings]
+    params:
+      min_hours: 3
+      max_hours: 30
+  timing_missing_file:             # portal crash: absent / 0-byte / truncated
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [tpl.shipments, crm.sales_orders, crm.customers, iot.readings,
+              manual.vendor_prices, manual.stock_count]
+    params:
+      modes: [absent, zero_byte, truncated]
+  timing_stale_data:               # source re-sends yesterday's file
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [crm.customers, crm.sales_orders, tpl.shipments, manual.vendor_prices]
+  timing_out_of_order:
+    enabled: true
+    rate: null
+    intensity: 0.15
+    targets: [iot.readings, tpl.shipments]
+
+  # ---------------- IOT SPECIFIC ----------------
+  iot_sensor_dropout:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [iot.readings]
+    params:
+      min_gap_minutes: 45
+      max_gap_minutes: 420
+  iot_flatline:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [iot.readings]
+    params:
+      min_run_minutes: 90
+      max_run_minutes: 600
+  iot_battery_death:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [iot.readings]
+    params:
+      decay_start_fraction: 0.25   # where in the day the decay begins
+  iot_corrupt_json_line:
+    enabled: true
+    rate: null
+    intensity: 0.004
+    targets: [iot.readings]
+
+  # ---------------- EXCEL / HUMAN ----------------
+  excel_date_formats:
+    enabled: true
+    rate: null
+    intensity: 0.3
+    targets: [manual.vendor_prices, manual.stock_count]
+  excel_trailing_spaces:
+    enabled: true
+    rate: null
+    intensity: 0.2
+    targets: [manual.vendor_prices, manual.stock_count]
+  excel_typo_product_codes:
+    enabled: true
+    rate: null
+    intensity: 0.08
+    targets: [manual.vendor_prices, manual.stock_count]
+  excel_renamed_sheet:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [manual.vendor_prices, manual.stock_count]
+  excel_merged_header:
+    enabled: true
+    rate: null
+    intensity: 1.0
+    targets: [manual.vendor_prices, manual.stock_count]
+
+  # ---------------- DOMAIN EVENTS -------------------------------------
+  # NOT data errors: the data is correct, the *business* had a problem.
+  # Tagged category "domain_event" in the manifest so the self-healing
+  # pipeline can be scored on telling "bad data" from "bad news".
+  domain_temp_excursion:
+    enabled: true
+    rate: 0.04
+    intensity: 1.0
+    targets: [iot.readings]
+    params:
+      min_minutes: 40
+      max_minutes: 300
+      peak_temp_c: [8.6, 16.0]
+  domain_delivery_delay:          # decided per DAY, then applied per shipment
+    enabled: true
+    rate: 0.35                   # share of days that see a delay incident
+    intensity: 0.05              # share of that day's shipments caught in it
+    targets: [tpl.shipments]
+    params:
+      min_delay_hours: 6
+      max_delay_hours: 96
+  domain_expired_batch_in_stock:
+    enabled: true
+    rate: 1.0                    # evaluated once over the whole batch master
+    intensity: 0.15              # share of already-expired batches left in stock
+    targets: [erp.batches]
+
+# ---------------------------------------------------------------------
+# CONTINUOUS MODE  (run_continuous.py)
+# ---------------------------------------------------------------------
+continuous:
+  interval_seconds: 60        # wall-clock pause between ticks
+  minutes_per_tick: 60        # simulated minutes emitted per tick
+  max_ticks: 0                # 0 = run forever
+  start_from: end_of_history  # "end_of_history" or an ISO datetime

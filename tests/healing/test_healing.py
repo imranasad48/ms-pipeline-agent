@@ -40,9 +40,9 @@ def test_unknown_incident_exits(toy):
 
 def test_answer_key_guard():
     with pytest.raises(PermissionError):
-        _guard("/x/data/error_manifest.json")
+        _guard("/x/data/error_manifest.json", ("error_manifest.*",))
     with pytest.raises(PermissionError):
-        _guard("/x/data/error_manifest.xlsx")
+        _guard("/x/data/error_manifest.xlsx", ("error_manifest.*",))
 
 
 # ---------------------------------------------------------------- baseline

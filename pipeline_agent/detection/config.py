@@ -1,34 +1,55 @@
-"""Load detection thresholds (config.yaml) and learned baselines (baselines.yaml)."""
+"""Detection settings = package defaults (config.yaml, generic thresholds) deep-merged with the
+workspace overlay (<ws>/detection.yaml, dataset-specific) plus learned baselines
+(<ws>/learned/baselines.yaml, under ``cfg['baselines']``).
+
+Paths for data, contracts, warehouse and incidents come from the workspace (see
+pipeline_agent/workspace.py); nothing here defaults to a repository- or testbed-relative path.
+"""
 from __future__ import annotations
 
-import os
+import copy
 from pathlib import Path
 
 import yaml
 
+from .. import workspace as W
+
 PACKAGE_DIR = Path(__file__).resolve().parent
-REPO_ROOT = PACKAGE_DIR.parent.parent
+DEFAULTS_FILE = PACKAGE_DIR / "config.yaml"
 
 
-def _env_path(var: str, default: Path) -> Path:
-    """Path from an environment variable, else the repo-relative default. This is what lets
-    the same code run on the host (defaults) and inside the Airflow containers (env/mounts)."""
-    return Path(os.environ[var]) if os.environ.get(var) else default
+def merge(base: dict, over: dict) -> dict:
+    """Deep merge: dicts merge key by key, anything else in ``over`` replaces."""
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else copy.deepcopy(v)
+    return out
 
 
-DEFAULT_CONFIG = _env_path("DETECTION_CONFIG", PACKAGE_DIR / "config.yaml")
-DEFAULT_BASELINES = _env_path("DETECTION_BASELINES", PACKAGE_DIR / "baselines.yaml")
-DEFAULT_MANIFESTS = _env_path("DETECTION_MANIFESTS", REPO_ROOT / "manifests")
-DEFAULT_WAREHOUSE = _env_path("WAREHOUSE_DB", REPO_ROOT / "warehouse" / "warehouse.db")
-DEFAULT_INCIDENTS_DB = _env_path("DETECTION_DB", PACKAGE_DIR / "incidents.db")
-DEFAULT_DATA_ROOT = os.environ.get("DETECTION_DATA_ROOT")   # None -> --data-root is required
+def _yaml(path) -> dict:
+    p = Path(path)
+    return (yaml.safe_load(p.read_text()) or {}) if p.exists() else {}
 
 
-def load_config(path: Path | None = None, baselines: Path | None = None) -> dict:
-    """Return the merged config dict; baselines land under ``cfg['baselines']``."""
-    cfg = yaml.safe_load(Path(path or DEFAULT_CONFIG).read_text()) or {}
-    bpath = Path(baselines or DEFAULT_BASELINES)
-    cfg["baselines"] = (yaml.safe_load(bpath.read_text()) or {}) if bpath.exists() else {}
+def load_config(path: Path | None = None, baselines: Path | None = None,
+                overlay: Path | None = None, workspace: "W.Workspace | None" = None) -> dict:
+    """Merged detection config.
+
+    path       full base config (default: the package defaults)
+    overlay    dataset-specific settings merged on top (default: the workspace's detection.yaml)
+    baselines  learned values (default: the workspace's learned/baselines.yaml; none without one)
+    workspace  explicit workspace; None: the active one ($PA_WORKSPACE / cwd), if any; False: none
+    """
+    ws = W.resolve_or_none() if workspace is None else (workspace or None)   # False: no workspace
+    cfg = _yaml(path or DEFAULTS_FILE)
+    if overlay is None and ws is not None:
+        overlay = ws.detection_config
+    if overlay is not None:
+        cfg = merge(cfg, _yaml(overlay))
+    if ws is not None and not cfg.get("run_health", {}).get("airflow_snapshot"):
+        cfg.setdefault("run_health", {})["airflow_snapshot"] = str(ws.airflow_snapshot)
+    bpath = baselines or (ws.baselines if ws is not None else None)
+    cfg["baselines"] = _yaml(bpath) if bpath else {}
     return cfg
 
 

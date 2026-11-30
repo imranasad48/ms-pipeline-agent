@@ -17,7 +17,6 @@ from .data import (INCIDENT_FILTERS, SEVERITIES, Paths, assemble, filter_inciden
                    load_pipelines, parse_incident_filters, summarize_audit)
 from .governance import (assemble_governance, audit_stats, audit_table, load_contracts, provenance_html,
                          render_governance)
-from .airflow import PROTECTED
 from .layout import (Links, Raw, a, bars, code, fmt_int, fmt_ts, fmt_utc, heading, not_found, page, sev, static_name,
                      status_class, table, tag)
 from .render import INCIDENT_HEADERS, incident_rows, pipelines_table, render
@@ -85,10 +84,9 @@ def airflow_card(pid: str, status: dict | None, live: bool, generating: dict | N
     ctl = ""
     if not live:
         pass
-    elif pid in PROTECTED:
-        ctl = '<p class="muted">This is one of the original DAGs; the dashboard does not switch it on or off.</p>'
     elif not has_dag:
-        ctl = f'<p class="muted">No <code>dags/{e(pid)}_dag.py</code>, so there is nothing to enable.</p>'
+        ctl = (f'<p class="muted">No <code>pipelines/{e(pid)}_dag.py</code> in this workspace (a system DAG or '
+               'not generated), so the dashboard does not switch it on or off.</p>')
     elif generating:
         ctl = (f'<p class="warn">A job is running (<a href="/jobs/{e(generating["job_id"])}">'
                f'{e(generating["pipeline_id"])}</a>); try again after it finishes.</p>')
@@ -120,7 +118,7 @@ def render_pipelines(d: dict, contracts: list[dict], now=None, live: bool = Fals
              fmt_int(p["rows"]), open_by.get(p["pipeline_id"], 0), props.get(p["pipeline_id"], 0),
              airflow_cell(p["pipeline_id"], airflow),
              a(links.governance(p["pipeline_id"]), "contract")] for p in d["pipelines"]]
-    body = heading("Pipelines", "One row per manifest in <code>manifests/</code>.") + (
+    body = heading("Pipelines", "One row per contract in <code>contracts/</code>.") + (
         '<section class="card">' + table(
             ["pipeline", "version", "sources", "destination", "checks", "last load", "rows", "open incidents",
              "proposals", "airflow", ""], rows, {4, 6, 7, 8}, empty="No manifests found.") + "</section>")
@@ -145,7 +143,7 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
                 f'<dt>sources</dt><dd>{sources}</dd>'
                 f'<dt>destination</dt><dd><code>{e(p["destination"] or "-")}</code></dd>'
                 f'<dt>validation checks</dt><dd>{len(c["checks"])}</dd>'
-                f'<dt>manifest</dt><dd><code>manifests/{e(c["file"])}</code></dd></dl>'
+                f'<dt>manifest</dt><dd><code>contracts/{e(c["file"])}</code></dd></dl>'
                 f'<p><a href="{e(links.governance(pid))}">Full contract on Governance &rarr;</a></p></section>')
     load = ('<section class="card"><h2>Last load</h2><dl class="kv">'
             f'<dt>last load</dt><dd>{loaded_cell(p["last_loaded_at"])}</dd>'
@@ -164,7 +162,7 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
                + audit_table(hist, links, empty="No proposals for this pipeline yet.") + "</section>")
     prov = ('<section class="card"><h2>Provenance</h2>'
             + provenance_html(d.get("provenance", {}).get(pid), links)
-            + f'<p class="muted">Airflow DAG file: <code>dags/{e(pid)}_dag.py</code></p></section>')
+            + f'<p class="muted">Airflow DAG file: <code>pipelines/{e(pid)}_dag.py</code></p></section>')
     brief = str(p["brief"] or "").split("\n\n")[0]
     body = (heading(pid, e(brief) if brief else "")
             + f'<div class="grid two">{contract}{load}</div>'
@@ -299,7 +297,7 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         return 200, render_pipelines(d, load_contracts(paths.manifests), now, live, airflow)
     if path.startswith("/pipeline/"):
         pid = path[len("/pipeline/"):]
-        has_dag = (Path(paths.manifests).parent / "dags" / f"{pid}_dag.py").is_file()
+        has_dag = (paths.pipelines_dir / f"{pid}_dag.py").is_file()
         html = render_pipeline(pid, d, load_contracts(paths.manifests), load_incidents(paths.incidents), now, live,
                                airflow, generating, has_dag)
         if html is not None:

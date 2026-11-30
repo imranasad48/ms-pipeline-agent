@@ -7,6 +7,7 @@ import json
 import pytest
 
 from pipeline_agent.detection import config as C
+from tests.helpers import CONTRACTS, det_config  # noqa: F401
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.checks.run_health import check_airflow
 from pipeline_agent.detection.manifest import Manifest
@@ -27,7 +28,7 @@ def run(tmp_path, monkeypatch, dags=None, path=None, pid="crm_customers", ctx=No
     if path is None:
         path = snap(tmp_path, dags, **kw)
     monkeypatch.setenv("DETECTION_AIRFLOW_SNAPSHOT", str(path))
-    ctx = ctx or Context(tmp_path, tmp_path / "wh.db", C.load_config(), now=NOW)
+    ctx = ctx or Context(tmp_path, tmp_path / "wh.db", det_config(), now=NOW)
     return check_airflow(Manifest(pid, (), "t", ""), ctx), ctx
 
 
@@ -93,6 +94,6 @@ def test_engine_reports_the_failed_run_for_the_pipeline(tmp_path, monkeypatch):
     monkeypatch.setenv("DETECTION_AIRFLOW_SNAPSHOT",
                        str(snap(tmp_path, {"p": {"paused": False, "latest_run": FAILED}})))
     inc = run_date([Manifest("p", (), "t", "")], dt.date(2026, 11, 27),
-                   Context(tmp_path, db, C.load_config(), now=NOW))
+                   Context(tmp_path, db, det_config(), now=NOW))
     assert [(i.pipeline_id, i.check_id, i.severity, i.business_date) for i in inc] == [
         ("p", "run_health.airflow_run_failed", "critical", "2026-11-27")]

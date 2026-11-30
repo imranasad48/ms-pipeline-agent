@@ -1,4 +1,5 @@
-"""CLI:  python -m evaluation {build,run-detection,score,run-healing,report} ..."""
+"""CLI:  pa evaluation [--home DIR] {build,run-detection,score,run-healing,report} ...
+(alias: python -m pipeline_agent.evaluation). Paths: see settings.py (evaluation home)."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +14,8 @@ def _types(a):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m evaluation")
+    ap = argparse.ArgumentParser(prog="pa evaluation")
+    ap.add_argument("--home", help="evaluation home (default: $PA_EVALUATION_DIR / workspace evaluation_dir)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p, repeats=False):
@@ -25,6 +27,9 @@ def main(argv=None) -> int:
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("run-detection"); common(p)
     p = sub.add_parser("score"); common(p)
+    p.add_argument("--mapped-sources-only", action="store_true",
+                   help="precision over incidents on sources named in mapping.yaml artifact_sources only "
+                        "(a workspace can watch sources the evaluation never injects into)")
     p = sub.add_parser("run-healing"); common(p)
     p.add_argument("--repeats", type=int, default=1)
     p.add_argument("--no-manifest", action="store_true", help="ablation: agent gets no manifest")
@@ -34,6 +39,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("report")
     p.add_argument("--seed", type=int, default=S.DEFAULT_SEED)
     a = ap.parse_args(argv)
+    if a.home or S.HOME is None:
+        S.configure(a.home)
+    S.require("HOME")
 
     if a.cmd == "build":
         from .builder import build_scenario
@@ -46,7 +54,7 @@ def main(argv=None) -> int:
     elif a.cmd == "score":
         from .scorer import score_types
         from .report import print_detection_table
-        print_detection_table(score_types(_types(a), a.seed))
+        print_detection_table(score_types(_types(a), a.seed, mapped_sources_only=a.mapped_sources_only))
     elif a.cmd == "run-healing":
         from .healing_arm import run_healing
         for t in _types(a):

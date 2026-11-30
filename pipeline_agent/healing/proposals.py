@@ -45,6 +45,40 @@ def update_index(settings: Settings, proposal_id: str, **fields) -> None:
         tmp = settings.index_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(idx, indent=1, sort_keys=True))
         os.replace(tmp, settings.index_path)      # readers never see a half-written file
+    publish_record(settings, proposal_id)
+
+
+# ------------------------------------------------------- tracked records
+RECORD_FILES = ("proposal.md", "case.json", "baseline.json", "validation.json", "diff.patch",
+                "rejection.json", "agent_transcript.txt", "decision.json")
+RECORD_CASE_FILES = ("staging/agent_out/diagnosis.md", "staging/agent_out/decision.json")
+
+
+def publish_record(settings: Settings, proposal_id: str) -> Path | None:
+    """Copy the small, reviewable part of a proposal (no data, no staging tree) to the tracked
+    records folder. No-op when records and working folders are the same (toy repos)."""
+    if not settings.records_dir or settings.records_dir == settings.proposals_dir:
+        return None
+    try:
+        root = proposal_dir(settings, proposal_id)
+    except SystemExit:
+        return None
+    if not (root / "diff.patch").exists() and (root / "case.json").exists():
+        try:
+            (root / "diff.patch").write_text(unified_diff(settings, root))
+        except (OSError, KeyError, ValueError):
+            pass
+    archived = root.parent.name == "_archive"
+    dest = settings.records_dir / ("_archive" if archived else "") / proposal_id
+    other = settings.records_dir / ("" if archived else "_archive") / proposal_id
+    if other.is_dir():
+        shutil.rmtree(other)          # moved between active and _archive: keep one record
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel in RECORD_FILES + RECORD_CASE_FILES:
+        src = root / rel
+        if src.is_file():
+            shutil.copy2(src, dest / Path(rel).name)
+    return dest
 
 
 def list_proposals(settings: Settings) -> list:
@@ -63,13 +97,13 @@ def changed_files(settings: Settings, root: Path) -> list:
     """Staged files whose content differs from the live repo file."""
     meta = json.loads((root / "case.json").read_text())
     return [r for r in meta["live_files"]
-            if (root / "staging" / r).read_bytes() != (settings.repo_root / r).read_bytes()]
+            if (root / "staging" / r).read_bytes() != (settings.live_path(r)).read_bytes()]
 
 
 def unified_diff(settings: Settings, root: Path) -> str:
     out = []
     for r in changed_files(settings, root):
-        a = (settings.repo_root / r).read_text().splitlines(keepends=True)
+        a = (settings.live_path(r)).read_text().splitlines(keepends=True)
         b = (root / "staging" / r).read_text().splitlines(keepends=True)
         out += difflib.unified_diff(a, b, f"live/{r}", f"staged/{r}")
     return "".join(out)
@@ -123,22 +157,23 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
               "files are marked 'scope artifact' and do not block approval._", ""]
     L += ["## Decision", ""]
     if verdict == READY:
-        L.append(f"Approve:  `python -m healing apply {case.proposal_id}`")
-        L.append(f"Decline:  `python -m healing reject {case.proposal_id} --reason \"...\"`")
+        L.append(f"Approve:  `pa heal apply {case.proposal_id}`")
+        L.append(f"Decline:  `pa heal reject {case.proposal_id} --reason \"...\"`")
     elif verdict == "ESCALATED":
         L.append("No patch proposed. Needs a human decision (see diagnosis). "
-                 f"Close with: `python -m healing reject {case.proposal_id} --reason \"...\"`")
+                 f"Close with: `pa heal reject {case.proposal_id} --reason \"...\"`")
     else:
         L.append("Do NOT apply. Validation failed; see table. "
-                 f"Archive with: `python -m healing reject {case.proposal_id} --reason \"...\"`")
+                 f"Archive with: `pa heal reject {case.proposal_id} --reason \"...\"`")
     return "\n".join(L) + "\n"
 
 
 # ---------------------------------------------------------- apply / reject
-def decision_record(channel: str) -> dict:
-    """Who decided, through which channel, when. Actor = $PIPELINE_AGENT_USER, else the OS user."""
+def decision_record(channel: str, actor: str | None = None) -> dict:
+    """Who decided, through which channel, when. Actor = $PIPELINE_AGENT_USER, else the
+    workspace user, else the OS user."""
     try:
-        actor = os.environ.get("PIPELINE_AGENT_USER") or getpass.getuser()
+        actor = os.environ.get("PIPELINE_AGENT_USER") or actor or getpass.getuser()
     except Exception:
         actor = "unknown"
     return {"decided_by": actor, "decided_via": channel,
@@ -157,13 +192,13 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
     if not changed:
         raise SystemExit("nothing to apply: staged files equal live files")
     for r in changed:   # refuse if live moved on since the case was assembled
-        if sha256(settings.repo_root / r) != meta["original_sha256"][r] and not force_drift:
+        if sha256(settings.live_path(r)) != meta["original_sha256"][r] and not force_drift:
             raise SystemExit(f"live {r} changed since this proposal was made; re-run heal "
                              "(or --force-drift)")
     for r in changed:
-        shutil.copy2(root / "staging" / r, settings.repo_root / r)
+        shutil.copy2(root / "staging" / r, settings.live_path(r))
     update_index(settings, proposal_id, status=APPLIED, applied_files=changed,
-                 **decision_record(channel))
+                 **decision_record(channel, settings.actor))
     incident_id = _read_index(settings).get(proposal_id, {}).get("incident_id")
     if incident_id:      # the one sanctioned healing -> detection write (see its docstring)
         mark_resolved_pending_verification(settings.incidents_db, incident_id)
@@ -177,7 +212,7 @@ def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: 
         raise SystemExit(f"{proposal_id} is already archived")
     if _read_index(settings).get(proposal_id, {}).get("status") == APPLIED:
         raise SystemExit(f"{proposal_id} was already applied")
-    rec = decision_record(channel)
+    rec = decision_record(channel, settings.actor)
     (root / "rejection.json").write_text(json.dumps(
         {"reason": reason, "rejected_at": rec["decided_at"], **rec}))
     dest = settings.proposals_dir / "_archive" / proposal_id

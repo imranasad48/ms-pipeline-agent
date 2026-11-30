@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from tests.helpers import inert_settings
 from pipeline_agent.dashboard.catalog import build_catalog
 from pipeline_agent.dashboard.data import Paths
 from pipeline_agent.dashboard.jobs import (GenConfig, JobManager, Refused, _walk, compose_brief, now_iso, snapshot,
@@ -49,11 +50,11 @@ def _csv(path: Path, header: list, rows: list) -> None:
 @pytest.fixture
 def gw(tmp_path):
     repo = tmp_path / "repo"
-    (repo / "manifests").mkdir(parents=True)
-    (repo / "dags" / "orders").mkdir(parents=True)
-    (repo / "dags" / "orders" / "pipeline.py").write_text("X = 1\n")
-    (repo / "dags" / "orders_dag.py").write_text("# orders dag\n")
-    (repo / "manifests" / "orders.yaml").write_text(yaml.safe_dump({
+    (repo / "contracts").mkdir(parents=True)
+    (repo / "pipelines" / "orders").mkdir(parents=True)
+    (repo / "pipelines" / "orders" / "pipeline.py").write_text("X = 1\n")
+    (repo / "pipelines" / "orders_dag.py").write_text("# orders dag\n")
+    (repo / "contracts" / "orders.yaml").write_text(yaml.safe_dump({
         "pipeline_id": "orders", "version": 1, "destination": {"table": "orders"},
         "sources": [{"id": "so", "path_pattern": "${DATA_ROOT}/crm/sales_orders_*.csv"}],
         "validation_checks": [{"id": "c1"}]}))
@@ -79,9 +80,10 @@ def gw(tmp_path):
     con.close()
     cfg = GenConfig(repo_root=repo, data_root=data, warehouse=wh, jobs_dir=tmp_path / "jobs",
                     history=tmp_path / "history.jsonl", generator=gen("ok"), time_limit_s=60, kill_grace_s=1,
-                    airflow_data=data, airflow_warehouse=wh, airflow_poll_s=0.02)
+                    airflow_warehouse=wh, airflow_poll_s=0.02,
+                    restricted_files=("error_manifest.*",))
     af = FakeAirflow(repo, data, wh)
-    paths = Paths(manifests=repo / "manifests", warehouse=wh, incidents=tmp_path / "none.db",
+    paths = Paths(manifests=repo / "contracts", warehouse=wh, incidents=tmp_path / "none.db",
                   proposals=tmp_path / "index.json", eval_summary=tmp_path / "none.md", site=tmp_path / "site",
                   orch_status=tmp_path / "st.json", history=cfg.history)
     return SimpleNamespace(repo=repo, data=data, wh=wh, cfg=cfg, paths=paths, tmp=tmp_path, af=af)
@@ -92,7 +94,7 @@ def form(pid="customers_daily", sources=("crm/customers_*.csv",), prompt=PROMPT)
 
 
 def tree(root: Path) -> dict:
-    """dags/ + manifests/ content, ignoring bytecode caches."""
+    """pipelines/ + contracts/ content, ignoring bytecode caches."""
     files, dirs = _walk(root)
     return {"files": {k: v for k, v in files.items() if v != "pyc"},
             "dirs": sorted(d for d in dirs if "__pycache__" not in d)}
@@ -117,7 +119,7 @@ def tables(db: Path) -> set:
 
 # ------------------------------------------------------------------ catalog
 def test_catalog_groups_files_tables_and_coverage(gw):
-    cat = build_catalog(gw.data, gw.repo / "manifests")
+    cat = build_catalog(gw.data, gw.repo / "contracts", gw.cfg.restricted_files)
     by = {s["key"]: s for s in cat}
     assert set(by) == {"crm/customers_*.csv", "crm/sales_orders_*.csv", "erp/erp.db#products",
                        "erp/erp.db#suppliers", "3pl/fleet.json"}
@@ -136,7 +138,7 @@ def test_catalog_week_files_and_never_error_manifest(tmp_path):
         (tmp_path / "manual" / f"stock_count_{w}.xlsx").write_text("x")
     (tmp_path / "error_manifest.json").write_text("{}")
     (tmp_path / "manual" / "error_manifest.csv").write_text("x")
-    cat = build_catalog(tmp_path, tmp_path / "nomanifests")
+    cat = build_catalog(tmp_path, tmp_path / "nomanifests", ("error_manifest.*",))
     assert [(s["key"], s["count"], s["date_range"]) for s in cat] == \
         [("manual/stock_count_*.xlsx", 2, ("2026-W33", "2026-W35"))]
 
@@ -167,7 +169,7 @@ def test_validation_refuses(gw, f, needle):
 
 
 def test_existing_dag_without_manifest_also_blocks_id(gw):
-    (gw.repo / "dags" / "legacy_dag.py").write_text("#\n")
+    (gw.repo / "pipelines" / "legacy_dag.py").write_text("#\n")
     _, errors = validate_request(gw.cfg, form(pid="legacy"))
     assert any("already exists" in e for e in errors)
 
@@ -189,7 +191,7 @@ def test_happy_path_generates_loads_records_and_shows(gw, monkeypatch):
     assert job["status"] == "succeeded", job["error"]
     assert job["rows_loaded"] == 12 and job["destination_table"] == "customers_daily_t" and job["exit_code"] == 0
     assert "customers_daily_t" in tables(gw.wh)
-    for f in ("dags/customers_daily/pipeline.py", "dags/customers_daily_dag.py", "manifests/customers_daily.yaml"):
+    for f in ("pipelines/customers_daily/pipeline.py", "pipelines/customers_daily_dag.py", "contracts/customers_daily.yaml"):
         assert (gw.repo / f).exists()
     log = m.read_log(jid, 0, whole_lines=False)[0]
     assert "FINAL STATUS: SUCCESS" in log and "succeeded: 12 rows in 'customers_daily_t'" in log
@@ -207,7 +209,7 @@ def test_happy_path_generates_loads_records_and_shows(gw, monkeypatch):
     assert h["sources"] == ["crm/customers_*.csv"] and h["prompt"] == PROMPT and h["started_at"] and h["finished_at"]
     code, html = route(gw.paths, "/pipeline/customers_daily", {}, live=True)
     assert code == 200 and "Created by <b>alice</b> via dashboard" in html and PROMPT in html
-    assert "dags/customers_daily_dag.py" in html and f"/jobs/{jid}" in html
+    assert "pipelines/customers_daily_dag.py" in html and f"/jobs/{jid}" in html
     assert "12" in html                                                    # row count on the page
     code, html = route(gw.paths, "/pipeline/orders", {}, live=True)
     assert "Provenance: not recorded" in html
@@ -234,7 +236,7 @@ def test_failure_restores_dags_and_manifests(gw, mode, needle):
     assert job["status"] == "failed" and needle in job["error"], job["error"]
     assert tree(gw.repo) == before                                    # exactly as before
     q = gw.cfg.jobs_dir / jid / "quarantine"
-    assert (q / "dags" / "customers_daily" / "pipeline.py").exists()  # moved, not deleted
+    assert (q / "pipelines" / "customers_daily" / "pipeline.py").exists()  # moved, not deleted
     assert tables(gw.wh) == tables_before
     con = sqlite3.connect(gw.wh)
     assert con.execute("SELECT keep FROM customers").fetchall() == [("original",)]
@@ -255,7 +257,7 @@ def test_cancel_stops_process_group_and_restores(gw):
     job = m.wait(jid, 30)
     assert job["status"] == "cancelled" and "Cancelled" in job["error"]
     assert tree(gw.repo) == before
-    assert (gw.cfg.jobs_dir / jid / "quarantine" / "manifests" / "customers_daily.yaml").exists()
+    assert (gw.cfg.jobs_dir / jid / "quarantine" / "contracts" / "customers_daily.yaml").exists()
     until(lambda: subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode != 0, 10)
 
 
@@ -298,14 +300,14 @@ def test_restart_mid_job_marks_interrupted_and_restores(gw):
             self._update(job_id, pid=p.pid)
 
     jid = Crashes(gw.cfg, gw.af).submit(form())
-    until(lambda: (gw.repo / "manifests" / "customers_daily.yaml").exists())
+    until(lambda: (gw.repo / "contracts" / "customers_daily.yaml").exists())
     assert json.loads((gw.cfg.jobs_dir / jid / "job.json").read_text())["status"] == "generating"
     m2 = JobManager(gw.cfg, gw.af)                                           # server restart
     job = m2.get(jid)
     assert job["status"] == "interrupted" and "server stopped" in job["error"]
     procs[0].wait(10)                                                 # orphan was stopped
     assert tree(gw.repo) == before
-    assert (gw.cfg.jobs_dir / jid / "quarantine" / "dags" / "customers_daily" / "pipeline.py").exists()
+    assert (gw.cfg.jobs_dir / jid / "quarantine" / "pipelines" / "customers_daily" / "pipeline.py").exists()
     assert json.loads(gw.cfg.history.read_text().splitlines()[-1])["outcome"] == "interrupted"
     assert m2.active() is None
 
@@ -321,14 +323,14 @@ def test_prompt_with_shell_metacharacters_is_data(gw):
     assert nasty in log.split("BRIEF-BEGIN\n", 1)[1]                  # arrived verbatim as one argv item
     for p in (gw.repo, Path.cwd(), gw.tmp):
         assert not any((p / n).exists() for n in ("PWNED", "PWNED2", "PWNED3", "x"))
-    assert (gw.repo / "dags" / "orders" / "pipeline.py").exists()
+    assert (gw.repo / "pipelines" / "orders" / "pipeline.py").exists()
 
 
 # ------------------------------------------------------------------ HTTP
 @pytest.fixture
 def server(gw):
     m = JobManager(gw.cfg, gw.af)
-    srv = make_server(gw.paths, Settings(), 0, jobs=m)
+    srv = make_server(gw.paths, inert_settings(gw.tmp), 0, jobs=m)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield gw, m, srv.server_address[1]
     srv.shutdown()
@@ -366,7 +368,7 @@ def test_generate_over_http_end_to_end(server):
     status, _, html = _req(port, "GET", loc)
     assert status == 200 and "succeeded" in html and 'href="/pipeline/customers_daily"' in html
     assert "was not triggered" not in html and f"dashboard__{jid}" in html and "runs it on its schedule" in html
-    assert "/opt/testbed/data_clean" in html                                  # which path the Airflow run read
+    assert "/opt/pa/data" in html                                  # which path the Airflow run read
     poll = json.loads(_req(port, "GET", f"{loc}/poll?offset=0")[2])
     assert poll["status"] == "succeeded" and poll["terminal"] and "FINAL STATUS: SUCCESS" in poll["log"]
     assert json.loads(_req(port, "GET", f"{loc}/poll?offset={poll['offset']}")[2])["log"] == ""
@@ -447,33 +449,47 @@ def test_job_passes_its_own_data_root_to_the_agent(gw):
     i = job["command"].index("--data-root")
     assert job["command"][i + 1] == str(gw.data.resolve()) and job["command"][-2] == "--brief"
     assert gw.cfg.job_argv("b")[-4:] == ["--data-root", str(gw.data.resolve()), "--brief", "b"]
-    default = GenConfig(data_root=gw.data).job_argv("b")
+    default = GenConfig(repo_root=gw.repo, data_root=gw.data, warehouse=gw.wh, jobs_dir=gw.tmp / "j",
+                        history=gw.tmp / "h.jsonl").job_argv("b")
     assert default[1].endswith("agent/generate_pipeline.py") and "--data-root" in default
 
 
-def test_agent_data_root_flag_default_unchanged_and_custom_root_everywhere():
+def test_agent_prompt_uses_the_workspace_data_root_everywhere():
     g = _agent_module()
-    assert g.DEFAULT_DATA_ROOT == "../data_generation/data_clean"
-    assert g.system_prompt() == g.SYSTEM                        # default: byte-identical instructions
-    custom = g.system_prompt("/abs/demo_root")
-    assert "data_generation" not in custom
+    custom = g.system_prompt("/abs/demo_root", ["error_manifest.*"], python="/v/bin/python")
+    assert "data_generation" not in custom and "/opt/testbed" not in custom and "@@" not in custom
     assert custom.count("/abs/demo_root") == 4
-    assert "DATA_ROOT=/abs/demo_root WAREHOUSE_DB=./warehouse/test_build.db" in custom
-    assert "/opt/testbed/data_clean" in custom                  # container paths untouched
+    assert "DATA_ROOT=/abs/demo_root WAREHOUSE_DB=./state/test_build.db" in custom
+    assert "${DATA_ROOT}/" in custom                               # contract placeholder kept literally
+    assert "/opt/pa/data" in custom and "/v/bin/python" in custom   # container path + project python
+    assert "./pipelines/" in custom and "./contracts/" in custom
+    assert "error_manifest.*" in custom                          # restricted patterns are named ...
+    assert "error_manifest" not in g.system_prompt("/abs/demo_root")   # ... and only when configured
 
 
 def test_agent_cli_reads_flag_then_env(monkeypatch):
     import argparse
     g = _agent_module()
     seen = {}
-    monkeypatch.setattr(g.anyio, "run", lambda fn, brief, root: seen.update(brief=brief, root=root))
+    monkeypatch.setattr(g.anyio, "run", lambda fn, brief, root, restricted: seen.update(
+        brief=brief, root=root, restricted=restricted))
     monkeypatch.delenv("PIPELINE_GEN_DATA_ROOT", raising=False)
+    monkeypatch.delenv("PA_RESTRICTED_FILES", raising=False)
     src = textwrap.dedent((REPO_ROOT / "pipeline_agent" / "agent" / "generate_pipeline.py").read_text()
                           .split('if __name__ == "__main__":')[1])
     run = lambda argv: exec(src.replace("ap.parse_args()", "ap.parse_args(argv)"),  # noqa: E731
                             {**vars(g), "argparse": argparse, "argv": argv})
+    with pytest.raises(SystemExit):                        # no flag, no env, no workspace: refuse
+        run(["--brief", "x"])
+    assert seen == {}
+    from pipeline_agent import workspace as W
+    data = Path.cwd() / "wsdata"
+    data.mkdir()
+    ws = W.init(Path.cwd() / "ws", data, git=False)
+    monkeypatch.setenv("PA_WORKSPACE", str(ws.root))
+    monkeypatch.setenv("PA_RESTRICTED_FILES", "error_manifest.*\nsecret_*")
     run(["--brief", "x"])
-    assert seen == {"brief": "x", "root": "../data_generation/data_clean"}
+    assert seen == {"brief": "x", "root": str(data.resolve()), "restricted": ["error_manifest.*", "secret_*"]}
     monkeypatch.setenv("PIPELINE_GEN_DATA_ROOT", "/env/root")
     run(["--brief", "x"])
     assert seen["root"] == "/env/root"
@@ -492,7 +508,7 @@ def test_answer_key_in_data_root_refuses_generation(gw):
         m.submit(form())
     assert "answer key" in ex.value.args[0][0] and "deep" not in ex.value.args[0][0]
     assert m.list() == [] and tree(gw.repo) == before
-    cat = build_catalog(gw.data, gw.repo / "manifests")
+    cat = build_catalog(gw.data, gw.repo / "contracts", gw.cfg.restricted_files)
     assert "error_manifest" not in json.dumps(cat)                # still never listed
 
 
@@ -516,9 +532,10 @@ def test_answer_key_appearing_after_submit_stops_before_agent_starts(gw):
 
 def test_default_time_limit_is_40_minutes(monkeypatch):
     monkeypatch.delenv("PIPELINE_GEN_TIME_LIMIT_MIN", raising=False)
-    assert GenConfig().time_limit_s == 40 * 60
+    kw = dict(repo_root=Path("w"), data_root=Path("d"), warehouse=Path("wh"), jobs_dir=Path("j"), history=Path("h"))
+    assert GenConfig(**kw).time_limit_s == 40 * 60
     monkeypatch.setenv("PIPELINE_GEN_TIME_LIMIT_MIN", "5")
-    assert GenConfig().time_limit_s == 5 * 60
+    assert GenConfig(**kw).time_limit_s == 5 * 60
 
 
 def test_cli_apply_refused_while_generating(tmp_path):

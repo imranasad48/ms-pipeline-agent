@@ -1,10 +1,8 @@
-"""CLI:  python -m detection {run,calibrate,replay,incidents,baseline} ...
+"""CLI:  pa detect {run,calibrate,replay,incidents,baseline} ...   (alias: python -m pipeline_agent.detection)
 
-NOTE (research design): detection code must NEVER read
-../data_generation/data/error_manifest.json (or .xlsx). That file is the
-evaluation answer key; peeking would invalidate the whole experiment.
-Nothing in this package opens it -- thresholds come only from the manifests
-and from the CLEAN dataset (data_clean).
+NOTE (research design): detection never reads a file matching the workspace's
+`restricted_files` (the evaluation answer key). Thresholds come only from the
+contracts, the workspace's detection.yaml and baselines learned from clean data.
 """
 from __future__ import annotations
 
@@ -16,6 +14,7 @@ from pathlib import Path
 
 import yaml
 
+from .. import workspace as W
 from . import config as C
 from .checks.context import Context
 from .engine import date_range, learn_baselines, run_date
@@ -28,20 +27,37 @@ _date = dt.date.fromisoformat
 
 
 def _common(p: argparse.ArgumentParser, data_root: bool = True) -> None:
+    p.add_argument("--workspace", type=Path, default=None,
+                   help="workspace folder (default: $PA_WORKSPACE, else the nearest workspace.yaml above cwd)")
     if data_root:
-        p.add_argument("--data-root", type=Path, default=C.DEFAULT_DATA_ROOT,
-                       required=C.DEFAULT_DATA_ROOT is None,
-                       help="data root (default: $DETECTION_DATA_ROOT)")
-    p.add_argument("--manifests", type=Path, default=C.DEFAULT_MANIFESTS)
-    p.add_argument("--config", type=Path, default=None)
-    p.add_argument("--warehouse", type=Path,
-                   default=C.DEFAULT_WAREHOUSE)
-    p.add_argument("--db", "--incidents-db", dest="db", type=Path, default=C.DEFAULT_INCIDENTS_DB,
-                   help="incidents database (default detection/incidents.db)")
+        p.add_argument("--data-root", type=Path, default=None, help="data root (default: the workspace's)")
+    p.add_argument("--manifests", "--contracts", dest="manifests", type=Path, default=None,
+                   help="contracts folder (default: <workspace>/contracts)")
+    p.add_argument("--config", type=Path, default=None, help="full base config (default: package defaults)")
+    p.add_argument("--overlay", type=Path, default=None,
+                   help="dataset-specific settings (default: <workspace>/detection.yaml)")
+    p.add_argument("--baselines", type=Path, default=None,
+                   help="learned baselines (default: <workspace>/learned/baselines.yaml)")
+    p.add_argument("--warehouse", type=Path, default=None)
+    p.add_argument("--db", "--incidents-db", dest="db", type=Path, default=None,
+                   help="incidents database (default: <workspace>/state/incidents.db)")
+
+
+def _fill(args) -> None:
+    """Fill every path not given on the command line from the workspace."""
+    need = [k for k in ("data_root", "manifests", "warehouse", "db") if hasattr(args, k) and getattr(args, k) is None]
+    ws = W.resolve(args.workspace) if (need or args.workspace) else W.resolve_or_none()
+    args.ws = ws
+    if ws is not None:
+        ws.apply_timezone()
+    for k, v in (("data_root", lambda: ws.data_root), ("manifests", lambda: ws.contracts),
+                 ("warehouse", lambda: ws.warehouse), ("db", lambda: ws.incidents_db)):
+        if hasattr(args, k) and getattr(args, k) is None:
+            setattr(args, k, v())
 
 
 def _setup(args):
-    cfg = C.load_config(args.config)
+    cfg = C.load_config(args.config, baselines=args.baselines, overlay=args.overlay, workspace=args.ws)
     manifests = load_manifests(args.manifests, cfg)
     if not manifests:
         sys.exit(f"no manifests in {args.manifests}")
@@ -116,15 +132,18 @@ def cmd_baseline(args) -> int:
     text = yaml.safe_dump(learned, sort_keys=True)
     print(text)
     if args.write:
-        C.DEFAULT_BASELINES.write_text(
-            f"# Learned by `python -m detection baseline` from {ctx.data_root} ({lo}..{hi}).\n"
-            + text)
-        print(f"wrote {C.DEFAULT_BASELINES}")
+        out = args.baselines or (args.ws.baselines if args.ws else None)
+        if out is None:
+            sys.exit("--write needs --baselines PATH or a workspace")
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_text(
+            f"# Learned by `pa detect baseline` from {ctx.data_root} ({lo}..{hi}).\n" + text)
+        print(f"wrote {out}")
     return 0
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m detection",
+    ap = argparse.ArgumentParser(prog="pa detect",
                                  description="Deterministic data-pipeline watcher (no LLM).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run", help="run all checks for one business date")
@@ -151,6 +170,7 @@ def main(argv=None) -> int:
     _common(p)
     p.set_defaults(fn=cmd_baseline)
     args = ap.parse_args(argv)
+    _fill(args)
     return args.fn(args)
 
 

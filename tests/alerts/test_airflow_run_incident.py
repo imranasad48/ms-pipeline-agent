@@ -12,6 +12,7 @@ import sqlite3
 from pipeline_agent.alerts.alerter import BROKE
 from tests.alerts.test_alerts import PFX, _emls, _read, mk  # noqa: F401
 from pipeline_agent.detection import config as C
+from tests.helpers import CONTRACTS, det_config  # noqa: F401
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.checks.run_health import check_airflow
 from pipeline_agent.detection.incidents import to_incident
@@ -29,7 +30,7 @@ def _failed_run_incident(tmp_path, monkeypatch):
                                         "logical_date": "2026-08-13T00:00:00+00:00", "state": "failed",
                                         "start": None, "end": None, "failed_tasks": ["load"]}}}}))
     monkeypatch.setenv("DETECTION_AIRFLOW_SNAPSHOT", str(p))
-    [f] = check_airflow(Manifest("toy", (), "t", ""), Context(tmp_path, tmp_path / "wh.db", C.load_config(), now=NOW))
+    [f] = check_airflow(Manifest("toy", (), "t", ""), Context(tmp_path, tmp_path / "wh.db", det_config(), now=NOW))
     return to_incident(f, "toy", dt.date(2026, 8, 14), NOW.isoformat(timespec="seconds"))
 
 

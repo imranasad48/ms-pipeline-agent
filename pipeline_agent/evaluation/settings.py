@@ -1,21 +1,79 @@
-"""Paths and constants. The generator dir is READ-ONLY: it is only ever copied, never edited."""
+"""Evaluation paths and constants.
+
+Everything the evaluation reads or writes lives in an evaluation home folder outside the repo:
+
+    <home>/evaluation.yaml   generator_dir (READ-ONLY: only ever copied), workspace (whose contracts,
+                             detection.yaml and baselines detection uses), seed, end_date
+    <home>/mapping.yaml      the scorer's statement of what "caught" means
+    <home>/scenarios/        built scenarios (data + ground truth, read only by the scorer)
+    <home>/results/          detection/, healing/, healing_runs/, eval_repo/, results.csv, summary.md
+
+Home: `configure(path)` (pa evaluation --home), else $PA_EVALUATION_DIR, else the active workspace's
+`evaluation_dir` (workspace.yaml). Unconfigured, the path constants are None.
+"""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
+import yaml
+
 PACKAGE_DIR = Path(__file__).resolve().parent
-REPO_ROOT = PACKAGE_DIR.parent.parent
-GENERATOR_DIR = REPO_ROOT.parent / "data_generation"
-SCENARIOS_DIR = PACKAGE_DIR / "scenarios"
-RESULTS_DIR = PACKAGE_DIR / "results"
-MAPPING_PATH = PACKAGE_DIR / "mapping.yaml"
+REPO_ROOT = PACKAGE_DIR.parent.parent        # system repo: only its git history is read (healing_arm)
 PYTHON = sys.executable
 
 # The generator's base config says `end_date: today`, which makes output depend on the
-# day it is run. Scenarios pin the window to the one the manifests/baselines were built on.
+# day it is run. Scenarios pin the window to the one the contracts/baselines were built on.
 DEFAULT_END_DATE = "2026-11-11"
-DEFAULT_SEED = 20260904        # same base seed as ../data_generation/config.yaml
+DEFAULT_SEED = 20260904        # the generator config's base seed
 
 # Generator source needed to build a scenario (everything else -- data, review pack, zips -- is skipped).
 GENERATOR_SOURCE = ("generate.py", "pharma_synth", "config.yaml")
+
+HOME: Path | None = None
+GENERATOR_DIR: Path | None = None
+SCENARIOS_DIR: Path | None = None
+RESULTS_DIR: Path | None = None
+MAPPING_PATH: Path | None = None
+WORKSPACE: Path | None = None
+
+
+def configure(home=None) -> Path | None:
+    """Point every path constant at an evaluation home; returns it (None if none is found)."""
+    global HOME, GENERATOR_DIR, SCENARIOS_DIR, RESULTS_DIR, MAPPING_PATH, WORKSPACE, DEFAULT_SEED, DEFAULT_END_DATE
+    if home is None and os.environ.get("PA_EVALUATION_DIR"):
+        home = os.environ["PA_EVALUATION_DIR"]
+    if home is None:
+        from .. import workspace as W
+        ws = W.resolve_or_none()
+        home = ws.evaluation_dir if ws is not None else None
+    if home is None:
+        return None
+    HOME = Path(home).expanduser().resolve()
+    cfg_path = HOME / "evaluation.yaml"
+    cfg = (yaml.safe_load(cfg_path.read_text()) or {}) if cfg_path.exists() else {}
+
+    def p(key, default):
+        v = cfg.get(key)
+        v = Path(os.path.expanduser(str(v))) if v else default
+        return v if v is None or v.is_absolute() else HOME / v
+    GENERATOR_DIR = p("generator_dir", None)
+    WORKSPACE = p("workspace", None)
+    SCENARIOS_DIR = p("scenarios_dir", HOME / "scenarios")
+    RESULTS_DIR = p("results_dir", HOME / "results")
+    MAPPING_PATH = p("mapping", HOME / "mapping.yaml")
+    DEFAULT_SEED = int(cfg.get("seed", DEFAULT_SEED))
+    DEFAULT_END_DATE = str(cfg.get("end_date", DEFAULT_END_DATE))
+    return HOME
+
+
+def require(name: str) -> Path:
+    v = globals()[name]
+    if v is None:
+        raise SystemExit(f"evaluation: {name} is not configured (pass --home, set $PA_EVALUATION_DIR, "
+                         "or set evaluation_dir in workspace.yaml; see pipeline_agent/evaluation/settings.py)")
+    return v
+
+
+configure()

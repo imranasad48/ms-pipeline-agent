@@ -6,7 +6,6 @@ import os
 import subprocess
 from pathlib import Path
 
-from pipeline_agent.detection import config as dcfg
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.engine import run_date
 from pipeline_agent.detection.manifest import load_manifest
@@ -43,7 +42,7 @@ def run_pipeline(settings: Settings, pipeline_root: Path, pid: str, steps: list,
 
 def detection_failures(settings: Settings, manifest_path: Path, business_date) -> set:
     """Detection check ids ('<source>:<check>') firing for this date, source-level only."""
-    cfg = dcfg.load_config()
+    cfg = settings.detection_config()
     ctx = Context(settings.data_root, settings.warehouse_db, cfg)
     m = load_manifest(manifest_path, cfg)
     return {f"{i.source_id}:{i.check_id}" for i in run_date([m], business_date, ctx)

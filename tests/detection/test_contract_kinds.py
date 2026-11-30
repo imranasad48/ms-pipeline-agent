@@ -21,6 +21,7 @@ import pytest
 import yaml
 
 from pipeline_agent.detection import config as C
+from tests.helpers import CONTRACTS, det_config  # noqa: F401
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.engine import run_date
 from pipeline_agent.detection.manifest import load_manifest
@@ -104,21 +105,21 @@ def test_snapshot_without_a_window_is_a_manifest_error(tmp_path):
     del raw["sources"][0]["max_unchanged_periods"]
     (tmp_path / "x.yaml").write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="max_unchanged_periods"):
-        load_manifest(tmp_path / "x.yaml", C.load_config())
+        load_manifest(tmp_path / "x.yaml", det_config())
     raw["sources"][0]["delivery"] = "daily-ish"
     (tmp_path / "x.yaml").write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="delivery must be one of"):
-        load_manifest(tmp_path / "x.yaml", C.load_config())
+        load_manifest(tmp_path / "x.yaml", det_config())
 
 
 def test_default_delivery_keeps_existing_fingerprints(tmp_path):
     raw = copy.deepcopy(CUST)
     del raw["sources"][0]["delivery"], raw["sources"][0]["max_unchanged_periods"]
     (tmp_path / "x.yaml").write_text(yaml.safe_dump(raw))
-    plain = load_manifest(tmp_path / "x.yaml", C.load_config()).sources[0]
+    plain = load_manifest(tmp_path / "x.yaml", det_config()).sources[0]
     raw["sources"][0]["delivery"] = "incremental"
     (tmp_path / "y.yaml").write_text(yaml.safe_dump(raw))
-    explicit = load_manifest(tmp_path / "y.yaml", C.load_config()).sources[0]
+    explicit = load_manifest(tmp_path / "y.yaml", det_config()).sources[0]
     assert plain.fingerprint == explicit.fingerprint
 
 
@@ -180,8 +181,8 @@ def test_incremental_parent_resend_still_disables_the_check(wc):
 
 # ------------------------------------------------------------------ the corrected generated manifests
 def _real(name, root):
-    cfg = C.load_config()
-    m = load_manifest(C.DEFAULT_MANIFESTS / f"{name}.yaml", cfg)
+    cfg = det_config()
+    m = load_manifest(CONTRACTS / f"{name}.yaml", cfg)
     return m, Context(root, root / "wh.db", cfg, now=dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc))
 
 
@@ -225,7 +226,7 @@ def _movements(root, empty_refs: int, n=100):
     p = root / "erp" / "erp.db"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.unlink(missing_ok=True)
-    m = yaml.safe_load((C.DEFAULT_MANIFESTS / "inventory_movements.yaml").read_text())
+    m = yaml.safe_load((CONTRACTS / "inventory_movements.yaml").read_text())
     cols = list(m["sources"][0]["expected_schema"])
     con = sqlite3.connect(p)
     con.execute(f"CREATE TABLE inventory_movements ({', '.join(cols)})")
