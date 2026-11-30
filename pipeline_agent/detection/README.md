@@ -1,16 +1,19 @@
 # detection/ — the pipeline watcher
 
+Settings: the generic thresholds are in `config.yaml` here; everything specific to a dataset
+(cadences, key columns, formats, known values, overrides) is the workspace's `detection.yaml`,
+deep-merged over it, plus learned baselines in `<workspace>/learned/baselines.yaml`.
+
 A plain, rule-based Python package that watches the data feeding our pipelines
 and writes a row to `incidents.db` whenever something looks wrong.
 **No LLM calls anywhere.** Same inputs always give the same incidents.
 
-> Research rule: this code never opens `../data_generation/data/error_manifest.json`
-> (or `.xlsx`). That file is the answer key used to *score* detection later.
-> Thresholds come only from the pipeline manifests and the CLEAN dataset.
+> Research rule: this code never opens a file matching the workspace's `restricted_files`
+> (the evaluation answer key). Thresholds come only from the contracts and clean data.
 
 ## The idea in one paragraph
 
-Each file in `manifests/` says which sources a pipeline reads and what they should
+Each file in the workspace's `contracts/` says which sources a pipeline reads and what they should
 look like (columns, types, null rates). For one **business date** we work out
 which files *should* exist (the calendar), read them, and compare them with the
 contract. Anything that doesn't match becomes an **incident**.
@@ -42,10 +45,10 @@ Details worth knowing:
 - **Renames** = a missing + a new column in the same file, paired by header position or name similarity (and the values must still fit the old type). The pair is reported once as `renamed`, not as two separate incidents.
 - **Type change** parses every value against the declared type. In CSV every value is text, so `"1,234"`, `"45 units"`, `"Yes"`, epoch ints fail the parse. In **native-typed formats (JSON, JSONL, XLSX, SQLite) a string in a numeric/bool column is a type change even if it would parse** (`"16.73"` in `weight_kg`). Columns the manifest types as plain `string` can get a regex in `config.yaml -> formats`.
 - **Null spike**: a file trips when its null rate exceeds the manifest baseline by `abs_delta` *or* by `z` binomial standard errors (so tiny hourly files don't false-alarm), whichever is larger.
-- **Row counts**: per-file `[min,max]` learned from clean data (`baselines.yaml`, made by `python -m detection baseline --data-root <clean> --write`), widened by a margin.
+- **Row counts**: per-file `[min,max]` learned from clean data (`<workspace>/learned/baselines.yaml`, made by `pa detect baseline --write`), widened by a margin.
 - **Freshness** is driven by the calendar, not by the files that arrived, so a missing file is visible. "Late" = file mtime (or the 3PL envelope `generated_at`) is more than 1h after the expected arrival time. A JSON page with **fewer** events than its `record_count` is truncated; a page with *more* is still readable (re-delivered rows were appended) so the content checks can see it. Unreadable files skip the other checks so one broken file yields one incident, not five.
 - **Run health**: table exists, has rows, and `MAX(loaded_at)` is not more than 36h before the end of the checked day. Tables without `loaded_at` (e.g. `dim_products`) only get the first two.
-  **Airflow run state** comes from a JSON snapshot (`detection/airflow_runs.json`, gitignored; `run_health.airflow_snapshot` in `config.yaml`, env `DETECTION_AIRFLOW_SNAPSHOT`), written by the dashboard's background Airflow status refresh or on demand by `python -m dashboard airflow-snapshot`. Detection never calls docker or Airflow. A pipeline's DAG is the one whose `dag_id` is its `pipeline_id`. Latest run failed -> `run_health.airflow_run_failed` (critical, names the run id and failed tasks); DAG paused / never run -> info. A pipeline missing from the snapshot, or a snapshot that is missing, unreadable or older than `airflow_snapshot_max_age_hours` (6), gives no incident and one log line per run: absence of evidence is not a failure. Like every `run_health.*` incident it is never auto-healed, and being critical it raises the PIPELINE BROKE alert.
+  **Airflow run state** comes from a JSON snapshot (`<workspace>/state/airflow_runs.json`; env `DETECTION_AIRFLOW_SNAPSHOT` overrides), written by the dashboard's background Airflow status refresh or on demand by `pa dashboard airflow-snapshot`. Detection never calls docker or Airflow. A pipeline's DAG is the one whose `dag_id` is its `pipeline_id`. Latest run failed -> `run_health.airflow_run_failed` (critical, names the run id and failed tasks); DAG paused / never run -> info. A pipeline missing from the snapshot, or a snapshot that is missing, unreadable or older than `airflow_snapshot_max_age_hours` (6), gives no incident and one log line per run: absence of evidence is not a failure. Like every `run_health.*` incident it is never auto-healed, and being critical it raises the PIPELINE BROKE alert.
 
 ### The v2 checks (all compiled from manifests + clean baselines; thresholds in `config.yaml`)
 
@@ -72,23 +75,25 @@ A source used by two manifests (CRM is in two) is checked once and reported unde
 
 ## Incidents
 
-`detection/incidents.db`, table `incidents`: `incident_id, detected_at, business_date,
+`<workspace>/state/incidents.db`, table `incidents`: `incident_id, detected_at, business_date,
 pipeline_id, source_id, check_id, check_family, severity, expected_json, observed_json,
 affected_files_json, status`. One incident = one check on one source for one date,
 listing all affected files. `incident_id` is a hash of (date, pipeline, source, check), so re-running
 a day updates rows instead of duplicating them and keeps `detected_at`/`status`.
 Severity comes from `config.yaml → severity`; a schema change or null spike on a
-**key column** (`config.yaml → key_columns`) is `critical`.
+**key column** (workspace `detection.yaml → key_columns`) is `critical`.
 
-## Commands (run from the repo root)
+## Commands (inside a workspace, or with `pa --workspace <ws>`)
+
+Paths (data root, contracts, detection.yaml, baselines, incidents.db, warehouse) come from the
+workspace; each can be overridden with a flag (`--data-root`, `--contracts`, `--incidents-db`, ...).
 
 ```bash
-python -m detection run       --business-date 2026-08-14 --data-root ../data_generation/data
-python -m detection calibrate --data-root ../data_generation/data_clean   # must print 0 incidents
-python -m detection replay    --from 2026-08-14 --to 2026-08-20 --data-root ../data_generation/data
-python -m detection baseline  --data-root ../data_generation/data_clean --write   # re-learn baselines
-python -m detection incidents --date 2026-08-14
-python -m pytest detection -q
+pa detect run       --business-date 2026-08-14
+pa check calibration                      # = pa detect calibrate; must print 0 incidents
+pa detect replay    --from 2026-08-14 --to 2026-08-20
+pa detect baseline  --write               # re-learn <workspace>/learned/baselines.yaml from the data root
+pa detect incidents --date 2026-08-14
 ```
 
 `calibrate` replays every day found in the clean data, never writes to the DB,

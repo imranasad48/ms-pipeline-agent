@@ -1,7 +1,7 @@
 """Airflow run state for detection, read from a JSON snapshot file (never from docker/Airflow).
 
 The snapshot is written by the dashboard's background Airflow status refresh and by
-``python -m dashboard airflow-snapshot`` (dashboard/airflow.py: snapshot_doc). Shape:
+``pa dashboard airflow-snapshot`` (dashboard/airflow.py: snapshot_doc). Shape:
 
     {"written_at": "2026-11-28T13:05:00+00:00", "source": "airflow",
      "dags": {"<dag_id>": {"paused": false,

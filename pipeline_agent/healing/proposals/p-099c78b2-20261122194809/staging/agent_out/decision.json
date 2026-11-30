@@ -1,1 +1,0 @@
-{"decision":"FIX","root_cause":"CRM sales_orders file contains 4 verbatim duplicated order lines, which broke line-count reconciliation.","attempts":1,"files_changed":["dags/delivery_performance/pipeline.py"]}

@@ -1,1 +1,0 @@
-{"decision": "FIX", "root_cause": "The CRM export re-emitted the three lines of order SO-20261110-0051 as exact copies, which doubled that order's total and quantity and broke line_count_reconciles.", "attempts": 1, "files_changed": ["dags/delivery_performance/pipeline.py"]}

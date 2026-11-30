@@ -61,7 +61,7 @@ def airflow_card(pid: str, status: dict | None, live: bool, generating: dict | N
     h = '<section class="card"><h2>Airflow</h2>'
     if status is None:
         return h + ('<p class="muted">Airflow status is shown by the live server '
-                    '(<code>python -m dashboard serve</code>).</p></section>')
+                    '(<code>pa up</code>).</p></section>')
     dags, err = status.get("dags"), status.get("error") or ""
     i = (dags or {}).get(pid)
     if dags is None:
@@ -178,7 +178,7 @@ def _filter_form(op_all: pd.DataFrame, filters: dict, pipelines: list[str], link
             f'{" aria-current=page" if filters.get("severity") == s else ""}>{e(s)}</a>' for s in SEVERITIES)
         return (f'<div class="chips"><span class="muted">Severity:</span>{chips}</div>'
                 '<p class="muted">Pipeline, family and date filters need the live server '
-                '(<code>python -m dashboard serve</code>).</p>')
+                '(<code>pa up</code>).</p>')
     options = {"severity": list(SEVERITIES),
                "pipeline": sorted(set(pipelines) | set(_vc(op_all, "pipeline_id"))),
                "family": sorted(_vc(op_all, "check_family")),

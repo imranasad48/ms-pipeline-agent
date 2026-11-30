@@ -27,3 +27,7 @@ include = ["pipeline_agent*"]
 [tool.setuptools.package-data]
 pipeline_agent = ["detection/config.yaml", "orchestrator/config.yaml", "airflow/compose.yaml.tmpl",
                   "airflow/dags/*.py", "dashboard/*.css", "dashboard/*.js"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

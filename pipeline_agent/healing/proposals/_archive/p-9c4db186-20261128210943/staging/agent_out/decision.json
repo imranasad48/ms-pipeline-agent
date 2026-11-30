@@ -1,1 +1,0 @@
-{"decision": "FIX", "root_cause": "The 2026-11-10 CRM export repeated order SO-20261110-0051 (lines L1-L3) as exact full-row duplicates at the end of the file, violating the order_line_id primary key at load.", "attempts": 1, "files_changed": ["dags/crm_sales_orders/pipeline.py", "manifests/crm_sales_orders.yaml"]}

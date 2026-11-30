@@ -79,7 +79,7 @@ def _ready_card(r: dict, live: bool, generating: dict | None = None) -> str:
             '<textarea name="reason" placeholder="Reason for rejecting (required)" required></textarea>'
             '<button class="reject" type="submit">Reject</button></form></div>')
     else:
-        body.append(f'<p class="muted">Approve: <code>python -m healing apply {pid}</code> &middot; '
+        body.append(f'<p class="muted">Approve: <code>pa heal apply {pid}</code> &middot; '
                     'serve the live dashboard for buttons.</p>')
     return "".join(body) + "</section>"
 
@@ -160,7 +160,7 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
     s.append('<section class=card><h2>Latest evaluation</h2>')
     s.append(f'<div class="md">{markdown_to_html(ev["markdown"])}</div>' if ev
              else '<p class="empty">Nothing to show: no evaluation/results/summary.md yet &mdash; run '
-                  '<code>python -m evaluation report</code>.</p>')
+                  '<code>pa evaluation report</code>.</p>')
     s.append("</section>")
 
     body = heading("Overview", "What needs a decision now, then the state of every pipeline.") \

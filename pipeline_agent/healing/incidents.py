@@ -66,7 +66,7 @@ def explain_pick(settings: Settings) -> str:
               f"  business date {pick['business_date']}, detected {pick['detected_at']}",
               "  why: oldest by (business_date, detected_at) among healable open incidents"
               " without a live proposal",
-              f"  then runs: python -m healing heal --incident-id {pick['incident_id']}"]
+              f"  then runs: pa heal heal --incident-id {pick['incident_id']}"]
     return "\n".join(lines)
 
 

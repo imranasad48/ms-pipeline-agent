@@ -1,22 +1,9 @@
-logs/
+# The repository holds system code only. Everything a dataset produces lives in a workspace
+# outside it (see README). Nothing under the repo is written at run time.
 __pycache__/
-warehouse/*.db
+*.pyc
 .DS_Store
-**/.DS_Store
-pipeline_agent/detection/incidents.db
-pipeline_agent/healing/proposals/*/work/
-pipeline_agent/healing/proposals/_archive/*/work/
-pipeline_agent/dashboard/site/
-demo_data/
-demo_data/
-pipeline_agent/orchestrator/status.json
-demo_root/
-demo_data_old/
-
-pipeline_agent/alerts/outbox/
-pipeline_agent/alerts/alerts.db
-
-# dashboard pipeline-generation jobs (job.json, log.txt, snapshots, quarantine)
-pipeline_agent/dashboard/jobs/
-# Airflow run-state snapshot for detection (written by the dashboard / python -m dashboard airflow-snapshot)
-pipeline_agent/detection/airflow_runs.json
+.pytest_cache/
+*.egg-info/
+build/
+dist/
