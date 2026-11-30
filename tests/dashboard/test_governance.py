@@ -9,7 +9,7 @@ import pytest
 from pipeline_agent.dashboard.__main__ import build
 from pipeline_agent.dashboard.data import REPO, Paths
 from pipeline_agent.dashboard.governance import assemble_governance, load_audit, render_governance
-from pipeline_agent.dashboard.tests.test_server import _req, live  # noqa: F401  (fixture re-use)
+from tests.dashboard.test_server import _req, live  # noqa: F401  (fixture re-use)
 from pipeline_agent.healing.proposals import reject_proposal
 from pipeline_agent.orchestrator.watcher import ALL_PROPOSAL_STATUSES, load_config
 
@@ -85,7 +85,7 @@ def test_missing_actor_renders_not_recorded(tmp_path):
 
 def test_reject_records_actor_channel_and_timestamp(toy, monkeypatch):
     from pipeline_agent.healing.heal import run_heal
-    from pipeline_agent.healing.tests.conftest import good_agent
+    from tests.healing.conftest import good_agent
     monkeypatch.setenv("PIPELINE_AGENT_USER", "reviewer1")
     case, _ = run_heal(toy.settings, "inc_aaaa1111", agent_fn=good_agent)
     reject_proposal(toy.settings, case.proposal_id, "not now", channel="cli")

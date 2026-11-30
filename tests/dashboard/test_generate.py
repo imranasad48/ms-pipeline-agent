@@ -28,7 +28,7 @@ from pipeline_agent.dashboard.jobs import (GenConfig, JobManager, Refused, _walk
                             validate_request)
 from pipeline_agent.dashboard.pages import route, static_routes
 from pipeline_agent.dashboard.server import make_server
-from pipeline_agent.dashboard.tests.fake_airflow import FakeAirflow
+from tests.dashboard.fake_airflow import FakeAirflow
 from pipeline_agent.healing.settings import Settings
 
 FAKE = Path(__file__).with_name("fake_generator.py")
@@ -434,7 +434,7 @@ def _agent_module():
     return mod
 
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_job_passes_its_own_data_root_to_the_agent(gw):

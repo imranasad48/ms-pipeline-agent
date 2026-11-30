@@ -17,8 +17,8 @@ from pipeline_agent.dashboard.jobs import JobManager, Refused, compose_brief, va
 from pipeline_agent.dashboard.layout import fmt_utc
 from pipeline_agent.dashboard.pages import route
 from pipeline_agent.dashboard.server import make_server
-from pipeline_agent.dashboard.tests.fake_airflow import FakeAirflow
-from pipeline_agent.dashboard.tests.test_generate import _req, form, gen, gw, tables, tree  # noqa: F401
+from tests.dashboard.fake_airflow import FakeAirflow
+from tests.dashboard.test_generate import _req, form, gen, gw, tables, tree  # noqa: F401
 from pipeline_agent.healing.settings import Settings
 
 

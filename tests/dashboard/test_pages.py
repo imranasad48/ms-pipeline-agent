@@ -13,8 +13,8 @@ from pipeline_agent.dashboard.__main__ import build
 from pipeline_agent.dashboard.data import PKG, REPO, Paths
 from pipeline_agent.dashboard.layout import NAV, fmt_ts
 from pipeline_agent.dashboard.pages import route, static_routes
-from pipeline_agent.dashboard.tests.test_data import world  # noqa: F401  (fixture re-use)
-from pipeline_agent.dashboard.tests.test_server import _req, live  # noqa: F401  (fixture re-use)
+from tests.dashboard.test_data import world  # noqa: F401  (fixture re-use)
+from tests.dashboard.test_server import _req, live  # noqa: F401  (fixture re-use)
 from pipeline_agent.healing.proposals import list_proposals
 
 PAGES = ["/", "/pipelines", "/pipeline/p_a", "/incidents", "/proposals", "/governance"]

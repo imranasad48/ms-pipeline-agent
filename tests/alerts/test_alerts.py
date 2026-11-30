@@ -14,7 +14,7 @@ from pipeline_agent.alerts.mailer import FileMailer, SmtpMailer, select_backend
 from pipeline_agent.healing.case import load_incident
 from pipeline_agent.healing.heal import run_heal
 from pipeline_agent.healing.proposals import update_index
-from pipeline_agent.healing.tests.conftest import _out, good_agent
+from tests.healing.conftest import _out, good_agent
 from pipeline_agent.orchestrator.watcher import Orchestrator, load_config
 
 PFX = load_config()["auto_heal_prefixes"]

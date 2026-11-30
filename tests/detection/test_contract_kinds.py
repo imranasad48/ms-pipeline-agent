@@ -25,7 +25,7 @@ from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.engine import run_date
 from pipeline_agent.detection.manifest import load_manifest
 from pipeline_agent.detection.schedule import expected_files
-from pipeline_agent.detection.tests.test_v2_checks import DAY, World2
+from tests.detection.test_v2_checks import DAY, World2
 
 CUST = {
     "manifest_version": 1, "pipeline_id": "a_customers",       # sorts before the order manifest

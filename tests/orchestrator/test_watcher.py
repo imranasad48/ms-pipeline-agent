@@ -6,7 +6,7 @@ import sqlite3
 
 from pipeline_agent.healing.heal import run_heal
 from pipeline_agent.healing.proposals import update_index
-from pipeline_agent.healing.tests.conftest import good_agent
+from tests.healing.conftest import good_agent
 from pipeline_agent.orchestrator.watcher import Orchestrator, is_eligible, load_config, pick_eligible
 
 PFX = load_config()["auto_heal_prefixes"]

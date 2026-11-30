@@ -12,10 +12,10 @@ import pytest
 from pipeline_agent.dashboard.data import Paths
 from pipeline_agent.dashboard.jobs import GenConfig, JobManager
 from pipeline_agent.dashboard.server import make_server
-from pipeline_agent.dashboard.tests.fake_airflow import FakeAirflow
+from tests.dashboard.fake_airflow import FakeAirflow
 from pipeline_agent.healing.heal import run_heal
 from pipeline_agent.healing.proposals import list_proposals
-from pipeline_agent.healing.tests.conftest import good_agent
+from tests.healing.conftest import good_agent
 
 
 @pytest.fixture

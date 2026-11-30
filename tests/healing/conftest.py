@@ -86,7 +86,7 @@ class Toy:
         (self.data / "crm/error_manifest.json").write_text("ANSWER KEY")
         self.db = root / "incidents.db"
         con = sqlite3.connect(self.db)
-        con.executescript(open(Path(__file__).parents[2] / "detection/incidents.py").read()
+        con.executescript(open(Path(__file__).parents[2] / "pipeline_agent/detection/incidents.py").read()
                           .split('SCHEMA = """')[1].split('"""')[0])
         self._add(con, "inc_aaaa1111", "toy_csv", "schema.renamed:amount->amt", "warn",
                   ["crm/toy_2026-08-14.csv"])

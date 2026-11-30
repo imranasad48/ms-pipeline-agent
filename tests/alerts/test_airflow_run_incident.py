@@ -10,7 +10,7 @@ import json
 import sqlite3
 
 from pipeline_agent.alerts.alerter import BROKE
-from pipeline_agent.alerts.tests.test_alerts import PFX, _emls, _read, mk  # noqa: F401
+from tests.alerts.test_alerts import PFX, _emls, _read, mk  # noqa: F401
 from pipeline_agent.detection import config as C
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.checks.run_health import check_airflow
