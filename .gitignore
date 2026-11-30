@@ -3,20 +3,20 @@ __pycache__/
 warehouse/*.db
 .DS_Store
 **/.DS_Store
-detection/incidents.db
-healing/proposals/*/work/
-healing/proposals/_archive/*/work/
-dashboard/site/
+pipeline_agent/detection/incidents.db
+pipeline_agent/healing/proposals/*/work/
+pipeline_agent/healing/proposals/_archive/*/work/
+pipeline_agent/dashboard/site/
 demo_data/
 demo_data/
-orchestrator/status.json
+pipeline_agent/orchestrator/status.json
 demo_root/
 demo_data_old/
 
-alerts/outbox/
-alerts/alerts.db
+pipeline_agent/alerts/outbox/
+pipeline_agent/alerts/alerts.db
 
 # dashboard pipeline-generation jobs (job.json, log.txt, snapshots, quarantine)
-dashboard/jobs/
+pipeline_agent/dashboard/jobs/
 # Airflow run-state snapshot for detection (written by the dashboard / python -m dashboard airflow-snapshot)
-detection/airflow_runs.json
+pipeline_agent/detection/airflow_runs.json

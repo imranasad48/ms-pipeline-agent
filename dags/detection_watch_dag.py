@@ -22,8 +22,8 @@ def run_detection(ds: str, dag_run=None, **_) -> dict:
     os.environ.setdefault("TZ", "Asia/Karachi")
     time.tzset()
     import datetime as dt
-    from detection.schedule import infer_date_range
-    from detection.service import run_and_store
+    from pipeline_agent.detection.schedule import infer_date_range
+    from pipeline_agent.detection.service import run_and_store
 
     conf = (dag_run.conf if dag_run else None) or {}
     day = conf.get("business_date") or ds

@@ -12,7 +12,7 @@ x-airflow-common: &airflow-common
     - ./logs:/opt/airflow/logs
     - ./plugins:/opt/airflow/plugins
     - ./warehouse:/opt/warehouse
-    - ./detection:/opt/airflow/detection
+    - ./pipeline_agent:/opt/airflow/pipeline_agent
     - ./manifests:/opt/airflow/manifests:ro
     - ../data_generation/data:/opt/testbed/data:ro
     - ../data_generation/data_clean:/opt/testbed/data_clean:ro
