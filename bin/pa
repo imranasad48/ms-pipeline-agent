@@ -15,4 +15,5 @@ else py=python3
 fi
 export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
+export PYTHONUNBUFFERED=1
 exec "$py" -m pipeline_agent "$@"
