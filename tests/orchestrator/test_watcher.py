@@ -135,3 +135,19 @@ def test_failed_validation_never_reheals_and_incident_logs_once(toy, tmp_path, c
     _orch(toy, tmp_path, heal).run(max_cycles=6)
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "new incident" in ln]
     assert len(lines) == 2 and len({ln.split("new incident ")[1].split(":")[0] for ln in lines}) == 2
+
+
+def test_workspace_may_replace_the_auto_heal_allowlist(tmp_path):
+    import pytest
+    from pipeline_agent import workspace as W
+    from pipeline_agent.orchestrator.watcher import workspace_prefixes
+    cfg = load_config()
+    (tmp_path / "data").mkdir()
+    ws = W.init(tmp_path / "ws", tmp_path / "data", name="x", timezone="UTC", git=False)
+    assert workspace_prefixes(ws, cfg) == cfg["auto_heal_prefixes"]            # package default
+    assert workspace_prefixes(None, cfg) == cfg["auto_heal_prefixes"]
+    ws.cfg["orchestrator"] = {"auto_heal_prefixes": ["schema.renamed:", "duplicates."]}
+    assert workspace_prefixes(ws, cfg) == ("schema.renamed:", "duplicates.")
+    ws.cfg["orchestrator"] = {"auto_heal_prefixes": "schema."}
+    with pytest.raises(ValueError, match="list of check-id prefixes"):
+        workspace_prefixes(ws, cfg)

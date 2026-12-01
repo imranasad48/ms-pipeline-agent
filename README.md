@@ -34,7 +34,8 @@ Each `python -m pipeline_agent.<component>` still works.
 ## Workspace
 
 ```
-workspace.yaml     name, data_root, timezone, user, warehouse, airflow, dashboard, alerts, limits, restricted_files
+workspace.yaml     name, data_root, timezone, user, warehouse, airflow, dashboard, alerts, limits, restricted_files,
+                   orchestrator.auto_heal_prefixes (optional: which check ids may be healed automatically)
 thresholds.yaml    optional overrides of the generic detection thresholds (global or per source)
 pipelines/         <id>/pipeline.py + <id>_dag.py per pipeline (mounted into Airflow)
 contracts/         <id>.yaml: contract v2 (docs/contract.md), everything dataset-specific detection needs

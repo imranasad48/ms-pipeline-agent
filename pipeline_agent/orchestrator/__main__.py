@@ -47,6 +47,8 @@ def main(argv=None) -> int:
         cfg["poll_seconds"] = float(ws.limits.get("orchestrator_poll_seconds", cfg["poll_seconds"]))
     if a.poll_seconds:
         cfg["poll_seconds"] = a.poll_seconds
+    from pipeline_agent.orchestrator.watcher import workspace_prefixes
+    cfg["auto_heal_prefixes"] = workspace_prefixes(ws, cfg)
 
     from pipeline_agent.healing.heal import run_heal
 

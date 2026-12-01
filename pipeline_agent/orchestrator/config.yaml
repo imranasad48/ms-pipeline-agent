@@ -2,6 +2,7 @@
 # An incident is auto-healed only if its check_id starts with one of these prefixes
 # (and it is an open warn/critical incident). Everything else is left for humans.
 # run_health.* is never healed (hard-coded; it is about the warehouse, not the data).
+# A workspace may replace this list in workspace.yaml: orchestrator: {auto_heal_prefixes: [...]}.
 auto_heal_prefixes:
   - schema.
   - value_range.

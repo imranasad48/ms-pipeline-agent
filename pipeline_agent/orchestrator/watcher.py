@@ -31,6 +31,17 @@ def load_config(path: Path | None = None) -> dict:
     return cfg
 
 
+def workspace_prefixes(ws, cfg: dict) -> tuple:
+    """The auto-heal allowlist: the workspace's own (workspace.yaml
+    ``orchestrator: {auto_heal_prefixes: [...]}``) if it sets one, else the package default."""
+    own = ((ws.cfg.get("orchestrator") or {}) if ws is not None else {}).get("auto_heal_prefixes")
+    if own is None:
+        return tuple(cfg["auto_heal_prefixes"])
+    if not isinstance(own, list) or not all(isinstance(p, str) and p for p in own):
+        raise ValueError("workspace.yaml orchestrator.auto_heal_prefixes must be a list of check-id prefixes")
+    return tuple(own)
+
+
 def is_eligible(inc: dict, prefixes) -> bool:
     """Open warn/critical, check kind on the allowlist, never run_health.*"""
     cid = inc["check_id"]
