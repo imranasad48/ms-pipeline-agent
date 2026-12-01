@@ -80,13 +80,13 @@ class FileProfile:
     detail: str = ""
     size: int = 0
     mtime: dt.datetime | None = None
-    generated_at: dt.datetime | None = None    # 3PL-style envelope timestamp
+    generated_at: dt.datetime | None = None    # JSON: reader.generated_at_path, if declared
     columns: list = field(default_factory=list)
     records: list = field(default_factory=list, repr=False)
     row_count: int = 0
     null_counts: dict = field(default_factory=dict)
     bad_values: dict = field(default_factory=dict)  # col -> {"bad": n, "non_null": n, "examples": []}
-    envelope: dict = field(default_factory=dict, repr=False)   # JSON page metadata (window_*, ...)
+    window: tuple | None = None         # JSON: (start, end) from reader.window_*_path, if declared
     corrupt_lines: list = field(default_factory=list)  # JSONL: 1-based numbers of unparsable lines
     sheet: str | None = None            # XLSX: worksheet actually read
     sheet_names: list = field(default_factory=list)
@@ -106,16 +106,31 @@ def _is_null(v, tokens: frozenset) -> bool:
     return v is None or (isinstance(v, str) and v.strip() in tokens)
 
 
-def _read_csv(raw: bytes) -> tuple[list, list, str, str]:
-    """Return (columns, records, status, detail) for CSV bytes."""
+def _encoding(name: str | None) -> str:
+    """utf-8 (the default) also accepts a byte-order mark."""
+    import codecs
+    enc = codecs.lookup(name or "utf-8").name
+    return "utf-8-sig" if enc == "utf-8" else enc
+
+
+def _read_csv(raw: bytes, spec: SourceSpec) -> tuple[list, list, str, str]:
+    """Return (columns, records, status, detail) for CSV bytes, per the contract's reader options
+    (delimiter, quotechar, encoding, header; without a header the columns are expected_schema's,
+    in order)."""
+    rd = spec.reader
+    enc = _encoding(rd.get("encoding"))
     try:
-        text = raw.decode("utf-8-sig")
+        text = raw.decode(enc)
     except UnicodeDecodeError as e:
-        return [], [], "unreadable", f"not utf-8: {e}"
-    rows = list(csv.reader(io.StringIO(text, newline="")))
-    if not rows:
-        return [], [], "empty", "no header"
-    header, body = rows[0], rows[1:]
+        return [], [], "unreadable", f"not {enc}: {e}"
+    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=rd.get("delimiter", ","),
+                           quotechar=rd.get("quotechar", '"')))
+    if rd.get("header", True):
+        if not rows:
+            return [], [], "empty", "no header"
+        header, body = rows[0], rows[1:]
+    else:
+        header, body = list(spec.expected_schema), rows
     ragged = [i for i, r in enumerate(body) if len(r) != len(header)]
     if ragged:
         if ragged == [len(body) - 1] or not raw.endswith(b"\n"):
@@ -126,41 +141,63 @@ def _read_csv(raw: bytes) -> tuple[list, list, str, str]:
     return header, [dict(zip(header, r)) for r in body], "ok", ""
 
 
-def _read_json(raw: bytes) -> tuple[list, list, str, str, dict]:
+def _at(doc, path: str | None):
+    """Value at a dotted key path ('meta.count'); (False, None) if any key is absent."""
+    cur = doc
+    for k in (path or "").split(".") if path else []:
+        if not isinstance(cur, dict) or k not in cur:
+            return False, None
+        cur = cur[k]
+    return True, cur
+
+
+def _ts(value) -> dt.datetime | None:
     try:
-        doc = json.loads(raw.decode("utf-8"))
+        return dt.datetime.fromisoformat(str(value).strip()).replace(tzinfo=None)
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_json(raw: bytes, spec: SourceSpec) -> tuple[list, list, str, str, dict]:
+    """A JSON document: the records are the list at reader.records_path (the document itself when
+    no path is declared). Optional declared paths: a record count (fewer records than declared =
+    truncated), a generation timestamp and a covered window. Returns (cols, records, status,
+    detail, meta)."""
+    rd = spec.reader
+    try:
+        doc = json.loads(raw.decode(_encoding(rd.get("encoding"))))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         return [], [], "truncated", f"JSON parse error: {e}", {}
-    env: dict = {}
-    if isinstance(doc, list):
-        records = doc
-    elif isinstance(doc, dict):
-        key = "events" if "events" in doc else next(
-            (k for k, v in doc.items() if isinstance(v, list)), None)
-        if key is None:
-            return [], [], "unreadable", "no records array", {}
-        records, env = doc[key], doc
-    else:
-        return [], [], "unreadable", "unexpected JSON root", {}
+    found, records = _at(doc, rd.get("records_path"))
+    if not found or not isinstance(records, list):
+        where = f"at {rd['records_path']!r}" if rd.get("records_path") else "at the document root"
+        return [], [], "unreadable", f"no records list {where}", {}
     if not all(isinstance(r, dict) for r in records):
         return [], [], "unreadable", "non-object records", {}
-    declared = env.get("record_count")
-    # Fewer events than the page declares = cut short. MORE events than declared is not a
-    # truncation (e.g. rows re-delivered/appended): the page stays readable so the content
+    meta: dict = {}
+    for key in ("record_count", "generated_at", "window_start", "window_end"):
+        path = rd.get(f"{key}_path")
+        if path:
+            ok, v = _at(doc, path)
+            if ok:
+                meta[key] = v
+    declared = meta.get("record_count")
+    # Fewer records than the document declares = cut short. MORE than declared is not a
+    # truncation (e.g. rows re-delivered/appended): the file stays readable so the content
     # checks (duplicates, ordering, window, ...) can see what is actually in it.
-    if declared is not None and declared > len(records):
-        return [], [], "truncated", f"record_count {declared} != {len(records)} events", env
+    if isinstance(declared, int) and declared > len(records):
+        return [], [], "truncated", f"declared record count {declared} != {len(records)} records", meta
     cols: list = []
     for r in records:
         for k in r:
             if k not in cols:
                 cols.append(k)
-    return cols, records, "ok", "", env
+    return cols, records, "ok", "", meta
 
 
-def _read_jsonl(raw: bytes) -> tuple[list, list, str, str, list]:
+def _read_jsonl(raw: bytes, spec: SourceSpec) -> tuple[list, list, str, str, list]:
     """Line-delimited JSON. Unparsable lines are *counted*, not silently skipped."""
-    text = raw.decode("utf-8", errors="replace")
+    text = raw.decode(_encoding(spec.reader.get("encoding")), errors="replace")
     records, bad, last_bad = [], [], False
     lines = text.split("\n")
     for n, line in enumerate(lines, 1):
@@ -207,9 +244,12 @@ def _xl_value(v):
 def _read_xlsx(path: Path, spec: SourceSpec) -> tuple[dict, str, str]:
     """Open a workbook, pick the worksheet, find the header row *by content*.
 
-    The header row is the first row in the top 30 whose cells match >= 3 expected column names
-    after case/space/punctuation folding ("Product Code" == product_code). Headers that fold
-    to an expected name are renamed to it; anything else keeps its raw text.
+    The worksheet is reader.sheet when present, else the first one. The header row is the row in
+    the top 30 whose cells match the most expected column names after case/space/punctuation
+    folding ("Item Code" == item_code), and at least min(3, number of contract columns) of
+    them. Headers that fold to an expected name are renamed to it; anything else keeps its raw
+    text. reader.header_row is the *expected* row: a different one is reported by the schema
+    family, not refused here.
     """
     import openpyxl
     try:
@@ -229,7 +269,7 @@ def _read_xlsx(path: Path, spec: SourceSpec) -> tuple[dict, str, str]:
         hits = sum(_norm_header(c) in canon for c in row if c is not None)
         if hits > best:
             best, best_i = hits, i
-    if best_i is None or best < 3:
+    if best_i is None or best < min(3, len(canon)):
         return info, "unreadable", f"header row not found (best match {best} columns)"
     header = [canon.get(_norm_header(c), str(c).strip()) if c is not None else None
               for c in rows[best_i]]
@@ -270,13 +310,13 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
         return p
     if spec.format not in CONTENT_FORMATS:
         return p                                   # existence/size/mtime only
-    env: dict = {}
+    meta: dict = {}
     if spec.format == "csv":
-        cols, recs, p.status, p.detail = _read_csv(slot.path.read_bytes())
+        cols, recs, p.status, p.detail = _read_csv(slot.path.read_bytes(), spec)
     elif spec.format == "json":
-        cols, recs, p.status, p.detail, env = _read_json(slot.path.read_bytes())
+        cols, recs, p.status, p.detail, meta = _read_json(slot.path.read_bytes(), spec)
     elif spec.format == "jsonl":
-        cols, recs, p.status, p.detail, p.corrupt_lines = _read_jsonl(slot.path.read_bytes())
+        cols, recs, p.status, p.detail, p.corrupt_lines = _read_jsonl(slot.path.read_bytes(), spec)
     elif spec.format == "xlsx":
         info, p.status, p.detail = _read_xlsx(slot.path, spec)
         p.sheet, p.sheet_names = info.get("sheet"), info.get("sheet_names", [])
@@ -284,12 +324,9 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
         cols, recs = info.get("columns", []), info.get("records", [])
     else:
         cols, recs, p.status, p.detail = _read_sqlite(slot.path, slot.table)
-    p.envelope = env
-    if env.get("generated_at"):
-        try:
-            p.generated_at = dt.datetime.fromisoformat(env["generated_at"]).replace(tzinfo=None)
-        except (TypeError, ValueError):
-            pass
+    p.generated_at = _ts(meta["generated_at"]) if "generated_at" in meta else None
+    lo, hi = _ts(meta.get("window_start")), _ts(meta.get("window_end"))
+    p.window = (lo, hi) if lo and hi else None
     if p.status != "ok":
         return p
     p.columns, p.records, p.row_count = cols, recs, len(recs)

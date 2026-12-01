@@ -1,52 +1,100 @@
-"""Read pipeline manifests and compile them into per-source check specs."""
+"""Load v2 contracts (docs/contract.md) and compile each source into a SourceSpec for the checks.
+
+Everything dataset-specific detection knows about a source comes from here: format and reader
+options, schedule, delivery, keys, formats, ranges, closed value sets, ordering and series
+behaviour, and the referential pairs. Loading validates strictly (pipeline_agent/contracts/schema.py)
+and raises ContractError listing every problem; nothing is defaulted silently.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
-import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
+from ..contracts import schema as CS
+
+
+class ContractError(ValueError):
+    """One or more contracts are invalid; ``errors`` lists every problem."""
+
+    def __init__(self, errors: list, where: str = ""):
+        self.errors = list(errors)
+        head = f"{where}: " if where else ""
+        super().__init__(head + f"{len(self.errors)} contract error(s):\n  " + "\n  ".join(self.errors))
+
+
+def _freeze(v):
+    return json.loads(json.dumps(v, sort_keys=True, default=str)) if v is not None else None
+
 
 @dataclass(frozen=True)
 class SourceSpec:
-    """Everything the checks need to know about one manifest source."""
+    """Everything the checks need to know about one contract source."""
 
     source_id: str
     format: str
     path_pattern: str
-    expected_schema: dict          # column -> dtype string, in manifest order
-    baseline_rows: int             # total_rows seen at build
-    baseline_files: int
-    null_baselines: dict           # column -> null rate seen at build
-    key_columns: frozenset
-    formats: dict = field(default_factory=dict, hash=False)   # column -> regex
-    unique_keys: tuple = ()        # tuple of column-tuples declared unique (validation_checks)
-    range_bounds: dict = field(default_factory=dict, hash=False)  # col -> (min, max) hard bounds
-    sheet: str | None = None       # expected worksheet name (xlsx), from observed.layout
-    header_row: int | None = None  # expected 1-based header row (xlsx), from observed.layout
-    # How each period's file relates to the previous one (manifest `delivery`, default incremental):
+    expected_schema: dict = field(hash=False)          # column -> dtype, in contract order
+    cadence: str = "static"                            # hourly|daily|weekly|irregular|static
+    period: str = "none"                               # filename|none
+    weekday: int | None = None                         # weekly: due day (0 = Monday)
+    available_after_hours: float | None = None
+    lateness_tolerance_hours: float | None = None      # None: the threshold default
+    max_silence_days: int | None = None                # irregular only
+    reader: dict = field(default_factory=dict, hash=False)
+    # How each period's file relates to the previous one (contract `delivery`):
     #   incremental - every period carries new records; a file equal to the previous one is stale.
-    #   snapshot    - every period re-delivers the full current state (e.g. a customer master), so
-    #                 equality with the previous period is normal; stale = unchanged for more than
-    #                 `max_unchanged_periods` consecutive periods (required for snapshot sources).
+    #   snapshot    - every period re-delivers the full current state, so equality with the previous
+    #                 period is normal; stale = unchanged for more than max_unchanged_periods
+    #                 consecutive periods (an integer, or 'learned': the learned longest run).
     delivery: str = "incremental"
-    max_unchanged_periods: int | None = None
+    max_unchanged_periods: int | str | None = None
+    unique_keys: tuple = ()                            # tuple of column-tuples
+    key_columns: frozenset = frozenset()               # critical_columns: severity "key"
+    formats: dict = field(default_factory=dict, hash=False)        # column -> regex
+    null_tolerance: dict = field(default_factory=dict, hash=False)  # column -> allowed increase
+    ranges: dict = field(default_factory=dict, hash=False)          # column -> {learn, min, max, ...}
+    closed_sets: tuple = ()
+    ordering: dict | None = field(default=None, hash=False)        # {time_column, within_period, sorted}
+    series: dict | None = field(default=None, hash=False)          # {entity_column, time_column, value_columns}
+    observed: dict = field(default_factory=dict, hash=False)       # build-time note; not read by checks
+
+    @property
+    def table(self) -> str | None:
+        return self.reader.get("table") if self.format == "sqlite" else None
+
+    @property
+    def sheet(self) -> str | None:
+        return self.reader.get("sheet") if self.format == "xlsx" else None
+
+    @property
+    def header_row(self) -> int | None:
+        return self.reader.get("header_row") if self.format == "xlsx" else None
+
+    @property
+    def dated(self) -> bool:
+        return self.cadence != "static"
 
     @property
     def fingerprint(self) -> str:
-        """Identity of the *checks* (same source in two manifests -> same value)."""
-        blob = json.dumps([self.source_id, self.format, self.path_pattern,
-                           list(self.expected_schema.items()),
-                           sorted(self.key_columns), self.formats,
-                           [list(k) for k in self.unique_keys],
-                           sorted(self.range_bounds.items(), key=str)]
-                          # non-default delivery only, so existing fingerprints are unchanged
-                          + ([self.delivery, self.max_unchanged_periods]
-                             if self.delivery != "incremental" else []), sort_keys=True)
+        """Identity of the *checks* (the same source in two contracts -> the same value)."""
+        blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k != "observed"},
+                          sort_keys=True, default=str)
         return hashlib.sha1(blob.encode()).hexdigest()[:12]
+
+
+@dataclass(frozen=True)
+class Reference:
+    """Child column values must appear among the parents' column values (their union)."""
+    child: tuple                 # (source_id, column)
+    parents: tuple               # ((source_id, column), ...)
+
+    @property
+    def label(self) -> str:
+        return "|".join(f"{s}.{c}" for s, c in self.parents)
 
 
 @dataclass(frozen=True)
@@ -56,130 +104,85 @@ class Manifest:
     dest_table: str
     dest_path: str
     path: Path | None = None
-    referential: tuple = ()     # (child "dir.col", parent "dir.col") pairs the manifest declares
-    load_time_column: str | None = "loaded_at"   # warehouse column holding each row's load time
+    references: tuple = ()          # Reference, as declared in this contract
+    load_time_column: str | None = None   # destination column holding each row's load time
 
 
-def _key_columns(raw_source: dict, manifest: dict, cfg: dict) -> frozenset:
-    """Key columns: config wins, else columns of the manifest's `unique` checks."""
-    sid = raw_source["id"]
-    schema = raw_source.get("expected_schema", {})
-    if sid in cfg.get("key_columns", {}):
-        return frozenset(cfg["key_columns"][sid])
-    cols = set()
-    for chk in manifest.get("validation_checks", []):
-        if chk.get("type") == "unique":
-            cols.update(c for c in chk.get("params", {}).get("columns", []) if c in schema)
-    return frozenset(cols)
+def compile_source(s: dict) -> SourceSpec:
+    sch = s["schedule"]
+    return SourceSpec(
+        source_id=s["id"], format=s["format"], path_pattern=s["path_pattern"],
+        expected_schema=dict(s["expected_schema"]),
+        cadence=sch["cadence"], period=sch["period"], weekday=sch.get("weekday"),
+        available_after_hours=(float(sch["available_after_hours"])
+                               if sch.get("available_after_hours") is not None else None),
+        lateness_tolerance_hours=(float(sch["lateness_tolerance_hours"])
+                                  if sch.get("lateness_tolerance_hours") is not None else None),
+        max_silence_days=sch.get("max_silence_days"),
+        reader=dict(s.get("reader") or {}),
+        delivery=s.get("delivery", "incremental"),
+        max_unchanged_periods=s.get("max_unchanged_periods"),
+        unique_keys=tuple(tuple(k) for k in s.get("unique") or ()),
+        key_columns=frozenset(s.get("critical_columns") or ()),
+        formats=dict(s.get("formats") or {}),
+        null_tolerance=dict(s.get("null_tolerance") or {}),
+        ranges={c: dict(r) for c, r in (s.get("ranges") or {}).items()},
+        closed_sets=tuple(s.get("closed_sets") or ()),
+        ordering=dict(s["ordering"]) if s.get("ordering") else None,
+        series=dict(s["series"]) if s.get("series") else None,
+        observed=dict(s.get("observed") or {}),
+    )
 
 
-def _unique_keys(raw_source: dict, manifest: dict) -> tuple:
-    """Uniqueness constraints that apply to this *source*.
-
-    A ``unique`` check applies when it names this source (``params.source``) or when the
-    manifest has a single source (the check is then about that source's rows). In a
-    multi-source manifest an unnamed ``unique`` is about the destination table, not any one
-    source, so it is ignored here.
-    """
-    schema = raw_source.get("expected_schema", {})
-    single = len(manifest.get("sources", [])) == 1
-    keys = []
-    for chk in manifest.get("validation_checks", []):
-        if chk.get("type") != "unique":
-            continue
-        params = chk.get("params", {})
-        if params.get("source", raw_source["id"] if single else None) != raw_source["id"]:
-            continue
-        # Derived columns (e.g. stock_counts' week/source_file, taken from the filename)
-        # are constant inside one file, so dropping them keeps the key meaningful per file.
-        cols = tuple(c for c in (params.get("columns") or params.get("key") or ())
-                     if c in schema)
-        if cols and cols not in keys:
-            keys.append(cols)
-    return tuple(keys)
+def read_contract(path: Path) -> dict:
+    """Parse and validate one contract document; ContractError on any problem."""
+    path = Path(path)
+    try:
+        raw = yaml.safe_load(path.read_text())
+    except yaml.YAMLError as e:
+        raise ContractError([f"not valid YAML: {e}"], str(path)) from None
+    errors = CS.validate_contract(raw)
+    if errors:
+        raise ContractError(errors, str(path))
+    return raw
 
 
-def _range_bounds(raw_source: dict, manifest: dict) -> dict:
-    """Hard [min, max] bounds from ``range`` checks whose columns belong to this source."""
-    schema = raw_source.get("expected_schema", {})
-    single = len(manifest.get("sources", [])) == 1
+def build_manifest(raw: dict, path: Path | None = None) -> Manifest:
+    dest = raw["destination"]
+    refs = tuple(Reference((r["child"]["source"], r["child"]["column"]),
+                           tuple((p["source"], p["column"]) for p in r["parent"]))
+                 for r in raw.get("references") or [])
+    return Manifest(raw["pipeline_id"], tuple(compile_source(s) for s in raw["sources"]),
+                    dest["table"], dest["path"], Path(path) if path else None, refs,
+                    dest.get("load_time_column"))
+
+
+def load_manifest(path: Path, cfg: dict | None = None) -> Manifest:
+    """One contract on its own (its references may name sources of other contracts; those are
+    resolved when the whole set is loaded)."""
+    return build_manifest(read_contract(path), path)
+
+
+def load_manifests(directory: Path, cfg: dict | None = None) -> list[Manifest]:
+    """Every ``*.yaml`` contract in a directory (sorted by name), validated as a set."""
+    raws, errors = {}, []
+    paths = sorted(Path(directory).glob("*.yaml"))
+    for p in paths:
+        try:
+            raws[p.name] = read_contract(p)
+        except ContractError as e:
+            errors += [f"{p.name}: {x}" for x in e.errors]
+    if not errors:
+        errors = CS.validate_set(raws)
+    if errors:
+        raise ContractError(errors, str(directory))
+    return [build_manifest(raws[p.name], p) for p in paths]
+
+
+def sources_by_id(manifests) -> dict:
+    """source_id -> SourceSpec over a set of manifests (shared sources are declared identically)."""
     out: dict = {}
-    for chk in manifest.get("validation_checks", []):
-        if chk.get("type") != "range":
-            continue
-        params = chk.get("params", {})
-        if params.get("source", raw_source["id"] if single else None) != raw_source["id"]:
-            continue
-        cols = params.get("columns") or [params.get("column")]
-        lo = params.get("min", params.get("min_exclusive"))
-        hi = params.get("max", params.get("max_exclusive"))
-        for c in cols:
-            if c in schema:
-                out[c] = (lo, hi)
-    return out
-
-
-DELIVERY_KINDS = ("incremental", "snapshot")
-
-
-def _delivery(raw_source: dict, path) -> tuple[str, int | None]:
-    kind = raw_source.get("delivery", "incremental")
-    if kind not in DELIVERY_KINDS:
-        raise ValueError(f"{path}: source {raw_source['id']!r}: delivery must be one of "
-                         f"{', '.join(DELIVERY_KINDS)}, not {kind!r}")
-    n = raw_source.get("max_unchanged_periods")
-    if kind == "snapshot" and (not isinstance(n, int) or isinstance(n, bool) or n < 0):
-        raise ValueError(f"{path}: source {raw_source['id']!r}: delivery: snapshot needs "
-                         "max_unchanged_periods (a non-negative integer)")
-    return kind, (n if kind == "snapshot" else None)
-
-
-def load_manifest(path: Path, cfg: dict) -> Manifest:
-    """Parse one manifest YAML file."""
-    raw = yaml.safe_load(Path(path).read_text())
-    sources = []
-    for s in raw.get("sources", []):
-        obs = s.get("observed", {})
-        delivery, max_unchanged = _delivery(s, path)
-        sources.append(SourceSpec(
-            source_id=s["id"], format=s["format"], path_pattern=s["path_pattern"],
-            expected_schema=dict(s.get("expected_schema", {})),
-            baseline_rows=int(obs.get("total_rows", 0)),
-            baseline_files=int(obs.get("files", 1) or 1),
-            null_baselines=dict(obs.get("null_rates", {})),
-            key_columns=_key_columns(s, raw, cfg),
-            formats=dict(cfg.get("formats", {}).get(s["id"], {})),
-            unique_keys=_unique_keys(s, raw),
-            range_bounds=_range_bounds(s, raw),
-            sheet=(re.search(r"sheet '([^']+)'", obs.get("layout", "")) or [None, None])[1],
-            header_row=(int(m.group(1)) if (m := re.search(r"header on row (\d+)",
-                                                            obs.get("layout", ""))) else None),
-            delivery=delivery, max_unchanged_periods=max_unchanged,
-        ))
-    dest = raw.get("destination", {})
-    refs = tuple((c["params"]["child"], c["params"]["parent"])
-                 for c in raw.get("validation_checks", [])
-                 if c.get("type") == "referential_integrity"
-                 and {"child", "parent"} <= set(c.get("params", {})))
-    return Manifest(raw["pipeline_id"], tuple(sources), dest.get("table", ""),
-                    dest.get("path", ""), Path(path), refs)
-
-
-def load_manifests(directory: Path, cfg: dict) -> list[Manifest]:
-    """Load every ``*.yaml`` manifest in a directory (sorted by name).
-
-    A source shared by several manifests is checked once, so its declared uniqueness and
-    range constraints are merged (union) across them -- otherwise the result would depend
-    on which manifest happened to be loaded first.
-    """
-    manifests = [load_manifest(p, cfg) for p in sorted(Path(directory).glob("*.yaml"))]
-    keys: dict = {}
-    bounds: dict = {}
     for m in manifests:
         for s in m.sources:
-            ks = keys.setdefault(s.source_id, [])
-            ks += [k for k in s.unique_keys if k not in ks]
-            bounds.setdefault(s.source_id, {}).update(s.range_bounds)
-    return [replace(m, sources=tuple(
-        replace(s, unique_keys=tuple(keys[s.source_id]), range_bounds=dict(bounds[s.source_id]))
-        for s in m.sources)) for m in manifests]
+            out.setdefault(s.source_id, s)
+    return out

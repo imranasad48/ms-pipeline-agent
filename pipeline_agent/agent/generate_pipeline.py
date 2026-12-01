@@ -6,6 +6,7 @@ agent inspects and self-tests against: the workspace's one data root, the same f
 Restricted files (workspace.yaml restricted_files; --restricted or $PA_RESTRICTED_FILES, one pattern
 per line) are named in the instructions so the agent never opens them."""
 import argparse, os, sys, anyio
+from pathlib import Path
 from claude_agent_sdk import query, ClaudeAgentOptions
 
 SYSTEM = """You are the Pipeline Generation Agent inside a self-healing data
@@ -22,7 +23,7 @@ ENVIRONMENT (current working directory is the workspace folder):
   defaults:  DATA_ROOT (default /opt/pa/data) and
   WAREHOUSE_DB (default /opt/pa/warehouse/warehouse.db).
 - DAG files go in ./pipelines/, importable pipeline logic in ./pipelines/<pipeline_id>/,
-  the contract (manifest) in ./contracts/<pipeline_id>.yaml.
+  the contract (v2) in ./contracts/<pipeline_id>.yaml.
 
 MANDATORY WORKFLOW:
 1. INSPECT: list and sample the relevant source files. Infer the schema
@@ -39,24 +40,23 @@ MANDATORY WORKFLOW:
    using the project venv python (@@PYTHON@@). Then query the output
    db and verify every assertion from step 2. If anything fails, diagnose,
    fix, re-run. Maximum 5 repair attempts, then stop and report failure.
-5. MANIFEST: write contracts/<pipeline_id>.yaml with exactly this structure:
-   manifest_version, pipeline_id, brief (verbatim), created,
-   sources: [ {id, format, path_pattern, expected_schema: {col: type},
-               observed: {files, total_rows, null_rates}} ],
-   steps: [ {id, file, function, description} ]   (file: pipelines/<pipeline_id>/pipeline.py),
-   validation_checks: [ {id, type, description, params} ],
-   destination: {type, table, path},
-   build: {test_db, attempts_used, status}, version: 1.
-   path_pattern starts with ${DATA_ROOT}/ (e.g. ${DATA_ROOT}/crm/orders_*.csv).
-   Detection checks every source against this contract, so:
-   - expected_schema types describe the SOURCE values (not the warehouse
-     column) and use only: string, int64, float64, bool, date, datetime
-     (e.g. a Yes/No column is string).
-   - observed.null_rates count empty strings as null, like NULL/None/NaN/N/A.
-   - If each file re-delivers the full current state (e.g. a master list)
-     instead of new records, add to that source: delivery: snapshot and
-     max_unchanged_periods: N, N >= the longest run of consecutive unchanged
-     files observed.
+5. CONTRACT: write contracts/<pipeline_id>.yaml in contract format v2, exactly as
+   specified in @@CONTRACT_DOC@@ (read it first; unknown fields are errors).
+   brief (verbatim), created, version: 1, steps (file: pipelines/<pipeline_id>/pipeline.py),
+   validation_checks (assertions on the destination table), destination
+   {type: sqlite, table, path: "${WAREHOUSE_DB}", load_time_column} and build
+   {test_db, attempts_used, status}. Per source declare what you OBSERVED, never guess:
+   - path_pattern starting with ${DATA_ROOT}/, with explicit date tokens for
+     the period in the file name,
+     and a schedule (cadence, period, due time) matching how the files arrive;
+   - reader options the files need (delimiter, encoding, records path, sheet, ...);
+   - expected_schema types describe the SOURCE values (not the warehouse column);
+   - unique keys, critical columns, ranges for numeric columns, closed value sets,
+     ordering and series where the data has them; references between sources by id;
+   - snapshot delivery (with max_unchanged_periods) when each file re-delivers the
+     full current state instead of new records.
+   Then run: @@PYTHON@@ -m pipeline_agent contracts validate <pipeline_id>
+   and fix the contract until it prints VALID.
 6. REPORT: print a final line 'FINAL STATUS: SUCCESS' or 'FINAL STATUS: FAILED
    <reason>', plus a 3-line summary of what was built.
 
@@ -78,7 +78,9 @@ def _restricted_text(patterns) -> str:
 def system_prompt(data_root: str, restricted=(), python: str | None = None) -> str:
     """SYSTEM with the data root, the project python and the restricted patterns filled in."""
     root = str(data_root).rstrip("/")
+    doc = Path(__file__).resolve().parents[2] / "docs" / "contract.md"
     return (SYSTEM.replace("@@DATA_ROOT@@", root).replace("@@PYTHON@@", python or sys.executable)
+                  .replace("@@CONTRACT_DOC@@", str(doc))
                   .replace("@@RESTRICTED@@", _restricted_text(restricted)))
 
 

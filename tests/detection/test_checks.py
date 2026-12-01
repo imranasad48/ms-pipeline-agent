@@ -61,11 +61,15 @@ def test_date_format_drift_in_string_column_is_type_change(world):
     rows = world.csv_rows()
     rows[0][4] = "14/08/2026"
     world.write_csv(rows=rows)
-    world.cfg["formats"] = {}      # formats come from the spec, so rebuild it
+    # the contract declares order_date's format; without it the value is just a string
+    import yaml
     from pipeline_agent.detection.manifest import load_manifest
-    world.cfg["formats"] = {"crm_sales_orders_csv": {"order_date": r"^\d{4}-\d{2}-\d{2}$"}}
-    world.manifest = load_manifest(world.root / "manifest.yaml", world.cfg)
     assert world.check_ids() == {"schema.type_change:order_date"}
+    raw = yaml.safe_load((world.root / "manifest.yaml").read_text())
+    del raw["sources"][0]["formats"]
+    (world.root / "manifest.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    world.manifest = load_manifest(world.root / "manifest.yaml", world.cfg)
+    assert world.check_ids() == set()
 
 
 def test_json_missing_and_renamed_keys(world):

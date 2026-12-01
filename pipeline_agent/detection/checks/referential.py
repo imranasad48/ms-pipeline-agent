@@ -1,30 +1,30 @@
-"""Referential family: child keys present in the parent source, at daily granularity.
+"""Referential family: child keys present in the parent sources, and closed value sets.
 
-Pairs come from the manifest (``referential_integrity``: child "3pl.sales_order_id", parent
-"crm.order_id") plus ``config.yaml -> referential.extra``. "3pl"/"crm" are the first directory
-of a source's path (the same name the calendar uses); a ref "crm.order_id" means every source in
-that directory whose contract has the column (a directory can hold several sources: the CRM
-order lines and the CRM customer master both live in crm/). Child side: each such source is
-checked. Parent side: the keys of all of them together, reliable only if each is reliable. For business date D the child side is
-D's files; the parent side is the parent's whole history up to D (a delayed shipment can
-reference an order placed many days earlier). The check is skipped for a day when the parent's
-recent files are missing or stale (freshness / stale checks already report those). ``known_values`` pairs a column
-with the set of values seen in clean data (small domains such as device/location ids).
+References come from the contracts' ``references`` (docs/contract.md): a child {source, column}
+and one or more parent {source, column} whose values together form the allowed keys. Sources are
+named by id, so a reference may cross pipelines; a reference whose parent source is not among the
+loaded contracts (one contract loaded on its own) is skipped and counted, never guessed.
+
+For business date D the child side is D's files; the parent side is every parent file up to D
+(``history_days``): a child may reference a parent record delivered many days earlier, while a
+genuine orphan is in no parent file at all. The check is skipped for a day when a parent's recent
+files (``required_days``) are missing, unreadable or a stale re-send -- the freshness and stale
+checks report those, and absence proves nothing then.
+
+Closed value sets (contract ``closed_sets``): the column's values must belong to the set learned
+from the history (`pa learn`; detection/learn.py says how rare values are kept out of it).
 """
 from __future__ import annotations
 
 import datetime as dt
 from collections import defaultdict
 
+from ..manifest import sources_by_id
 from ..readers import profile_file
-from ..schedule import expected_files, source_dir
+from ..schedule import expected_files
+from ..status import column_learned
 from .common import emit
 from .context import Context
-
-
-def _parse(ref: str) -> tuple[str, str]:
-    d, _, col = ref.partition(".")
-    return d, col
 
 
 def _file_keys(spec, slot, col: str, ctx: Context) -> tuple:
@@ -36,22 +36,20 @@ def _file_keys(spec, slot, col: str, ctx: Context) -> tuple:
     except OSError:
         return False, frozenset(), ""
     if key not in ctx.cache:
-        p = profile_file(slot, spec, ctx.config["nulls"]["null_tokens"])
+        p = profile_file(slot, spec, ctx.cfg(spec)["nulls"]["null_tokens"])
         ctx.cache[key] = (p.readable, frozenset(r.get(col) for r in p.records
                                                 if r.get(col) is not None), p.content_hash)
     return ctx.cache[key]
 
 
-def _parent_keys(spec, col: str, business_date: dt.date, ctx: Context):
+def _parent_keys(spec, col: str, business_date: dt.date, ctx: Context, cfg: dict):
     """(keys, reliable). keys = the column's values over the parent's whole history up to the
-    date (a delayed shipment may reference an order many days old; a genuine orphan is in no
-    file at all). reliable = every parent file due in the last ``required_days`` is readable
-    and none is a stale re-send of its predecessor -- otherwise absence proves nothing."""
-    cfg = ctx.config["referential"]
+    date. reliable = every parent file due in the last ``required_days`` is readable and none is a
+    stale re-send of its predecessor -- otherwise absence proves nothing."""
     seen_rel, keys, reliable, prev_hash, started = set(), set(), True, None, False
     for back in range(cfg["history_days"], -1, -1):
         for slot in expected_files(spec, business_date - dt.timedelta(days=back),
-                                   ctx.data_root, ctx.config):
+                                   ctx.data_root, cache=ctx.cache):
             if slot.rel in seen_rel:
                 continue
             seen_rel.add(slot.rel)
@@ -69,50 +67,25 @@ def _parent_keys(spec, col: str, business_date: dt.date, ctx: Context):
     return keys, reliable
 
 
-def referential_pairs(manifests, ctx: Context) -> list:
-    """Unique (child ref, parent ref) pairs: manifest-declared first, then config extras."""
-    pairs = []
-    for m in manifests:
-        pairs += [tuple(x) for x in m.referential]
-    pairs += [(e["child"], e["parent"]) for e in ctx.config["referential"]["extra"]]
-    return list(dict.fromkeys(pairs))
-
-
 def check_referential(manifests, business_date: dt.date, ctx: Context, profiles_of) -> dict:
     """Return {child source fingerprint: [Finding]}. ``profiles_of(spec)`` -> this date's profiles."""
-    cfg = ctx.config["referential"]
-    by_dir: dict = {}
-    for m in manifests:
-        for s in m.sources:
-            group = by_dir.setdefault(source_dir(s), [])
-            if all(s.fingerprint != x.fingerprint for x in group):
-                group.append(s)
-
-    def having(d: str, col: str) -> list:
-        return [s for s in by_dir.get(d, []) if col in s.expected_schema]
-
+    specs = sources_by_id(manifests)
     out: dict = defaultdict(list)
-    for child_ref, parent_ref in referential_pairs(manifests, ctx):
-        (cdir, ccol), (pdir, pcol) = _parse(child_ref), _parse(parent_ref)
-        parents = having(pdir, pcol)
-        if not parents:
+    refs = list(dict.fromkeys(r for m in manifests for r in m.references))
+    for ref in refs:
+        child = specs.get(ref.child[0])
+        parents = [(specs.get(sid), col) for sid, col in ref.parents]
+        if child is None or any(s is None for s, _ in parents):
+            ctx.stats.evaluate("referential.skipped_source_not_loaded")
             continue
-        for child in having(cdir, ccol):
-            _check_pair(child, ccol, parents, pdir, pcol, business_date, ctx, profiles_of, cfg, out)
-    _check_known_values(manifests, ctx, profiles_of, cfg, out)
+        _check_pair(child, ref, parents, business_date, ctx, profiles_of, out)
+    _check_closed_sets(specs, ctx, profiles_of, out)
     return out
 
 
-def _union_parent_keys(parents: list, col: str, business_date: dt.date, ctx: Context):
-    keys, reliable = set(), True
-    for spec in parents:
-        k, ok = _parent_keys(spec, col, business_date, ctx)
-        keys |= k
-        reliable = reliable and ok
-    return keys, reliable
-
-
-def _check_pair(child, ccol, parents, pdir, pcol, business_date, ctx, profiles_of, cfg, out) -> None:
+def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> None:
+    cfg = ctx.cfg(child)["referential"]
+    ccol = ref.child[1]
     profiles = [p for p in profiles_of(child) if p.readable and p.records]
     if not profiles:
         return
@@ -124,7 +97,11 @@ def _check_pair(child, ccol, parents, pdir, pcol, business_date, ctx, profiles_o
         if not vals:
             continue
         if parent_keys is None:
-            parent_keys, reliable = _union_parent_keys(parents, pcol, business_date, ctx)
+            parent_keys, reliable = set(), True
+            for spec, pcol in parents:
+                k, ok = _parent_keys(spec, pcol, business_date, ctx, cfg)
+                parent_keys |= k
+                reliable = reliable and ok
             if not reliable:            # parent file missing/stale: cannot judge orphans
                 ctx.stats.evaluate("referential.skipped_unreliable_parent")
                 break
@@ -136,37 +113,32 @@ def _check_pair(child, ccol, parents, pdir, pcol, business_date, ctx, profiles_o
                               "examples": sorted(set(map(str, bad)))[:3]}
     if orphans:
         out[child.fingerprint].append(emit(
-            ctx, child, "referential", f"referential.orphan:{ccol}->{pdir}.{pcol}",
+            ctx, child, "referential", f"referential.orphan:{ccol}->{ref.label}",
             "referential.orphan", ccol in child.key_columns,
-            {"child_keys_subset_of": "|".join(f"{x.source_id}.{pcol}" for x in parents),
-             "parent_required_days": cfg["required_days"]}, orphans))
+            {"child_keys_subset_of": ref.label, "parent_required_days": cfg["required_days"]},
+            orphans))
 
 
-def _check_known_values(manifests, ctx: Context, profiles_of, cfg, out) -> None:
-    """known-value domains learned from clean data"""
-    known = ctx.config["baselines"].get("known_values", {})
-    seen = set()
-    for m in manifests:
-        for spec in m.sources:
-            if spec.fingerprint in seen:
+def _check_closed_sets(specs: dict, ctx: Context, profiles_of, out) -> None:
+    for spec in specs.values():
+        for col in spec.closed_sets:
+            entry, _ = column_learned(ctx.cfg(spec), spec, "closed_sets", col)
+            if entry is None or not entry.get("closed") or not entry.get("values"):
+                ctx.stats.evaluate("warming_up:referential.unknown_value")
                 continue
-            seen.add(spec.fingerprint)
-            for col in cfg["known_values"].get(spec.source_id, []):
-                domain = set(known.get(spec.source_id, {}).get(col, []))
-                if not domain:
+            domain = set(entry["values"])
+            orphans = {}
+            for p in profiles_of(spec):
+                if not p.readable or not p.records:
                     continue
-                orphans = {}
-                for p in profiles_of(spec):
-                    if not p.readable or not p.records:
-                        continue
-                    ctx.stats.evaluate("referential.orphan")
-                    vals = [r.get(col) for r in p.records if r.get(col) not in (None, "")]
-                    bad = [v for v in vals if v not in domain]
-                    if bad:
-                        orphans[p.rel] = {"orphans": len(bad), "of": len(vals),
-                                          "examples": sorted(set(map(str, bad)))[:3]}
-                if orphans:
-                    out[spec.fingerprint].append(emit(
-                        ctx, spec, "referential", f"referential.unknown_value:{col}",
-                        "referential.orphan", col in spec.key_columns,
-                        {"values_subset_of": "values seen in clean data"}, orphans))
+                ctx.stats.evaluate("referential.orphan")
+                vals = [r.get(col) for r in p.records if r.get(col) not in (None, "")]
+                bad = [v for v in vals if v not in domain]
+                if bad:
+                    orphans[p.rel] = {"orphans": len(bad), "of": len(vals),
+                                      "examples": sorted(set(map(str, bad)))[:3]}
+            if orphans:
+                out[spec.fingerprint].append(emit(
+                    ctx, spec, "referential", f"referential.unknown_value:{col}",
+                    "referential.orphan", col in spec.key_columns,
+                    {"values_subset_of": "the closed set learned from the history"}, orphans))

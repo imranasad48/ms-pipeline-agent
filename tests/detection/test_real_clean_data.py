@@ -7,8 +7,8 @@ import yaml
 
 from pipeline_agent import workspace as W
 from pipeline_agent.cli import main as pa
+from pipeline_agent.detection import learn as L
 from tests.detection.conftest import DAY, MANIFEST, World
-from tests.helpers import OVERLAY
 
 
 def _workspace(tmp_path, monkeypatch):
@@ -19,8 +19,7 @@ def _workspace(tmp_path, monkeypatch):
     ws = W.init(tmp_path / "ws", w.root, name="calib", timezone="UTC", git=False,
                 extra={"warehouse": str(w.warehouse)})
     (ws.contracts / "orders.yaml").write_text(yaml.safe_dump(MANIFEST, sort_keys=False))
-    (ws.root / "detection.yaml").write_text(OVERLAY.read_text())
-    ws.baselines.write_text(yaml.safe_dump(w.cfg["baselines"]))
+    L.write(w.cfg["learned"], ws.learned)           # learned values, as `pa learn` writes them
     (w.root / "manifest.yaml").unlink()             # the world's own copy is not data
     return w, ws
 

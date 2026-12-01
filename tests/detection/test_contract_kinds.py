@@ -21,23 +21,23 @@ import pytest
 import yaml
 
 from pipeline_agent.detection import config as C
-from tests.helpers import CONTRACTS, det_config  # noqa: F401
+from tests.helpers import CONTRACTS, det_config, set_learned  # noqa: F401
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.engine import run_date
 from pipeline_agent.detection.manifest import load_manifest
 from pipeline_agent.detection.schedule import expected_files
-from tests.detection.test_v2_checks import DAY, World2
+from tests.detection.test_v2_checks import DAY, ORPHAN, World2
 
 CUST = {
-    "manifest_version": 1, "pipeline_id": "a_customers",       # sorts before the order manifest
+    "contract_version": 2, "pipeline_id": "a_customers",       # sorts before the order manifest
     "sources": [{
         "id": "crm_customers_csv", "format": "csv",
-        "path_pattern": "${DATA_ROOT}/crm/customers_*.csv",
+        "path_pattern": "${DATA_ROOT}/crm/customers_{YYYY}-{MM}-{DD}.csv",
+        "schedule": {"cadence": "daily", "period": "filename", "available_after_hours": 26,
+                     "lateness_tolerance_hours": 1.0},
         "delivery": "snapshot", "max_unchanged_periods": 3,
         "expected_schema": {"customer_id": "string", "customer_name": "string"},
-        "observed": {"files": 1, "total_rows": 3,
-                     "null_rates": {"customer_id": 0.0, "customer_name": 0.0}}}],
-    "validation_checks": [{"id": "u", "type": "unique", "params": {"columns": ["customer_id"]}}],
+        "unique": [["customer_id"]]}],
     "destination": {"type": "sqlite", "table": "t", "path": "${WAREHOUSE_DB}"},
 }
 CUST_ROWS = [["C1", "Alpha"], ["C2", "Beta"], ["C3", "Gamma"]]
@@ -50,12 +50,14 @@ class WithCustomers:
         self.w = World2(root)
         (root / "m" / "a.yaml").write_text(yaml.safe_dump(raw or CUST, sort_keys=False))
         self.cust = load_manifest(root / "m" / "a.yaml", self.w.cfg)
+        set_learned(self.w.cfg, "crm_customers_csv", row_count=(3, 3),
+                    null_rates={"customer_id": 0.0, "customer_name": 0.0})
 
     def write_customers(self, day, rows=CUST_ROWS):
         p = self.w.root / "crm" / f"customers_{day}.csv"
         with open(p, "w", newline="") as f:
             csv.writer(f).writerows([["customer_id", "customer_name"], *rows])
-        slot = expected_files(self.cust.sources[0], day, self.w.root, self.w.cfg)[0]
+        slot = expected_files(self.cust.sources[0], day, self.w.root)[0]
         t = slot.available_at.timestamp()
         os.utime(p, (t, t))
 
@@ -108,7 +110,7 @@ def test_snapshot_without_a_window_is_a_manifest_error(tmp_path):
         load_manifest(tmp_path / "x.yaml", det_config())
     raw["sources"][0]["delivery"] = "daily-ish"
     (tmp_path / "x.yaml").write_text(yaml.safe_dump(raw))
-    with pytest.raises(ValueError, match="delivery must be one of"):
+    with pytest.raises(ValueError, match="delivery: must be one of"):
         load_manifest(tmp_path / "x.yaml", det_config())
 
 
@@ -132,16 +134,24 @@ def test_orphan_still_found_when_another_crm_source_loads_first(wc):
     ev = wc.w.tpl_events(8)
     ev[0]["sales_order_id"] = "SO-NOPE"
     wc.w.write_tpl(8, ev)
-    assert ("p2", "referential.orphan:sales_order_id->crm.order_id") in wc.ids()
+    assert ("p2", ORPHAN) in wc.ids()
+
+
+def _add_reference(wc, child, parents):
+    raw = yaml.safe_load((wc.w.root / "m" / "m.yaml").read_text())
+    raw["references"].append({"child": dict(zip(("source", "column"), child)),
+                              "parent": [dict(zip(("source", "column"), p)) for p in parents]})
+    (wc.w.root / "m" / "m.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    wc.w.manifest = load_manifest(wc.w.root / "m" / "m.yaml", wc.w.cfg)
 
 
 def test_child_ref_checks_the_source_that_has_the_column(wc):
-    wc.w.cfg["referential"]["extra"] = [{"child": "crm.order_id", "parent": "3pl.sales_order_id"}]
+    _add_reference(wc, ("crm_sales_orders_csv", "order_id"), [("tpl_shipment_events_json", "sales_order_id")])
     wc.history(2)
     rows = wc.w.crm_rows()
     rows[0][1] = "NOT-SHIPPED"
     wc.w.write_crm(rows=rows)
-    assert ("p2", "referential.orphan:order_id->3pl.sales_order_id") in wc.ids()
+    assert ("p2", "referential.orphan:order_id->tpl_shipment_events_json.sales_order_id") in wc.ids()
 
 
 def test_snapshot_parent_repeating_itself_does_not_disable_the_check(wc):
@@ -149,10 +159,9 @@ def test_snapshot_parent_repeating_itself_does_not_disable_the_check(wc):
     make the parent 'unreliable' -- a real orphan customer is still reported."""
     raw = yaml.safe_load((wc.w.root / "m" / "m.yaml").read_text())
     raw["sources"][1]["expected_schema"]["customer_id"] = "string"
-    raw["sources"][1]["observed"]["null_rates"]["customer_id"] = 0.0
     (wc.w.root / "m" / "m.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
-    wc.w.manifest = load_manifest(wc.w.root / "m" / "m.yaml", wc.w.cfg)
-    wc.w.cfg["referential"]["extra"] = [{"child": "3pl.customer_id", "parent": "crm.customer_id"}]
+    wc.w.cfg["learned"]["tpl_shipment_events_json"]["values"]["null_rates"]["rates"]["customer_id"] = 0.0
+    _add_reference(wc, ("tpl_shipment_events_json", "customer_id"), [("crm_customers_csv", "customer_id")])
     wc.history(3)
     for h in range(24):
         ev = wc.w.tpl_events(h)
@@ -164,7 +173,7 @@ def test_snapshot_parent_repeating_itself_does_not_disable_the_check(wc):
     for e in ev:
         e["customer_id"] = "C-GHOST"
     wc.w.write_tpl(9, ev)
-    assert ("p2", "referential.orphan:customer_id->crm.customer_id") in wc.ids()
+    assert ("p2", "referential.orphan:customer_id->crm_customers_csv.customer_id") in wc.ids()
 
 
 def test_incremental_parent_resend_still_disables_the_check(wc):
@@ -244,6 +253,9 @@ def _movements(root, empty_refs: int, n=100):
 @pytest.mark.parametrize("empty_refs,fires", [(35, False), (70, True)])
 def test_inventory_movements_baseline_still_catches_a_real_null_spike(tmp_path, empty_refs, fires):
     m, ctx = _real("inventory_movements", tmp_path)
+    # the clean-data null baseline, as `pa learn` stores it (v1 read it from observed.null_rates)
+    spec = m.sources[0]
+    set_learned(ctx.config, spec.source_id, null_rates=spec.observed["null_rates"])
     _movements(tmp_path, empty_refs)
     assert ("nulls.spike:reference_id" in _check_ids(m, ctx, DAY)) is fires
 

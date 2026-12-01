@@ -3,7 +3,7 @@
 Everything the evaluation reads or writes lives in an evaluation home folder outside the repo:
 
     <home>/evaluation.yaml   generator_dir (READ-ONLY: only ever copied), workspace (whose contracts,
-                             detection.yaml and baselines detection uses), seed, end_date
+                             thresholds and learned values detection uses), seed, end_date
     <home>/mapping.yaml      the scorer's statement of what "caught" means
     <home>/scenarios/        built scenarios (data + ground truth, read only by the scorer)
     <home>/results/          detection/, healing/, healing_runs/, eval_repo/, results.csv, summary.md

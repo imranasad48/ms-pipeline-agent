@@ -70,7 +70,7 @@ def _location_matches(inc: dict, inj: dict, window: int) -> bool:
 
 def _file_matches(inc: dict, inj: dict) -> bool:
     target = _norm(inj["target"])
-    if "/" not in target:            # ERP-style target (a table name): match on source + date only
+    if "/" not in target:            # a table target (no file path): match on source + date only
         return True
     if not inc["files"]:
         return True
@@ -81,23 +81,46 @@ def _matches_any(check_id: str, patterns: list) -> bool:
     return any(fnmatch.fnmatch(check_id, p) for p in patterns)
 
 
-def _record_count(data_root: Path | None, target: str):
-    """Records in a JSON-envelope target file (None = unknown / not applicable)."""
+def _owner(sources, rel: str):
+    """The contract source whose path pattern names this data-root-relative file."""
+    from pipeline_agent.contracts import periods as P
+    for spec in sources or ():
+        if spec.dated:
+            if P.compile_pattern(spec.path_pattern).fullmatch(rel):
+                return spec
+        elif P.relative(spec.path_pattern) == rel:
+            return spec
+    return None
+
+
+def _record_count(data_root: Path | None, target: str, sources=None):
+    """Records in a JSON target file (None = unknown / not applicable). Read with the reader options
+    of the contract source owning the file; without one, a JSON document's records are the document
+    itself when it is a list, or its only list-valued member."""
     if data_root is None or "/" not in target:
         return None
-    p = Path(data_root) / _norm(target)
+    rel = _norm(target)
+    p = Path(data_root) / rel
+    spec = _owner(sources, rel)
+    if spec is not None:
+        if spec.format != "json":
+            return None
+        from pipeline_agent.detection.readers import profile_file
+        from pipeline_agent.detection.schedule import _slot
+        prof = profile_file(_slot(spec, Path(data_root), rel, None, None), spec, [])
+        return prof.row_count if prof.readable else None
     try:
         d = json.loads(p.read_text())
     except (OSError, ValueError):
         return None
-    for key in ("events", "records"):
-        if isinstance(d, dict) and isinstance(d.get(key), list):
-            return len(d[key])
-    return None
+    if isinstance(d, list):
+        return len(d)
+    lists = [v for v in d.values() if isinstance(v, list)] if isinstance(d, dict) else []
+    return len(lists[0]) if len(lists) == 1 else None
 
 
 def score_scenario(failure_type: str, entries: list, incidents: list, mapping: dict,
-                   data_root: Path | None = None) -> dict:
+                   data_root: Path | None = None, sources=None) -> dict:
     """Pure scoring of one scenario. `entries` = manifest entries, `incidents` = load_incidents().
     `data_root` (optional) lets the grader check whether an injection had anything to act on."""
     tmap = mapping["types"][failure_type]
@@ -130,7 +153,7 @@ def score_scenario(failure_type: str, entries: list, incidents: list, mapping: d
             status, why = "uncovered", "no check family can see this failure type"
         elif inj["artifact_id"] in freshness_only and content_checks:
             status, why = "uncovered", "detector does not parse this format (freshness checks only)"
-        elif tmap.get("needs_records") and _record_count(data_root, inj["target"]) == 0:
+        elif tmap.get("needs_records") and _record_count(data_root, inj["target"], sources) == 0:
             status, why = "uncovered", "target file has zero records: no observable effect"
         else:
             hit = [i for i in cands if _matches_any(i["check_id"], primary)]
@@ -201,6 +224,16 @@ def mapped_sources(mapping: dict) -> set:
     return {v for v in (mapping.get("artifact_sources") or {}).values() if v}
 
 
+def _workspace_sources() -> list:
+    """The workspace contracts' sources (how each data file is read), or [] without a workspace."""
+    from pipeline_agent.detection.manifest import load_manifests, sources_by_id
+    ws = getattr(S, "WORKSPACE", None)
+    if not ws:
+        return []
+    from pipeline_agent import workspace as W
+    return list(sources_by_id(load_manifests(W.load(ws).contracts)).values())
+
+
 def score_types(types: list, seed: int, root: Path | None = None, mapping: dict | None = None,
                 out_dir: Path | None = None, mapped_sources_only: bool = False) -> list:
     """mapped_sources_only: score only incidents on sources named in artifact_sources. A workspace
@@ -210,6 +243,7 @@ def score_types(types: list, seed: int, root: Path | None = None, mapping: dict 
     keep = mapped_sources(mapping) if mapped_sources_only else None
     out = (out_dir or S.require("RESULTS_DIR")) / "detection"
     out.mkdir(parents=True, exist_ok=True)
+    sources = _workspace_sources()
     results = []
     for t in types:
         sdir = scenario_dir(t, seed, root)
@@ -223,7 +257,7 @@ def score_types(types: list, seed: int, root: Path | None = None, mapping: dict 
         incidents = load_incidents(db)
         if keep is not None:
             incidents = [i for i in incidents if i["source_id"] in keep]
-        res = score_scenario(t, entries, incidents, mapping, sdir / "data")
+        res = score_scenario(t, entries, incidents, mapping, sdir / "data", sources)
         res["seed"] = seed
         res["precision_scope"] = "mapped sources" if keep is not None else "all sources"
         (out / f"{t}.json").write_text(json.dumps(res, indent=1))

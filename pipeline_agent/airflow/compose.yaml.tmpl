@@ -43,8 +43,8 @@ x-airflow-common: &airflow-common
       target: /opt/pa/workspace/workspace.yaml
       read_only: true
     - type: bind
-      source: @@WS_DETECTION@@
-      target: /opt/pa/workspace/detection.yaml
+      source: @@WS_THRESHOLDS@@
+      target: /opt/pa/workspace/thresholds.yaml
       read_only: true
     - type: bind
       source: @@WS_CONTRACTS@@

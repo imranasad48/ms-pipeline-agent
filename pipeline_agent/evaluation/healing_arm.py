@@ -21,12 +21,22 @@ from .builder import scenario_dir
 from .scorer import first_injection_target, load_mapping
 
 EXPECTED_DOMAIN = "ESCALATED"
-# The live repo mutates whenever a human approves a heal (e.g. bce02a2 absorbed the 3PL vehicleId
-# rename), which would hand the agent an already-fixed pipeline. Evaluation therefore runs against a
+# The live repo mutates whenever a human approves a heal (e.g. bce02a2 absorbed a column rename),
+# which would hand the agent an already-fixed pipeline. Evaluation therefore runs against a
 # pinned SNAPSHOT of dags/ + manifests/: this git ref (default = parent of the first real heal),
 # overlaid with files that are untracked in the working tree (pipelines with no history yet).
 DEFAULT_PIPELINE_REF = "bce02a2^"
-SYNTHETIC_PIPELINE = {"domain_temp_excursion": ("sensor_readings", "iot_readings")}
+# A failure type whose injections detection can never see (a domain event in the data, not an
+# error) gets a clearly-SYNTHETIC operator report on the pipeline/source its mapping entry names:
+#   types: {<type>: {synthetic_incident: {pipeline_id: ..., source_id: ..., report: ...}}}
+# (mapping.yaml; `report` is the operator's words, default: a generic "unusual values").
+
+
+def synthetic_target(mapping: dict, failure_type: str):
+    """(pipeline_id, source_id) of the type's synthetic incident, or None."""
+    t = (mapping["types"].get(failure_type) or {}).get("synthetic_incident")
+    return (t["pipeline_id"], t["source_id"],
+            t.get("report", "operator flags unusual values in this file")) if t else None
 
 
 def build_eval_repo(ref: str, dest: Path | None = None) -> Path:
@@ -66,10 +76,10 @@ def pick_incident(db: Path, env_prefixes: tuple) -> dict | None:
     return rows[0] if rows else None
 
 
-def manufacture_incident(sdir: Path, failure_type: str, seed: int) -> Path:
+def manufacture_incident(sdir: Path, failure_type: str, seed: int, target: tuple) -> Path:
     """Write a clearly-SYNTHETIC incident (own db; never mixed into the detection db)."""
     from pipeline_agent.detection.incidents import SCHEMA, make_incident_id
-    pipeline_id, source_id = SYNTHETIC_PIPELINE[failure_type]
+    pipeline_id, source_id, report = target
     tgt = first_injection_target(failure_type, seed)
     check_id = "synthetic.operator_report"
     iid = make_incident_id(tgt["business_date"], pipeline_id, source_id, check_id)
@@ -81,8 +91,8 @@ def manufacture_incident(sdir: Path, failure_type: str, seed: int) -> Path:
         iid, dt.datetime.now().isoformat(timespec="seconds"), tgt["business_date"], pipeline_id,
         source_id, check_id, "synthetic", "warn",
         json.dumps({"note": "SYNTHETIC incident manufactured by the evaluation harness"}),
-        json.dumps({"synthetic": True, "report": "operator flags unusual temperature readings in this file; "
-                    "no detection check fired"}), json.dumps([tgt["target"]]), "open"))
+        json.dumps({"synthetic": True, "report": f"{report}; no detection check fired"}),
+        json.dumps([tgt["target"]]), "open"))
     con.commit()
     con.close()
     return db
@@ -178,8 +188,9 @@ def run_healing(failure_type: str, seed: int, repeats: int = 1, no_manifest: boo
     db = sdir / "incidents.db"
     inc = pick_incident(db, env)
     synthetic = False
-    if inc is None and failure_type in SYNTHETIC_PIPELINE:
-        db, synthetic = manufacture_incident(sdir, failure_type, seed), True
+    target = synthetic_target(mapping, failure_type)
+    if inc is None and target:
+        db, synthetic = manufacture_incident(sdir, failure_type, seed, target), True
         inc = pick_incident(db, ())
     if inc is None:
         print(f"[heal] {failure_type}: no eligible incident (detection raised nothing actionable); skipped")

@@ -1,8 +1,9 @@
 """Detection v2: jsonl/xlsx parsing, strict native typing and the six new check families.
 
 One synthetic world per test (Friday 2026-08-14, so the weekly workbook is due): a CRM CSV,
-24 hourly 3PL pages, an IoT jsonl and a stock-count workbook, with the manifests declaring the
-unique / range / referential constraints the checks are compiled from.
+24 hourly 3PL pages, an IoT jsonl and a stock-count workbook, with a v2 contract declaring the
+unique keys, ranges, ordering, series, closed sets and the reference the checks are compiled from,
+and learned values installed as `pa learn` writes them.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import pytest
 import yaml
 
 from pipeline_agent.detection import config as C
-from tests.helpers import CONTRACTS, det_config  # noqa: F401
+from tests.helpers import CONTRACTS, det_config, set_learned  # noqa: F401
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.engine import run_date
 from pipeline_agent.detection.manifest import load_manifest, load_manifests
@@ -31,69 +32,68 @@ TPL_COLS = ["event_id", "sales_order_id", "event_timestamp", "weight_kg"]
 IOT_COLS = ["reading_id", "device_id", "timestamp", "temperature_c"]
 XL_COLS = ["warehouse", "product_code", "counted_qty"]
 
+DAILY = {"period": "filename", "lateness_tolerance_hours": 1.0}
 MANIFEST = {
-    "manifest_version": 1, "pipeline_id": "p2",
+    "contract_version": 2, "pipeline_id": "p2",
     "sources": [
         {"id": "crm_sales_orders_csv", "format": "csv",
-         "path_pattern": "${DATA_ROOT}/crm/sales_orders_*.csv",
+         "path_pattern": "${DATA_ROOT}/crm/sales_orders_{YYYY}-{MM}-{DD}.csv",
+         "schedule": {"cadence": "daily", "available_after_hours": 26, **DAILY},
          "expected_schema": {"order_line_id": "string", "order_id": "string",
                              "quantity": "int64", "unit_price": "float64"},
-         "observed": {"files": 1, "total_rows": 10, "null_rates": dict.fromkeys(CRM_COLS, 0.0)}},
+         "unique": [["order_line_id"]],
+         "ranges": {"quantity": {"learn": True, "min": 0}, "unit_price": {"learn": True}}},
         {"id": "tpl_shipment_events_json", "format": "json",
-         "path_pattern": "${DATA_ROOT}/3pl/shipment_events_*.json",
+         "path_pattern": "${DATA_ROOT}/3pl/shipment_events_{YYYY}-{MM}-{DD}T{HH}.json",
+         "reader": {"records_path": "events", "record_count_path": "record_count",
+                    "window_start_path": "window_start", "window_end_path": "window_end"},
+         "schedule": {"cadence": "hourly", "available_after_hours": 1.25, **DAILY},
          "expected_schema": {"event_id": "string", "sales_order_id": "string",
                              "event_timestamp": "string", "weight_kg": "float64"},
-         "observed": {"files": 24, "total_rows": 48, "null_rates": dict.fromkeys(TPL_COLS, 0.0)}},
+         "unique": [["event_id"]],
+         "ranges": {"weight_kg": {"learn": True}},
+         "ordering": {"time_column": "event_timestamp", "within_period": True, "sorted": True}},
         {"id": "iot_readings", "format": "jsonl",
-         "path_pattern": "${DATA_ROOT}/iot/sensor_readings_*.jsonl",
+         "path_pattern": "${DATA_ROOT}/iot/sensor_readings_{YYYY}-{MM}-{DD}.jsonl",
+         "schedule": {"cadence": "daily", "available_after_hours": 24.5, **DAILY},
          "expected_schema": {"reading_id": "string", "device_id": "string",
                              "timestamp": "string", "temperature_c": "float64"},
-         "observed": {"files": 1, "total_rows": 388, "null_rates": dict.fromkeys(IOT_COLS, 0.0)}},
+         "unique": [["reading_id"]],
+         "ranges": {"temperature_c": {"learn": False, "min": -30, "max": 30}},
+         "closed_sets": ["device_id"],
+         "ordering": {"time_column": "timestamp", "within_period": True, "sorted": True},
+         "series": {"entity_column": "device_id", "time_column": "timestamp",
+                    "value_columns": ["temperature_c"]}},
         {"id": "manual_stock_count", "format": "xlsx",
-         "path_pattern": "${DATA_ROOT}/manual/stock_count_*.xlsx",
+         "path_pattern": "${DATA_ROOT}/manual/stock_count_{GGGG}-W{WW}.xlsx",
+         "reader": {"sheet": "Stock Count", "header_row": 4},
+         "schedule": {"cadence": "weekly", "weekday": 4, "available_after_hours": 18, **DAILY},
          "expected_schema": {"warehouse": "string", "product_code": "string",
                              "counted_qty": "int64"},
-         "observed": {"files": 1, "total_rows": 3,
-                      "layout": "sheet 'Stock Count'; 3 banner rows then header on row 4",
-                      "null_rates": dict.fromkeys(XL_COLS, 0.0)}},
+         "ranges": {"counted_qty": {"learn": True}}},
     ],
-    "validation_checks": [
-        {"id": "pk", "type": "unique", "params": {"source": "crm_sales_orders_csv",
-                                                  "columns": ["order_line_id"]}},
-        {"id": "ev", "type": "unique", "params": {"source": "tpl_shipment_events_json",
-                                                  "columns": ["event_id"]}},
-        {"id": "rd", "type": "unique", "params": {"source": "iot_readings",
-                                                  "columns": ["reading_id"]}},
-        {"id": "q", "type": "range", "params": {"source": "crm_sales_orders_csv",
-                                                "column": "quantity", "min": 0}},
-        {"id": "t", "type": "range", "params": {"source": "iot_readings",
-                                                "column": "temperature_c", "min": -60, "max": 60}},
-        {"id": "ref", "type": "referential_integrity",
-         "params": {"child": "3pl.sales_order_id", "parent": "crm.order_id"}},
+    "references": [
+        {"child": {"source": "tpl_shipment_events_json", "column": "sales_order_id"},
+         "parent": [{"source": "crm_sales_orders_csv", "column": "order_id"}]},
     ],
-    "destination": {"type": "sqlite", "table": "t", "path": "${WAREHOUSE_DB}"},
+    "destination": {"type": "sqlite", "table": "t", "path": "${WAREHOUSE_DB}",
+                    "load_time_column": "loaded_at"},
 }
+ORPHAN = "referential.orphan:sales_order_id->crm_sales_orders_csv.order_id"
 
 
 class World2:
     def __init__(self, root: Path):
         self.root = root
         cfg = det_config()
-        cfg["baselines"] = {
-            "row_count_bands": {"crm_sales_orders_csv": {"min": 8, "max": 12},
-                                "tpl_shipment_events_json": {"min": 0, "max": 4},
-                                "iot_readings": {"min": 380, "max": 400},
-                                "manual_stock_count": {"min": 3, "max": 3}},
-            "value_ranges": {"crm_sales_orders_csv": {"quantity": {"min": 1, "max": 20},
-                                                     "unit_price": {"min": 10, "max": 100}},
-                             "manual_stock_count": {"counted_qty": {"min": 5, "max": 50}}},
-            "iot_behavior": {"iot_readings": {"interval_minutes": 5,
-                                              "always_on_devices": ["D1"]}},
-            "known_values": {"iot_readings": {"device_id": ["D1", "D2"],
-                                              "location_id": ["L1"]}},
-        }
-        cfg["referential"]["known_values"] = {"iot_readings": ["device_id"]}
-        cfg["referential"]["extra"] = []
+        zero = lambda cols: dict.fromkeys(cols, 0.0)    # noqa: E731
+        set_learned(cfg, "crm_sales_orders_csv", row_count=(8, 12), null_rates=zero(CRM_COLS),
+                    value_ranges={"quantity": (1, 20), "unit_price": (10, 100)})
+        set_learned(cfg, "tpl_shipment_events_json", row_count=(0, 4), null_rates=zero(TPL_COLS))
+        set_learned(cfg, "iot_readings", row_count=(380, 400), null_rates=zero(IOT_COLS),
+                    series=(5, ["D1"]), closed_sets={"device_id": ["D1", "D2"]})
+        set_learned(cfg, "manual_stock_count", row_count=(3, 3), null_rates=zero(XL_COLS),
+                    value_ranges={"counted_qty": (5, 50)})
         self.cfg = cfg
         (root / "m").mkdir()
         (root / "m" / "m.yaml").write_text(yaml.safe_dump(MANIFEST, sort_keys=False))
@@ -178,7 +178,7 @@ class World2:
     def stamp_all(self):
         """Stamp every file as arriving exactly on time (no freshness noise)."""
         for spec in self.manifest.sources:
-            for slot in expected_files(spec, DAY, self.root, self.cfg):
+            for slot in expected_files(spec, DAY, self.root):
                 if slot.path.exists() and slot.available_at:
                     t = slot.available_at.timestamp()
                     os.utime(slot.path, (t, t))
@@ -205,14 +205,21 @@ def test_v2_clean_world_is_silent(w2):
 def test_unique_and_range_are_compiled_per_source(w2):
     specs = {s.source_id: s for s in w2.manifest.sources}
     assert specs["crm_sales_orders_csv"].unique_keys == (("order_line_id",),)
-    assert specs["iot_readings"].range_bounds == {"temperature_c": (-60, 60)}
+    assert specs["iot_readings"].ranges == {"temperature_c": {"learn": False, "min": -30, "max": 30}}
     assert specs["manual_stock_count"].sheet == "Stock Count"
     assert specs["manual_stock_count"].header_row == 4
-    assert w2.manifest.referential == (("3pl.sales_order_id", "crm.order_id"),)
+    [ref] = w2.manifest.references
+    assert ref.child == ("tpl_shipment_events_json", "sales_order_id")
+    assert ref.parents == (("crm_sales_orders_csv", "order_id"),)
 
 
 def test_unnamed_unique_in_multi_source_manifest_is_not_a_source_key(tmp_path):
+    """A pipeline-level `unique` validation check is about the destination table: it never becomes
+    a source key (v2 source keys are only the sources' own `unique`; the v1 rule is kept by the
+    converter, tests/test_convert_contracts_v2.py)."""
     raw = yaml.safe_load(yaml.safe_dump(MANIFEST))
+    for s in raw["sources"]:
+        s.pop("unique", None)
     raw["validation_checks"] = [{"id": "x", "type": "unique", "params": {"columns": ["order_id"]}}]
     (tmp_path / "a.yaml").write_text(yaml.safe_dump(raw))
     m = load_manifests(tmp_path, det_config())[0]
@@ -384,8 +391,8 @@ def test_sensor_fault_value(w2):
 
 
 def test_manifest_bound_is_a_hard_limit_even_without_baseline(w2):
-    w2.cfg["baselines"]["value_ranges"] = {}
-    w2.cfg["value_range"]["overrides"] = {}
+    for sid in ("crm_sales_orders_csv", "manual_stock_count"):
+        del w2.cfg["learned"][sid]["values"]["value_ranges"]
     rows = w2.crm_rows()
     rows[0][2] = "-1"
     w2.write_crm(rows=rows)
@@ -397,7 +404,7 @@ def test_orphan_sales_order_id(w2):
     ev = w2.tpl_events(8)
     ev[0]["sales_order_id"] = "SO-NOPE"
     w2.write_tpl(8, ev)
-    assert w2.ids() == {"referential.orphan:sales_order_id->crm.order_id"}
+    assert w2.ids() == {ORPHAN}
 
 
 def test_parent_history_covers_old_orders(w2):
@@ -406,7 +413,7 @@ def test_parent_history_covers_old_orders(w2):
     ev = w2.tpl_events(8)
     ev[0]["sales_order_id"] = "OLD-1"
     w2.write_tpl(8, ev)
-    assert "referential.orphan:sales_order_id->crm.order_id" not in w2.ids()
+    assert ORPHAN not in w2.ids()
 
 
 def test_unknown_device_is_flagged_from_known_values(w2):
@@ -416,12 +423,12 @@ def test_unknown_device_is_flagged_from_known_values(w2):
     assert "referential.unknown_value:device_id" in w2.ids()
 
 
-# -------------------------------------------------------------------- IoT
+# -------------------------------------------------------------------- series
 def test_cadence_gap_for_one_device(w2):
     rows = [r for r in w2.iot_rows() if not (r["device_id"] == "D2"
                                             and "12:00" <= r["timestamp"][11:16] < "13:30")]
     w2.write_iot(rows=rows)
-    assert "iot.cadence_gap" in w2.ids()
+    assert "series.cadence_gap" in w2.ids()
 
 
 def test_always_on_device_dying_midday_is_silence(w2):
@@ -429,12 +436,12 @@ def test_always_on_device_dying_midday_is_silence(w2):
                                             and r["timestamp"][11:13] >= "15")]
     w2.write_iot(rows=rows)
     inc = {i.check_id: i for i in w2.incidents()}
-    assert "iot.cadence_gap" in inc
+    assert "series.cadence_gap" in inc
 
 
 def test_device_missing_all_day_is_silence(w2):
     w2.write_iot(rows=[r for r in w2.iot_rows() if r["device_id"] != "D1"])
-    assert "iot.cadence_gap" in w2.ids()
+    assert "series.cadence_gap" in w2.ids()
 
 
 def test_flatline_run(w2):
@@ -445,7 +452,7 @@ def test_flatline_run(w2):
             r["temperature_c"] = 4.66
             n += 1
     w2.write_iot(rows=rows)
-    assert w2.ids() == {"iot.flatline"}
+    assert w2.ids() == {"series.flatline:temperature_c"}
 
 
 def test_flatline_threshold_is_configurable(w2):
@@ -456,19 +463,31 @@ def test_flatline_threshold_is_configurable(w2):
             r["temperature_c"] = 4.66
             n += 1
     w2.write_iot(rows=rows)
-    assert w2.ids() == {"iot.flatline"}
-    w2.cfg["iot_behavior"]["flatline"]["min_run"] = 12
+    assert w2.ids() == {"series.flatline:temperature_c"}
+    w2.cfg["series"]["flatline_min_run"] = 12
     assert w2.ids() == set()
 
 
 def test_baseline_learning_ignores_flag_columns_and_finds_always_on(tmp_path):
-    """learn_baselines: constant columns get no envelope; only all-day devices are always-on."""
-    from pipeline_agent.detection.engine import learn_baselines
+    """pa learn: only all-period entities are always-on; the interval is learned; a constant
+    column gets no envelope; ranges are learned per period."""
+    from pipeline_agent.detection.learn import learn_source
     w = World2(tmp_path)
-    got = learn_baselines([w.manifest], [DAY], w.ctx)
-    assert got["iot_behavior"]["iot_readings"]["always_on_devices"] == ["D1"]
-    assert got["iot_behavior"]["iot_readings"]["interval_minutes"] == 5.0
-    assert got["value_ranges"]["crm_sales_orders_csv"]["quantity"] == {"min": 1.0, "max": 10.0}
+    specs = {s.source_id: s for s in w.manifest.sources}
+    iot = learn_source(specs["iot_readings"], w.ctx, [DAY])["values"]
+    assert iot["series"]["always_on_entities"] == ["D1"]
+    assert iot["series"]["interval_minutes"] == 5.0
+    crm = learn_source(specs["crm_sales_orders_csv"], w.ctx, [DAY])["values"]
+    assert {k: crm["value_ranges"]["columns"]["quantity"][k] for k in ("min", "max")} == {"min": 1.0, "max": 10.0}
+    w.write_crm(rows=[[f"L{i}", f"O{i}", "4", f"{20 + i}.5"] for i in range(10)])
+    from pipeline_agent.detection.checks.context import Context as Ctx
+    const = learn_source(specs["crm_sales_orders_csv"], Ctx(w.root, w.root / "wh.db", w.cfg), [DAY])["values"]
+    q = const["value_ranges"]["columns"]["quantity"]
+    assert q["min"] == q["max"] == 4.0                 # constant: detection uses no envelope for it
+    from pipeline_agent.detection.checks.value_range import column_bounds
+    w.cfg["learned"]["crm_sales_orders_csv"]["values"]["value_ranges"] = {
+        "columns": {"quantity": {**q, "periods": 30}}}
+    assert column_bounds(specs["crm_sales_orders_csv"], "quantity", w.cfg)[:4] == (0, False, None, False)
 
 
 def test_page_with_more_events_than_declared_is_readable_not_truncated(w2):

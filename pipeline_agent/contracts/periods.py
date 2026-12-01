@@ -1,0 +1,206 @@
+"""File-name date tokens and periods: the one token spec shared by contracts, detection and the
+dashboard catalog.
+
+A contract's ``path_pattern`` names each file's period with explicit tokens, each in braces:
+
+    {YYYY}  calendar year        {MM} month   {DD} day of month   {HH} hour (00-23)
+    {GGGG}  ISO week-based year  {WW} ISO week number (01-53)
+
+Examples: ``ledger/rentals_{YYYY}{MM}{DD}.csv``, ``feed/events_{YYYY}-{MM}-{DD}T{HH}.json``,
+``reports/summary_{GGGG}-W{WW}.xlsx``, ``{YYYY}/{MM}/{DD}/dump.jsonl``. Tokens may appear anywhere in
+the data-root-relative path (folders too); each at most once. Glob characters are not allowed: a file
+name either carries its period in tokens or carries none (an undated source).
+
+Which tokens a cadence needs (checked by the contract validator):
+
+    hourly     {YYYY} {MM} {DD} {HH}
+    daily      {YYYY} {MM} {DD}
+    weekly     {GGGG} {WW}   or   {YYYY} {MM} {DD} (the file is named by its due date)
+    irregular  {YYYY} {MM} {DD} [{HH}]
+    static     none (period: none)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+DATA_ROOT_VAR = "${DATA_ROOT}"
+TOKEN_RE = re.compile(r"\{([A-Z]+)\}")
+TOKENS = {"YYYY": r"\d{4}", "MM": r"\d{2}", "DD": r"\d{2}", "HH": r"\d{2}",
+          "GGGG": r"\d{4}", "WW": r"\d{2}"}
+GLOB_CHARS = set("*?[]")
+CADENCES = ("hourly", "daily", "weekly", "irregular", "static")
+DATED = ("hourly", "daily", "weekly", "irregular")
+TOKEN_SETS = {
+    "hourly": [{"YYYY", "MM", "DD", "HH"}],
+    "daily": [{"YYYY", "MM", "DD"}],
+    "weekly": [{"GGGG", "WW"}, {"YYYY", "MM", "DD"}],
+    "irregular": [{"YYYY", "MM", "DD"}, {"YYYY", "MM", "DD", "HH"}],
+    "static": [set()],
+}
+
+
+class PatternError(ValueError):
+    """A path pattern that cannot be used (bad token, glob character, wrong tokens for the cadence)."""
+
+
+def relative(pattern: str) -> str:
+    """Strip the ``${DATA_ROOT}/`` prefix: the pattern relative to the data root."""
+    return pattern.replace(DATA_ROOT_VAR, "").lstrip("/")
+
+
+def tokens_of(pattern: str) -> list:
+    return TOKEN_RE.findall(pattern)
+
+
+def check_pattern(pattern: str, cadence: str) -> None:
+    """Raise PatternError unless ``pattern`` is usable for ``cadence``."""
+    rel = relative(pattern)
+    if not rel:
+        raise PatternError("empty path")
+    bad = sorted(GLOB_CHARS & set(TOKEN_RE.sub("", rel)))
+    if bad:
+        raise PatternError(f"glob characters {''.join(bad)!r} are not allowed; name the period with "
+                           "date tokens ({YYYY}, {MM}, {DD}, {HH}, {GGGG}, {WW})")
+    toks = tokens_of(rel)
+    unknown = [t for t in toks if t not in TOKENS]
+    if unknown:
+        raise PatternError(f"unknown token(s) {', '.join('{' + t + '}' for t in unknown)}; "
+                           f"known: {', '.join('{' + t + '}' for t in TOKENS)}")
+    dup = sorted({t for t in toks if toks.count(t) > 1})
+    if dup:
+        raise PatternError(f"token(s) used more than once: {', '.join(dup)}")
+    if "{" in TOKEN_RE.sub("", rel) or "}" in TOKEN_RE.sub("", rel):
+        raise PatternError("unbalanced braces")
+    if cadence not in TOKEN_SETS:
+        raise PatternError(f"unknown cadence {cadence!r}")
+    if set(toks) not in TOKEN_SETS[cadence]:
+        want = " or ".join("+".join(sorted(s, key=list(TOKENS).index)) or "none"
+                           for s in TOKEN_SETS[cadence])
+        raise PatternError(f"cadence {cadence} needs token(s) {want}; the pattern has "
+                           f"{'+'.join(toks) or 'none'}")
+
+
+def compile_pattern(pattern: str) -> re.Pattern:
+    """Regex matching data-root-relative posix paths; named groups per token."""
+    rel = relative(pattern)
+    out, pos = [], 0
+    for m in TOKEN_RE.finditer(rel):
+        out.append(re.escape(rel[pos:m.start()]))
+        out.append(f"(?P<{m.group(1)}>{TOKENS[m.group(1)]})")
+        pos = m.end()
+    out.append(re.escape(rel[pos:]))
+    return re.compile("".join(out))
+
+
+def render(pattern: str, values: dict) -> str:
+    """Fill the tokens of a (relative) pattern."""
+    return TOKEN_RE.sub(lambda m: values[m.group(1)], relative(pattern))
+
+
+def values_for(day: dt.date, hour: int | None = None) -> dict:
+    g, w, _ = day.isocalendar()
+    v = {"YYYY": f"{day.year:04d}", "MM": f"{day.month:02d}", "DD": f"{day.day:02d}",
+         "GGGG": f"{g:04d}", "WW": f"{w:02d}"}
+    if hour is not None:
+        v["HH"] = f"{hour:02d}"
+    return v
+
+
+@dataclass(frozen=True)
+class FilePeriod:
+    """What a file name says about its period."""
+    day: dt.date | None            # calendar day named (None for a pure ISO-week name)
+    hour: int | None
+    iso_week: tuple | None         # (ISO year, week) if named by week
+
+
+def parse(pattern: str, rel_path: str, rx: re.Pattern | None = None) -> FilePeriod | None:
+    """Period named by a data-root-relative path, None if it does not match or names no valid date."""
+    m = (rx or compile_pattern(pattern)).fullmatch(rel_path)
+    if not m:
+        return None
+    g = m.groupdict()
+    try:
+        day = dt.date(int(g["YYYY"]), int(g["MM"]), int(g["DD"])) if "YYYY" in g else None
+        hour = int(g["HH"]) if "HH" in g else None
+        if hour is not None and not 0 <= hour <= 23:
+            return None
+        week = None
+        if "GGGG" in g:
+            week = (int(g["GGGG"]), int(g["WW"]))
+            dt.date.fromisocalendar(week[0], week[1], 1)     # validates the week number
+    except ValueError:
+        return None
+    return FilePeriod(day, hour, week)
+
+
+def static_prefix(pattern: str) -> str:
+    """Longest leading directory of the relative pattern with no token (where to start listing)."""
+    rel = relative(pattern)
+    first = TOKEN_RE.search(rel)
+    head = rel if first is None else rel[:first.start()]
+    return head.rsplit("/", 1)[0] if "/" in head else ""
+
+
+def list_matches(pattern: str, data_root: Path, restricted=()) -> list:
+    """[(relative posix path, FilePeriod)] of every file under the data root matching the pattern,
+    sorted by path. File names matching ``restricted`` globs are skipped by name, never opened."""
+    from ..workspace import is_restricted
+    root = Path(data_root)
+    rx = compile_pattern(pattern)
+    start = root / static_prefix(pattern)
+    out = []
+    if not start.is_dir():
+        return out
+    for dirpath, dirnames, filenames in os.walk(start):
+        dirnames.sort()
+        for name in sorted(filenames):
+            if is_restricted(name, restricted):
+                continue
+            rel = Path(dirpath, name).relative_to(root).as_posix()
+            per = parse(pattern, rel, rx)
+            if per is not None:
+                out.append((rel, per))
+    return out
+
+
+# ------------------------------------------------------------------ inference (catalog)
+# Most specific first. Each entry: regex on a name, the token template it becomes, granularity.
+_INFER = [
+    (re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})T(\d{2})(?!\d)"), "{YYYY}-{MM}-{DD}T{HH}", "hour"),
+    (re.compile(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)"), "{YYYY}-{MM}-{DD}", "day"),
+    (re.compile(r"(?<!\d)(\d{4})-W(\d{2})(?!\d)"), "{GGGG}-W{WW}", "week"),
+    (re.compile(r"(?<!\d)(\d{4})W(\d{2})(?!\d)"), "{GGGG}W{WW}", "week"),
+    (re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(\d{2})(?!\d)"), "{YYYY}{MM}{DD}{HH}", "hour"),
+    (re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)"), "{YYYY}{MM}{DD}", "day"),
+]
+
+
+def _plausible(kind: str, groups: tuple) -> bool:
+    try:
+        if kind == "week":
+            dt.date.fromisocalendar(int(groups[0]), int(groups[1]), 1)
+        else:
+            dt.date(int(groups[0]), int(groups[1]), int(groups[2]))
+            if kind == "hour" and not 0 <= int(groups[3]) <= 23:
+                return False
+        return 1900 <= int(groups[0]) <= 2999
+    except ValueError:
+        return False
+
+
+def infer_pattern(name: str) -> tuple[str, str | None, str | None]:
+    """(tokenised name, granularity 'hour'|'day'|'week'|None, the matched text) for one file name.
+    Only the first plausible date in the name is tokenised."""
+    for rx, template, kind in _INFER:
+        for m in rx.finditer(name):
+            if _plausible(kind, m.groups()):
+                return name[:m.start()] + template + name[m.end():], kind, m.group(0)
+    return name, None, None
+
+
+GRANULARITY_CADENCE = {"hour": "hourly", "day": "daily", "week": "weekly", None: "static"}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from . import settings as S
 
@@ -26,6 +27,8 @@ def main(argv=None) -> int:
     p.add_argument("--end-date", default=S.DEFAULT_END_DATE)
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("run-detection"); common(p)
+    p.add_argument("--learned", type=Path, default=None,
+                   help="learned/ folder to detect with instead of the workspace's (experiments)")
     p = sub.add_parser("score"); common(p)
     p.add_argument("--mapped-sources-only", action="store_true",
                    help="precision over incidents on sources named in mapping.yaml artifact_sources only "
@@ -50,7 +53,7 @@ def main(argv=None) -> int:
     elif a.cmd == "run-detection":
         from .detection_arm import run_detection
         for t in _types(a):
-            run_detection(t, a.seed)
+            run_detection(t, a.seed, learned=a.learned)
     elif a.cmd == "score":
         from .scorer import score_types
         from .report import print_detection_table

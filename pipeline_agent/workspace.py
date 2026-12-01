@@ -2,10 +2,11 @@
 
     workspace.yaml   settings (name, data_root, timezone, user, warehouse, airflow, alerts, limits,
                      restricted_files)
-    detection.yaml   dataset-specific detection settings, merged over the package defaults
+    thresholds.yaml  optional overrides of the package's generic detection thresholds (global or
+                     per source); dataset-specific settings live in the contracts
     pipelines/       generated pipeline packages + DAG files (Airflow's DAG content)
-    contracts/       the manifests
-    learned/         values learned from the data (baselines.yaml)
+    contracts/       the data contracts, v2 (docs/contract.md)
+    learned/         values learned from the data by `pa learn`, one <source_id>.yaml per source
     proposals/       healing proposal records + index.json (tracked)
     history/         generation_history.jsonl
     state/           incident db, alert ledger + outbox, generation jobs, proposal working copies,
@@ -153,8 +154,7 @@ class Workspace:
     pipelines = property(lambda self: self.root / "pipelines")
     contracts = property(lambda self: self.root / "contracts")
     learned = property(lambda self: self.root / "learned")
-    baselines = property(lambda self: self.root / "learned" / "baselines.yaml")
-    detection_config = property(lambda self: self.root / "detection.yaml")
+    thresholds = property(lambda self: self.root / "thresholds.yaml")
     proposals = property(lambda self: self.root / "proposals")
     history = property(lambda self: self.root / "history" / "generation_history.jsonl")
     state = property(lambda self: self.root / "state")
@@ -282,10 +282,11 @@ def init(path, data_root, name: str | None = None, timezone: str | None = None,
         "# data_root is read-only to every component; restricted_files are never read by any\n"
         "# agent or component (glob patterns on file names).\n"
         + yaml.safe_dump(cfg, sort_keys=False))
-    if not (root / "detection.yaml").exists():
-        (root / "detection.yaml").write_text(
-            "# Dataset-specific detection settings, merged over the package defaults\n"
-            "# (pipeline_agent/detection/config.yaml). Empty = defaults only.\n{}\n")
+    if not (root / "thresholds.yaml").exists():
+        (root / "thresholds.yaml").write_text(
+            "# Overrides of the package's generic detection thresholds\n"
+            "# (pipeline_agent/detection/config.yaml), under `defaults:` or `sources: {<id>: ...}`.\n"
+            "# Empty = package defaults. Dataset-specific settings belong in the contracts.\n{}\n")
     ws = load(root)
     ws.ensure_dirs()
     for d in (ws.pipelines, ws.contracts, ws.learned, ws.proposals, ws.history.parent):

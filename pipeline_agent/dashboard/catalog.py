@@ -1,8 +1,11 @@
 """Source catalog for "New pipeline": every source under the data root, and which manifests use it.
 
 A source is either a *file group* (files in one folder whose names differ only by a date/week
-part, e.g. ``crm/customers_*.csv``) or a *SQLite table* (``erp/erp.db#products``). Catalog keys are
-the only thing a generation request may name, so no free path ever reaches the job runner.
+part, keyed with ``*`` in its place, e.g. ``sales/orders_*.csv``) or a *SQLite table*
+(``store/app.db#items``). Catalog keys are the only thing a generation request may name, so no free
+path ever reaches the job runner. The date part is found by the same code contracts use
+(contracts/periods.py: ISO dates, YYYYMMDD, ISO weeks, date+hour); each group also carries the
+v2 ``path_pattern`` that names it and the cadence its granularity suggests.
 
 Files matching the workspace's ``restricted_files`` patterns (the evaluation ground truth) are
 dropped by name before anything else looks at them: never opened, never counted, never shown.
@@ -16,11 +19,10 @@ from pathlib import Path
 
 import yaml
 
+from ..contracts import periods as P
 from ..workspace import is_restricted
 
 SQLITE_EXT = {".db", ".sqlite", ".sqlite3"}
-# 2026-08-14, 2026-08-14T05, 2026-08-14T05:00, 2026-W33, 20260814
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}(?::?\d{2})?)?|\d{4}-W\d{2}|(?<!\d)\d{8}(?!\d)")
 
 
 def withheld(name: str, restricted=()) -> bool:
@@ -62,7 +64,8 @@ def _sqlite_tables(path: Path) -> list[tuple[str, int]]:
 
 
 def manifest_patterns(manifests_dir: Path) -> list[tuple[str, str]]:
-    """[(pipeline_id, data-root-relative path_pattern)] from every manifest's sources."""
+    """[(pipeline_id, data-root-relative path_pattern)] from every contract's sources; a SQLite
+    source's pattern is ``<file>#<reader.table>``."""
     out = []
     for p in sorted(Path(manifests_dir).glob("*.yaml")):
         try:
@@ -76,6 +79,9 @@ def manifest_patterns(manifests_dir: Path) -> list[tuple[str, str]]:
                 continue
             pat = str(s.get("path_pattern") or "")
             pat = re.sub(r"^\$\{?DATA_ROOT\}?/?", "", pat)
+            table = (s.get("reader") or {}).get("table") if isinstance(s.get("reader"), dict) else None
+            if pat and table and "#" not in pat:
+                pat = f"{pat}#{table}"
             if pat:
                 out.append((m.get("pipeline_id", p.stem), pat))
     return out
@@ -93,13 +99,16 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
                 tables.append({"key": f"{rel}#{t}", "kind": "table", "folder": folder, "name": t,
                                "file": rel, "columns": ncols, "files": [rel]})
             continue
-        dates = _DATE.findall(name)
-        pattern = _DATE.sub("*", name) if dates else name
+        tokenised, granularity, text = P.infer_pattern(name)
+        pattern = name.replace(text, "*", 1) if text else name
         key = f"{folder}/{pattern}" if folder else pattern
         g = groups.setdefault(key, {"key": key, "kind": "files", "folder": folder, "name": pattern,
+                                    "path_pattern": "${DATA_ROOT}/" + (f"{folder}/{tokenised}" if folder
+                                                                        else tokenised),
+                                    "cadence_hint": P.GRANULARITY_CADENCE[granularity],
                                     "files": [], "dates": []})
         g["files"].append(rel)
-        g["dates"] += dates
+        g["dates"] += [text] if text else []
     out = []
     for g in groups.values():
         d = sorted(g.pop("dates"))
@@ -107,14 +116,26 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
         g["date_range"] = (d[0], d[-1]) if d else None
         out.append(g)
     out += tables
-    pats = manifest_patterns(manifests_dir)
+    pats = [(pid, pat, _matcher(pat)) for pid, pat in manifest_patterns(manifests_dir)]
     for s in out:
-        s["covered_by"] = sorted({pid for pid, pat in pats
-                                  if pat == s["key"] or any(fnmatch.fnmatchcase(f, pat) for f in s["files"])
-                                  or ("#" in pat and fnmatch.fnmatchcase(s["key"], pat))})
+        s["covered_by"] = sorted({pid for pid, pat, match in pats
+                                  if pat == s["key"] or any(match(f) for f in s["files"])
+                                  or ("#" in pat and match(s["key"]))})
         s["suggest"] = suggest_id(s)
     out.sort(key=lambda s: (bool(s["covered_by"]), s["key"]))
     return out
+
+
+def _matcher(pat: str):
+    """A contract pattern as a predicate on data-root-relative paths: v2 date tokens through
+    contracts/periods.py; a glob ('*') for anything older."""
+    if P.tokens_of(pat):
+        try:
+            rx = P.compile_pattern(pat.split("#", 1)[0])
+        except P.PatternError:
+            return lambda rel: False
+        return lambda rel: bool(rx.fullmatch(rel.split("#", 1)[0]))
+    return lambda rel: fnmatch.fnmatchcase(rel, pat)
 
 
 def suggest_id(s: dict) -> str:

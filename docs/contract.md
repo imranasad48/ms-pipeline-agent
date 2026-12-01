@@ -1,0 +1,191 @@
+# Data contract, version 2
+
+A contract describes one pipeline: the sources it reads, how each source arrives and what its data
+must look like, the references between sources, the pipeline's steps and its destination table.
+Detection, `pa learn`, the dashboard and healing all read contracts through one validator
+(`pipeline_agent/contracts/schema.py`). **Unknown fields are errors everywhere.**
+
+Everything dataset-specific that detection needs is declared here or learned from the data
+(`pa learn`, see [Learned values](#learned-values)). The package itself holds only generic
+thresholds (`pipeline_agent/detection/config.yaml`), which a workspace may override globally or
+per source in `<workspace>/thresholds.yaml`.
+
+```
+pa contracts validate --all        # every contract: schema + against the data root
+pa contracts validate <id>         # one contract (pipeline id) or one source (source id)
+pa learn [--source <id> ...]       # learn the values detection needs from the history
+pa detect status                   # per source, per check family: active / warming up / n/a
+pa check calibration               # replay the history; reports every incident that fires
+```
+
+## Example
+
+```yaml
+contract_version: 2
+pipeline_id: rentals
+version: 3
+sources:
+  - id: rentals_ledger
+    format: csv
+    path_pattern: ${DATA_ROOT}/ledger/rentals_{YYYY}{MM}{DD}.csv
+    reader: {delimiter: ";", encoding: utf-8}
+    schedule: {cadence: daily, period: filename, available_after_hours: 6, lateness_tolerance_hours: 2}
+    expected_schema: {rental_ref: string, bike_ref: string, started: datetime, minutes: int64, fare: float64}
+    unique: [[rental_ref]]
+    critical_columns: [rental_ref, bike_ref]
+    ranges:
+      minutes: {learn: true, min: 0}
+      fare: {learn: true, min_exclusive: 0}
+    ordering: {time_column: started, within_period: true, sorted: false}
+  - id: bike_fleet
+    format: json
+    path_pattern: ${DATA_ROOT}/fleet/bikes.json
+    reader: {records_path: payload.bikes, generated_at_path: meta.exported}
+    schedule: {cadence: static, period: none}
+    expected_schema: {bike_ref: string, model: string}
+references:
+  - child: {source: rentals_ledger, column: bike_ref}
+    parent: [{source: bike_fleet, column: bike_ref}]
+    description: every rental names a known bike
+destination: {type: sqlite, table: rentals, path: "${WAREHOUSE_DB}", load_time_column: loaded_at}
+```
+
+## Top level
+
+| field | required | meaning |
+|---|---|---|
+| `contract_version` | yes | `2` |
+| `pipeline_id` | yes | identifier; the contract file is `<pipeline_id>.yaml` |
+| `sources` | yes | list of sources (below) |
+| `destination` | yes | `{type: sqlite, table, path, load_time_column?}`. `load_time_column`: the column holding each row's load time, which run-health uses to judge whether the table is fresh; without it that check does not apply |
+| `references` | no | referential pairs (below) |
+| `brief`, `created`, `version`, `change_log` | no | provenance. Healing requires that a changed contract raises `version` and adds a `change_log` entry |
+| `steps` | no | `[{id, file, function, description}]`: the pipeline's functions |
+| `validation_checks` | no | `[{id, type, description, params}]`: assertions about the **destination table** that the pipeline's validate step runs. They are never source checks. A `referential_integrity` entry is an error: write it under `references` |
+| `build` | no | `{test_db, attempts_used, status}` from the generation run |
+
+## Source
+
+| field | required | meaning |
+|---|---|---|
+| `id` | yes | identifier, unique in the workspace. A source used by two contracts must be declared identically in both (apart from `observed`) |
+| `format` | yes | `csv`, `jsonl`, `json`, `xlsx` or `sqlite` |
+| `path_pattern` | yes | `${DATA_ROOT}/...`, with [date tokens](#path-patterns-and-periods) for a dated source. No glob characters and no `#` |
+| `reader` | sqlite: yes | [reader options](#reader-options) for the format |
+| `schedule` | yes | [schedule](#schedule) |
+| `expected_schema` | yes | `{column: type}`; type is one of `string int64 float64 bool date datetime`. It describes the **source** values, so a Yes/No column is `string` |
+| `delivery` | no | `incremental` (default): each period brings new records, so a period identical to the previous one is stale. `snapshot`: each period re-delivers the full current state |
+| `max_unchanged_periods` | snapshot: yes | how many consecutive previous periods a snapshot may stay identical: an integer, or `learned` (the longest run in the history) |
+| `unique` | no | list of key column lists; each list must be unique within a period |
+| `critical_columns` | no | columns whose problems are critical (renamed, null spike, orphan, ...) |
+| `formats` | no | `{column: regex}`: a string column's values must match (a date-format drift shows as a type change) |
+| `null_tolerance` | no | `{column: 0..1}`: allowed absolute rise of the null rate over its learned baseline, replacing the generic threshold. `1.0` exempts a free-text column |
+| `ranges` | no | `{column: {learn, min, max, min_exclusive, max_exclusive}}` for numeric columns. `learn: true` checks against the envelope learned from the history. Declared bounds are hard limits and are intersected with the learned envelope. A column absent here is not range-checked |
+| `closed_sets` | no | columns whose values must come from the set learned from the history (closed value sets) |
+| `ordering` | no | `{time_column, within_period, sorted}`. `within_period`: every timestamp falls inside the file's period (or the JSON document's declared window). `sorted`: the timestamps are non-decreasing |
+| `series` | no | `{entity_column, time_column, value_columns}`: one row per entity per reading. Enables the series checks: cadence gaps (an entity silent for `gap_multiple` × its learned interval, or an always-on entity missing) and flatlines (a value column constant for `flatline_min_run` readings) |
+| `observed` | no | build-time notes from generation (`files, total_rows, null_rates, rows_per_file, key_candidates, layout`). Shown to people, **never read by checks** |
+
+### Reader options
+
+| format | options |
+|---|---|
+| csv | `delimiter` (1 char, default `,`), `quotechar`, `encoding` (default utf-8, BOM tolerated), `header` (default true; `false` = columns in `expected_schema` order) |
+| jsonl | `encoding` |
+| json | `encoding`; `records_path` (dotted path to the records list; default: the document itself is the list); `record_count_path` (declared count: fewer records than declared = truncated); `generated_at_path`; `window_start_path` + `window_end_path` (the document's own period, used by `ordering.within_period`) |
+| xlsx | `sheet` (default: the first sheet), `header_row` (1-based; default: found by matching column names) |
+| sqlite | `table` (required) |
+
+### Schedule
+
+| field | meaning |
+|---|---|
+| `cadence` | `hourly`, `daily`, `weekly`, `irregular` or `static` |
+| `period` | `filename` (the period comes from the date tokens in `path_pattern`) or `none` (an undated source; only with `static`) |
+| `weekday` | weekly only, required: the day the file is due (0 = Monday) |
+| `available_after_hours` | required for hourly, daily and weekly: when a file is due, in hours after its period starts (weekly: after midnight of the due day). Irregular: optional |
+| `lateness_tolerance_hours` | hours past due before a file counts as late (default: the generic threshold) |
+| `max_silence_days` | irregular only: days without any file before that counts as silence |
+
+A `sqlite` source is read in place and must be `static`. A schedule that is missing, incomplete or
+inconsistent with its pattern's tokens is a validation error. Nothing is guessed from folder names.
+
+## Path patterns and periods
+
+A dated source names each file's period with tokens in braces:
+
+| token | meaning |
+|---|---|
+| `{YYYY}` `{MM}` `{DD}` | calendar year, month, day |
+| `{HH}` | hour 00–23 |
+| `{GGGG}` `{WW}` | ISO week-based year, ISO week number |
+
+Tokens may appear anywhere in the relative path, folders included (`{YYYY}/{MM}/{DD}/dump.jsonl`),
+each at most once. Each cadence needs a particular set of tokens:
+
+| cadence | tokens |
+|---|---|
+| hourly | `{YYYY} {MM} {DD} {HH}` |
+| daily | `{YYYY} {MM} {DD}` |
+| weekly | `{GGGG} {WW}`, or `{YYYY} {MM} {DD}` (named by the due date) |
+| irregular | `{YYYY} {MM} {DD}`, optionally `{HH}` |
+| static | none |
+
+Examples: `rentals_{YYYY}{MM}{DD}.csv` (YYYYMMDD), `events_{YYYY}-{MM}-{DD}T{HH}.json`,
+`summary_{GGGG}-W{WW}.xlsx`, `report_{GGGG}W{WW}.csv`.
+
+Expected files per business date D:
+- **hourly**: 24 files, one per hour of D.
+- **daily**: D's file.
+- **weekly**: on the due weekday, the file of the ISO week containing D.
+- **irregular**: whichever files are named for D. No file is expected, so silence is judged by `max_silence_days`.
+- **static**: the one file, every day.
+
+## References
+
+```yaml
+references:
+  - child:  {source: <source id>, column: <column>}
+    parent: [{source: <source id>, column: <column>}, ...]   # the union of the parents' values
+    description: ...
+```
+
+One syntax: sources are named by id, so a reference may cross pipelines. The validator checks that
+every named source exists in the workspace and has the column. A child value is an orphan when it is
+absent from every parent's history up to its date. The check is skipped for a day when a parent's
+recent files are missing, unreadable or a stale re-send, because absence proves nothing then. If one
+contract is loaded without the contracts that declare its parent sources, its references are
+skipped and counted, never guessed.
+
+## Learned values
+
+`pa learn` writes `<workspace>/learned/<source_id>.yaml` for each source, with provenance (data
+root, date span, periods read, method) and the number of periods behind each value. The history may
+contain bad periods, so each value comes from a robust estimator. The contamination each estimator
+tolerates is documented in `pipeline_agent/detection/learn.py`.
+
+| value | used by | from |
+|---|---|---|
+| `row_count` | volume | robust extremes of per-period row counts |
+| `null_rates` | nulls | median per-period null rate per column |
+| `value_ranges` | value_range (`learn: true`) | robust extremes of per-period minima / maxima |
+| `closed_sets` | referential (closed sets) | values seen in ≥ 2 periods; checked only if the set has stopped growing |
+| `series` | series | median reading interval, always-on entities |
+| `unchanged_runs` | stale (`max_unchanged_periods: learned`) | longest identical run |
+
+A check that needs a learned value stays **warming up** until the value was learned from at least
+`learning.min_periods` periods. `pa detect status` and the pipeline page show, for each source and
+check family, whether the family is active, warming up or not applicable, and why.
+
+## Validation
+
+`pa contracts validate` fails (exit 1) on any error. It checks:
+
+- **The schema**: every field above, unknown fields, types, cadence/token consistency, and that
+  sources shared by two contracts are declared identically and that references resolve.
+- **The data root**: the pattern matches files, and every matching name parses to a period that is
+  due. A sample of files (first, last and three between) is readable with the declared reader
+  options and has the declared columns. JSON paths, the xlsx sheet and the sqlite table resolve.
+  Ordering and series time columns hold ISO timestamps.
+
+The validator never opens files matching the workspace's `restricted_files`.

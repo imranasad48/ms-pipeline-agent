@@ -45,7 +45,7 @@ def pair_renames(spec: SourceSpec, prof: FileProfile, missing: list, new: list,
 
 def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) -> list[Finding]:
     """Compare each readable file's header/types to the manifest's expected_schema."""
-    cfg = ctx.config
+    cfg = ctx.cfg(spec)
     exp = list(spec.expected_schema)
     hits = defaultdict(dict)       # check_id -> {file: detail}
     meta = {}                      # check_id -> (kind, is_key, expected)

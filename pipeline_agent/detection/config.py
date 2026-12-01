@@ -1,9 +1,20 @@
-"""Detection settings = package defaults (config.yaml, generic thresholds) deep-merged with the
-workspace overlay (<ws>/detection.yaml, dataset-specific) plus learned baselines
-(<ws>/learned/baselines.yaml, under ``cfg['baselines']``).
+"""Detection settings: package defaults (config.yaml, generic thresholds only), deep-merged with the
+workspace's threshold overrides (<ws>/thresholds.yaml), plus the learned values (<ws>/learned/,
+one file per source, under ``cfg['learned']``).
+
+thresholds.yaml:
+
+    defaults:                 # overrides of config.yaml for every source
+      nulls: {abs_delta: 0.08}
+    sources:                  # overrides for one source (keys as in config.yaml)
+      some_source_id:
+        volume: {row_count_margin: 0.5}
+
+Any key that config.yaml does not have is an error (so a typo never silently does nothing), and
+dataset-specific settings are not thresholds: they belong in the contracts.
 
 Paths for data, contracts, warehouse and incidents come from the workspace (see
-pipeline_agent/workspace.py); nothing here defaults to a repository- or testbed-relative path.
+pipeline_agent/workspace.py); nothing here defaults to a repository-relative path.
 """
 from __future__ import annotations
 
@@ -16,6 +27,11 @@ from .. import workspace as W
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULTS_FILE = PACKAGE_DIR / "config.yaml"
+NOT_PER_SOURCE = ("learning", "severity", "run_health", "referential")
+
+
+class ThresholdsError(ValueError):
+    pass
 
 
 def merge(base: dict, over: dict) -> dict:
@@ -31,26 +47,93 @@ def _yaml(path) -> dict:
     return (yaml.safe_load(p.read_text()) or {}) if p.exists() else {}
 
 
-def load_config(path: Path | None = None, baselines: Path | None = None,
-                overlay: Path | None = None, workspace: "W.Workspace | None" = None) -> dict:
+def _check_keys(base, over, where: str, errors: list) -> None:
+    if not isinstance(over, dict):
+        errors.append(f"{where}: must be a mapping")
+        return
+    for k, v in over.items():
+        w = f"{where}.{k}" if where else str(k)
+        if not isinstance(base, dict) or k not in base:
+            if where.split(".")[-1] == "severity":
+                continue                    # severity rules may name any check kind
+            errors.append(f"{w}: unknown threshold (see pipeline_agent/detection/config.yaml)")
+        elif isinstance(base[k], dict):
+            _check_keys(base[k], v, w, errors)
+
+
+def validate_thresholds(doc: dict, defaults: dict) -> list:
+    errors: list = []
+    if not isinstance(doc, dict):
+        return ["thresholds: must be a mapping with `defaults` and/or `sources`"]
+    for k in doc:
+        if k not in ("defaults", "sources"):
+            errors.append(f"{k}: unknown section (allowed: defaults, sources)")
+    _check_keys(defaults, doc.get("defaults") or {}, "defaults", errors)
+    srcs = doc.get("sources") or {}
+    if not isinstance(srcs, dict):
+        errors.append("sources: must be a mapping source_id -> overrides")
+    else:
+        for sid, over in srcs.items():
+            for k in (over or {}):
+                if k in NOT_PER_SOURCE:
+                    errors.append(f"sources.{sid}.{k}: not a per-source setting")
+            _check_keys(defaults, over or {}, f"sources.{sid}", errors)
+    return errors
+
+
+def load_learned(path) -> dict:
+    """source_id -> learned document, from a learned/ folder (one <source_id>.yaml per source)."""
+    p = Path(path) if path else None
+    if p is None or not p.exists():
+        return {}
+    files = [p] if p.is_file() else sorted(p.glob("*.yaml"))
+    out = {}
+    for f in files:
+        doc = _yaml(f)
+        if isinstance(doc, dict) and doc.get("source_id"):
+            out[doc["source_id"]] = doc
+    return out
+
+
+def load_config(path: Path | None = None, learned: Path | None = None,
+                thresholds: Path | None = None, workspace: "W.Workspace | None" = None) -> dict:
     """Merged detection config.
 
-    path       full base config (default: the package defaults)
-    overlay    dataset-specific settings merged on top (default: the workspace's detection.yaml)
-    baselines  learned values (default: the workspace's learned/baselines.yaml; none without one)
-    workspace  explicit workspace; None: the active one ($PA_WORKSPACE / cwd), if any; False: none
+    path        full base config (default: the package defaults)
+    thresholds  the workspace's overrides file (default: <ws>/thresholds.yaml)
+    learned     learned values: a learned/ folder or one file (default: <ws>/learned)
+    workspace   explicit workspace; None: the active one ($PA_WORKSPACE / cwd), if any; False: none
     """
     ws = W.resolve_or_none() if workspace is None else (workspace or None)   # False: no workspace
     cfg = _yaml(path or DEFAULTS_FILE)
-    if overlay is None and ws is not None:
-        overlay = ws.detection_config
-    if overlay is not None:
-        cfg = merge(cfg, _yaml(overlay))
+    if thresholds is None and ws is not None:
+        thresholds = ws.thresholds
+    doc = _yaml(thresholds) if thresholds is not None else {}
+    errors = validate_thresholds(doc, cfg)
+    if errors:
+        raise ThresholdsError(f"{thresholds}:\n  " + "\n  ".join(errors))
+    cfg = merge(cfg, doc.get("defaults") or {})
+    cfg["per_source"] = copy.deepcopy(doc.get("sources") or {})
     if ws is not None and not cfg.get("run_health", {}).get("airflow_snapshot"):
         cfg.setdefault("run_health", {})["airflow_snapshot"] = str(ws.airflow_snapshot)
-    bpath = baselines or (ws.baselines if ws is not None else None)
-    cfg["baselines"] = _yaml(bpath) if bpath else {}
+    lpath = learned or (ws.learned if ws is not None else None)
+    cfg["learned"] = load_learned(lpath)
     return cfg
+
+
+def source_config(cfg: dict, source_id: str) -> dict:
+    """The config with this source's overrides applied (cached on the config dict)."""
+    cache = cfg.setdefault("_per_source_cache", {})
+    if source_id not in cache:
+        over = (cfg.get("per_source") or {}).get(source_id)
+        if over:
+            shared = ("_per_source_cache", "learned", "per_source")
+            merged = merge({k: v for k, v in cfg.items() if k not in shared}, over)
+            merged.update({k: cfg[k] for k in ("learned", "per_source") if k in cfg})
+            cache[source_id] = merged
+        else:
+            cache[source_id] = cfg
+    return cache[source_id]
 
 
 def resolve_severity(cfg: dict, check_id: str, is_key: bool = False) -> str:

@@ -16,3 +16,9 @@ class Context:
     now: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
     stats: Stats = field(default_factory=Stats)
     cache: dict = field(default_factory=dict)   # profiles / key sets reused across days
+
+    def cfg(self, spec) -> dict:
+        """The config for one source: package defaults + workspace thresholds (global and this
+        source's own) + learned values under 'learned'."""
+        from ..config import source_config
+        return source_config(self.config, spec.source_id)

@@ -1,12 +1,13 @@
 """System DAG: run the deterministic detection engine daily against the workspace's data root.
 
 Ships with the package (mounted read-only next to the workspace pipelines). Everything comes from
-the workspace mounted in the container: PA_WORKSPACE (contracts, detection.yaml, learned baselines,
+the workspace mounted in the container: PA_WORKSPACE (contracts, thresholds.yaml, learned values,
 timezone, state/), PA_DATA_ROOT (the one data root, read-only) and PA_WAREHOUSE. Incidents go to
 <workspace>/state/incidents.db, where the dashboard and `pa heal` read them. No LLM involved.
 
 Runs for the logical date ({{ ds }}); trigger with conf {"business_date": "YYYY-MM-DD"} to check
-another day. Days outside the data's date range are skipped (a finite dataset would otherwise look
+another day. Days outside the data's date range (from the contracts' file patterns: the earliest to
+the latest due date of any dated source) are skipped (a finite dataset would otherwise look
 like an outage; R3 replaces this with a data watermark).
 """
 from collections import Counter
@@ -20,7 +21,8 @@ def run_detection(ds: str, dag_run=None, **_) -> dict:
     import datetime as dt
 
     from pipeline_agent import workspace as W
-    from pipeline_agent.detection.schedule import infer_date_range
+    from pipeline_agent.detection.manifest import load_manifests
+    from pipeline_agent.detection.schedule import history_window
     from pipeline_agent.detection.service import run_and_store
 
     ws = W.resolve()                     # $PA_WORKSPACE, set by the generated compose file
@@ -30,7 +32,7 @@ def run_detection(ds: str, dag_run=None, **_) -> dict:
     root = ws.data_root
     print(f"detection {day}: workspace={ws.root} data_root={root} warehouse={ws.warehouse} "
           f"(exists={ws.warehouse.exists()}) contracts={ws.contracts} incidents_db={ws.incidents_db} tz={ws.timezone}")
-    lo, hi = infer_date_range(root)
+    lo, hi = history_window(load_manifests(ws.contracts), root, mode="any")
     if not lo <= dt.date.fromisoformat(day) <= hi:
         print(f"detection {day}: outside the data range {lo}..{hi}; skipped")
         return {"business_date": day, "incidents": None, "skipped": True}

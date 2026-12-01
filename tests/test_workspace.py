@@ -94,18 +94,35 @@ def test_restricted_patterns_match_names_only():
 
 
 # ------------------------------------------------------------- detection settings
-def test_detection_config_merges_workspace_overlay_and_baselines(ws):
+def test_detection_config_merges_workspace_thresholds_and_learned(ws):
+    """The package holds generic thresholds only; a workspace overrides them globally or per source
+    in thresholds.yaml and contributes learned values (learned/<source>.yaml)."""
     from pipeline_agent.detection import config as C
     base = C.load_config(workspace=False)
-    assert base["cadence"] == {} and base["key_columns"] == {} and base["baselines"] == {}
-    (ws.root / "detection.yaml").write_text("cadence: {crm: {kind: daily, available_after_hours: 26}}\n"
-                                            "nulls: {abs_delta: 0.5}\n")
-    ws.baselines.write_text("row_count_bands: {x: {min: 1, max: 2}}\n")
+    for dataset_specific in ("cadence", "key_columns", "baselines", "formats", "iot_behavior"):
+        assert dataset_specific not in base
+    assert base["learned"] == {} and base["per_source"] == {}
+    ws.thresholds.write_text("defaults: {nulls: {abs_delta: 0.5}}\n"
+                             "sources: {src_a: {value_range: {margin: 0.9}}}\n")
+    (ws.learned / "src_a.yaml").write_text("source_id: src_a\nvalues: {row_count: {min: 1, max: 2, periods: 9}}\n")
     cfg = C.load_config(workspace=ws)
-    assert cfg["cadence"]["crm"]["kind"] == "daily" and cfg["nulls"]["abs_delta"] == 0.5
+    assert cfg["nulls"]["abs_delta"] == 0.5
     assert cfg["nulls"]["z"] == base["nulls"]["z"]                       # deep merge keeps the rest
-    assert cfg["baselines"]["row_count_bands"]["x"] == {"min": 1, "max": 2}
+    assert C.source_config(cfg, "src_a")["value_range"]["margin"] == 0.9
+    assert C.source_config(cfg, "src_b")["value_range"]["margin"] == base["value_range"]["margin"]
+    assert cfg["learned"]["src_a"]["values"]["row_count"] == {"min": 1, "max": 2, "periods": 9}
     assert cfg["run_health"]["airflow_snapshot"] == str(ws.airflow_snapshot)
+
+
+def test_unknown_threshold_is_an_error(ws):
+    import pytest
+    from pipeline_agent.detection import config as C
+    ws.thresholds.write_text("defaults: {nulls: {abs_detla: 0.5}}\n")
+    with pytest.raises(C.ThresholdsError, match="abs_detla"):
+        C.load_config(workspace=ws)
+    ws.thresholds.write_text("sources: {src_a: {learning: {fence_k: 3}}}\n")
+    with pytest.raises(C.ThresholdsError, match="learning"):
+        C.load_config(workspace=ws)
 
 
 # ------------------------------------------------------------------ Airflow files

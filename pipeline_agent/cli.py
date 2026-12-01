@@ -6,7 +6,9 @@
     pa status                        workspace, Airflow, service, alerts
     pa pipelines list
     pa pipelines enable --all | ID ...   unpause + trigger a first run (waits for each), report rows
-    pa check calibration [--from D --to D]   detection over the data root; exit 1 on any incident
+    pa contracts validate [--all | ID]       contracts against the schema and the data; exit 1 on errors
+    pa learn [--source ID ...]               learn every value detection needs from the data history
+    pa check calibration [--from D --to D]   detection over the data history; exit 1 on any incident
     pa secrets set smtp-password     hidden prompt -> macOS Keychain
     pa alerts test|list
     pa detect ...  pa heal ...  pa orchestrator watch ...  pa dashboard ...  pa evaluation ...
@@ -199,6 +201,37 @@ def cmd_check(a) -> int:
     return det.main(argv)
 
 
+# ------------------------------------------------------------------ contracts
+def cmd_contracts(a) -> int:
+    from .contracts.datacheck import validate_workspace
+    ws = _ws(a)
+    if not a.all and not a.id:
+        print("name a contract or source id, or pass --all")
+        return 2
+    errors, warnings, lines = validate_workspace(ws.contracts, ws.data_root, None if a.all else a.id,
+                                                 ws.restricted_files)
+    print(f"contracts: {ws.contracts}\ndata root: {ws.data_root}\n")
+    for ln in lines:
+        print(ln)
+    for w in warnings:
+        print(f"WARNING {w}")
+    for e in errors:
+        print(f"ERROR   {e}")
+    print(f"\n{'INVALID' if errors else 'VALID'}: {len(errors)} error(s), {len(warnings)} warning(s)")
+    return 1 if errors else 0
+
+
+def cmd_learn(a) -> int:
+    from .detection import __main__ as det
+    ws = _ws(a)
+    argv = ["learn", "--workspace", str(ws.root)]
+    for sid in a.source or []:
+        argv += ["--source", sid]
+    if a.dry_run:
+        argv.append("--dry-run")
+    return det.main(argv)
+
+
 # -------------------------------------------------------------------- secrets
 def cmd_secrets(a) -> int:
     from .alerts import secrets as S
@@ -245,6 +278,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--parallel", type=int, default=4)
     p.add_argument("--timeout", type=float, default=1800, help="seconds for the whole enable run")
     p.set_defaults(fn=cmd_pipelines)
+    p = sub.add_parser("contracts", help="validate contracts against the schema and the data")
+    p.add_argument("action", choices=["validate"])
+    p.add_argument("id", nargs="?", help="a pipeline (contract) id or a source id")
+    p.add_argument("--all", action="store_true")
+    p.set_defaults(fn=cmd_contracts)
+    p = sub.add_parser("learn", help="learn every value detection needs from the workspace's data history")
+    p.add_argument("--source", action="append", help="only this source id (repeatable)")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=cmd_learn)
     p = sub.add_parser("check", help="checks against the workspace data")
     p.add_argument("what", choices=["calibration"])
     p.add_argument("--from", dest="from_")

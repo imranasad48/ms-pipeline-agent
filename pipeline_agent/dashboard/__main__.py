@@ -48,7 +48,7 @@ def dump(paths: Paths) -> str:
     ev = d["evaluation"]
     if ev:
         L += ["  " + ln for ln in ev["markdown"].splitlines()
-              if ln.startswith(("- generated", "**Aggregate", "| schema_type_change", "| dq_dup", "| iot_flat"))]
+              if ln.startswith(("- generated", "**Aggregate"))]
     else:
         L.append("  (no summary.md)")
     return "\n".join(L)

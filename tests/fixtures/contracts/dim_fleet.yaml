@@ -1,95 +1,149 @@
-manifest_version: 1
+# Contract v2 (docs/contract.md). Converted from v1 by tools/convert_contracts_v2.py.
+contract_version: 2
 pipeline_id: dim_fleet
-brief: "Load the 3PL fleet file into the warehouse as a vehicle dimension with one row per vehicle. Keep all source fields with sensible types, flattening any nested fields into columns. Add a loaded_at column holding the UTC timestamp of the load. Name the table dim_fleet."
-created: "2026-11-28"
+brief: Load the 3PL fleet file into the warehouse as a vehicle dimension with one row per vehicle. Keep all source
+  fields with sensible types, flattening any nested fields into columns. Add a loaded_at column holding the UTC
+  timestamp of the load. Name the table dim_fleet.
+created: '2026-11-28'
+version: 1
 sources:
-  - id: tpl_fleet
-    format: json
-    path_pattern: "${DATA_ROOT}/3pl/fleet.json"
-    # Single JSON document (envelope: provider, api_version, generated_at) whose
-    # `vehicles` array is the full current fleet master, re-delivered whole.
+- id: tpl_fleet
+  format: json
+  path_pattern: ${DATA_ROOT}/3pl/fleet.json
+  reader:
     records_path: vehicles
-    delivery: snapshot
-    max_unchanged_periods: 1
-    expected_schema:
-      vehicle_id: string
-      registration_no: string
-      vehicle_type: string
-      is_reefer: int64
-      capacity_kg: int64
-      depot_warehouse_id: string
-      carrier: string
-      gps_enabled: int64
-      last_service_date: date
-    observed:
-      files: 1
-      total_rows: 40
-      null_rates:
-        vehicle_id: 0.0
-        registration_no: 0.0
-        vehicle_type: 0.0
-        is_reefer: 0.0
-        capacity_kg: 0.0
-        depot_warehouse_id: 0.0
-        carrier: 0.0
-        gps_enabled: 0.0
-        last_service_date: 0.0
+    generated_at_path: generated_at
+  schedule:
+    cadence: static
+    period: none
+  delivery: snapshot
+  max_unchanged_periods: 1
+  expected_schema:
+    vehicle_id: string
+    registration_no: string
+    vehicle_type: string
+    is_reefer: int64
+    capacity_kg: int64
+    depot_warehouse_id: string
+    carrier: string
+    gps_enabled: int64
+    last_service_date: date
+  unique:
+  - - vehicle_id
+  critical_columns:
+  - vehicle_id
+  ranges:
+    is_reefer:
+      learn: true
+    capacity_kg:
+      learn: true
+    gps_enabled:
+      learn: true
+  observed:
+    files: 1
+    total_rows: 40
+    null_rates:
+      vehicle_id: 0.0
+      registration_no: 0.0
+      vehicle_type: 0.0
+      is_reefer: 0.0
+      capacity_kg: 0.0
+      depot_warehouse_id: 0.0
+      carrier: 0.0
+      gps_enabled: 0.0
+      last_service_date: 0.0
 steps:
-  - id: extract
-    file: dags/dim_fleet/pipeline.py
-    function: extract
-    description: "Read 3pl/fleet.json, take the vehicles array and flatten nested objects into parent_child columns (pd.json_normalize); stage it."
-  - id: transform
-    file: dags/dim_fleet/pipeline.py
-    function: transform
-    description: "Treat empty/NULL/None/NaN/N/A as null, enforce types (strings trimmed, 0/1 flags and capacity_kg as integers, last_service_date as ISO date), keep any extra fields as text, drop null vehicle_id, fail on duplicate vehicle_id."
-  - id: load
-    file: dags/dim_fleet/pipeline.py
-    function: load
-    description: "Stamp loaded_at (UTC ISO 8601 with +00:00 offset), drop and recreate warehouse table dim_fleet (full reload) with vehicle_id primary key."
-  - id: validate
-    file: dags/dim_fleet/pipeline.py
-    function: validate
-    description: "Run all validation_checks; raise on failure."
+- id: extract
+  file: dags/dim_fleet/pipeline.py
+  function: extract
+  description: Read 3pl/fleet.json, take the vehicles array and flatten nested objects into parent_child columns
+    (pd.json_normalize); stage it.
+- id: transform
+  file: dags/dim_fleet/pipeline.py
+  function: transform
+  description: Treat empty/NULL/None/NaN/N/A as null, enforce types (strings trimmed, 0/1 flags and capacity_kg
+    as integers, last_service_date as ISO date), keep any extra fields as text, drop null vehicle_id, fail on duplicate
+    vehicle_id.
+- id: load
+  file: dags/dim_fleet/pipeline.py
+  function: load
+  description: Stamp loaded_at (UTC ISO 8601 with +00:00 offset), drop and recreate warehouse table dim_fleet (full
+    reload) with vehicle_id primary key.
+- id: validate
+  file: dags/dim_fleet/pipeline.py
+  function: validate
+  description: Run all validation_checks; raise on failure.
 validation_checks:
-  - id: row_count_equals_source_vehicles
-    type: row_count
-    description: "Row count equals distinct vehicle_id in fleet.json vehicles (and > 0)."
-    params: {table: dim_fleet, expected: distinct_source_vehicle_id, build_value: 40}
-  - id: pk_unique_vehicle_id
-    type: unique
-    description: "vehicle_id is unique (one row per vehicle)."
-    params: {columns: [vehicle_id]}
-  - id: schema_columns_present
-    type: schema
-    description: "All 9 source vehicle fields (nested fields flattened with '_') plus loaded_at."
-    params: {columns: [vehicle_id, registration_no, vehicle_type, is_reefer, capacity_kg, depot_warehouse_id, carrier, gps_enabled, last_service_date, loaded_at]}
-  - id: not_null_required
-    type: not_null
-    description: "No NULLs/empty strings in vehicle_id, registration_no, loaded_at."
-    params: {columns: [vehicle_id, registration_no, loaded_at]}
-  - id: flags_boolean
-    type: accepted_values
-    description: "is_reefer and gps_enabled only contain 0 or 1."
-    params: {columns: [is_reefer, gps_enabled], values: [0, 1]}
-  - id: capacity_positive
-    type: expression
-    description: "capacity_kg > 0 on every row."
-    params: {expression: "capacity_kg > 0"}
-  - id: last_service_date_iso
-    type: format
-    description: "last_service_date is a valid YYYY-MM-DD date."
-    params: {column: last_service_date, format: "%Y-%m-%d"}
-  - id: loaded_at_utc_iso8601
-    type: format
-    description: "loaded_at is a single ISO 8601 UTC timestamp with +00:00 offset per load."
-    params: {column: loaded_at, format: "iso8601_utc_offset", distinct_values: 1}
+- id: row_count_equals_source_vehicles
+  type: row_count
+  description: Row count equals distinct vehicle_id in fleet.json vehicles (and > 0).
+  params:
+    table: dim_fleet
+    expected: distinct_source_vehicle_id
+    build_value: 40
+- id: pk_unique_vehicle_id
+  type: unique
+  description: vehicle_id is unique (one row per vehicle).
+  params:
+    columns:
+    - vehicle_id
+- id: schema_columns_present
+  type: schema
+  description: All 9 source vehicle fields (nested fields flattened with '_') plus loaded_at.
+  params:
+    columns:
+    - vehicle_id
+    - registration_no
+    - vehicle_type
+    - is_reefer
+    - capacity_kg
+    - depot_warehouse_id
+    - carrier
+    - gps_enabled
+    - last_service_date
+    - loaded_at
+- id: not_null_required
+  type: not_null
+  description: No NULLs/empty strings in vehicle_id, registration_no, loaded_at.
+  params:
+    columns:
+    - vehicle_id
+    - registration_no
+    - loaded_at
+- id: flags_boolean
+  type: accepted_values
+  description: is_reefer and gps_enabled only contain 0 or 1.
+  params:
+    columns:
+    - is_reefer
+    - gps_enabled
+    values:
+    - 0
+    - 1
+- id: capacity_positive
+  type: expression
+  description: capacity_kg > 0 on every row.
+  params:
+    expression: capacity_kg > 0
+- id: last_service_date_iso
+  type: format
+  description: last_service_date is a valid YYYY-MM-DD date.
+  params:
+    column: last_service_date
+    format: '%Y-%m-%d'
+- id: loaded_at_utc_iso8601
+  type: format
+  description: loaded_at is a single ISO 8601 UTC timestamp with +00:00 offset per load.
+  params:
+    column: loaded_at
+    format: iso8601_utc_offset
+    distinct_values: 1
 destination:
   type: sqlite
   table: dim_fleet
-  path: "${WAREHOUSE_DB}"
+  path: ${WAREHOUSE_DB}
+  load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db
   attempts_used: 1
   status: success
-version: 1

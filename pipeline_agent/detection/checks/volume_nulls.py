@@ -1,4 +1,5 @@
-"""Volume/null family: row counts and per-column null rates vs build-time baselines."""
+"""Volume/null family: row counts and per-column null rates vs values learned from the history
+(`pa learn`). Without a usable learned value the check is warming up (detection/status.py)."""
 from __future__ import annotations
 
 import math
@@ -8,30 +9,26 @@ from ..config import resolve_severity
 from ..incidents import Finding
 from ..manifest import SourceSpec
 from ..readers import FileProfile
+from ..status import learned_value
 from .context import Context
 
 
-def row_count_band(spec: SourceSpec, cfg: dict) -> tuple[int, int]:
-    """Allowed rows per file: learned [min,max] widened by margin and slack.
-
-    Falls back to the manifest's mean rows/file (+-margin*4) if no baseline learned.
-    """
+def row_count_band(spec: SourceSpec, cfg: dict) -> tuple[int, int] | None:
+    """Allowed rows per file: the learned [min,max] widened by margin and slack (None: warming up)."""
     vcfg = cfg["volume"]
-    learned = cfg["baselines"].get("row_count_bands", {}).get(spec.source_id)
-    if learned:
-        lo, hi = learned["min"], learned["max"]
-    else:
-        mean = spec.baseline_rows / spec.baseline_files
-        lo, hi = mean * (1 - 4 * vcfg["row_count_margin"]), mean * (1 + 4 * vcfg["row_count_margin"])
+    learned, _ = learned_value(cfg, spec, "row_count")
+    if not learned:
+        return None
+    lo, hi = learned["min"], learned["max"]
     slack = vcfg["row_count_abs_slack"]
     return (max(0, math.floor(lo * (1 - vcfg["row_count_margin"])) - slack),
             math.ceil(hi * (1 + vcfg["row_count_margin"])) + slack)
 
 
-def null_threshold(baseline: float, n: int, cfg: dict, source_id: str, col: str) -> float:
-    """Highest acceptable null rate for a file of n rows."""
+def null_threshold(baseline: float, n: int, cfg: dict, spec: SourceSpec, col: str) -> float:
+    """Highest acceptable null rate for a file of n rows (contract null_tolerance wins)."""
     ncfg = cfg["nulls"]
-    delta = ncfg["overrides"].get(source_id, {}).get(col, ncfg["abs_delta"])
+    delta = spec.null_tolerance.get(col, ncfg["abs_delta"])
     stderr = math.sqrt(baseline * (1 - baseline) / n) if n else 0.0
     return baseline + max(delta, ncfg["z"] * stderr)
 
@@ -39,28 +36,36 @@ def null_threshold(baseline: float, n: int, cfg: dict, source_id: str, col: str)
 def check_volume_nulls(spec: SourceSpec, profiles: list[FileProfile],
                        ctx: Context) -> list[Finding]:
     """One finding per out-of-band row count and per column with a null-rate spike."""
-    cfg = ctx.config
-    lo, hi = row_count_band(spec, cfg)
+    cfg = ctx.cfg(spec)
+    band = row_count_band(spec, cfg)
+    if band is None:
+        ctx.stats.evaluate("warming_up:volume.row_count")
+    lo, hi = band or (None, None)
+    nulls, _ = learned_value(cfg, spec, "null_rates")
+    baselines = nulls["rates"] if nulls else None
+    if baselines is None:
+        ctx.stats.evaluate("warming_up:nulls.spike")
     row_hits = {}
     null_hits = defaultdict(dict)
     thresholds = {}
     for p in profiles:
         if not p.readable:
             continue
-        ctx.stats.evaluate("volume.row_count")
-        if p.row_count < lo or p.row_count > hi:
-            row_hits[p.rel] = p.row_count
-        else:
-            ctx.stats.utilisation("volume.row_count(hi)", p.row_count, hi)
-            if lo > 0:
-                ctx.stats.utilisation("volume.row_count(lo)", lo, max(p.row_count, 1))
-        if not p.row_count:
+        if band is not None:
+            ctx.stats.evaluate("volume.row_count")
+            if p.row_count < lo or p.row_count > hi:
+                row_hits[p.rel] = p.row_count
+            else:
+                ctx.stats.utilisation("volume.row_count(hi)", p.row_count, hi)
+                if lo > 0:
+                    ctx.stats.utilisation("volume.row_count(lo)", lo, max(p.row_count, 1))
+        if not p.row_count or baselines is None:
             continue
         for col in p.columns:
-            if col not in spec.expected_schema:
+            if col not in spec.expected_schema or col not in baselines:
                 continue
-            base = spec.null_baselines.get(col, 0.0)
-            thr = null_threshold(base, p.row_count, cfg, spec.source_id, col)
+            base = baselines[col]
+            thr = null_threshold(base, p.row_count, cfg, spec, col)
             rate = p.null_counts.get(col, 0) / p.row_count
             ctx.stats.evaluate("nulls.spike")
             if rate > thr:

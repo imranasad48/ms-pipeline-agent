@@ -35,8 +35,8 @@ class Settings:
     pipelines_dir: Path | None = None     # where dags/... lives (default repo_root/dags)
     contracts_dir: Path | None = None     # where manifests/... lives (default repo_root/manifests)
     records_dir: Path | None = None       # tracked proposal records + index (default proposals_dir)
-    detection_overlay: Path | None = None
-    baselines: Path | None = None
+    thresholds: Path | None = None        # workspace threshold overrides
+    learned: Path | None = None           # learned values folder
     airflow_snapshot: Path | None = None
     restricted_files: tuple = ()          # glob patterns no component may read (workspace.yaml)
     actor: str | None = None
@@ -46,7 +46,7 @@ class Settings:
         kw = dict(repo_root=ws.root, data_root=ws.data_root, incidents_db=ws.incidents_db,
                   proposals_dir=ws.proposals_work, warehouse_db=ws.warehouse,
                   pipelines_dir=ws.pipelines, contracts_dir=ws.contracts, records_dir=ws.proposals,
-                  detection_overlay=ws.detection_config, baselines=ws.baselines,
+                  thresholds=ws.thresholds, learned=ws.learned,
                   airflow_snapshot=ws.airflow_snapshot,
                   restricted_files=ws.restricted_files, actor=ws.user)
         kw.update(over)
@@ -78,9 +78,9 @@ class Settings:
                 self.contracts_dir or self.repo_root / "manifests"]
 
     def detection_config(self) -> dict:
-        """Detection settings for this session: package defaults + the workspace overlay."""
+        """Detection settings for this session: package defaults + workspace thresholds + learned values."""
         from pipeline_agent.detection import config as dcfg
-        cfg = dcfg.load_config(overlay=self.detection_overlay, baselines=self.baselines, workspace=False)
+        cfg = dcfg.load_config(thresholds=self.thresholds, learned=self.learned, workspace=False)
         if self.airflow_snapshot:
             cfg["run_health"]["airflow_snapshot"] = str(self.airflow_snapshot)
         return cfg

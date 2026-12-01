@@ -1,0 +1,396 @@
+"""Contract v2: the one strictly validated format (documented in docs/contract.md).
+
+``validate_contract(raw)`` checks one contract document on its own and returns a list of error
+strings (empty = valid). ``validate_set(contracts)`` adds the checks that need every contract of a
+workspace: a source shared by two contracts must be declared identically, and every reference must
+name a declared source and one of its columns. Unknown fields are errors everywhere.
+
+Nothing here reads data; see contracts/datacheck.py for the checks against the data root.
+"""
+from __future__ import annotations
+
+import re
+
+from . import periods as P
+
+VERSION = 2
+DTYPES = ("string", "int64", "float64", "bool", "date", "datetime")
+NUMERIC = ("int64", "float64")
+FORMATS = ("csv", "jsonl", "json", "xlsx", "sqlite")
+DELIVERY = ("incremental", "snapshot")
+PERIOD_SOURCES = ("filename", "none")
+ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "sources",
+            "references", "steps", "validation_checks", "destination", "build", "change_log"}
+TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
+SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
+               "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
+               "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed"}
+SOURCE_REQUIRED = {"id", "format", "path_pattern", "schedule", "expected_schema"}
+READER_KEYS = {
+    "csv": {"delimiter", "encoding", "header", "quotechar"},
+    "jsonl": {"encoding"},
+    "json": {"encoding", "records_path", "record_count_path", "generated_at_path",
+             "window_start_path", "window_end_path"},
+    "xlsx": {"sheet", "header_row"},
+    "sqlite": {"table"},
+}
+READER_REQUIRED = {"sqlite": {"table"}}
+SCHEDULE_KEYS = {"cadence", "period", "weekday", "available_after_hours",
+                 "lateness_tolerance_hours", "max_silence_days"}
+RANGE_KEYS = {"learn", "min", "max", "min_exclusive", "max_exclusive"}
+ORDERING_KEYS = {"time_column", "within_period", "sorted"}
+SERIES_KEYS = {"entity_column", "time_column", "value_columns"}
+OBSERVED_KEYS = {"files", "total_rows", "null_rates", "rows_per_file", "key_candidates", "layout"}
+REF_KEYS = {"child", "parent", "description"}
+REF_SIDE_KEYS = {"source", "column"}
+STEP_KEYS = {"id", "file", "function", "description"}
+CHECK_KEYS = {"id", "type", "description", "params"}
+DEST_KEYS = {"type", "table", "path", "load_time_column"}
+BUILD_KEYS = {"test_db", "attempts_used", "status"}
+JSON_PATH_RE = re.compile(r"^[^.\s]+(\.[^.\s]+)*$")
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+class _Errors(list):
+    def at(self, where: str, msg: str) -> None:
+        self.append(f"{where}: {msg}")
+
+    def keys(self, where: str, obj, allowed: set, required: set = frozenset()) -> bool:
+        if not isinstance(obj, dict):
+            self.at(where, f"must be a mapping, not {type(obj).__name__}")
+            return False
+        for k in sorted(set(obj) - allowed, key=str):
+            self.at(where, f"unknown field {k!r} (allowed: {', '.join(sorted(allowed))})")
+        for k in sorted(required - set(obj)):
+            self.at(where, f"missing required field {k!r}")
+        return True
+
+
+def _columns(e: _Errors, where: str, value, schema: dict, allow_empty=False) -> list:
+    if not isinstance(value, list) or not all(isinstance(c, str) for c in value):
+        e.at(where, "must be a list of column names")
+        return []
+    if not value and not allow_empty:
+        e.at(where, "must not be empty")
+    for c in value:
+        if c not in schema:
+            e.at(where, f"column {c!r} is not in expected_schema")
+    if len(set(value)) != len(value):
+        e.at(where, "lists a column twice")
+    return value
+
+
+def _schedule(e: _Errors, where: str, sch, fmt: str, pattern) -> None:
+    if not e.keys(where, sch, SCHEDULE_KEYS, {"cadence", "period"}):
+        return
+    cad, per = sch.get("cadence"), sch.get("period")
+    if cad not in P.CADENCES:
+        e.at(f"{where}.cadence", f"must be one of {', '.join(P.CADENCES)}, not {cad!r}")
+        return
+    if per not in PERIOD_SOURCES:
+        e.at(f"{where}.period", f"must be one of {', '.join(PERIOD_SOURCES)}, not {per!r}")
+        return
+    if (cad == "static") != (per == "none"):
+        e.at(where, "period: none goes with cadence: static (an undated source) and only with it")
+    if isinstance(pattern, str):
+        try:
+            P.check_pattern(pattern, cad)
+        except P.PatternError as x:
+            e.at(f"{where[:-len('.schedule')]}.path_pattern", str(x))
+    if fmt == "sqlite" and cad != "static":
+        e.at(f"{where}.cadence", "a sqlite table is read in place: cadence must be static")
+    if cad == "weekly":
+        wd = sch.get("weekday")
+        if not _is_int(wd) or not 0 <= wd <= 6:
+            e.at(f"{where}.weekday", "weekly needs weekday: 0-6 (0 = Monday), the day the file is due")
+    elif "weekday" in sch:
+        e.at(f"{where}.weekday", "only for cadence: weekly")
+    if cad in ("hourly", "daily", "weekly"):
+        if not _is_num(sch.get("available_after_hours")) or sch["available_after_hours"] < 0:
+            e.at(f"{where}.available_after_hours",
+                 "required for a scheduled cadence: hours after the period starts (weekly: after "
+                 "the due day starts) by which the file must have arrived (>= 0)")
+    elif cad == "irregular":
+        if "available_after_hours" in sch and (not _is_num(sch["available_after_hours"])
+                                               or sch["available_after_hours"] < 0):
+            e.at(f"{where}.available_after_hours", "must be a number >= 0")
+    elif "available_after_hours" in sch:
+        e.at(f"{where}.available_after_hours", "a static source has no arrival time")
+    if "lateness_tolerance_hours" in sch:
+        if cad == "static":
+            e.at(f"{where}.lateness_tolerance_hours", "a static source has no arrival time")
+        elif not _is_num(sch["lateness_tolerance_hours"]) or sch["lateness_tolerance_hours"] < 0:
+            e.at(f"{where}.lateness_tolerance_hours", "must be a number >= 0")
+    if "max_silence_days" in sch:
+        if cad != "irregular":
+            e.at(f"{where}.max_silence_days", "only for cadence: irregular")
+        elif not _is_int(sch["max_silence_days"]) or sch["max_silence_days"] < 1:
+            e.at(f"{where}.max_silence_days", "must be an integer >= 1")
+
+
+def _reader(e: _Errors, where: str, rd, fmt: str) -> None:
+    if rd is None:
+        if READER_REQUIRED.get(fmt):
+            e.at(where, f"format {fmt} needs reader: {{{', '.join(sorted(READER_REQUIRED[fmt]))}}}")
+        return
+    if fmt not in READER_KEYS:
+        return
+    if not e.keys(where, rd, READER_KEYS[fmt], READER_REQUIRED.get(fmt, set())):
+        return
+    for k, v in rd.items():
+        w = f"{where}.{k}"
+        if k in ("delimiter", "quotechar"):
+            if not isinstance(v, str) or len(v) != 1:
+                e.at(w, "must be a single character")
+        elif k == "encoding":
+            import codecs
+            try:
+                codecs.lookup(str(v))
+            except LookupError:
+                e.at(w, f"unknown encoding {v!r}")
+        elif k == "header":
+            if not isinstance(v, bool):
+                e.at(w, "must be true or false")
+        elif k.endswith("_path"):
+            if not isinstance(v, str) or not JSON_PATH_RE.match(v):
+                e.at(w, "must be a dotted key path into the document, e.g. data.items")
+        elif k == "sheet" or k == "table":
+            if not isinstance(v, str) or not v:
+                e.at(w, "must be a non-empty string")
+        elif k == "header_row":
+            if not _is_int(v) or v < 1:
+                e.at(w, "must be a 1-based row number")
+
+
+def _source(e: _Errors, where: str, s) -> None:
+    if not e.keys(where, s, SOURCE_KEYS, SOURCE_REQUIRED):
+        return
+    sid, fmt = s.get("id"), s.get("format")
+    if not isinstance(sid, str) or not ID_RE.match(sid):
+        e.at(f"{where}.id", "must be an identifier (letters, digits, _; starting with a letter)")
+    if fmt not in FORMATS:
+        e.at(f"{where}.format", f"must be one of {', '.join(FORMATS)}, not {fmt!r}")
+        fmt = None
+    pat = s.get("path_pattern")
+    if not isinstance(pat, str) or not pat.startswith(P.DATA_ROOT_VAR + "/"):
+        e.at(f"{where}.path_pattern", "must be a string starting with ${DATA_ROOT}/")
+        pat = None
+    elif "#" in pat:
+        e.at(f"{where}.path_pattern", "no '#': name a sqlite table with reader.table")
+    schema = s.get("expected_schema")
+    if not isinstance(schema, dict) or not schema:
+        e.at(f"{where}.expected_schema", "must be a non-empty mapping column -> type")
+        schema = {}
+    for c, t in schema.items():
+        if not isinstance(c, str) or not c:
+            e.at(f"{where}.expected_schema", f"bad column name {c!r}")
+        if t not in DTYPES:
+            e.at(f"{where}.expected_schema.{c}", f"type must be one of {', '.join(DTYPES)}, not {t!r}")
+    if fmt:
+        _reader(e, f"{where}.reader", s.get("reader"), fmt)
+    _schedule(e, f"{where}.schedule", s.get("schedule"), fmt or "", pat)
+    deliv = s.get("delivery", "incremental")
+    if deliv not in DELIVERY:
+        e.at(f"{where}.delivery", f"must be one of {', '.join(DELIVERY)}, not {deliv!r}")
+    n = s.get("max_unchanged_periods")
+    if deliv == "snapshot":
+        if not (_is_int(n) and n >= 0) and n != "learned":
+            e.at(f"{where}.max_unchanged_periods",
+                 "delivery: snapshot needs max_unchanged_periods: a non-negative integer or 'learned'")
+    elif "max_unchanged_periods" in s:
+        e.at(f"{where}.max_unchanged_periods", "only for delivery: snapshot")
+    if "formats" in s:
+        f = s["formats"]
+        if not isinstance(f, dict):
+            e.at(f"{where}.formats", "must be a mapping column -> regex")
+        else:
+            for c, rx in f.items():
+                if c not in schema:
+                    e.at(f"{where}.formats", f"column {c!r} is not in expected_schema")
+                elif schema[c] != "string":
+                    e.at(f"{where}.formats.{c}", "a format applies to string columns only")
+                try:
+                    re.compile(str(rx))
+                except re.error as x:
+                    e.at(f"{where}.formats.{c}", f"bad regex: {x}")
+    if "unique" in s:
+        u = s["unique"]
+        if not isinstance(u, list) or not u:
+            e.at(f"{where}.unique", "must be a non-empty list of keys (each a list of columns)")
+        else:
+            for i, key in enumerate(u):
+                _columns(e, f"{where}.unique[{i}]", key, schema)
+    if "critical_columns" in s:
+        _columns(e, f"{where}.critical_columns", s["critical_columns"], schema)
+    if "null_tolerance" in s:
+        nt = s["null_tolerance"]
+        if not isinstance(nt, dict):
+            e.at(f"{where}.null_tolerance", "must be a mapping column -> allowed increase (0..1)")
+        else:
+            for c, v in nt.items():
+                if c not in schema:
+                    e.at(f"{where}.null_tolerance", f"column {c!r} is not in expected_schema")
+                if not _is_num(v) or not 0 <= v <= 1:
+                    e.at(f"{where}.null_tolerance.{c}", "must be a number in 0..1")
+    if "ranges" in s:
+        rg = s["ranges"]
+        if not isinstance(rg, dict) or not rg:
+            e.at(f"{where}.ranges", "must be a non-empty mapping column -> {learn, min, max, ...}")
+        else:
+            for c, r in rg.items():
+                w = f"{where}.ranges.{c}"
+                if c not in schema:
+                    e.at(w, "column is not in expected_schema")
+                elif schema[c] not in NUMERIC:
+                    e.at(w, f"range checks need a numeric column ({schema[c]})")
+                if not e.keys(w, r, RANGE_KEYS):
+                    continue
+                if "learn" in r and not isinstance(r["learn"], bool):
+                    e.at(f"{w}.learn", "must be true or false")
+                for k in ("min", "max", "min_exclusive", "max_exclusive"):
+                    if k in r and not _is_num(r[k]):
+                        e.at(f"{w}.{k}", "must be a number")
+                if "min" in r and "min_exclusive" in r or "max" in r and "max_exclusive" in r:
+                    e.at(w, "give min or min_exclusive (max or max_exclusive), not both")
+                if not r.get("learn") and not set(r) & {"min", "max", "min_exclusive", "max_exclusive"}:
+                    e.at(w, "learn: false and no bound: nothing to check (drop the entry)")
+    if "closed_sets" in s:
+        _columns(e, f"{where}.closed_sets", s["closed_sets"], schema)
+    if "ordering" in s:
+        o = s["ordering"]
+        if e.keys(f"{where}.ordering", o, ORDERING_KEYS, {"time_column"}):
+            tc = o.get("time_column")
+            if tc not in schema:
+                e.at(f"{where}.ordering.time_column", f"column {tc!r} is not in expected_schema")
+            elif schema[tc] not in ("datetime", "date", "string"):
+                e.at(f"{where}.ordering.time_column", "must be a datetime/date (or ISO string) column")
+            for k in ("within_period", "sorted"):
+                if k in o and not isinstance(o[k], bool):
+                    e.at(f"{where}.ordering.{k}", "must be true or false")
+            if not o.get("within_period") and not o.get("sorted"):
+                e.at(f"{where}.ordering", "set within_period and/or sorted to true")
+            sch = s.get("schedule") if isinstance(s.get("schedule"), dict) else {}
+            if o.get("within_period") and sch.get("cadence") == "static" and not (
+                    isinstance(s.get("reader"), dict)
+                    and {"window_start_path", "window_end_path"} <= set(s["reader"])):
+                e.at(f"{where}.ordering.within_period",
+                     "a static source has no period: declare reader window_start_path/window_end_path")
+    if "series" in s:
+        sr = s["series"]
+        if e.keys(f"{where}.series", sr, SERIES_KEYS, SERIES_KEYS):
+            for k in ("entity_column", "time_column"):
+                if sr.get(k) not in schema:
+                    e.at(f"{where}.series.{k}", f"column {sr.get(k)!r} is not in expected_schema")
+            _columns(e, f"{where}.series.value_columns", sr.get("value_columns"), schema,
+                     allow_empty=True)
+            sch = s.get("schedule") if isinstance(s.get("schedule"), dict) else {}
+            if sch.get("cadence") in ("static", "irregular"):
+                e.at(f"{where}.series", "series checks need files with a scheduled period "
+                                        "(hourly, daily or weekly)")
+    if "observed" in s:
+        e.keys(f"{where}.observed", s["observed"], OBSERVED_KEYS)
+
+
+def _ref_side(e: _Errors, where: str, side) -> None:
+    if e.keys(where, side, REF_SIDE_KEYS, REF_SIDE_KEYS):
+        for k in REF_SIDE_KEYS:
+            if not isinstance(side.get(k), str) or not side.get(k):
+                e.at(f"{where}.{k}", "must be a non-empty string")
+
+
+def validate_contract(raw) -> list:
+    """Every structural error in one contract document (no cross-contract or data checks)."""
+    e = _Errors()
+    if not e.keys("contract", raw, TOP_KEYS, TOP_REQUIRED):
+        return e
+    if raw.get("contract_version") != VERSION:
+        e.at("contract_version", f"must be {VERSION} (got {raw.get('contract_version')!r}); "
+                                 "convert older contracts with tools/convert_contracts_v2.py")
+    pid = raw.get("pipeline_id")
+    if not isinstance(pid, str) or not ID_RE.match(pid):
+        e.at("pipeline_id", "must be an identifier")
+    if "version" in raw and not _is_int(raw["version"]):
+        e.at("version", "must be an integer")
+    srcs = raw.get("sources")
+    if not isinstance(srcs, list) or not srcs:
+        e.at("sources", "must be a non-empty list")
+        srcs = []
+    seen = set()
+    for i, s in enumerate(srcs):
+        _source(e, f"sources[{i}]", s)
+        sid = s.get("id") if isinstance(s, dict) else None
+        if sid in seen:
+            e.at(f"sources[{i}].id", f"duplicate source id {sid!r}")
+        seen.add(sid)
+    for i, r in enumerate(raw.get("references") or []):
+        w = f"references[{i}]"
+        if not e.keys(w, r, REF_KEYS, {"child", "parent"}):
+            continue
+        _ref_side(e, f"{w}.child", r.get("child"))
+        par = r.get("parent")
+        if not isinstance(par, list) or not par:
+            e.at(f"{w}.parent", "must be a non-empty list of {source, column} (keys = their union)")
+        else:
+            for j, p in enumerate(par):
+                _ref_side(e, f"{w}.parent[{j}]", p)
+    if "references" in raw and not isinstance(raw["references"], list):
+        e.at("references", "must be a list")
+    for i, st in enumerate(raw.get("steps") or []):
+        e.keys(f"steps[{i}]", st, STEP_KEYS, STEP_KEYS)
+    for i, c in enumerate(raw.get("validation_checks") or []):
+        w = f"validation_checks[{i}]"
+        if not e.keys(w, c, CHECK_KEYS, {"id", "type"}):
+            continue
+        if c.get("type") == "referential_integrity":
+            e.at(f"{w}.type", "declare referential integrity under `references` "
+                              "(child/parent as {source, column}); it is not a validation check")
+        if "params" in c and not isinstance(c["params"], dict):
+            e.at(f"{w}.params", "must be a mapping")
+    d = raw.get("destination")
+    if e.keys("destination", d, DEST_KEYS, {"type", "table", "path"}):
+        if d.get("type") != "sqlite":
+            e.at("destination.type", "must be sqlite")
+        if "load_time_column" in d and (not isinstance(d["load_time_column"], str)
+                                        or not d["load_time_column"]):
+            e.at("destination.load_time_column", "must be a column name")
+    if "build" in raw:
+        e.keys("build", raw["build"], BUILD_KEYS)
+    if "change_log" in raw and not isinstance(raw["change_log"], list):
+        e.at("change_log", "must be a list (one entry per contract version)")
+    return e
+
+
+def _comparable(s: dict) -> dict:
+    return {k: v for k, v in s.items() if k != "observed"}
+
+
+def validate_set(contracts: dict) -> list:
+    """Cross-contract errors. ``contracts`` maps a name (file) -> raw document (already valid)."""
+    e = _Errors()
+    defs: dict = {}
+    for name, raw in sorted(contracts.items()):
+        for s in raw.get("sources") or []:
+            if s["id"] in defs and _comparable(defs[s["id"]][1]) != _comparable(s):
+                e.at(f"{name}: sources.{s['id']}",
+                     f"declared differently in {defs[s['id']][0]}: a shared source must be "
+                     "declared identically in every contract")
+            defs.setdefault(s["id"], (name, s))
+    for name, raw in sorted(contracts.items()):
+        for i, r in enumerate(raw.get("references") or []):
+            for where, side in [(f"references[{i}].child", r["child"])] + [
+                    (f"references[{i}].parent[{j}]", p) for j, p in enumerate(r["parent"])]:
+                d = defs.get(side["source"])
+                if d is None:
+                    e.at(f"{name}: {where}", f"unknown source {side['source']!r} (no contract declares it)")
+                elif side["column"] not in d[1]["expected_schema"]:
+                    e.at(f"{name}: {where}", f"source {side['source']!r} has no column {side['column']!r}")
+    return e

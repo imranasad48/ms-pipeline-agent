@@ -122,13 +122,13 @@ def render_new(jobs: JobManager, manifests_dir, pipelines: set, form: dict | Non
           '<section class="card"><h2>2. Pipeline</h2>',
           '<p id="covered-note" class="warn" hidden>Note: already used by another pipeline: <span></span></p>',
           '<p><label>Pipeline id<br><input type="text" name="pipeline_id" required pattern="[a-z][a-z0-9_]{1,47}" '
-          f'maxlength="48" value="{e(pid)}" placeholder="e.g. customers" autocomplete="off"></label><br>'
+          f'maxlength="48" value="{e(pid)}" placeholder="e.g. daily_totals" autocomplete="off"></label><br>'
           '<span class="muted">Lowercase letters, digits and underscores. Becomes '
           '<code>pipelines/&lt;id&gt;/</code>, <code>pipelines/&lt;id&gt;_dag.py</code> and '
           '<code>contracts/&lt;id&gt;.yaml</code>. Existing pipelines are never overwritten.</span></p>',
           f'<p><label>What should the pipeline produce?<br><textarea name="prompt" required maxlength="{PROMPT_MAX}" '
-          'class="prompt-input" placeholder="e.g. Load the daily customer snapshots into a table named customers, '
-          f'one row per customer with the latest values.">{e(prompt)}</textarea></label></p>',
+          'class="prompt-input" placeholder="e.g. Load the daily snapshot files into a table named daily_totals, '
+          f'one row per record id with the latest values.">{e(prompt)}</textarea></label></p>',
           '<p><button class="btn primary" type="submit"'
           f'{" disabled" if active else ""}>Generate pipeline</button> '
           '<span class="muted">Runs the generation agent on your Claude subscription; usually several minutes. '

@@ -44,7 +44,7 @@ WORKFLOW
    FIX      - a data-plumbing defect the code/contract can absorb safely: schema drift
               (rename, new/dropped column), type change/format drift, parse issue,
               duplicates, ordering. The data's MEANING is unchanged.
-   ESCALATE - a plausible real-world event (e.g. genuinely alarming sensor values,
+   ESCALATE - a plausible real-world event (e.g. genuinely alarming measured values,
               a real business anomaly) or anything where the right behaviour is
               ambiguous or needs a business decision. Patching would hide a signal.
    If ESCALATE: write agent_out/diagnosis.md (what you saw, why it needs a human,

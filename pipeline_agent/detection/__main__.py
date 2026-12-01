@@ -1,8 +1,9 @@
-"""CLI:  pa detect {run,calibrate,replay,incidents,baseline} ...   (alias: python -m pipeline_agent.detection)
+"""CLI:  pa detect {run,calibrate,replay,incidents,learn,status} ...   (alias: python -m pipeline_agent.detection)
 
 NOTE (research design): detection never reads a file matching the workspace's
-`restricted_files` (the evaluation answer key). Thresholds come only from the
-contracts, the workspace's detection.yaml and baselines learned from clean data.
+`restricted_files` (the evaluation answer key). It reads only the contracts, the values learned
+from the workspace's own data history (`pa learn`) and generic thresholds (package defaults,
+optionally overridden in <workspace>/thresholds.yaml).
 """
 from __future__ import annotations
 
@@ -17,11 +18,13 @@ import yaml
 from .. import workspace as W
 from . import config as C
 from .checks.context import Context
-from .engine import date_range, learn_baselines, run_date
+from . import learn as L
+from .engine import date_range, run_date
 from .incidents import IncidentStore
-from .manifest import load_manifests
+from .manifest import ContractError, load_manifests
 from .report import print_incidents, replay_table, table
-from .schedule import infer_date_range
+from .schedule import history_window
+from .status import status_table
 
 _date = dt.date.fromisoformat
 
@@ -34,10 +37,10 @@ def _common(p: argparse.ArgumentParser, data_root: bool = True) -> None:
     p.add_argument("--manifests", "--contracts", dest="manifests", type=Path, default=None,
                    help="contracts folder (default: <workspace>/contracts)")
     p.add_argument("--config", type=Path, default=None, help="full base config (default: package defaults)")
-    p.add_argument("--overlay", type=Path, default=None,
-                   help="dataset-specific settings (default: <workspace>/detection.yaml)")
-    p.add_argument("--baselines", type=Path, default=None,
-                   help="learned baselines (default: <workspace>/learned/baselines.yaml)")
+    p.add_argument("--thresholds", type=Path, default=None,
+                   help="threshold overrides (default: <workspace>/thresholds.yaml)")
+    p.add_argument("--learned", type=Path, default=None,
+                   help="learned values folder (default: <workspace>/learned)")
     p.add_argument("--warehouse", type=Path, default=None)
     p.add_argument("--db", "--incidents-db", dest="db", type=Path, default=None,
                    help="incidents database (default: <workspace>/state/incidents.db)")
@@ -57,8 +60,11 @@ def _fill(args) -> None:
 
 
 def _setup(args):
-    cfg = C.load_config(args.config, baselines=args.baselines, overlay=args.overlay, workspace=args.ws)
-    manifests = load_manifests(args.manifests, cfg)
+    cfg = C.load_config(args.config, learned=args.learned, thresholds=args.thresholds, workspace=args.ws)
+    try:
+        manifests = load_manifests(args.manifests, cfg)
+    except ContractError as e:
+        sys.exit(str(e))
     if not manifests:
         sys.exit(f"no manifests in {args.manifests}")
     ctx = Context(Path(args.data_root).resolve() if hasattr(args, "data_root") else Path("."),
@@ -95,8 +101,12 @@ def cmd_replay(args) -> int:
 def cmd_calibrate(args) -> int:
     manifests, ctx = _setup(args)
     lo, hi = (_date(args.from_) if args.from_ else None, _date(args.to) if args.to else None)
-    auto_lo, auto_hi = infer_date_range(ctx.data_root)
-    lo, hi = lo or auto_lo, hi or auto_hi
+    if lo is None or hi is None:
+        try:
+            auto_lo, auto_hi = history_window(manifests, ctx.data_root, "complete", ctx.cache)
+        except ValueError as e:
+            sys.exit(f"{e}; pass --from and --to")
+        lo, hi = lo or auto_lo, hi or auto_hi
     total, bad = 0, []
     for d in date_range(lo, hi):
         inc = run_date(manifests, d, ctx)        # never persisted
@@ -124,21 +134,41 @@ def cmd_incidents(args) -> int:
     return 0
 
 
-def cmd_baseline(args) -> int:
-    """Learn per-file row-count [min,max] per source from CLEAN data."""
+def cmd_learn(args) -> int:
+    """Learn every value detection needs from the workspace's own data history."""
     manifests, ctx = _setup(args)
-    lo, hi = infer_date_range(ctx.data_root)
-    learned = learn_baselines(manifests, date_range(lo, hi), ctx)
-    text = yaml.safe_dump(learned, sort_keys=True)
-    print(text)
-    if args.write:
-        out = args.baselines or (args.ws.baselines if args.ws else None)
-        if out is None:
-            sys.exit("--write needs --baselines PATH or a workspace")
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-        Path(out).write_text(
-            f"# Learned by `pa detect baseline` from {ctx.data_root} ({lo}..{hi}).\n" + text)
-        print(f"wrote {out}")
+    known = {s.source_id for m in manifests for s in m.sources}
+    only = set(args.source or [])
+    if only - known:
+        sys.exit(f"unknown source(s): {', '.join(sorted(only - known))}")
+    docs = L.learn(manifests, ctx, only or None)
+    out = args.learned or (args.ws.learned if args.ws else None)
+    if args.dry_run or out is None:
+        print(yaml.safe_dump(docs, sort_keys=False)[:20000])
+        if out is None and not args.dry_run:
+            sys.exit("nowhere to write: pass --learned DIR or use a workspace")
+    else:
+        for p in L.write(docs, out):
+            print(f"wrote {p}")
+    for sid, d in docs.items():
+        pv = d["provenance"]
+        span = "..".join(pv["date_span"]) if pv["date_span"] else f"static: {pv.get('static_file', '-')}"
+        print(f"  {sid:<32} {pv['periods_read']:>5} periods  {span}  values: {', '.join(d['values']) or 'none'}")
+    if not args.dry_run and out is not None:
+        cfg = C.load_config(args.config, learned=out, thresholds=args.thresholds, workspace=args.ws)
+        _print_status(cfg, manifests, only)
+    return 0
+
+
+def _print_status(cfg, manifests, only=None) -> None:
+    rows = [r for r in status_table(cfg, manifests) if not only or r[0] in only]
+    print("\ncheck families per source (active / warming up / not applicable):")
+    print(table(["source", "family", "state", "reason"], [list(r) for r in rows]))
+
+
+def cmd_status(args) -> int:
+    manifests, ctx = _setup(args)
+    _print_status(ctx.config, manifests, set(args.source or []))
     return 0
 
 
@@ -165,10 +195,16 @@ def main(argv=None) -> int:
     p.add_argument("--date", required=True)
     _common(p, data_root=False)
     p.set_defaults(fn=cmd_incidents)
-    p = sub.add_parser("baseline", help="learn row-count bands, value ranges, IoT cadence from clean data")
-    p.add_argument("--write", action="store_true", help="write detection/baselines.yaml")
+    p = sub.add_parser("learn", help="learn row-count bands, null rates, value ranges, closed sets, "
+                                     "series cadence, unchanged runs from the data history")
+    p.add_argument("--source", action="append", help="only this source id (repeatable)")
+    p.add_argument("--dry-run", action="store_true", help="print, do not write")
     _common(p)
-    p.set_defaults(fn=cmd_baseline)
+    p.set_defaults(fn=cmd_learn)
+    p = sub.add_parser("status", help="per source, each check family: active / warming up / not applicable")
+    p.add_argument("--source", action="append")
+    _common(p)
+    p.set_defaults(fn=cmd_status)
     args = ap.parse_args(argv)
     _fill(args)
     return args.fn(args)

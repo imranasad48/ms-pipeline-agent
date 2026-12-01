@@ -9,7 +9,7 @@ Container layout (host -> container):
     package pipeline_agent   -> /opt/pa/lib/pipeline_agent    (ro; on PYTHONPATH)
     data_root                -> /opt/pa/data                  (ro)  = DATA_ROOT = PA_DATA_ROOT
     <warehouse dir>          -> /opt/pa/warehouse             (rw)  WAREHOUSE_DB = PA_WAREHOUSE
-    <ws>/workspace.yaml, detection.yaml, contracts/, learned/ -> /opt/pa/workspace/... (ro)
+    <ws>/workspace.yaml, thresholds.yaml, contracts/, learned/ -> /opt/pa/workspace/... (ro)
     <ws>/state               -> /opt/pa/workspace/state       (rw; incidents.db, airflow_runs.json)
     <ws>/logs/airflow        -> /opt/airflow/logs             (rw)
 
@@ -57,7 +57,7 @@ def render(ws) -> str:
         "EXTRA_PIP": extra_pip,
         "TZ": ws.timezone,
         "WS_YAML": str(ws.root / "workspace.yaml"),
-        "WS_DETECTION": str(ws.detection_config),
+        "WS_THRESHOLDS": str(ws.thresholds),
         "WS_CONTRACTS": str(ws.contracts),
         "WS_LEARNED": str(ws.learned),
         "WS_STATE": str(ws.state),
@@ -84,8 +84,8 @@ def write(ws) -> Path:
     for d in (ws.pipelines, ws.contracts, ws.learned, ws.state, ws.warehouse.parent, ws.logs / "airflow",
               ws.airflow_dir):
         d.mkdir(parents=True, exist_ok=True)
-    if not ws.detection_config.exists():
-        ws.detection_config.write_text("{}\n")
+    if not ws.thresholds.exists():
+        ws.thresholds.write_text("{}\n")
     f = compose_file(ws)
     f.write_text(render(ws))
     (ws.airflow_dir / ".env").write_text(f"COMPOSE_PROJECT_NAME={project_name(ws)}\n")

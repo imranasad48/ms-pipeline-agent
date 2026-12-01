@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.engine import run_date
-from pipeline_agent.detection.manifest import load_manifest
+from pipeline_agent.detection.manifest import ContractError, load_manifest
 
 from .settings import RUNNER, Settings
 from .verdict import FAIL, PASS
@@ -44,6 +44,10 @@ def detection_failures(settings: Settings, manifest_path: Path, business_date) -
     """Detection check ids ('<source>:<check>') firing for this date, source-level only."""
     cfg = settings.detection_config()
     ctx = Context(settings.data_root, settings.warehouse_db, cfg)
-    m = load_manifest(manifest_path, cfg)
+    try:
+        m = load_manifest(manifest_path, cfg)
+    except ContractError as e:          # a patched contract that is not valid v2 is a failure
+        print(f"[detection] {e}")
+        return {"contract:invalid"}
     return {f"{i.source_id}:{i.check_id}" for i in run_date([m], business_date, ctx)
             if i.check_family != "run_health"}

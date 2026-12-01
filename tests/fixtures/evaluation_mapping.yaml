@@ -18,6 +18,12 @@
 #   needs_records  true => the injection acts on records, so a target file with ZERO records
 #               (e.g. an empty hourly 3PL window) carries no observable effect: 'uncovered'.
 #   date_window_days  allowed |incident date - injection date| (default 0).
+#   synthetic_incident  {pipeline_id, source_id, report}: for a type detection must not flag, the healing
+#               arm files a clearly-SYNTHETIC operator report there instead.
+#
+# R2a (written reason): the IoT-specific checks became the generic `series` family; ids
+# iot.cadence_gap -> series.cadence_gap, iot.flatline -> series.flatline:<column>. Same checks,
+# same thresholds -- a rename, not a re-tuning.
 
 # Generator artifact id -> detection source_id. null = no manifest covers that artifact, so
 # the watcher cannot see it at all: injections there are 'uncovered (unmonitored artifact)'.
@@ -73,7 +79,7 @@ types:
     checks: ["nulls.spike:*"]
     # Added after the first v2 scoring, with its reason: nulling an IoT `timestamp` makes those
     # readings unplaceable in time, so the per-device cadence shows holes -- a true consequence.
-    collateral: ["iot.cadence_gap"]
+    collateral: ["series.cadence_gap"]
   dq_duplicate_rows:
     checks: ["duplicates.*"]             # repeated manifest-declared keys within a day's data
     # Added after the first v2 scoring, with its reason: a re-delivered row is appended after the
@@ -104,13 +110,13 @@ types:
 
   # ---------------- IOT ----------------
   iot_sensor_dropout:
-    checks: ["iot.cadence_gap", "volume.row_count"]   # per-device silence; fewer rows
+    checks: ["series.cadence_gap", "volume.row_count"]   # per-device silence; fewer rows
   iot_flatline:
-    checks: ["iot.flatline"]             # zero-variance run of one device's readings
+    checks: ["series.flatline:*"]       # zero-variance run of one device's readings
   iot_battery_death:
     # battery decays below the learned envelope; <12% the logger drops temp/humidity (nulls); then silence
     checks: ["value_range.out_of_bounds:battery_level", "nulls.spike:temperature_c",
-             "nulls.spike:humidity_pct", "iot.cadence_gap"]
+             "nulls.spike:humidity_pct", "series.cadence_gap"]
     collateral: ["value_range.out_of_bounds:*", "nulls.spike:*", "volume.row_count"]
   iot_corrupt_json_line:
     checks: ["schema.corrupt_line", "freshness.truncated_file", "freshness.unreadable_file",
@@ -131,6 +137,9 @@ types:
   # ---------------- DOMAIN EVENTS (not data errors; must NOT be flagged) ----------------
   domain_temp_excursion:
     kind: domain_event
+    # healing arm: detection must stay silent, so healing is exercised on a SYNTHETIC operator report
+    synthetic_incident: {pipeline_id: sensor_readings, source_id: iot_readings,
+                         report: operator flags unusual temperature readings in this file}
   domain_delivery_delay:
     kind: domain_event
   domain_expired_batch_in_stock:

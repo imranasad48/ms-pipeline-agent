@@ -15,8 +15,10 @@ _KIND = {"missing": "freshness.missing_file", "empty": "freshness.empty_file",
 
 def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) -> list[Finding]:
     """Calendar-driven: absence is detected because the *schedule* says a file is due."""
-    cfg = ctx.config
-    tol = dt.timedelta(hours=cfg["freshness"]["late_tolerance_hours"])
+    cfg = ctx.cfg(spec)
+    tol_h = (spec.lateness_tolerance_hours if spec.lateness_tolerance_hours is not None
+             else cfg["freshness"]["late_tolerance_hours"])
+    tol = dt.timedelta(hours=tol_h)
     groups: dict[str, dict] = {}
     late: dict = {}
     for p in profiles:
@@ -28,7 +30,7 @@ def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context)
         avail = p.slot.available_at
         if avail is None or p.mtime is None:
             continue
-        # Use the later of file mtime and the envelope's own timestamp (if any).
+        # Use the later of file mtime and the file's own declared generation time (if any).
         arrived = max(t for t in (p.mtime, p.generated_at) if t is not None)
         delay = arrived - avail
         ctx.stats.utilisation("freshness.late_file", max(delay.total_seconds(), 0.0),
@@ -46,7 +48,28 @@ def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context)
         findings.append(Finding(
             spec.source_id, kind, "freshness", resolve_severity(cfg, kind),
             {"files_expected": len(profiles),
-             **({"late_tolerance_hours": cfg["freshness"]["late_tolerance_hours"]}
+             **({"late_tolerance_hours": tol_h}
                 if kind.endswith("late_file") else {})},
             {"files_affected": len(per_file), "per_file": per_file}, list(per_file)))
     return findings
+
+
+def check_silence(spec: SourceSpec, business_date: dt.date, ctx: Context) -> list[Finding]:
+    """Irregular sources declaring ``schedule.max_silence_days``: no file at all in the last N
+    days (ending on the business date), while the source has delivered before."""
+    if spec.cadence != "irregular" or not spec.max_silence_days:
+        return []
+    from ..schedule import listing
+    days = [per.day for _, per in listing(spec, ctx.data_root, ctx.cache) if per.day]
+    before = [d for d in days if d <= business_date]
+    ctx.stats.evaluate("freshness.silence")
+    if not before:
+        return []                                   # history has not begun: nothing to miss
+    gap = (business_date - max(before)).days
+    if gap < spec.max_silence_days:
+        return []
+    kind = "freshness.silence"
+    ctx.stats.fire(kind)
+    return [Finding(spec.source_id, kind, "freshness", resolve_severity(ctx.cfg(spec), kind),
+                    {"max_silence_days": spec.max_silence_days},
+                    {"last_file_date": max(before).isoformat(), "days_without_a_file": gap}, [])]

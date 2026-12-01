@@ -57,17 +57,20 @@ COLS = {"id": "string", "amount": "float64"}
 
 
 def _source(sid, prefix):
-    return {"id": sid, "format": "csv", "path_pattern": f"${{DATA_ROOT}}/crm/{prefix}_*.csv",
+    return {"id": sid, "format": "csv",
+            "path_pattern": f"${{DATA_ROOT}}/crm/{prefix}_{{YYYY}}-{{MM}}-{{DD}}.csv",
+            "schedule": {"cadence": "daily", "period": "filename", "available_after_hours": 24},
             "expected_schema": dict(COLS),
             "observed": {"files": 1, "total_rows": 3, "null_rates": {"id": 0.0, "amount": 0.0}}}
 
 
 MANIFEST = {
-    "manifest_version": 1, "pipeline_id": "toy", "version": 1,
+    "contract_version": 2, "pipeline_id": "toy", "version": 1,
     "sources": [_source("toy_csv", "toy"), _source("toyb_csv", "toyb")],
     "steps": [{"id": s, "file": "dags/toy/pipeline.py", "function": s, "description": s}
               for s in ("extract", "transform", "load", "validate")],
-    "destination": {"type": "sqlite", "table": "toy", "path": "${WAREHOUSE_DB}"},
+    "destination": {"type": "sqlite", "table": "toy", "path": "${WAREHOUSE_DB}",
+                    "load_time_column": "loaded_at"},
 }
 
 

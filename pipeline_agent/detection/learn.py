@@ -1,0 +1,255 @@
+"""`pa learn`: every learned value, from the workspace's own data history -- which may contain bad
+periods (there is no clean copy). One file per source, <workspace>/learned/<source_id>.yaml, with
+provenance (data root, date span, periods read, method) for each value.
+
+A *period* is one readable expected file (an hour's page for an hourly source, a day's file, a
+week's sheet); a static source has exactly one. Each value records how many periods it was learned
+from; a check that uses it stays "warming up" below ``learning.min_periods`` (detection/status.py).
+
+Estimators and how much contamination each tolerates (thresholds in config.yaml `learning:`):
+
+row_count       per-period row counts -> robust extremes: on a signed log1p scale, periods beyond
+                median - fence_k x sd_low or median + fence_k x sd_high are set aside as
+                contamination; the band is [min, max] of the rest. sd_low / sd_high = 1.4826 x the
+                median distance to the median of the periods below / above it (a double MAD, so a
+                skewed history -- quiet weekends, a long tail -- keeps its genuine tail periods),
+                each floored at fence_min_scale. Tolerates contamination on one side in fewer than
+                a quarter of all periods (half of that side) when it lies outside the fence (with
+                the defaults: a factor of about e^(6 x 0.05) = 1.35 or more away from the typical
+                period, further when the history itself varies more); contamination inside the
+                fence widens the band at most to the fence.
+value_ranges    the same robust extremes, applied to the per-period minimum (lower bound) and the
+                per-period maximum (upper bound) of each `ranges: {learn: true}` column. Same
+                tolerance: a unit change, sentinel values or a sign flip in under half the periods is
+                set aside; a shift smaller than the fence widens the envelope.
+null_rates      median over periods of each column's null rate. Tolerates up to half the periods
+                having any null rate at all.
+closed_sets     a value joins the set only if seen in >= closed_set_min_periods periods (default 2):
+                a bad value that occurs in a single period (a typo, an orphan id) is never learned;
+                one recurring in two or more periods is. The set counts as closed only if at most
+                closed_set_max_new_share of its values first appeared in the last third of the
+                history; otherwise it is still growing and the check does not apply.
+series          reporting interval = median of every entity's consecutive timestamp gaps (tolerates
+                up to half the gaps being wrong); always-on entities = those reporting across the
+                whole period in >= always_on_share of periods (tolerates dropouts in up to 1 - that
+                share of the periods, default 10%).
+unchanged_runs  snapshot sources: the longest run of consecutive periods with identical content.
+                No tolerance: a stale stretch in the history raises it (used only when the contract
+                says max_unchanged_periods: learned).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import math
+import statistics
+from collections import defaultdict
+from pathlib import Path
+
+import yaml
+
+from .checks.common import as_number, parse_ts
+from .readers import CONTENT_FORMATS, cached_profile
+from .schedule import due_dates, expected_files
+
+METHODS = {
+    "row_count": "robust extremes of per-period row counts (median/MAD fence on signed log1p)",
+    "value_ranges": "robust extremes of per-period minima and maxima (median/MAD fence on signed log1p)",
+    "null_rates": "median of per-period null rates",
+    "closed_sets": "values seen in >= closed_set_min_periods periods; closed if few values are new late",
+    "series": "median gap between an entity's readings; always-on = whole-period coverage in most periods",
+    "unchanged_runs": "longest run of consecutive periods with identical content",
+}
+
+
+def _slog(x: float) -> float:
+    return math.copysign(math.log1p(abs(x)), x)
+
+
+def robust_extremes(values: list, k: float, floor: float) -> tuple:
+    """(lo, hi, excluded indexes) of ``values`` after setting aside fence outliers: a double MAD
+    fence on the signed log1p scale, one spread per side of the median (module doc)."""
+    if not values:
+        return None, None, []
+    ys = [_slog(v) for v in values]
+    med = statistics.median(ys)
+    low = max(1.4826 * statistics.median([med - y for y in ys if y <= med]), floor)
+    high = max(1.4826 * statistics.median([y - med for y in ys if y >= med]), floor)
+    keep = [i for i, y in enumerate(ys) if med - k * low <= y <= med + k * high]
+    kept = [values[i] for i in keep]
+    excluded = [i for i in range(len(values)) if i not in set(keep)]
+    return min(kept), max(kept), excluded
+
+
+def learning_dates(spec, data_root: Path, cache: dict | None = None) -> list:
+    """Business dates to profile for a source: every due date with a file (static: one date)."""
+    if not spec.dated:
+        return [dt.date.today()]
+    return due_dates(spec, data_root, cache)
+
+
+def _num(v: float):
+    return round(v, 6) if isinstance(v, float) else v
+
+
+def learn_source(spec, ctx, dates=None) -> dict:
+    """The learned document for one source (no I/O besides reading its files)."""
+    lcfg = ctx.config["learning"]
+    k, floor = lcfg["fence_k"], lcfg["fence_min_scale"]
+    tokens = ctx.config["nulls"]["null_tokens"]
+    dates = list(dates) if dates is not None else learning_dates(spec, ctx.data_root, ctx.cache)
+    periods: list = []                          # (date, profile) of readable files
+    expected = 0
+    for d in dates:
+        for slot in expected_files(spec, d, ctx.data_root, cache=ctx.cache):
+            expected += 1
+            p = cached_profile(slot, spec, tokens, ctx.cache)
+            if p.readable:
+                periods.append((d, p))
+    used = [d for d, _ in periods]
+    doc: dict = {
+        "source_id": spec.source_id,
+        "contract_fingerprint": spec.fingerprint,
+        "learned_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "provenance": {
+            "data_root": str(ctx.data_root),
+            # an undated (static) source has no history: its one period is the file as it is now
+            "date_span": ([min(used).isoformat(), max(used).isoformat()] if used and spec.dated
+                          else None),
+            "business_dates": len(set(used)) if spec.dated else 0,
+            "periods_expected": expected,
+            "periods_read": len(periods),
+            "unreadable_or_missing": expected - len(periods),
+        },
+        "values": {},
+    }
+    if not spec.dated and periods:
+        prof = periods[0][1]
+        doc["provenance"]["static_file"] = prof.rel
+        if prof.mtime is not None:
+            doc["provenance"]["file_modified"] = prof.mtime.isoformat(timespec="seconds")
+    if spec.format not in CONTENT_FORMATS or not periods:
+        return doc
+    vals = doc["values"]
+    rels = [p.rel for _, p in periods]
+
+    # ---- row counts
+    counts = [p.row_count for _, p in periods]
+    lo, hi, ex = robust_extremes(counts, k, floor)
+    vals["row_count"] = {"min": lo, "max": hi, "periods": len(counts),
+                         "set_aside": [rels[i] for i in ex], "method": METHODS["row_count"]}
+
+    # ---- null rates (files with rows)
+    rates: dict = defaultdict(list)
+    for _, p in periods:
+        if p.row_count:
+            for col in spec.expected_schema:
+                if col in p.columns:
+                    rates[col].append(p.null_counts.get(col, 0) / p.row_count)
+    if rates:
+        n = max(len(v) for v in rates.values())
+        vals["null_rates"] = {"rates": {c: _num(statistics.median(v)) for c, v in sorted(rates.items())},
+                              "periods": n, "method": METHODS["null_rates"]}
+
+    # ---- value ranges
+    learn_cols = [c for c, r in spec.ranges.items() if r.get("learn")]
+    if learn_cols:
+        out = {}
+        for col in learn_cols:
+            mins, maxs, where = [], [], []
+            for _, p in periods:
+                xs = [x for r in p.records if (x := as_number(r.get(col))) is not None]
+                if xs:
+                    mins.append(min(xs))
+                    maxs.append(max(xs))
+                    where.append(p.rel)
+            if not mins:
+                continue
+            lo, _, ex_lo = robust_extremes(mins, k, floor)
+            _, hi, ex_hi = robust_extremes(maxs, k, floor)
+            # only periods beyond the outer side would have widened the envelope: a period whose
+            # maximum is unusually LOW is fenced out of the maxima but never moves the upper bound
+            aside = [i for i in ex_lo if mins[i] < lo] + [i for i in ex_hi if maxs[i] > hi]
+            out[col] = {"min": _num(lo), "max": _num(hi), "periods": len(mins),
+                        "set_aside": sorted({where[i] for i in aside})}
+        vals["value_ranges"] = {"columns": out, "method": METHODS["value_ranges"]}
+
+    # ---- closed value sets
+    if spec.closed_sets:
+        min_seen = 1 if not spec.dated else lcfg["closed_set_min_periods"]
+        out = {}
+        for col in spec.closed_sets:
+            seen: dict = defaultdict(int)
+            first: dict = {}
+            for i, (_, p) in enumerate(periods):
+                for v in {r.get(col) for r in p.records if r.get(col) not in (None, "")}:
+                    seen[v] += 1
+                    first.setdefault(v, i)
+            values = sorted((v for v, n in seen.items() if n >= min_seen), key=str)
+            late = [v for v in values if first[v] >= len(periods) * 2 / 3] if spec.dated else []
+            share = len(late) / len(values) if values else 0.0
+            out[col] = {"values": values, "closed": bool(values) and share <= lcfg["closed_set_max_new_share"],
+                        "new_in_last_third": len(late), "dropped_rare": len(seen) - len(values),
+                        "periods": len(periods)}
+        vals["closed_sets"] = {"columns": out, "method": METHODS["closed_sets"]}
+
+    # ---- series behaviour
+    if spec.series:
+        ent, tcol = spec.series["entity_column"], spec.series["time_column"]
+        gaps, edges, days = [], defaultdict(list), 0
+        for _, p in periods:
+            if p.slot.start is None:
+                continue
+            days += 1
+            per: dict = defaultdict(list)
+            for r in p.records:
+                t = parse_ts(r.get(tcol))
+                if t is not None and r.get(ent) is not None:
+                    per[r[ent]].append(t)
+            for e, ts in per.items():
+                ts.sort()
+                gaps.extend((b - a).total_seconds() / 60 for a, b in zip(ts, ts[1:]))
+                edges[e].append(((ts[0] - p.slot.start).total_seconds() / 60,
+                                 (p.slot.end - ts[-1]).total_seconds() / 60))
+        if gaps:
+            gaps.sort()
+            interval = gaps[len(gaps) // 2]
+            need = lcfg["always_on_share"] * days
+            always = sorted((e for e, ed in edges.items()
+                             if sum(a <= interval and b <= 2 * interval for a, b in ed) >= need), key=str)
+            vals["series"] = {"interval_minutes": round(interval, 3), "always_on_entities": always,
+                              "periods": days, "method": METHODS["series"]}
+
+    # ---- unchanged runs (snapshot delivery)
+    if spec.delivery == "snapshot" and spec.dated:
+        longest = run = 0
+        prev = None
+        for _, p in periods:
+            run = run + 1 if (prev is not None and p.content_hash and p.content_hash == prev) else 0
+            longest = max(longest, run)
+            prev = p.content_hash
+        vals["unchanged_runs"] = {"longest": longest, "periods": len(periods),
+                                  "method": METHODS["unchanged_runs"]}
+    return doc
+
+
+def learn(manifests, ctx, only: set | None = None) -> dict:
+    """source_id -> learned document for every (or the named) source of the contracts."""
+    out: dict = {}
+    for m in manifests:
+        for spec in m.sources:
+            if spec.source_id in out or (only and spec.source_id not in only):
+                continue
+            out[spec.source_id] = learn_source(spec, ctx)
+    return out
+
+
+def write(docs: dict, learned_dir: Path) -> list:
+    learned_dir = Path(learned_dir)
+    learned_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for sid, doc in sorted(docs.items()):
+        p = learned_dir / f"{sid}.yaml"
+        p.write_text("# Learned by `pa learn` from the workspace's data history (see detection/learn.py).\n"
+                     + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+        paths.append(p)
+    return paths

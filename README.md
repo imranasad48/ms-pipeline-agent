@@ -24,7 +24,9 @@ pa down                      # docker compose stop (nothing is removed)
 PATH or call it by path. No environment variables are needed. The workspace is `--workspace`, else
 `$PA_WORKSPACE`, else the nearest `workspace.yaml` above the current directory.
 
-Other commands: `pa check calibration` (detection over the data root, must be 0 incidents),
+Other commands: `pa contracts validate --all` (contracts vs the schema, docs/contract.md, and the
+data), `pa learn` (learn every value detection needs from the data history), `pa check calibration`
+(replay the history: must be 0 incidents),
 `pa alerts test|list`, `pa secrets set smtp-password`, `pa detect ...`, `pa heal ...`,
 `pa orchestrator watch` (auto-healing, run separately), `pa dashboard ...`, `pa evaluation ...`.
 Each `python -m pipeline_agent.<component>` still works.
@@ -33,10 +35,10 @@ Each `python -m pipeline_agent.<component>` still works.
 
 ```
 workspace.yaml     name, data_root, timezone, user, warehouse, airflow, dashboard, alerts, limits, restricted_files
-detection.yaml     dataset-specific detection settings (merged over the package defaults)
+thresholds.yaml    optional overrides of the generic detection thresholds (global or per source)
 pipelines/         <id>/pipeline.py + <id>_dag.py per pipeline (mounted into Airflow)
-contracts/         <id>.yaml: the contract detection checks the data against
-learned/           baselines.yaml learned from clean data
+contracts/         <id>.yaml: contract v2 (docs/contract.md), everything dataset-specific detection needs
+learned/           <source_id>.yaml per source, written by `pa learn` (with provenance)
 proposals/         reviewable healing records + index.json (bulky working copies: state/proposals)
 history/           generation_history.jsonl
 state/             incidents.db, alerts.db, outbox/, jobs/, airflow_runs.json      (git-ignored)

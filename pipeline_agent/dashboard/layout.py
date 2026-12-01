@@ -328,7 +328,7 @@ def diff_files(diff: str) -> list[str]:
 # ------------------------------------------------------------------ page shell
 def page(title: str, active: str, body: str, links: Links, now: dt.datetime | None = None,
          head_extra: str = "", foot_note: str = "", body_end: str = "") -> str:
-    """The one base layout: top bar with product name + nav, <main>, footer with generated-at."""
+    """The one base layout: top bar with app name + nav, <main>, footer with generated-at."""
     now = now or dt.datetime.now()
     nav = "".join(f'<a href="{e(links.nav(k))}"{" aria-current=page" if k == active else ""}>{e(label)}</a>'
                   for k, label in NAV)

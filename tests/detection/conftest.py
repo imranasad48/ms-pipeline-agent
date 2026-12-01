@@ -1,4 +1,4 @@
-"""Tiny synthetic world: one CSV (daily), 24 JSON pages (hourly), one SQLite table."""
+"""Tiny synthetic world: one CSV (daily), 24 JSON pages (hourly), one SQLite table (v2 contract)."""
 from __future__ import annotations
 
 import csv
@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from pipeline_agent.detection import config as C
-from tests.helpers import CONTRACTS, det_config  # noqa: F401
+from tests.helpers import CONTRACTS, det_config, set_learned  # noqa: F401
 from pipeline_agent.detection.checks.context import Context
 from pipeline_agent.detection.manifest import load_manifest
 
@@ -29,28 +29,33 @@ JSON_COLS = ["event_id", "tracking_id", "status", "weight_kg"]
 ERP_COLS = ["product_id", "sku", "is_cold_chain"]
 
 MANIFEST = {
-    "manifest_version": 1, "pipeline_id": "p1",
+    "contract_version": 2, "pipeline_id": "p1",
     "sources": [
         {"id": "crm_sales_orders_csv", "format": "csv",
-         "path_pattern": "${DATA_ROOT}/crm/sales_orders_*.csv",
+         "path_pattern": "${DATA_ROOT}/crm/sales_orders_{YYYY}-{MM}-{DD}.csv",
+         "schedule": {"cadence": "daily", "period": "filename", "available_after_hours": 26,
+                      "lateness_tolerance_hours": 1.0},
          "expected_schema": {"order_line_id": "string", "order_id": "string",
                              "quantity": "int64", "unit_price": "float64",
                              "order_date": "string"},
-         "observed": {"files": 1, "total_rows": 10,
-                      "null_rates": dict.fromkeys(CSV_COLS, 0.0)}},
+         "critical_columns": ["order_line_id", "order_id"],
+         "formats": {"order_date": r"^\d{4}-\d{2}-\d{2}$"}},
         {"id": "tpl_shipment_events_json", "format": "json",
-         "path_pattern": "${DATA_ROOT}/3pl/shipment_events_*.json",
+         "path_pattern": "${DATA_ROOT}/3pl/shipment_events_{YYYY}-{MM}-{DD}T{HH}.json",
+         "reader": {"records_path": "events", "record_count_path": "record_count"},
+         "schedule": {"cadence": "hourly", "period": "filename", "available_after_hours": 1.25,
+                      "lateness_tolerance_hours": 1.0},
          "expected_schema": {"event_id": "string", "tracking_id": "string",
                              "status": "string", "weight_kg": "float64"},
-         "observed": {"files": 24, "total_rows": 48,
-                      "null_rates": dict.fromkeys(JSON_COLS, 0.0)}},
+         "critical_columns": ["event_id", "tracking_id", "status"]},
         {"id": "erp_products", "format": "sqlite",
-         "path_pattern": "${DATA_ROOT}/erp/erp.db#products",
+         "path_pattern": "${DATA_ROOT}/erp/erp.db", "reader": {"table": "products"},
+         "schedule": {"cadence": "static", "period": "none"},
          "expected_schema": {"product_id": "string", "sku": "string", "is_cold_chain": "int64"},
-         "observed": {"files": 1, "total_rows": 3,
-                      "null_rates": dict.fromkeys(ERP_COLS, 0.0)}},
+         "critical_columns": ["product_id", "sku", "is_cold_chain"]},
     ],
-    "destination": {"type": "sqlite", "table": "sales_orders", "path": "${WAREHOUSE_DB}"},
+    "destination": {"type": "sqlite", "table": "sales_orders", "path": "${WAREHOUSE_DB}",
+                    "load_time_column": "loaded_at"},
 }
 
 
@@ -63,10 +68,10 @@ class World:
         self.erp = root / "erp" / "erp.db"
         self.warehouse = root / "warehouse.db"
         cfg = det_config()
-        cfg["baselines"] = {"row_count_bands": {
-            "crm_sales_orders_csv": {"min": 8, "max": 12},
-            "tpl_shipment_events_json": {"min": 1, "max": 4},
-            "erp_products": {"min": 3, "max": 3}}}
+        set_learned(cfg, "crm_sales_orders_csv", row_count=(8, 12), null_rates=dict.fromkeys(CSV_COLS, 0.0))
+        set_learned(cfg, "tpl_shipment_events_json", row_count=(1, 4),
+                    null_rates=dict.fromkeys(JSON_COLS, 0.0))
+        set_learned(cfg, "erp_products", row_count=(3, 3), null_rates=dict.fromkeys(ERP_COLS, 0.0))
         self.cfg = cfg
         mpath = root / "manifest.yaml"
         mpath.write_text(yaml.safe_dump(MANIFEST, sort_keys=False))

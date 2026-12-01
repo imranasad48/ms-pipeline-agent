@@ -56,13 +56,15 @@ def validate():
     print(f"[validate] {{'PASS' if n > 0 else 'FAIL'}} has_rows")
 '''
 
-MANIFEST = '''manifest_version: 1
+MANIFEST = '''contract_version: 2
 pipeline_id: {pid}
 brief: "fake"
 sources:
   - id: crm_customers
     format: csv
-    path_pattern: "${{DATA_ROOT}}/crm/customers_*.csv"
+    path_pattern: "${{DATA_ROOT}}/crm/customers_{{{{YYYY}}}}-{{{{MM}}}}-{{{{DD}}}}.csv"
+    schedule: {{cadence: daily, period: filename, available_after_hours: 24}}
+    expected_schema: {{id: string, name: string}}
 steps:
   - {{id: extract, file: pipelines/{pid}/pipeline.py, function: extract}}
   - {{id: transform, file: pipelines/{pid}/pipeline.py, function: transform}}
@@ -70,7 +72,7 @@ steps:
   - {{id: validate, file: pipelines/{pid}/pipeline.py, function: validate}}
 validation_checks:
   - {{id: has_rows, type: row_count, description: "table not empty", params: {{}}}}
-destination: {{type: sqlite, table: {table}, path: "${{WAREHOUSE_DB}}"}}
+destination: {{type: sqlite, table: {table}, path: "${{WAREHOUSE_DB}}", load_time_column: loaded_at}}
 version: 1
 '''
 

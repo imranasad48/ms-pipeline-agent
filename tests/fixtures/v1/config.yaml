@@ -1,0 +1,104 @@
+# Generic detection thresholds: the package defaults. A workspace's detection.yaml is
+# deep-merged over this file and holds every dataset-specific entry (cadence, per-source
+# overrides, key columns, formats, ...); learned values live in <workspace>/learned/baselines.yaml.
+
+# Where/when each source's files are expected, keyed by the first directory under ${DATA_ROOT}
+# in the manifest's path_pattern: {folder: {kind: daily|hourly|weekly|static,
+# available_after_hours: N, weekday: 0-6}}. Dataset-specific: set in the workspace.
+cadence: {}
+
+freshness:
+  late_tolerance_hours: 1.0      # mtime may trail expected availability by this much
+
+schema:
+  type_bad_rate_tolerance: 0.0   # share of non-null values allowed to fail the declared type
+  rename_min_name_similarity: 0.6
+
+volume:
+  row_count_margin: 0.25         # widen the learned [min,max] by 25% ...
+  row_count_abs_slack: 2         # ... and by at least this many rows
+
+nulls:
+  abs_delta: 0.05                # null rate may exceed baseline by this much ...
+  z: 3.0                         # ... or by z binomial std-errors for small files, if larger
+  null_tokens: ["", "NULL", "null", "None", "NaN", "nan", "N/A"]
+  overrides: {}                  # {source_id: {column: abs_delta}} (workspace)
+
+# ---- Detection v2 checks --------------------------------------------------------------
+duplicates:
+  max_duplicate_keys: 0          # distinct key values allowed to repeat within a day's data
+  overrides: {}                  # {source_id: max_duplicate_keys}
+  fallback_full_row: true        # no declared key -> flag fully identical rows
+
+stale_data:
+  min_rows: 1                    # a file with fewer rows (idle hourly page) is never "stale"
+
+out_of_order:
+  time_columns: {}               # {source_id: event/reading timestamp column} (workspace)
+  window_slack_minutes: 0        # timestamp may leave the file's window by this much
+  max_descents: 0                # timestamp decreases (in file order) allowed per file
+
+value_range:
+  margin: 0.25                   # learned clean [min,max] widened by 25% of |value| each side
+  max_violation_rate: 0.0        # share of a file's values outside bounds allowed
+  overrides: {}                  # {source_id: {column: {min, max}}} replace the learned envelope (workspace)
+
+referential:
+  history_days: 400              # parent keys = every parent file up to D (delayed shipments are old orders)
+  required_days: 3               # skip the day if a parent file due in D-3..D is missing/unreadable/stale
+  max_orphan_rate: 0.0
+  extra: []                      # [{child: "folder.col", parent: "folder.col"}] beyond the manifests (workspace)
+  known_values: {}               # {source_id: [columns with a closed set of values]} (workspace)
+
+iot_behavior:
+  sources: {}                    # {source_id: {device_column, time_column, default_interval_minutes}} (workspace)
+  gap_multiple: 3                # silence longer than 3x the learned reporting interval
+  flatline:
+    column: null                 # reading column to watch (workspace)
+    min_run: 8                   # identical consecutive readings (clean data never exceeds 3)
+
+run_health:
+  max_load_lag_hours: 36         # table must have been loaded within this long of the day's end
+  # Airflow run state (detection/airflow_state.py), written by the dashboard into the workspace's
+  # state/airflow_runs.json; env DETECTION_AIRFLOW_SNAPSHOT overrides the path. Older than the
+  # limit -> ignored (one log line, no incident).
+  airflow_snapshot: null
+  airflow_snapshot_max_age_hours: 6
+
+# Columns whose damage is worse than cosmetic (severity "key" below): {source_id: [columns]}.
+key_columns: {}
+
+# Extra value-format regexes for columns the manifest only types as "string":
+# {source_id: {column: regex}}.
+formats: {}
+
+severity:
+  schema.missing_column: {key: critical, other: warn}
+  schema.renamed:        {key: critical, other: warn}
+  schema.type_change:    {key: critical, other: warn}
+  schema.new_column:     info
+  schema.column_order:   info
+  volume.row_count:      warn
+  nulls.spike:           {key: critical, other: warn}
+  freshness.missing_file:    critical
+  freshness.empty_file:      critical
+  freshness.truncated_file:  critical
+  freshness.unreadable_file: critical
+  freshness.late_file:       warn
+  run_health.table_missing:  critical
+  run_health.table_empty:    critical
+  run_health.load_stale:     warn
+  run_health.airflow_run_failed: critical
+  run_health.dag_paused:     info
+  run_health.dag_never_run:  info
+  schema.corrupt_line:       warn
+  schema.sheet_renamed:      warn
+  schema.header_row_shift:   warn
+  duplicates.key:            {key: critical, other: warn}
+  stale.identical_to_previous: critical
+  ordering.out_of_window:    warn
+  ordering.non_monotonic:    warn
+  value_range.out_of_bounds: {key: critical, other: warn}
+  referential.orphan:        {key: critical, other: warn}
+  iot.cadence_gap:           critical
+  iot.flatline:              warn
