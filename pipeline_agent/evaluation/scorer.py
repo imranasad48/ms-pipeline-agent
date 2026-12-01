@@ -235,7 +235,8 @@ def _workspace_sources() -> list:
 
 
 def score_types(types: list, seed: int, root: Path | None = None, mapping: dict | None = None,
-                out_dir: Path | None = None, mapped_sources_only: bool = False) -> list:
+                out_dir: Path | None = None, mapped_sources_only: bool = False,
+                incidents_dir: Path | None = None) -> list:
     """mapped_sources_only: score only incidents on sources named in artifact_sources. A workspace
     may watch more sources than the generator injects into (14 contracts vs the 5 original); their
     incidents are neither true nor false positives for this experiment."""
@@ -250,7 +251,7 @@ def score_types(types: list, seed: int, root: Path | None = None, mapping: dict 
         gt = sdir / "ground_truth" / "error_manifest.json"
         if not gt.exists():
             raise SystemExit(f"scenario {t}/{seed} not built")
-        db = sdir / "incidents.db"
+        db = (Path(incidents_dir) / f"{t}.db") if incidents_dir else sdir / "incidents.db"
         if not db.exists():
             raise SystemExit(f"scenario {t}/{seed}: run `run-detection` first")
         entries = json.loads(gt.read_text())["entries"]      # <-- the one and only read of the answer key

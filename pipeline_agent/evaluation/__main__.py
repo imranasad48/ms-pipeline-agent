@@ -6,6 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import yaml
+
 from . import settings as S
 
 
@@ -29,10 +31,17 @@ def main(argv=None) -> int:
     p = sub.add_parser("run-detection"); common(p)
     p.add_argument("--learned", type=Path, default=None,
                    help="learned/ folder to detect with instead of the workspace's (experiments)")
+    p.add_argument("--self-learned", action="store_true",
+                   help="experiment: learn from each scenario's own contaminated data first")
+    p.add_argument("--incidents-dir", type=Path, default=None,
+                   help="write <dir>/<type>.db instead of the scenario's incidents.db (experiments)")
     p = sub.add_parser("score"); common(p)
     p.add_argument("--mapped-sources-only", action="store_true",
                    help="precision over incidents on sources named in mapping.yaml artifact_sources only "
                         "(a workspace can watch sources the evaluation never injects into)")
+    p.add_argument("--mapping", type=Path, default=None, help="mapping file instead of the home's mapping.yaml")
+    p.add_argument("--incidents-dir", type=Path, default=None, help="score <dir>/<type>.db (experiments)")
+    p.add_argument("--out", type=Path, default=None, help="per-type JSON results here (default: results/)")
     p = sub.add_parser("run-healing"); common(p)
     p.add_argument("--repeats", type=int, default=1)
     p.add_argument("--no-manifest", action="store_true", help="ablation: agent gets no manifest")
@@ -53,11 +62,15 @@ def main(argv=None) -> int:
     elif a.cmd == "run-detection":
         from .detection_arm import run_detection
         for t in _types(a):
-            run_detection(t, a.seed, learned=a.learned)
+            run_detection(t, a.seed, learned=a.learned, incidents_dir=a.incidents_dir,
+                          self_learned=a.self_learned)
     elif a.cmd == "score":
         from .scorer import score_types
         from .report import print_detection_table
-        print_detection_table(score_types(_types(a), a.seed, mapped_sources_only=a.mapped_sources_only))
+        mapping = yaml.safe_load(a.mapping.read_text()) if a.mapping else None
+        print_detection_table(score_types(_types(a), a.seed, mapping=mapping, out_dir=a.out,
+                                          mapped_sources_only=a.mapped_sources_only,
+                                          incidents_dir=a.incidents_dir))
     elif a.cmd == "run-healing":
         from .healing_arm import run_healing
         for t in _types(a):
