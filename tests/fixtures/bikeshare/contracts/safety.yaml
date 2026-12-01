@@ -1,0 +1,20 @@
+# Hand-written contract v2 (docs/contract.md) for the synthetic bike-share fixture.
+contract_version: 2
+pipeline_id: safety
+brief: Safety reports, filed whenever something happens.
+version: 1
+sources:
+  - id: safety_reports
+    format: csv
+    path_pattern: ${DATA_ROOT}/reports/incident_{YYYY}{MM}{DD}.tsv
+    reader: {delimiter: "\t"}
+    schedule: {cadence: irregular, period: filename, max_silence_days: 9}
+    expected_schema: {report_no: string, bike_ref: string, grade: string, remark: string}
+    unique: [[report_no]]
+    critical_columns: [report_no]
+    null_tolerance: {remark: 1.0}
+    closed_sets: [grade]
+references:
+  - child: {source: safety_reports, column: bike_ref}      # crosses into the fleet pipeline
+    parent: [{source: fleet_register, column: bike_ref}]
+destination: {type: sqlite, table: safety_log, path: "${WAREHOUSE_DB}", load_time_column: ingested_at}

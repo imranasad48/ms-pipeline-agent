@@ -13,7 +13,9 @@ row_count       per-period row counts -> robust extremes: on a signed log1p scal
                 contamination; the band is [min, max] of the rest. sd_low / sd_high = 1.4826 x the
                 median distance to the median of the periods below / above it (a double MAD, so a
                 skewed history -- quiet weekends, a long tail -- keeps its genuine tail periods),
-                each floored at fence_min_scale. Tolerates contamination on one side in fewer than
+                each floored at fence_min_scale and, for counts, at 1/sqrt(median count + 1) (a
+                count's own sampling noise, which dominates for sources of a few rows per file).
+                Tolerates contamination on one side in fewer than
                 a quarter of all periods (half of that side) when it lies outside the fence (with
                 the defaults: a factor of about e^(6 x 0.05) = 1.35 or more away from the typical
                 period, further when the history itself varies more); contamination inside the
@@ -134,7 +136,10 @@ def learn_source(spec, ctx, dates=None) -> dict:
 
     # ---- row counts
     counts = [p.row_count for _, p in periods]
-    lo, hi, ex = robust_extremes(counts, k, floor)
+    # a count carries its own sampling noise (Poisson-like: sd of log n ~ 1/sqrt(n)); a source of
+    # a few rows per file must not have its ordinary 1-row and 3-row files fenced out
+    count_floor = max(floor, 1 / math.sqrt(statistics.median(counts) + 1))
+    lo, hi, ex = robust_extremes(counts, k, count_floor)
     vals["row_count"] = {"min": lo, "max": hi, "periods": len(counts),
                          "set_aside": [rels[i] for i in ex], "method": METHODS["row_count"]}
 

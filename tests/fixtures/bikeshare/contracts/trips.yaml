@@ -1,0 +1,51 @@
+# Hand-written contract v2 (docs/contract.md) for the synthetic bike-share fixture.
+contract_version: 2
+pipeline_id: trips
+brief: Rides with the dock observations they start from.
+version: 1
+sources:
+  - id: rides
+    format: csv
+    path_pattern: ${DATA_ROOT}/ledger/rides_{YYYY}{MM}{DD}.csv          # YYYYMMDD
+    reader: {delimiter: ";"}
+    schedule: {cadence: daily, period: filename, available_after_hours: 27, lateness_tolerance_hours: 2}
+    expected_schema:
+      ride_ref: string
+      bike_ref: string
+      dock_from: string
+      dock_to: string
+      started_at: datetime
+      minutes: int64
+      fare_eur: float64
+    unique: [[ride_ref]]
+    critical_columns: [ride_ref, bike_ref]
+    ranges:
+      minutes: {learn: true, min: 0}
+      fare_eur: {learn: true, min_exclusive: 0}
+    closed_sets: [dock_to]
+    ordering: {time_column: started_at, within_period: true, sorted: true}
+  - id: dock_feed
+    format: json
+    path_pattern: ${DATA_ROOT}/stations/dock_feed_{YYYY}{MM}{DD}.json
+    reader:                                    # a differently shaped envelope: nested paths
+      records_path: payload.docks
+      record_count_path: meta.count
+      generated_at_path: meta.exported
+      window_start_path: meta.span.from
+      window_end_path: meta.span.to
+    schedule: {cadence: daily, period: filename, available_after_hours: 25}
+    expected_schema: {dock_id: string, capacity: int64, free_slots: int64, observed_at: datetime}
+    critical_columns: [dock_id]
+    ranges:
+      capacity: {learn: true}
+      free_slots: {learn: true, min: 0}
+    closed_sets: [dock_id]
+    ordering: {time_column: observed_at, within_period: true, sorted: false}
+references:
+  - child: {source: rides, column: bike_ref}               # crosses into the fleet pipeline
+    parent: [{source: fleet_register, column: bike_ref}]
+    description: every ride is on a registered bike
+  - child: {source: rides, column: dock_from}
+    parent: [{source: dock_feed, column: dock_id}]
+    description: every ride starts at an observed dock
+destination: {type: sqlite, table: trips, path: "${WAREHOUSE_DB}", load_time_column: ingested_at}
