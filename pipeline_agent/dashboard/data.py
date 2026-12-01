@@ -69,24 +69,24 @@ def _table_state(con: sqlite3.Connection, table: str) -> dict:
 
 def load_pipelines(manifests_dir: Path, warehouse_db: Path) -> list[dict]:
     """One row per manifest: name, version, destination table, row count, last loaded_at."""
-    con = None
+    mans = [m for m in (read_manifest(p) for p in sorted(Path(manifests_dir).glob("*.yaml"))) if m]
+    tables = [(m.get("destination") or {}).get("table", "") for m in mans]
+    states: dict = {}
     if Path(warehouse_db).exists():
-        con = sqlite3.connect(f"file:{warehouse_db}?mode=ro", uri=True)
+        from .. import sqlite_read
+        try:
+            # one consistent read, safe while a pipeline is loading the warehouse
+            states = sqlite_read.read(warehouse_db, lambda con: {
+                t: _table_state(con, t) for t in tables if t}, timeout_s=10)
+        except sqlite_read.WarehouseUnavailable:
+            states = {t: {"rows": None, "last_loaded_at": None, "note": "warehouse busy (loading)"}
+                      for t in tables}
     out = []
-    try:
-        for p in sorted(Path(manifests_dir).glob("*.yaml")):
-            m = read_manifest(p)
-            if m is None:
-                continue
-            table = (m.get("destination") or {}).get("table", "")
-            state = (_table_state(con, table) if con and table
-                     else {"rows": None, "last_loaded_at": None, "note": "warehouse not found"})
-            out.append({"pipeline_id": m["pipeline_id"], "version": m.get("version", 1),
-                        "destination": table, "sources": [s["id"] for s in m.get("sources", [])],
-                        "brief": m.get("brief", ""), **state})
-    finally:
-        if con:
-            con.close()
+    for m, table in zip(mans, tables):
+        state = states.get(table) or {"rows": None, "last_loaded_at": None, "note": "warehouse not found"}
+        out.append({"pipeline_id": m["pipeline_id"], "version": m.get("version", 1),
+                    "destination": table, "sources": [s["id"] for s in m.get("sources", [])],
+                    "brief": m.get("brief", ""), **state})
     return out
 
 

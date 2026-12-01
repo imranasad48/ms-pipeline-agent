@@ -134,13 +134,12 @@ def _destination(ws, pid: str) -> str | None:
 def _rows(ws, table: str | None):
     if not table or not ws.warehouse.exists():
         return None
-    con = sqlite3.connect(f"file:{ws.warehouse}?mode=ro", uri=True)
+    from . import sqlite_read
     try:
-        return int(con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
-    except sqlite3.Error:
+        return int(sqlite_read.read(ws.warehouse, lambda con: con.execute(
+            f'SELECT COUNT(*) FROM "{table}"').fetchone()[0], timeout_s=10))
+    except (sqlite3.Error, sqlite_read.WarehouseUnavailable):
         return None
-    finally:
-        con.close()
 
 
 def cmd_pipelines(a) -> int:

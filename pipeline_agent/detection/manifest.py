@@ -57,6 +57,7 @@ class Manifest:
     dest_path: str
     path: Path | None = None
     referential: tuple = ()     # (child "dir.col", parent "dir.col") pairs the manifest declares
+    load_time_column: str | None = "loaded_at"   # warehouse column holding each row's load time
 
 
 def _key_columns(raw_source: dict, manifest: dict, cfg: dict) -> frozenset:

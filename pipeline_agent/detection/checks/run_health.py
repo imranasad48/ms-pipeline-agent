@@ -13,8 +13,9 @@ stale snapshot give nothing (absence of evidence is not a failure).
 from __future__ import annotations
 
 import datetime as dt
-import sqlite3
+import sys
 
+from ... import sqlite_read
 from ..airflow_state import airflow_dags
 from ..config import resolve_severity
 from ..incidents import Finding
@@ -68,8 +69,9 @@ def check_airflow(manifest: Manifest, ctx: Context) -> list[Finding]:
 
 
 def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) -> list[Finding]:
-    """Table present, non-empty, MAX(loaded_at) not too far before day end. Tables without a
-    loaded_at column only get the existence/non-empty checks."""
+    """Table present, non-empty, and MAX(<destination.load_time_column>) not too far before the
+    day's end. Without a declared load-time column (or a table lacking it) only the existence and
+    non-empty checks run."""
     cfg, table = ctx.config, manifest.dest_table
     sid = f"warehouse.{table}"
     ctx.stats.evaluate("run_health.table")
@@ -82,20 +84,33 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
     if not ctx.warehouse_db.exists():
         return finding("run_health.table_missing", {"table": table},
                        {"reason": "warehouse db not found"})
-    con = sqlite3.connect(f"file:{ctx.warehouse_db}?mode=ro", uri=True)
-    try:
+
+    def state(con):
         cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
         if not cols:
-            return finding("run_health.table_missing", {"table": table},
-                           {"reason": "table not found"})
+            return cols, None, None
         n = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
-        if n == 0:
-            return finding("run_health.table_empty", {"min_rows": 1}, {"rows": 0})
-        if "loaded_at" not in cols:
-            return []
-        latest = _parse_ts(con.execute(f'SELECT MAX(loaded_at) FROM "{table}"').fetchone()[0])
-    finally:
-        con.close()
+        latest = (con.execute(f'SELECT MAX("{load_col}") FROM "{table}"').fetchone()[0]
+                  if n and load_col in cols else None)
+        return cols, n, latest
+
+    load_col = manifest.load_time_column
+    try:
+        # A pipeline may be loading the warehouse right now: read the last committed state
+        # (pipeline_agent/sqlite_read.py) instead of failing on its journal or lock.
+        cols, n, latest_raw = sqlite_read.read(ctx.warehouse_db, state)
+    except sqlite_read.WarehouseUnavailable as e:
+        ctx.stats.evaluate("run_health.warehouse_unavailable")
+        print(f"[detection] run_health skipped for {table}: {e}", file=sys.stderr)
+        return []
+    if not cols:
+        return finding("run_health.table_missing", {"table": table},
+                       {"reason": "table not found"})
+    if n == 0:
+        return finding("run_health.table_empty", {"min_rows": 1}, {"rows": 0})
+    if not load_col or load_col not in cols:
+        return []
+    latest = _parse_ts(latest_raw)
     ctx.stats.evaluate("run_health.load_stale")
     day_end = dt.datetime.combine(business_date + dt.timedelta(days=1), dt.time.min,
                                   tzinfo=dt.timezone.utc)
