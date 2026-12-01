@@ -237,3 +237,20 @@ def test_dashboard_never_reads_error_manifest():
             assert not lines, p.name
         for ln in lines:
             assert not re.search(r"open\(|read_text|read_bytes|json\.load|glob\(", ln), (p.name, ln)
+
+
+def test_pipeline_page_shows_check_status_per_source_and_family(tmp_path):
+    """Item: warming-up state visible on the pipeline page (same code as `pa detect status`)."""
+    p = _repo_paths(tmp_path)
+    p.learned, p.thresholds = tmp_path / "learned", tmp_path / "thresholds.yaml"
+    html = route(p, "/pipeline/sensor_readings", {})[1]
+    assert "Detection checks" in html and "<code>iot_readings</code>" in html
+    assert "warming up" in html
+    assert "nothing learned yet" in html
+    (tmp_path / "learned").mkdir()
+    (tmp_path / "learned" / "iot_readings.yaml").write_text(
+        "source_id: iot_readings\nvalues: {row_count: {min: 1, max: 9, periods: 30}}\n")
+    html = route(p, "/pipeline/sensor_readings", {})[1]
+    assert "rows per file learned [1, 9]" in html
+    (tmp_path / "thresholds.yaml").write_text("defaults: {nope: 1}\n")
+    assert "thresholds do not load" in route(p, "/pipeline/sensor_readings", {})[1]

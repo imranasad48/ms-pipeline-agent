@@ -30,6 +30,8 @@ class Paths:
     orch_status: Path | None = None      # orchestrator banner state
     history: Path | None = None          # generation_history.jsonl
     pipelines: Path | None = None        # default: <manifests>/../pipelines
+    learned: Path | None = None          # default: <manifests>/../learned
+    thresholds: Path | None = None       # default: <manifests>/../thresholds.yaml
 
     @property
     def pipelines_dir(self) -> Path:
@@ -42,7 +44,7 @@ class Paths:
                    proposals=ws.proposals / "index.json",
                    eval_summary=(ev / "results" / "summary.md") if ev else ws.state / "no_evaluation.md",
                    site=ws.site, orch_status=ws.orchestrator_status, history=ws.history,
-                   pipelines=ws.pipelines)
+                   pipelines=ws.pipelines, learned=ws.learned, thresholds=ws.thresholds)
 
 
 # ---------------------------------------------------------------- pipelines
@@ -346,3 +348,24 @@ def assemble(paths: Paths | None = None) -> dict:
             "incidents": summarize_incidents(inc),
             "proposals": props, "proposal_counts": summarize_proposals(props),
             "evaluation": load_eval_summary(paths.eval_summary)}
+
+
+def load_check_status(paths: Paths, pipeline_id: str) -> dict:
+    """{source_id: [(family, state, reason)]} for one pipeline's sources, from the same code as
+    `pa detect status` (detection/status.py), or {"error": message} when the contracts or the
+    thresholds do not load."""
+    from ..detection import config as C
+    from ..detection.manifest import ContractError, load_manifests
+    from ..detection.status import source_status
+    base = Path(paths.manifests).parent
+    try:
+        cfg = C.load_config(learned=paths.learned or base / "learned",
+                            thresholds=paths.thresholds or base / "thresholds.yaml", workspace=False)
+        manifests = load_manifests(paths.manifests)
+    except (ContractError, C.ThresholdsError) as ex:
+        return {"error": str(ex)}
+    m = next((x for x in manifests if x.pipeline_id == pipeline_id), None)
+    if m is None:
+        return {}
+    return {s.source_id: [(fam, st, why) for fam, (st, why) in source_status(cfg, s, manifests).items()]
+            for s in m.sources}

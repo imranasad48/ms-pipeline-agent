@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 
 from .data import (INCIDENT_FILTERS, SEVERITIES, Paths, assemble, filter_incidents, load_incidents,
-                   load_pipelines, parse_incident_filters, summarize_audit)
+                   load_check_status, load_pipelines, parse_incident_filters, summarize_audit)
 from .governance import (assemble_governance, audit_stats, audit_table, load_contracts, provenance_html,
                          render_governance)
 from .layout import (Links, Raw, a, bars, code, fmt_int, fmt_ts, fmt_utc, heading, not_found, page, sev, static_name,
@@ -125,9 +125,34 @@ def render_pipelines(d: dict, contracts: list[dict], now=None, live: bool = Fals
     return page("Pipelines", "pipelines", body, links, now)
 
 
+STATE_CLASS = {"active": "ok", "warming up": "warn", "not applicable": "muted"}
+
+
+def checks_card(status: dict | None) -> str:
+    """Per source, each check family: active / warming up / not applicable, and why."""
+    if not status:
+        return ""
+    if "error" in status:
+        return ('<section class="card"><h2>Detection checks</h2>'
+                f'<p class="muted">Contracts or thresholds do not load: {e(status["error"][:400])}</p></section>')
+    parts = []
+    for sid, rows in status.items():
+        warming = sum(st == "warming up" for _, st, _ in rows)
+        active = sum(st == "active" for _, st, _ in rows)
+        summary = f"{active} active" + (f", {warming} warming up" if warming else "")
+        cells = [[code(fam), Raw(f'<span class="{STATE_CLASS.get(st, "")}">{e(st)}</span>'), why]
+                 for fam, st, why in rows]
+        parts.append(f'<h3><code>{e(sid)}</code> <span class="muted">{e(summary)}</span></h3>'
+                     + table(["family", "state", "reason"], cells))
+    return ('<section class="card"><h2>Detection checks</h2>'
+            '<p class="muted">From the contract, the values learned by <code>pa learn</code> and the '
+            'thresholds. A family that needs history stays <b>warming up</b> until enough periods '
+            'were learned.</p>' + "".join(parts) + "</section>")
+
+
 def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, now=None,
                     live: bool = False, airflow: dict | None = None, generating: dict | None = None,
-                    has_dag: bool = True) -> str | None:
+                    has_dag: bool = True, check_status: dict | None = None) -> str | None:
     """Per-pipeline page, or None when `pid` is not a manifest."""
     p = next((x for x in d["pipelines"] if x["pipeline_id"] == pid), None)
     if p is None:
@@ -166,7 +191,8 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
     brief = str(p["brief"] or "").split("\n\n")[0]
     body = (heading(pid, e(brief) if brief else "")
             + f'<div class="grid two">{contract}{load}</div>'
-            + airflow_card(pid, airflow, live, generating, has_dag) + prov + incidents + history)
+            + airflow_card(pid, airflow, live, generating, has_dag) + prov + incidents
+            + checks_card(check_status) + history)
     return page(pid, "pipelines", body, links, now)
 
 
@@ -299,7 +325,7 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         pid = path[len("/pipeline/"):]
         has_dag = (paths.pipelines_dir / f"{pid}_dag.py").is_file()
         html = render_pipeline(pid, d, load_contracts(paths.manifests), load_incidents(paths.incidents), now, live,
-                               airflow, generating, has_dag)
+                               airflow, generating, has_dag, load_check_status(paths, pid))
         if html is not None:
             return 200, html
         return 404, not_found(f"No pipeline “{pid}”. Known pipelines: {', '.join(pipes) or 'none'}.",
