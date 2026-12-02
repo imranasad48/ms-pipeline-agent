@@ -100,3 +100,23 @@ def test_keys_are_measured_per_date_across_hourly_pages(tmp_path):
     assert s["reader"]["sampled_files"] == 18              # three whole days
     assert [k["columns"] for k in s["candidate_keys"]] == [["event"]]
     assert all(k["unique_within_each_date"] for k in s["candidate_keys"])
+
+
+def test_a_sources_own_key_is_never_a_reference_child(tmp_path):
+    """Every header id appears on its lines, so header.id lies inside lines.header_id: that is the
+    lines pointing at the header, not the header pointing at its lines."""
+    import sqlite3
+    root = tmp_path / "data"
+    (root / "app").mkdir(parents=True)
+    con = sqlite3.connect(root / "app" / "app.db")
+    con.execute("create table headers (header_id text, kind text)")
+    con.execute("create table lines (line_id text, header_id text, qty integer)")
+    con.executemany("insert into headers values (?, ?)", [(f"H{i}", "ab"[i % 2]) for i in range(12)])
+    con.executemany("insert into lines values (?, ?, ?)", [(f"L{i}", f"H{i % 12}", i) for i in range(40)])
+    con.commit()
+    con.close()
+    d = profile_sources(["app/app.db#headers", "app/app.db#lines"], root, None)
+    by = {s["key"]: s for s in d["sources"]}
+    assert not [r for r in by["app/app.db#headers"]["references"] if r["column"] == "header_id"]
+    assert [(r["column"], r["parent_column"]) for r in by["app/app.db#lines"]["references"]] == [
+        ("header_id", "header_id")]

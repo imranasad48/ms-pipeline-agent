@@ -22,7 +22,8 @@ files show, never a guess presented as fact:
   declared   contracts that already declare this source (id, and the full declaration when
              another pipeline shares it: shared sources must be declared identically)
   references columns whose values are contained in a key column of another profiled source or of
-             a contracted source, with the containment share
+             a contracted source, with the containment share (a source's own single-column keys
+             are never listed: they name its own records)
 
 Files are read with the SAME readers detection and the runtime use (detection/readers.py), with
 reader options inferred here. Up to ``max_files`` files per source are parsed (first, last and
@@ -813,9 +814,12 @@ def _references(profiles: list, specs: dict, contracts: list, root: Path, tokens
         if child_spec is None:
             continue
         found = []
+        own_keys = {k["columns"][0] for k in prof.get("candidate_keys") or [] if len(k["columns"]) == 1}
         for col in prof.get("columns") or []:
             if col["type"] not in ("string", "int64") or col["distinct"] < 3:
                 continue
+            if col["name"] in own_keys:
+                continue        # a source's own key names its own records, never another source's
             child = None
             for label, sid, pcol, pspec in parents:
                 if label == prof["key"]:
