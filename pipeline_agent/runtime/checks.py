@@ -100,7 +100,7 @@ def run_check(check: dict, table: pd.DataFrame, ctx) -> CheckResult:
                 problems.append(f"{n} rows, but {p['equals_rows_of']} has {want} rows")
         if p.get("equals_distinct_of"):
             eq = p["equals_distinct_of"]
-            frame = ctx.sources.read(eq["source"], typed=False)
+            frame = ctx.sources.read_as_transform(eq["source"])
             gone = _missing(frame, eq["columns"])
             if gone:
                 problems.append(f"{eq['source']} has no column(s) {gone}")
@@ -176,7 +176,7 @@ def run_check(check: dict, table: pd.DataFrame, ctx) -> CheckResult:
         return _result(check, table, table[~ok.astype(bool)],
                        f"{col} not {kind}" + (f" {p['pattern']}" if kind == "regex" else ""))
     if typ == "foreign_key":
-        parent = ctx.sources.read(p["source"], typed=False)
+        parent = ctx.sources.read_as_transform(p["source"])
         if p["source_column"] not in parent.columns:
             return _fail(check, table, f"{p['source']} has no column {p['source_column']!r}")
         keys = set(parent[p["source_column"]].dropna().map(str))

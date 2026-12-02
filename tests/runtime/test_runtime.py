@@ -156,6 +156,15 @@ def test_renamed_column_fails_unless_aliased(rt, tmp_path):
         src.read("rides")
     frame = src.read("rides", aliases={"fare_eur": ["fare"]})
     assert frame["fare_eur"].notna().all() and "fare" not in frame.columns   # read under its declared name
+    # a built-in check that re-reads the source reads it as the transform did (same aliases)
+    again = src.read_as_transform("rides")
+    assert "fare_eur" in again.columns and len(again) == len(frame)
+    from pipeline_agent.runtime.checks import run_check
+    ctx = type("Ctx", (), {"sources": src})()
+    chk = {"id": "fares_known", "type": "row_count",
+           "params": {"equals_distinct_of": {"source": "rides", "columns": ["fare_eur"]}}}
+    res = run_check(chk, frame[["fare_eur"]].drop_duplicates(), ctx)
+    assert res.passed, res.message
 
 
 def test_restricted_files_are_never_opened(rt):

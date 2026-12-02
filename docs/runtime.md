@@ -131,6 +131,8 @@ exactly these parameters:
 | `foreign_key` | `column`, `source`, `source_column` | every non-null value occurs in that column of a source of this contract |
 | `custom` | anything | the pipeline's `@pipeline.check("<id>")` function returns no rows |
 
+Checks that read a source (`equals_distinct_of`, `foreign_key`) read it as the transform last did: with the same `aliases` and `skip_unreadable`, so a column the transform reads through an alias is read the same way by the check.
+
 Checks are assertions about the destination table. Relationships between sources belong under
 `references` in the contract, where detection checks them on every file.
 

@@ -133,6 +133,7 @@ class Sources:
         self._specs = specs            # source_id -> SourceSpec
         self._files = files            # source_id -> [FileRead]
         self._tokens = frozenset(tokens)
+        self._as_read = {}             # source_id -> the aliases / skip_unreadable the transform used
 
     @property
     def ids(self) -> list:
@@ -152,9 +153,16 @@ class Sources:
                               f"{', '.join(self._specs) or 'none'}")
         return self._specs[source_id]
 
+    def read_as_transform(self, source_id: str) -> pd.DataFrame:
+        """The source as the transform last read it (same aliases and skip_unreadable), untyped:
+        what built-in checks that compare the table with a source read."""
+        return self.read(source_id, typed=False, _record=False, **self._as_read.get(source_id, {}))
+
     def read(self, source_id: str, *, aliases: dict | None = None, with_file: bool = False,
-             typed: bool = True, skip_unreadable: bool = False) -> pd.DataFrame:
+             typed: bool = True, skip_unreadable: bool = False, _record: bool = True) -> pd.DataFrame:
         spec = self._spec(source_id)
+        if _record:
+            self._as_read[source_id] = {"aliases": aliases, "skip_unreadable": skip_unreadable}
         schema = dict(spec.expected_schema)
         aliases = {k: [v] if isinstance(v, str) else list(v) for k, v in (aliases or {}).items()}
         unknown = sorted(set(aliases) - set(schema))
