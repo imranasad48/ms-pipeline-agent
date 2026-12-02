@@ -103,6 +103,74 @@ def airflow_card(pid: str, status: dict | None, live: bool, generating: dict | N
     return h + kv + note + ctl + "</section>"
 
 
+def latest_run(warehouse: Path, pid: str) -> dict | None:
+    """The pipeline's latest run from the run metadata tables (runtime pipelines), or None."""
+    from ..runtime import metadata as M
+    try:
+        return M.latest_run(warehouse, pid) if Path(warehouse).exists() else None
+    except Exception:                                   # noqa: BLE001 (no metadata yet / unreadable)
+        return None
+
+
+def run_card(run: dict | None) -> str:
+    """Latest run: what it read, built and wrote, and each validation check's result."""
+    h = '<section class="card"><h2>Latest run</h2>'
+    if not run:
+        return h + ('<p class="muted">No run recorded in the run metadata yet (a pipeline built on the '
+                    'runtime records every run in <code>_pa_runs</code>).</p></section>')
+    kv = ('<dl class="kv">'
+          f'<dt>run</dt><dd><code>{e(run.get("run_id") or "")}</code> {tag(run.get("status") or "-")} '
+          f'<span class="muted">{e(run.get("origin") or "")}</span></dd>'
+          f'<dt>phase</dt><dd>{e(run.get("phase") or "-")}</dd>'
+          f'<dt>started</dt><dd class="nowrap">{e(fmt_utc(run.get("started_at")))}</dd>'
+          f'<dt>finished</dt><dd class="nowrap">{e(fmt_utc(run.get("finished_at")) or "-")}</dd>'
+          f'<dt>rows read</dt><dd>{fmt_int(run.get("rows_read"))}</dd>'
+          f'<dt>rows built</dt><dd>{fmt_int(run.get("rows_built"))}</dd>'
+          f'<dt>rows written</dt><dd>{fmt_int(run.get("rows_written"))}</dd>'
+          f'<dt>checks</dt><dd>{fmt_int(run.get("checks_total"))} declared, '
+          f'{fmt_int(run.get("checks_failed"))} failed</dd>'
+          + (f'<dt>error</dt><dd class="warn">{e(run["error"])}</dd>' if run.get("error") else "")
+          + "</dl>")
+    srcs = table(["source", "files", "rows", "bad files"],
+                 [[code(x["source_id"]), fmt_int(x["files"]), fmt_int(x["rows"]), fmt_int(x["bad_files"])]
+                  for x in run.get("sources") or []], {1, 2, 3}, empty="No sources recorded.")
+    checks = table(["check", "type", "result", "rows checked", "failing rows", "message"],
+                   [[code(c["check_id"]), c.get("check_type") or "", tag("pass" if c["passed"] else "fail"),
+                     fmt_int(c.get("rows_checked")), fmt_int(c.get("failing_rows")), c.get("message") or ""]
+                    for c in run.get("checks") or []], {3, 4},
+                   empty="No checks recorded (the run stopped before validation).")
+    return h + kv + "<h3>Sources read</h3>" + srcs + "<h3>Validation checks</h3>" + checks + "</section>"
+
+
+def manage_card(pid: str, live: bool, generating: dict | None, has_dag: bool, prompt: str = "") -> str:
+    """Replace and Remove: each opens a confirmation box first (two deliberate steps)."""
+    if not live or not has_dag:
+        return ""
+    h = '<section class="card"><h2>Replace or remove</h2>'
+    if generating:
+        return h + (f'<p class="warn">A job is running (<a href="/jobs/{e(generating["job_id"])}">'
+                    f'{e(generating["pipeline_id"])}</a>); try again after it finishes.</p></section>')
+    replace = ('<details class="confirm"><summary class="btn">Replace&hellip;</summary><div class="confirm-box">'
+               f'<p><b>Generate <code>{e(pid)}</code> anew</b> from the prompt below, on the same sources and '
+               'table. The new version is staged and validated first; the current one keeps serving until the '
+               'new one has passed and run in Airflow. If anything fails, nothing changes.</p>'
+               f'<form method="post" action="/pipeline/{e(pid)}/replace">'
+               f'<textarea name="prompt" rows="4" maxlength="4000">{e(prompt)}</textarea>'
+               '<input type="hidden" name="confirm" value="replace">'
+               '<button class="approve" type="submit">Confirm: replace this pipeline</button></form>'
+               '</div></details>')
+    remove = ('<details class="confirm"><summary class="btn reject">Remove&hellip;</summary><div class="confirm-box">'
+              f'<p><b>This removes <code>{e(pid)}</code></b>: its DAG is paused and deleted in Airflow, '
+              f'<code>pipelines/{e(pid)}/</code>, <code>pipelines/{e(pid)}_dag.py</code> and '
+              f'<code>contracts/{e(pid)}.yaml</code> leave the workspace (kept in the job folder), and its table '
+              'is dropped. The removal is recorded in the history.</p>'
+              f'<form method="post" action="/pipeline/{e(pid)}/remove">'
+              f'<label>Type <code>{e(pid)}</code> to confirm <input name="confirm_id" autocomplete="off"></label> '
+              '<button class="reject" type="submit">Remove this pipeline</button></form>'
+              '</div></details>')
+    return h + replace + " " + remove + "</section>"
+
+
 def render_pipelines(d: dict, contracts: list[dict], now=None, live: bool = False,
                      airflow: dict | None = None) -> str:
     links = Links(live, {p["pipeline_id"] for p in d["pipelines"]})
@@ -152,7 +220,8 @@ def checks_card(status: dict | None) -> str:
 
 def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, now=None,
                     live: bool = False, airflow: dict | None = None, generating: dict | None = None,
-                    has_dag: bool = True, check_status: dict | None = None) -> str | None:
+                    has_dag: bool = True, check_status: dict | None = None, run: dict | None = None,
+                    prompt: str = "") -> str | None:
     """Per-pipeline page, or None when `pid` is not a manifest."""
     p = next((x for x in d["pipelines"] if x["pipeline_id"] == pid), None)
     if p is None:
@@ -191,8 +260,8 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
     brief = str(p["brief"] or "").split("\n\n")[0]
     body = (heading(pid, e(brief) if brief else "")
             + f'<div class="grid two">{contract}{load}</div>'
-            + airflow_card(pid, airflow, live, generating, has_dag) + prov + incidents
-            + checks_card(check_status) + history)
+            + run_card(run) + airflow_card(pid, airflow, live, generating, has_dag) + prov + incidents
+            + checks_card(check_status) + history + manage_card(pid, live, generating, has_dag, prompt))
     return page(pid, "pipelines", body, links, now)
 
 
@@ -324,8 +393,10 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
     if path.startswith("/pipeline/"):
         pid = path[len("/pipeline/"):]
         has_dag = (paths.pipelines_dir / f"{pid}_dag.py").is_file()
+        prompt = ((d.get("provenance") or {}).get(pid) or {}).get("prompt") or ""
         html = render_pipeline(pid, d, load_contracts(paths.manifests), load_incidents(paths.incidents), now, live,
-                               airflow, generating, has_dag, load_check_status(paths, pid))
+                               airflow, generating, has_dag, load_check_status(paths, pid),
+                               latest_run(paths.warehouse, pid), prompt)
         if html is not None:
             return 200, html
         return 404, not_found(f"No pipeline “{pid}”. Known pipelines: {', '.join(pipes) or 'none'}.",

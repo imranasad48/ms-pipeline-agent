@@ -210,6 +210,8 @@ STATUS_CLASS = {"APPLIED": "ok", "READY_FOR_APPROVAL": "warn", "ESCALATED": "inf
                 "open": "warn", "resolved_pending_verification": "ok", "resolved": "ok", "closed": "muted",
                 "queued": "info", "generating": "info", "loading": "info", "succeeded": "ok", "failed": "critical",
                 "cancelled": "muted", "interrupted": "warn", "orchestrating": "info",
+                "preparing": "info", "validating": "info", "installing": "info", "removing": "info",
+                "pass": "ok", "fail": "critical", "skipped": "muted",
                 "success": "ok", "running": "info", "enabled": "ok", "paused": "muted"}
 
 

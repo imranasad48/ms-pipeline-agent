@@ -57,7 +57,7 @@ def _ready_card(r: dict, live: bool, generating: dict | None = None) -> str:
     if live:
         changes = (", ".join(f"<code>{e(f)}</code>" for f in files) if files
                    else "the staged files of this proposal")
-        if generating:      # a failed generation job restores pipelines/, which would undo this fix
+        if generating:      # one pipeline job at a time: a job installing or uninstalling files would race this fix
             approve = (f'<p class="warn approve-locked">A pipeline is being generated '
                        f'(<a href="/jobs/{e(generating["job_id"])}">{e(generating["pipeline_id"])}</a>); '
                        'approve after it finishes. Reject is still available.</p>')

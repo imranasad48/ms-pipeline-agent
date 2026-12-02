@@ -828,7 +828,7 @@ class JobManager:
             self._log(job_id, f"dropped table '{job['created_table']}' that this job created")
         if job.get("installed"):
             restored = G.uninstall(jd, self.cfg.repo_root)
-            self._update(job_id, installed=False, restored=restored)
+            self._update(job_id, installed=False, uninstalled=True, restored=restored)
             self._log(job_id, "installed files removed from the workspace"
                       + (f"; restored the previous {', '.join(restored)}" if restored else ""))
             if job.get("kind") == "replace" and restored:

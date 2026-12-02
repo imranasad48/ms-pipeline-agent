@@ -159,16 +159,21 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
     """The part of the job page that changes while it runs (also sent with each poll)."""
     links = Links(True, pipelines | ({job["pipeline_id"]} if job["status"] == "succeeded" else set()))
     st = job["status"]
-    gen = job.get("kind", "generate") == "generate"
+    kind = job.get("kind", "generate")
+    gen = kind in ("generate", "replace")
     out = []
     if st in ("failed", "interrupted", "cancelled") and job.get("error"):
         undo = []
         if job.get("airflow_state") is not None or job.get("airflow_schedule") is not None:
-            undo.append(f'the Airflow DAG <code>{e(job["pipeline_id"])}</code> is paused')
-        if gen:
-            undo.append("pipelines/ and contracts/ were restored to how they were before this job"
-                        + (f'; {len(job["quarantined"])} file(s) it wrote were moved to '
-                           f'<code>dashboard/jobs/{e(job["job_id"])}/quarantine/</code>' if job.get("quarantined") else ""))
+            undo.append(f'the Airflow DAG <code>{e(job["pipeline_id"])}</code> is paused'
+                        + (" (the previous version runs again)" if job.get("restored") else ""))
+        if gen and job.get("uninstalled"):
+            undo.append("the files this job installed were removed, so the workspace is restored to how it was "
+                        "before the job" + (": the previous " + ", ".join(f"<code>{e(r)}</code>" for r in job["restored"])
+                                            + " are back" if job.get("restored") else ""))
+        elif gen and job.get("installed") is False:
+            undo.append("the workspace is unchanged: nothing reached it before the failure (the agent's files "
+                        f'are kept in <code>state/jobs/{e(job["job_id"])}/staging/</code>)')
         out.append(f'<section class="card notice {"err" if st == "failed" else "warn"}"><b>'
                    f'{"Failed" if st == "failed" else st.capitalize()}:</b> {e(job["error"])}'
                    + (f'<br><span class=muted>{"; ".join(undo)}.</span>' if undo else "") + "</section>")
@@ -176,9 +181,13 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
         task = job.get("airflow_failed_task")
         out.append('<section class="card"><h2>Airflow ' + (f'task <code>{e(task)}</code> ' if task else "")
                    + 'log (tail)</h2>' + f'<pre class="log small">{e(job["airflow_log_tail"])}</pre></section>')
-    if st == "succeeded":
+    if st == "succeeded" and kind == "remove":
+        out.append(f'<section class="card notice"><b>Pipeline {e(job["pipeline_id"])} was removed.</b> '
+                   f'Its files are kept in <code>state/jobs/{e(job["job_id"])}/removed/</code>.</section>')
+    elif st == "succeeded":
         tbl = e(job.get("destination_table") or "")
-        what = (f'<b>Pipeline {e(job["pipeline_id"])} is ready.</b> ' if gen
+        what = ((f'<b>Pipeline {e(job["pipeline_id"])} is ready.</b> ' if kind == "generate"
+                 else f'<b>Pipeline {e(job["pipeline_id"])} was replaced.</b> ') if gen
                 else f'<b>DAG {e(job["pipeline_id"])} is enabled.</b> ')
         out.append(f'<section class="card notice">{what}'
                    f'Airflow run <code>{e(job.get("airflow_run_id") or "")}</code> succeeded and the table '
@@ -188,24 +197,36 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
                    f'({e(job.get("airflow_schedule") or "daily")}, catchup off). Detection was not run.</span></section>')
     for w in job.get("warnings") or []:
         out.append(f'<section class="card notice warn">{e(w)}</section>')
-    steps = (["queued", "generating", "orchestrating", "succeeded"] if gen
+    steps = (["queued", "preparing", "generating", "validating", "installing", "orchestrating", "succeeded"] if gen
+             else ["queued", "removing", "succeeded"] if kind == "remove"
              else ["queued", "orchestrating", "succeeded"])
     prog = " &rarr; ".join(f'<b>{x}</b>' if x == st else f'<span class="muted">{x}</span>' for x in steps)
     cancel = (f'<form method="post" action="/jobs/{e(job["job_id"])}/cancel" class="inline">'
               '<button class="reject" type="submit">Cancel job</button></form>') if st in ACTIVE else ""
     covered = (f'<dt>note</dt><dd class="warn">source(s) already used by: {e(", ".join(job["covered_by"]))}</dd>'
                if job.get("covered_by") else "")
+    if job.get("checks"):
+        out.append('<section class="card"><h2>Validation of the staged pipeline</h2>'
+                   '<p class="muted">A full run through the runtime into a scratch warehouse, before anything '
+                   'was installed. Every declared check, on its own:</p>'
+                   + table(["check", "type", "result", "rows checked", "failing rows", "message"],
+                           [[Raw(f"<code>{e(c['check_id'])}</code>"), c.get("type") or "",
+                             tag("pass" if c["passed"] else "fail"), f'{c.get("rows_checked") or 0:,}',
+                             f'{c.get("failing_rows") or 0:,}', c.get("message") or ""] for c in job["checks"]],
+                           {3, 4}) + "</section>")
     out.append('<section class="card"><div class="jobbar">'
                f'<div>{tag(st)} <span class="muted">elapsed</span> <b>{_elapsed(job, now)}</b>'
                f'{" &middot; " + prog if st in ACTIVE or st == "succeeded" else ""}</div>{cancel}</div>'
                '<dl class="kv">'
                f'<dt>pipeline id</dt><dd><code>{e(job["pipeline_id"])}</code></dd>'
                f'<dt>sources</dt><dd>{", ".join(f"<code>{e(x)}</code>" for x in job["sources"])}</dd>{covered}'
-               f'<dt>started by</dt><dd>{e(job.get("actor", ""))} via dashboard</dd>'
+               f'<dt>job</dt><dd>{e(kind)}</dd>'
+               f'<dt>started by</dt><dd>{e(job.get("actor", ""))} via {e(job.get("channel") or "dashboard")}</dd>'
                f'<dt>started</dt><dd class="nowrap">{e(fmt_ts(job.get("started_at") or job.get("created_at")))}</dd>'
                f'<dt>finished</dt><dd class="nowrap">{e(fmt_ts(job.get("finished_at")) or "-")}</dd>'
                + (f'<dt>agent exit code</dt><dd>{e(str(job.get("exit_code") if job.get("exit_code") is not None else "-"))}</dd>'
-                  f'<dt>agent data root</dt><dd><code>{e(job.get("data_root", ""))}</code></dd>' if gen else "")
+                  f'<dt>agent works in</dt><dd><code>state/jobs/{e(job["job_id"])}/staging/</code> '
+                  f'(reads <code>{e(job.get("data_root", ""))}</code>)</dd>' if gen else "")
                + f'<dt>Airflow DAG</dt><dd>{_dag_state(job)}</dd>'
                f'<dt>Airflow run</dt><dd><code>{e(job.get("airflow_run_id") or "-")}</code> '
                f'{tag(job["airflow_state"]) if job.get("airflow_state") else "<span class=muted>not started</span>"}</dd>'
@@ -232,17 +253,23 @@ def render_job(jobs: JobManager, job_id: str, pipelines: set, now=None) -> str |
     terminal = job["status"] not in ACTIVE
     text, off = jobs.read_log(job_id, 0, 5_000_000, whole_lines=not terminal)
     links = Links(True, pipelines)
-    gen = job.get("kind", "generate") == "generate"
-    what = (f'Generating <b>{e(job["pipeline_id"])}</b>, then running it through Airflow.' if gen
-            else f'Enable schedule and run now: <b>{e(job["pipeline_id"])}</b> through Airflow.')
+    kind = job.get("kind", "generate")
+    gen = kind in ("generate", "replace")
+    what = {"generate": f'Generating <b>{e(job["pipeline_id"])}</b> in a staging folder, validating it, then '
+                        'installing it and running it through Airflow.',
+            "replace": f'Replacing <b>{e(job["pipeline_id"])}</b>: the new version is staged and validated; the '
+                       'current one serves until the new one has passed and run.',
+            "remove": f'Removing <b>{e(job["pipeline_id"])}</b>.'}.get(
+        kind, f'Enable schedule and run now: <b>{e(job["pipeline_id"])}</b> through Airflow.')
     body = (heading(f"Job {job_id}", what + ' <a href="/jobs">All jobs</a>')
             + f'<div id="job" data-poll="/jobs/{e(job_id)}/poll" data-offset="{off}" data-terminal="{int(terminal)}">'
             + f'<div id="job-head">{job_head(job, pipelines, now)}</div>'
             + ('<section class="card"><h2>Prompt</h2>'
                + f'<blockquote class="prompt">{e(job["prompt"])}</blockquote>'
-               + '<details><summary>full brief sent to the agent</summary>'
-               + f'<pre class="log small">{e(job["brief"])}</pre></details></section>' if gen else "")
-            + f'<section class="card"><h2>{"Agent and Airflow output" if gen else "Airflow output"}</h2>'
+               + '<p class="muted">The agent also receives the profile of the selected sources and the '
+               + f'contract and runtime documentation (<code>state/jobs/{e(job_id)}/staging/context/</code>).</p>'
+               + '</section>' if gen else "")
+            + f'<section class="card"><h2>{"Agent, validation and Airflow output" if gen else "Output"}</h2>'
             + f'<pre id="log" class="log">{e(text)}</pre></section></div>')
     return page(f"Job {job['pipeline_id']}", "new", body, links, now, body_end=JOB_JS)
 

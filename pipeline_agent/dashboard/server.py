@@ -14,6 +14,8 @@ GET  /jobs  /jobs/<id>         job list / live job page
 GET  /jobs/<id>/poll?offset=N  JSON: status, new log text, head html (the job page polls this every 2 s)
 POST /jobs/<id>/cancel         stop the job's whole process group
 POST /pipeline/<id>/orchestrate  "Enable schedule and run now" for an existing pipeline -> 303 /jobs/<id>
+POST /pipeline/<id>/replace    prompt, confirm=replace -> a replace job (staged, validated, then installed)
+POST /pipeline/<id>/remove     confirm_id=<id> -> a remove job (DAG, files, table; recorded in the history)
                                  (refused while a job is active)
 Every POST gets the same same-origin check.
 
@@ -38,7 +40,7 @@ from .pages import route
 
 MAX_BODY = 64 * 1024
 _JOB = re.compile(r"^/jobs/([^/]+)(/poll|/cancel)?$")
-_ORCH = re.compile(r"^/pipeline/([a-z][a-z0-9_]{1,47})/orchestrate$")
+_ORCH = re.compile(r"^/pipeline/([a-z][a-z0-9_]{1,47})/(orchestrate|replace|remove)$")
 
 
 def _pipeline_ids(paths: Paths) -> set:
@@ -168,8 +170,19 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
         def _gen_post(self, form: dict):
             o = _ORCH.match(self.path)
             if o:
+                pid, action = o.group(1), o.group(2)
+                one = lambda k: (form.get(k) or [""])[0]                       # noqa: E731
                 try:
-                    job_id = jobs.submit_orchestrate(o.group(1))
+                    if action == "replace":
+                        if one("confirm") != "replace":
+                            return self._redirect("Not started: confirm the replacement in its box first.", True)
+                        job_id = jobs.submit({"pipeline_id": [pid], "prompt": [one("prompt")]}, kind="replace")
+                    elif action == "remove":
+                        if one("confirm_id").strip() != pid:
+                            return self._redirect(f"Not removed: type the pipeline id “{pid}” to confirm.", True)
+                        job_id = jobs.submit_remove(pid)
+                    else:
+                        job_id = jobs.submit_orchestrate(pid)
                 except Refused as ex:
                     return self._redirect("Not started: " + " ".join(ex.args[0]), True)
                 if airflow_status is not None:

@@ -439,6 +439,35 @@ def test_server_responsive_and_cancel_over_http_while_job_runs(server):
     assert "Cancelled" in html and "Cancel job" not in html
 
 
+def test_pipeline_page_shows_latest_run_and_two_step_replace_and_remove(server):
+    gw, m, port = server
+    _, loc, _ = _req(port, "POST", "/generate", form())
+    assert m.wait(loc.rsplit("/", 1)[1], 60)["status"] == "succeeded"
+    html = _req(port, "GET", "/pipeline/customers_daily")[2]
+    assert "Latest run" in html and "rows written" in html and "<code>has_rows</code>" in html
+    assert "<code>id_unique</code>" in html and 'class="tag ok">pass<' in html and "<code>crm_customers</code>" in html
+    assert "Replace&hellip;" in html and "Remove&hellip;" in html and PROMPT in html   # prompt prefilled
+    # step 2 missing: nothing happens
+    s, where, _ = _req(port, "POST", "/pipeline/customers_daily/remove", {"confirm_id": "customers"})
+    assert s == 303 and "err=1" in where and (gw.repo / "contracts" / "customers_daily.yaml").exists()
+    s, where, _ = _req(port, "POST", "/pipeline/customers_daily/replace", {"prompt": PROMPT})
+    assert s == 303 and "err=1" in where and len(m.list()) == 1
+    # confirmed replace: a replace job, same table
+    s, where, _ = _req(port, "POST", "/pipeline/customers_daily/replace", {"prompt": PROMPT, "confirm": "replace"})
+    job = m.wait(where.rsplit("/", 1)[1], 60)
+    assert (job["kind"], job["status"], job["destination_table"]) == ("replace", "succeeded", "customers_daily_t")
+    jhtml = _req(port, "GET", where)[2]
+    assert "Validation of the staged pipeline" in jhtml and "was replaced" in jhtml
+    # confirmed remove
+    s, where, _ = _req(port, "POST", "/pipeline/customers_daily/remove", {"confirm_id": "customers_daily"})
+    job = m.wait(where.rsplit("/", 1)[1], 60)
+    assert (job["kind"], job["status"]) == ("remove", "succeeded")
+    assert not (gw.repo / "contracts" / "customers_daily.yaml").exists()
+    assert "customers_daily_t" not in tables(gw.wh)
+    assert _req(port, "GET", "/pipeline/customers_daily")[0] == 404
+    assert json.loads(gw.cfg.history.read_text().splitlines()[-1])["outcome"] == "removed"
+
+
 def test_static_build_has_no_generation_pages_or_links(gw):
     names = set(static_routes(gw.paths))
     assert not any(n.startswith(("new", "jobs")) for n in names)
