@@ -47,7 +47,8 @@ The SOURCE PROFILE below was measured from the files. Use it:
   - schedule: cadence from the periods (`suggests`); available_after_hours from the arrival hours
     (at least the observed maximum, so no file of the history counts as late); weekly sources need
     `weekday` (the arrival weekday);
-  - unique keys: columns the profile found unique within each file; critical_columns: the keys,
+  - unique keys: candidate_keys, unique within each date's data (all files of one date together,
+    as the duplicates check reads them; a column unique only per file is not a key); critical_columns: the keys,
     reference columns and the columns the TASK cannot do without;
   - ranges with `learn: true` for numeric measures (plus hard bounds only where the meaning
     demands them, e.g. a quantity cannot be negative); closed_sets for stable categories

@@ -77,7 +77,7 @@ destination: {type: sqlite, table: rentals, path: "${WAREHOUSE_DB}", load_time_c
 | `expected_schema` | yes | `{column: type}`; type is one of `string int64 float64 bool date datetime`. It describes the **source** values, so a Yes/No column is `string` |
 | `delivery` | no | `incremental` (default): each period brings new records, so a period identical to the previous one is stale. `snapshot`: each period re-delivers the full current state |
 | `max_unchanged_periods` | snapshot: yes | how many consecutive previous periods a snapshot may stay identical: an integer, or `learned` (the longest run in the history) |
-| `unique` | no | list of key column lists; each list must be unique within a period |
+| `unique` | no | list of key column lists; each list must be unique within one date's data (every file of a calendar date together: hourly files of one day count as one) |
 | `critical_columns` | no | columns whose problems are critical (renamed, null spike, orphan, ...) |
 | `formats` | no | `{column: regex}`: a string column's values must match (a date-format drift shows as a type change) |
 | `null_tolerance` | no | `{column: 0..1}`: allowed absolute rise of the null rate over its learned baseline, replacing the generic threshold. `1.0` exempts a free-text column |

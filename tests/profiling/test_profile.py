@@ -81,3 +81,22 @@ def test_series_and_references(doc):
     assert reg["parent_column_unique_within_each_file"] and reg["child_values_inside"] == "100.0%"
     assert ("dock_from", "stations/dock_feed_*.json", "dock_id") in refs
     assert "## ledger/rides_*.csv" in render_markdown(doc[1])
+
+
+def test_keys_are_measured_per_date_across_hourly_pages(tmp_path):
+    """A column unique in every hourly file but repeated across the hours of one day is not a key:
+    the duplicates check reads one date's files together, and so does the profile."""
+    root = tmp_path / "data" / "feed"
+    root.mkdir(parents=True)
+    n = 0
+    for day in range(1, 5):
+        for hour in range(6):
+            rows = [{"event": (n := n + 1), "ticket": f"T{day}-{i}", "at": f"2026-03-0{day}T{hour:02d}:10:00"}
+                    for i in range(3)]                    # the same 3 tickets every hour of the day
+            (root / f"pages_2026-03-0{day}T{hour:02d}.json").write_text(json.dumps({"items": rows}))
+    d = profile_sources(["feed/pages_*.json"], tmp_path / "data", None)
+    s = d["sources"][0]
+    assert s["periods"]["granularity"] == "hour"
+    assert s["reader"]["sampled_files"] == 18              # three whole days
+    assert [k["columns"] for k in s["candidate_keys"]] == [["event"]]
+    assert all(k["unique_within_each_date"] for k in s["candidate_keys"])

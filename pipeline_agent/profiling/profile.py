@@ -14,7 +14,9 @@ files show, never a guess presented as fact:
   structure  a JSON document's outline
   columns    observed type (and how many values conform to it), null rate, distinct values,
              examples, min/max, share of files that have the column, ordering of time columns
-  keys       single columns (and pairs) unique within every file; also whether unique across files
+  keys       single columns (and pairs) unique within each date's data (every file of one date
+             together: the unit the duplicates check uses, so hourly pages of one day count as one);
+             also whether unique across all sampled files
   delivery   how much of each file repeats the previous file (snapshot vs new records)
   closed sets, series   low-cardinality text columns; entity + time + value readings
   declared   contracts that already declare this source (id, and the full declaration when
@@ -24,7 +26,8 @@ files show, never a guess presented as fact:
 
 Files are read with the SAME readers detection and the runtime use (detection/readers.py), with
 reader options inferred here. Up to ``max_files`` files per source are parsed (first, last and
-evenly spaced between, always the same ones); every file is listed and stat'ed. Restricted file
+evenly spaced between, always the same ones; for files with an hour in their name, every file of
+``HOURLY_DAYS`` whole days instead); every file is listed and stat'ed. Restricted file
 names are skipped by name and never opened.
 """
 from __future__ import annotations
@@ -45,6 +48,7 @@ from ..workspace import is_restricted
 from .catalog import _matcher, build_catalog, manifest_patterns
 
 MAX_FILES = 24
+HOURLY_DAYS = 3          # hourly sources: sample whole days, so keys are measured per date as detection does
 MAX_PARENT_FILES = 400
 CLOSED_SET_MAX = 30
 FORMAT_BY_EXT = {".csv": "csv", ".tsv": "csv", ".txt": "csv", ".json": "json", ".jsonl": "jsonl",
@@ -72,6 +76,22 @@ def _sample(items: list, n: int) -> list:
         return list(items)
     step = (len(items) - 1) / (n - 1)
     return [items[round(i * step)] for i in range(n)]
+
+
+def _sample_files(rels: list, pers: dict, n: int) -> list:
+    """The files to parse. Files named by hour are sampled as whole days (every file of a date), so a
+    key repeated across one day's pages is seen as detection sees it."""
+    if any(p is not None and p.hour is not None for p in pers.values()):
+        days = sorted({pers[r].day for r in rels if pers.get(r) is not None and pers[r].day is not None})
+        pick = set(_sample(days, HOURLY_DAYS))
+        return [r for r in rels if pers.get(r) is not None and pers[r].day in pick]
+    return _sample(rels, n)
+
+
+def _date_group(rel: str, pers: dict):
+    """One date's data: the files of one calendar date share a group (otherwise each file alone)."""
+    per = pers.get(rel)
+    return per.day if per is not None and per.day is not None else rel
 
 
 def _q(vals: list, q: float):
@@ -436,7 +456,7 @@ def profile_entry(entry: dict, data_root: Path, restricted=(), max_files: int = 
     if fmt == "other":
         out["note"] = "format not readable by the readers (csv, jsonl, json, xlsx, sqlite)"
         return out
-    sample = _sample(rels, max_files)
+    sample = _sample_files(rels, pers, max_files)
     reader, info, xl_headers = {}, {}, {}
     if fmt == "csv":
         reader, note = _csv_options((root / sample[0]).read_bytes()[:65536])
@@ -564,8 +584,9 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
     unique_within, unique_across = [], []
     for c in order:
         vals, nulls, total = [], 0, 0
-        per_file_unique, sorted_files, files_with = True, 0, 0
+        per_date_unique, sorted_files, files_with = True, 0, 0
         within, within_n = 0, 0
+        seen_by_date: dict = {}
         for rel, p in ok:
             if c not in p.columns:
                 continue
@@ -574,9 +595,14 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             nn = [v for v in fv if not _null(v, tokens)]
             nulls += len(fv) - len(nn)
             vals += nn
-            keys = [json.dumps(v, default=str) for v in nn]
-            if len(set(keys)) != len(keys) or len(nn) != len(fv):
-                per_file_unique = False
+            seen = seen_by_date.setdefault(_date_group(rel, pers), set())
+            for v in nn:
+                k = json.dumps(v, default=str)
+                if k in seen:
+                    per_date_unique = False
+                seen.add(k)
+            if len(nn) != len(fv):
+                per_date_unique = False
         typ, share, note = infer_type(vals, native)
         distinct = len({json.dumps(v, default=str) for v in vals})
         rec = {"name": c, "type": typ, "null_rate": round(nulls / total, 4) if total else None,
@@ -622,26 +648,27 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             if within_n:
                 rec["within_file_period"] = f"{round(100 * within / within_n, 1)}% of values"
         cols.append(rec)
-        if per_file_unique and len(vals) and present[c] == n_files:
+        if per_date_unique and len(vals) and present[c] == n_files:
             unique_within.append(c)
             if distinct == len(vals):
                 unique_across.append(c)
-    keys = [{"columns": [c], "unique_within_each_file": True, "unique_across_files": c in unique_across}
+    keys = [{"columns": [c], "unique_within_each_date": True, "unique_across_files": c in unique_across}
             for c in unique_within]
     if not keys:
-        keys = _pair_keys(ok, order, tokens)
+        keys = _pair_keys(ok, order, tokens, pers)
     return cols, keys
 
 
-def _pair_keys(ok: list, order: list, tokens) -> list:
+def _pair_keys(ok: list, order: list, tokens, pers: dict) -> list:
     out = []
     cand = order[:15]
     for i, a in enumerate(cand):
         for b in cand[i + 1:]:
             good, across = True, set()
             total = 0
-            for _, p in ok:
-                seen = set()
+            by_date: dict = {}
+            for rel, p in ok:
+                seen = by_date.setdefault(_date_group(rel, pers), set())
                 for r in p.records:
                     va, vb = r.get(a), r.get(b)
                     if _null(va, tokens) or _null(vb, tokens):
@@ -657,7 +684,7 @@ def _pair_keys(ok: list, order: list, tokens) -> list:
                 if not good:
                     break
             if good and total:
-                out.append({"columns": [a, b], "unique_within_each_file": True,
+                out.append({"columns": [a, b], "unique_within_each_date": True,
                             "unique_across_files": len(across) == total})
             if len(out) >= 5:
                 return out
