@@ -54,7 +54,7 @@ def test_preflight_refuses_a_warehouse_airflow_does_not_write(gw, tmp_path):
     assert any("not the file Airflow writes" in e for e in validate_request(gw.cfg, form())[1])
 
 
-def test_schedule_catchup_off_and_utc_load_time_are_owned_by_the_platform(gw):
+def test_brief_states_daily_schedule_catchup_off_and_utc_loaded_at(gw):
     """The agent no longer writes the DAG: the job installs make_dag(<id>) (catchup off, schedule
     from the contract's orchestration) and the runtime adds the UTC load-time column."""
     from pipeline_agent.generation.instructions import CONVENTIONS

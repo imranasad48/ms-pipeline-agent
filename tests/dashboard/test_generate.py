@@ -178,7 +178,7 @@ def test_existing_dag_without_manifest_also_blocks_id(gw):
     assert any("already exists" in e for e in errors)
 
 
-def test_task_keeps_prompt_and_names_id_and_sources(gw):
+def test_brief_keeps_prompt_and_names_id_and_sources(gw):
     from pipeline_agent.generation.instructions import task_text
     req, errors = validate_request(gw.cfg, form(sources=["crm/customers_*.csv", "erp/erp.db#products"]))
     assert not errors
@@ -240,7 +240,7 @@ def test_happy_path_generates_loads_records_and_shows(gw, monkeypatch):
     ("table_clash", "already exists in the warehouse"),
     ("airflow_fails", "The Airflow run failed at task 'transform'"),
 ])
-def test_failure_leaves_the_workspace_untouched(gw, mode, needle):
+def test_failure_restores_dags_and_manifests(gw, mode, needle):
     if mode == "airflow_fails":                    # passes validation, is installed, then fails in Airflow
         gw.af.outcome = "failed"
     else:
@@ -487,7 +487,7 @@ def test_dates_never_wrap_in_tables(gw):
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_job_passes_its_own_folder_and_data_root_to_the_agent(gw):
+def test_job_passes_its_own_data_root_to_the_agent(gw):
     m = JobManager(gw.cfg, gw.af)
     jid = m.submit(form())
     job = m.wait(jid, 60)
@@ -501,7 +501,36 @@ def test_job_passes_its_own_folder_and_data_root_to_the_agent(gw):
     assert default[1:4] == ["-m", "pipeline_agent.generation", "agent"] and default[-2] == "--job-dir"
 
 
-def test_agent_prompt_is_generic_and_uses_the_workspace_data_root():
+def test_agent_cli_reads_flag_then_env(gw, monkeypatch):
+    """The agent subprocess takes one flag, --job-dir; the data root and restricted patterns come from
+    the job the dashboard prepared (context/job.json), never from the environment, and its session is
+    contained to the job's staging folder."""
+    import claude_agent_sdk
+    from pipeline_agent.generation.__main__ import main as gen_main
+    with pytest.raises(SystemExit):                        # no --job-dir: refuse
+        gen_main(["agent"])
+    req, errors = validate_request(gw.cfg, form())
+    assert not errors
+    jd = gw.tmp / "jcli"
+    st = G.prepare(jd, req, gw.repo, gw.data, ("error_manifest.*", "secret_*"))
+    seen = {}
+
+    async def fake_query(prompt, options):
+        seen.update(prompt=prompt, options=options)
+        return
+        yield                                              # an async generator that yields nothing
+
+    monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
+    monkeypatch.setenv("PIPELINE_GEN_DATA_ROOT", "/env/root")          # ignored: the job decides
+    assert gen_main(["agent", "--job-dir", str(jd)]) == 0
+    opts = seen["options"]
+    assert str(gw.data.resolve()) in opts.system_prompt and "/env/root" not in opts.system_prompt
+    assert "error_manifest.*, secret_*" in opts.system_prompt
+    assert opts.cwd in (str(st), st) and opts.sandbox["filesystem"]["allowWrite"] == [str(st)]
+    assert PROMPT in seen["prompt"] and json.loads((jd / "refusals.json").read_text()) == []
+
+
+def test_agent_prompt_uses_the_workspace_data_root_everywhere():
     from pipeline_agent.generation.instructions import system_prompt
     custom = system_prompt("p1", "PROFILE-TEXT", "/abs/demo_root", "SELFTEST-CMD", ["error_manifest.*"])
     assert "data_generation" not in custom and "/opt/" not in custom and "@@" not in custom
