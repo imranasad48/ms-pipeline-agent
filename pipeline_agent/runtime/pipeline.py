@@ -172,6 +172,8 @@ class Pipeline:
             table[ltc] = stamp
         with open(self._scratch(loc, run_id) / "table.pkl", "wb") as fh:
             pickle.dump(table, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        with open(self._scratch(loc, run_id) / "read_options.pkl", "wb") as fh:
+            pickle.dump(sources.as_read, fh, protocol=pickle.HIGHEST_PROTOCOL)
         M.update_run(loc.warehouse, self.id, run_id, rows_built=len(table), load_time=stamp)
         log(f"[transform] {len(table)} row(s), {len(table.columns)} column(s)")
         return {"rows_built": len(table)}
@@ -180,7 +182,12 @@ class Pipeline:
         with open(self._scratch(loc, run_id) / "table.pkl", "rb") as fh:
             table = pickle.load(fh)
         files = self._load_extract(loc, run_id)
-        ctx = CheckContext(Sources(self._specs(raw), files, null_tokens()), files,
+        opts = self._scratch(loc, run_id) / "read_options.pkl"
+        as_read = {}
+        if opts.exists():
+            with open(opts, "rb") as fh:
+                as_read = pickle.load(fh)
+        ctx = CheckContext(Sources(self._specs(raw), files, null_tokens(), as_read), files,
                            raw["destination"].get("load_time_column"), self.custom_checks)
         declared = list(raw.get("validation_checks") or [])
         results = CK.run_all(declared, table, ctx)

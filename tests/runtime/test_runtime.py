@@ -167,6 +167,26 @@ def test_renamed_column_fails_unless_aliased(rt, tmp_path):
     assert res.passed, res.message
 
 
+def test_validate_phase_reads_sources_as_the_transform_did(rt):
+    """The transform reads a renamed column through an alias; a check that re-reads the source in the
+    validate phase (a separate step with its own Sources) reads it the same way."""
+    p = rt.world.path("rides", D(7))
+    p.write_text(p.read_text().replace("fare_eur", "fare", 1))
+    mod = rt.pipes / "trips" / "pipeline.py"
+    src = mod.read_text()
+    assert 'sources.read("rides", with_file=True)' in src
+    mod.write_text(src.replace('sources.read("rides", with_file=True)',
+                               'sources.read("rides", with_file=True, aliases={"fare_eur": ["fare"]})'))
+    c = rt.contracts / "trips.yaml"
+    c.write_text(c.read_text().replace(
+        "validation_checks:\n",
+        "validation_checks:\n  - {id: one_row_per_ref, type: row_count,"
+        " params: {equals_distinct_of: {source: rides, columns: [ride_ref]}}}\n", 1))
+    res = _run(rt)
+    assert res["results"]["validate:one_row_per_ref"] == "pass", res["errors"]
+    assert res["results"]["step:load"] == "pass"
+
+
 def test_restricted_files_are_never_opened(rt):
     from pipeline_agent.detection.manifest import load_manifest
     (rt.world.root / "ledger" / "answer_key.csv").write_text("secret")

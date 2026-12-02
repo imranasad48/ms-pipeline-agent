@@ -129,11 +129,17 @@ def _convert(v, dtype: str):
 class Sources:
     """What the transform sees: the sources of its contract, read once by the extract phase."""
 
-    def __init__(self, specs: dict, files: dict, tokens=()):
+    def __init__(self, specs: dict, files: dict, tokens=(), as_read: dict | None = None):
         self._specs = specs            # source_id -> SourceSpec
         self._files = files            # source_id -> [FileRead]
         self._tokens = frozenset(tokens)
-        self._as_read = {}             # source_id -> the aliases / skip_unreadable the transform used
+        # source_id -> the aliases / skip_unreadable the transform used; the transform phase saves it
+        # with the built table and the validate phase passes it back in (phases are separate steps)
+        self._as_read = dict(as_read or {})
+
+    @property
+    def as_read(self) -> dict:
+        return dict(self._as_read)
 
     @property
     def ids(self) -> list:
