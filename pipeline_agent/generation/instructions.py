@@ -105,6 +105,8 @@ WORKFLOW
 
 RULES
 - Never weaken a check to make the self-test pass; fix the transform or the contract's facts.
+- Quote every free-text value in the contract (descriptions, brief): inside a {...} flow mapping
+  an unquoted comma ends the value and breaks the YAML.
 - Your tools work only inside the staging folder (Read also in the data root); shell commands run
   in a sandbox without network. Do not try to reach anything else.
 - Never open, list or search files matching: @@RESTRICTED@@
