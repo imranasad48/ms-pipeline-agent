@@ -8,6 +8,7 @@
     pa pipelines enable --all | ID ...   unpause + trigger a first run (waits for each), report rows
     pa contracts validate [--all | ID]       contracts against the schema and the data; exit 1 on errors
     pa learn [--source ID ...]               learn every value detection needs from the data history
+    pa profile SOURCE ... [--json] | --list  a deterministic profile of sources (catalog keys or source ids)
     pa check calibration [--from D --to D]   detection over the data history; exit 1 on any incident
     pa secrets set smtp-password     hidden prompt -> macOS Keychain
     pa alerts test|list
@@ -232,6 +233,35 @@ def cmd_learn(a) -> int:
     return det.main(argv)
 
 
+# -------------------------------------------------------------------- profile
+def cmd_profile(a) -> int:
+    from .profiling.catalog import build_catalog
+    from .profiling.profile import profile_sources, render_markdown
+    import json as _json
+    ws = _ws(a)
+    if a.list:
+        for s in build_catalog(ws.data_root, ws.contracts, ws.restricted_files):
+            n = f"{s['count']} files" if s["kind"] == "files" else f"table, {s['columns']} columns"
+            print(f"{s['key']:<48} {n:<18} {', '.join(s['covered_by']) or '-'}")
+        return 0
+    if not a.sources:
+        print("name sources (catalog keys from `pa profile --list`, or contract source ids)")
+        return 2
+    try:
+        doc = profile_sources(a.sources, ws.data_root, ws.contracts, ws.restricted_files,
+                              max_files=a.max_files)
+    except ValueError as e:
+        print(e)
+        return 2
+    text = _json.dumps(doc, indent=1, default=str) if a.json else render_markdown(doc)
+    if a.out:
+        Path(a.out).write_text(text)
+        print(f"profile of {len(doc['sources'])} source(s) written to {a.out}")
+    else:
+        print(text)
+    return 0
+
+
 # -------------------------------------------------------------------- secrets
 def cmd_secrets(a) -> int:
     from .alerts import secrets as S
@@ -287,6 +317,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source", action="append", help="only this source id (repeatable)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=cmd_learn)
+    p = sub.add_parser("profile", help="a deterministic profile of selected sources (what generation reads)")
+    p.add_argument("sources", nargs="*", help="catalog keys (see --list) or contract source ids")
+    p.add_argument("--list", action="store_true", help="list the source catalog")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--out", type=Path)
+    p.add_argument("--max-files", type=int, default=24, help="files parsed per source (all are listed)")
+    p.set_defaults(fn=cmd_profile)
     p = sub.add_parser("check", help="checks against the workspace data")
     p.add_argument("what", choices=["calibration"])
     p.add_argument("--from", dest="from_")
