@@ -22,7 +22,8 @@ PERIOD_SOURCES = ("filename", "none")
 ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "sources",
-            "references", "steps", "validation_checks", "destination", "build", "change_log"}
+            "references", "steps", "validation_checks", "destination", "build", "change_log",
+            "orchestration"}
 TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
@@ -47,7 +48,12 @@ REF_KEYS = {"child", "parent", "description"}
 REF_SIDE_KEYS = {"source", "column"}
 STEP_KEYS = {"id", "file", "function", "description"}
 CHECK_KEYS = {"id", "type", "description", "params"}
-DEST_KEYS = {"type", "table", "path", "load_time_column"}
+DEST_KEYS = {"type", "table", "path", "load_time_column", "mode"}
+LOAD_MODES = ("full_refresh",)
+ORCH_KEYS = {"schedule", "start_date", "retries", "retry_delay_minutes"}
+SCHEDULE_PRESETS = ("@once", "@hourly", "@daily", "@weekly", "@monthly", "@yearly")
+CRON_RE = re.compile(r"^\S+(\s+\S+){4}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 BUILD_KEYS = {"test_db", "attempts_used", "status"}
 JSON_PATH_RE = re.compile(r"^[^.\s]+(\.[^.\s]+)*$")
 
@@ -344,9 +350,12 @@ def validate_contract(raw) -> list:
                 _ref_side(e, f"{w}.parent[{j}]", p)
     if "references" in raw and not isinstance(raw["references"], list):
         e.at("references", "must be a list")
+    runtime = "orchestration" in raw
+    if runtime:
+        _orchestration(e, raw, seen)
     for i, st in enumerate(raw.get("steps") or []):
         e.keys(f"steps[{i}]", st, STEP_KEYS, STEP_KEYS)
-    for i, c in enumerate(raw.get("validation_checks") or []):
+    for i, c in enumerate(raw.get("validation_checks") or []) if not runtime else []:
         w = f"validation_checks[{i}]"
         if not e.keys(w, c, CHECK_KEYS, {"id", "type"}):
             continue
@@ -362,11 +371,52 @@ def validate_contract(raw) -> list:
         if "load_time_column" in d and (not isinstance(d["load_time_column"], str)
                                         or not d["load_time_column"]):
             e.at("destination.load_time_column", "must be a column name")
+        if "mode" in d and d["mode"] not in LOAD_MODES:
+            e.at("destination.mode", f"must be one of {', '.join(LOAD_MODES)} (the default)")
+        if "mode" in d and not runtime:
+            e.at("destination.mode", "only for runtime contracts (with `orchestration`)")
     if "build" in raw:
         e.keys("build", raw["build"], BUILD_KEYS)
     if "change_log" in raw and not isinstance(raw["change_log"], list):
         e.at("change_log", "must be a list (one entry per contract version)")
     return e
+
+
+def _orchestration(e: _Errors, raw: dict, source_ids: set) -> None:
+    """A runtime contract (docs/runtime.md): how Airflow runs it and the typed checks it declares."""
+    from .checktypes import validate_check
+    o = raw.get("orchestration")
+    if e.keys("orchestration", o, ORCH_KEYS, {"schedule", "start_date"}):
+        sch = o.get("schedule")
+        if not isinstance(sch, str) or not (sch in SCHEDULE_PRESETS or CRON_RE.match(sch)):
+            e.at("orchestration.schedule", f"must be one of {', '.join(SCHEDULE_PRESETS)} or a 5-field "
+                                           f"cron expression, not {sch!r}")
+        sd = o.get("start_date")
+        if not isinstance(sd, str) or not DATE_RE.match(sd):
+            e.at("orchestration.start_date", "must be a date YYYY-MM-DD in the past (quoted)")
+        for k in ("retries", "retry_delay_minutes"):
+            if k in o and (not _is_num(o[k]) or o[k] < 0 or (k == "retries" and not _is_int(o[k]))):
+                e.at(f"orchestration.{k}", "must be a number >= 0" + (" (integer)" if k == "retries" else ""))
+    if raw.get("steps"):
+        e.at("steps", "a runtime contract has no steps: the runtime runs extract, transform, "
+                      "validate and load (docs/runtime.md)")
+    checks = raw.get("validation_checks")
+    if not isinstance(checks, list) or not checks:
+        e.at("validation_checks", "a runtime contract declares at least one validation check")
+        return
+    ids = set()
+    for i, c in enumerate(checks):
+        w = f"validation_checks[{i}]"
+        if not e.keys(w, c, CHECK_KEYS, {"id", "type"}):
+            continue
+        cid = c.get("id")
+        if not isinstance(cid, str) or not ID_RE.match(cid):
+            e.at(f"{w}.id", "must be an identifier")
+        elif cid in ids:
+            e.at(f"{w}.id", f"duplicate check id {cid!r}")
+        ids.add(cid)
+        for msg in validate_check(w, c, {x for x in source_ids if isinstance(x, str)}):
+            e.append(msg)
 
 
 def _comparable(s: dict) -> dict:

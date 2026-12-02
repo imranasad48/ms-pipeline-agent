@@ -57,11 +57,12 @@ destination: {type: sqlite, table: rentals, path: "${WAREHOUSE_DB}", load_time_c
 | `contract_version` | yes | `2` |
 | `pipeline_id` | yes | identifier; the contract file is `<pipeline_id>.yaml` |
 | `sources` | yes | list of sources (below) |
-| `destination` | yes | `{type: sqlite, table, path, load_time_column?}`. `load_time_column`: the column holding each row's load time, which run-health uses to judge whether the table is fresh; without it that check does not apply |
+| `destination` | yes | `{type: sqlite, table, path, load_time_column?, mode?}`. `load_time_column`: the column holding each row's load time, which run-health uses to judge whether the table is fresh; without it that check does not apply. `mode` (runtime contracts only): `full_refresh`, the default and only mode |
+| `orchestration` | runtime pipelines | `{schedule, start_date, retries?, retry_delay_minutes?}`: makes this a **runtime contract** ([docs/runtime.md](runtime.md)): the DAG is built from it, `steps` are not allowed and `validation_checks` must use the typed check types |
 | `references` | no | referential pairs (below) |
 | `brief`, `created`, `version`, `change_log` | no | provenance. Healing requires that a changed contract raises `version` and adds a `change_log` entry |
-| `steps` | no | `[{id, file, function, description}]`: the pipeline's functions |
-| `validation_checks` | no | `[{id, type, description, params}]`: assertions about the **destination table** that the pipeline's validate step runs. They are never source checks. A `referential_integrity` entry is an error: write it under `references` |
+| `steps` | no | `[{id, file, function, description}]`: the functions of a pipeline written before the runtime. Not allowed in a runtime contract |
+| `validation_checks` | runtime: yes | `[{id, type, description, params}]`: assertions about the **destination table**, run before the table is swapped in. They are never source checks. In a runtime contract each `type` is one of the [runtime check types](runtime.md#contract-additions-for-runtime-pipelines) with exactly its parameters. A `referential_integrity` entry is an error: write it under `references` |
 | `build` | no | `{test_db, attempts_used, status}` from the generation run |
 
 ## Source

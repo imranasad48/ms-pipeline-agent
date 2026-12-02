@@ -64,7 +64,8 @@ paused, triggered or deleted from the dashboard.
 ## Layout
 
 ```
-pipeline_agent/   agent/ (generation)  detection/  healing/  orchestrator/  alerts/  dashboard/
+pipeline_agent/   runtime/ (what every generated pipeline is built on, docs/runtime.md)
+                  agent/ (generation)  detection/  healing/  orchestrator/  alerts/  dashboard/
                   airflow/ (compose template, system DAGs)  evaluation/  workspace.py  cli.py  service.py
 tests/            self-contained (fixtures under tests/fixtures); ../.venv/bin/python -m pytest
 bin/pa            launcher

@@ -1,0 +1,64 @@
+"""Where a pipeline run reads and writes: resolved by the runtime, never by generated code.
+
+A run needs five locations: the data root (read-only), the contracts folder (the pipeline's own
+contract and any contract whose sources it reads), the warehouse database, a scratch folder for
+the hand-over between phases, and the restricted file-name patterns no component may open.
+
+Resolution, first match wins:
+  1. an explicit RunLocations passed in (tests, the in-process runner);
+  2. the runner's environment, set by ``python -m pipeline_agent.runtime run`` for a test run into a
+     scratch warehouse (generation jobs, healing): PA_RT_DATA_ROOT, PA_RT_CONTRACTS, PA_RT_WAREHOUSE,
+     PA_RT_SCRATCH and PA_RT_RESTRICTED (one pattern per line);
+  3. the active workspace (pipeline_agent/workspace.py): its data root, contracts/, warehouse and
+     state/runtime/. Inside the Airflow containers that is the workspace mounted by the generated
+     compose file (PA_WORKSPACE, PA_DATA_ROOT, PA_WAREHOUSE).
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PHASES = ("extract", "transform", "validate", "load")
+LOAD_MODES = ("full_refresh",)
+ENV = {"data_root": "PA_RT_DATA_ROOT", "contracts": "PA_RT_CONTRACTS", "warehouse": "PA_RT_WAREHOUSE",
+       "scratch": "PA_RT_SCRATCH", "restricted": "PA_RT_RESTRICTED"}
+
+
+@dataclass(frozen=True)
+class RunLocations:
+    data_root: Path
+    contracts: Path
+    warehouse: Path
+    scratch: Path
+    restricted: tuple = field(default=())
+
+    def env(self) -> dict:
+        """The runner environment that resolves to these locations in a child process."""
+        return {ENV["data_root"]: str(self.data_root), ENV["contracts"]: str(self.contracts),
+                ENV["warehouse"]: str(self.warehouse), ENV["scratch"]: str(self.scratch),
+                ENV["restricted"]: "\n".join(self.restricted)}
+
+
+def from_env() -> RunLocations | None:
+    if not os.environ.get(ENV["contracts"]):
+        return None
+    missing = [v for k, v in ENV.items() if k != "restricted" and not os.environ.get(v)]
+    if missing:
+        raise RuntimeError(f"incomplete runtime environment: {', '.join(missing)} not set")
+    return RunLocations(
+        data_root=Path(os.environ[ENV["data_root"]]), contracts=Path(os.environ[ENV["contracts"]]),
+        warehouse=Path(os.environ[ENV["warehouse"]]), scratch=Path(os.environ[ENV["scratch"]]),
+        restricted=tuple(p for p in os.environ.get(ENV["restricted"], "").splitlines() if p.strip()))
+
+
+def from_workspace(ws=None) -> RunLocations:
+    from .. import workspace as W
+    ws = ws or W.resolve()
+    ws.apply_timezone()
+    return RunLocations(data_root=ws.data_root, contracts=ws.contracts, warehouse=ws.warehouse,
+                        scratch=ws.state / "runtime", restricted=ws.restricted_files)
+
+
+def resolve(explicit: RunLocations | None = None) -> RunLocations:
+    return explicit or from_env() or from_workspace()
