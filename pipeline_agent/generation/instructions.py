@@ -50,13 +50,19 @@ The SOURCE PROFILE below was measured from the files. Use it:
   - unique keys: candidate_keys, unique within each date's data (all files of one date together,
     as the duplicates check reads them; a column unique only per file is not a key); critical_columns: the keys,
     reference columns and the columns the TASK cannot do without;
-  - ranges: a learned range (`learn: true`) flags every value outside the history's spread, so use it
-    only where an unusual size means bad data (amounts, prices, counts, quantities). A measurement of
-    the world (a reading, a duration, a delay) can be extreme because something really happened:
-    that is information, not a data error. Give it only the bounds the value can physically or by
-    definition take (`learn: false` with min/max, wide enough for any real event), never a range
-    learned from history. Hard bounds also where the meaning demands them (a quantity cannot be
-    negative, a percentage stays within 0..100);
+  - ranges: decide per numeric column what an unusual value would mean. A learned range
+    (`learn: true`) flags every value outside the history's spread:
+      * amounts, prices, counts, quantities, and columns about the health of the source itself (an
+        instrument's battery or signal, sequence counters, sizes): `learn: true`, because an
+        unusual value there means the data or the source is failing;
+      * a measurement of the subject the data exists to watch (a reading the business monitors for
+        excursions, a duration, a delay) can be extreme because something really happened: that is
+        information, not a data error, so no learned range. Give it hard bounds (`learn: false`,
+        min/max) of what that subject can reach in its setting: wide enough for real excursions, and
+        tight enough that the observed values expressed in another common unit or scale fall
+        outside (convert the profile's min/max to check), so a unit change is still caught;
+    plus hard bounds where the meaning demands them (a quantity cannot be negative, a percentage
+    stays within 0..100);
   - closed_sets only for categories fixed by definition (types, units, currencies, flags, codes of
     a fixed list), from closed_set_candidates. Not for identifiers of entities (new ones appear; a
     reference checks them), not for status or state columns of events (a state the history has not
