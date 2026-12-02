@@ -14,9 +14,33 @@ from .settings import RUNNER, Settings
 from .verdict import FAIL, PASS
 
 
+REPO = Path(__file__).resolve().parents[2]
+
+
+def is_runtime_root(pipeline_root: Path, pid: str) -> bool:
+    """A runtime pipeline staged with the real folder names (contracts/<pid>.yaml with orchestration)."""
+    import yaml
+    p = Path(pipeline_root) / "contracts" / f"{pid}.yaml"
+    try:
+        raw = yaml.safe_load(p.read_text())
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(raw, dict) and "orchestration" in raw
+
+
 def runner_argv(settings: Settings, pipeline_root: Path, pid: str, steps: list,
                 data_root: Path, work: Path, tag: str, out: Path) -> list:
-    """The exact command used by baseline, validation AND the agent's self-test."""
+    """The exact command used by baseline, validation AND the agent's self-test. A runtime
+    pipeline runs through the runtime's runner (every declared check reported on its own)."""
+    if is_runtime_root(pipeline_root, pid):
+        argv = [settings.python, "-m", "pipeline_agent.runtime", "run",
+                "--pipelines", str(Path(pipeline_root) / "pipelines"), "--pid", pid,
+                "--contracts", str(Path(pipeline_root) / "contracts"), "--data-root", str(data_root),
+                "--warehouse", str(work / f"{tag}_warehouse.db"), "--scratch", str(work / f"{tag}_stage"),
+                "--out", str(out)]
+        for r in settings.restricted_files:
+            argv += ["--restricted", r]
+        return argv
     return [settings.python, str(RUNNER), "--pipeline-root", str(pipeline_root), "--pid", pid,
             "--steps", ",".join(steps), "--data-root", str(data_root),
             "--warehouse", str(work / f"{tag}_warehouse.db"),
@@ -31,13 +55,16 @@ def run_pipeline(settings: Settings, pipeline_root: Path, pid: str, steps: list,
     out.unlink(missing_ok=True)
     for stale in (work / f"{tag}_warehouse.db",):
         stale.unlink(missing_ok=True)
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+           "PYTHONPATH": str(REPO) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
     proc = subprocess.run(runner_argv(settings, pipeline_root, pid, steps, data_root, work, tag, out),
                           capture_output=True, text=True, env=env, timeout=900)
     if not out.exists():
         return {"results": {f"step:{s}": FAIL for s in steps},
                 "errors": {"runner": (proc.stderr or proc.stdout)[-800:]}}
-    return json.loads(out.read_text())
+    res = json.loads(out.read_text())
+    res.setdefault("checks", [])            # runtime: each check's rows, failing rows, sample, message
+    return res
 
 
 def detection_failures(settings: Settings, manifest_path: Path, business_date) -> set:

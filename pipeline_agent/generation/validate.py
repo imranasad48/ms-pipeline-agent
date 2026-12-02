@@ -27,7 +27,7 @@ from pathlib import Path
 import yaml
 
 REPO = Path(__file__).resolve().parents[2]
-IGNORED_TOP = {"context", "scratch", "agent_out", ".claude"}
+IGNORED_TOP = {"context", "scratch", "agent_out", ".claude", "case"}   # case/: a healing proposal's evidence
 ALLOWED_IMPORTS = {"pandas", "numpy", "datetime", "re", "math", "json", "decimal", "collections",
                    "itertools", "functools", "statistics", "typing", "dataclasses", "string", "hashlib",
                    "unicodedata", "__future__", "operator", "enum", "fractions", "textwrap"}

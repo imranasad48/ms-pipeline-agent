@@ -109,9 +109,9 @@ def unified_diff(settings: Settings, root: Path) -> str:
     return "".join(out)
 
 
-def manifest_policy(root: Path, pipeline_id: str) -> dict:
-    """If the staged manifest changed: version must increase and change_log must grow."""
-    rel = f"manifests/{pipeline_id}.yaml"
+def manifest_policy(root: Path, pipeline_id: str, rel: str | None = None) -> dict:
+    """If the staged contract changed: version must increase and change_log must grow."""
+    rel = rel or f"manifests/{pipeline_id}.yaml"
     old = yaml.safe_load((root / "originals" / rel).read_text())
     staged = root / "staging" / rel
     new = yaml.safe_load((staged if staged.exists() else root / "originals" / rel).read_text())
@@ -195,14 +195,33 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
         if sha256(settings.live_path(r)) != meta["original_sha256"][r] and not force_drift:
             raise SystemExit(f"live {r} changed since this proposal was made; re-run heal "
                              "(or --force-drift)")
-    for r in changed:
-        shutil.copy2(root / "staging" / r, settings.live_path(r))
+    if meta.get("runtime"):
+        install_runtime_proposal(settings, root, meta["pipeline_id"])
+    else:
+        for r in changed:
+            shutil.copy2(root / "staging" / r, settings.live_path(r))
     update_index(settings, proposal_id, status=APPLIED, applied_files=changed,
                  **decision_record(channel, settings.actor))
     incident_id = _read_index(settings).get(proposal_id, {}).get("incident_id")
     if incident_id:      # the one sanctioned healing -> detection write (see its docstring)
         mark_resolved_pending_verification(settings.incidents_db, incident_id)
     return changed
+
+
+def install_runtime_proposal(settings: Settings, root: Path, pid: str) -> list:
+    """The generation job's path: validate the staged pipeline against the live workspace and the
+    full data root (contract set, data, code rules, a runtime run with every check), then install
+    exactly its files (the previous ones are kept in the proposal's backup/)."""
+    from ..generation import job as G
+    from ..generation.validate import validate_staged
+    contracts = settings.contracts_dir or settings.live_path(f"contracts/{pid}.yaml").parent
+    rep = validate_staged(root / "staging", pid, contracts, settings.data_root, settings.restricted_files,
+                          warehouse=settings.warehouse_db, replacing=pid, python=settings.python)
+    (root / "apply_validation.txt").write_text(rep.text())
+    if not rep.ok:
+        raise SystemExit("the staged pipeline does not pass validation on the live data; nothing was "
+                         "applied:\n  " + "\n  ".join(rep.errors[:10]))
+    return G.install(root, contracts.parent, pid)
 
 
 def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: str = "cli") -> Path:

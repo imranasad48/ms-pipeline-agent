@@ -1,4 +1,7 @@
-"""CLI:  pa heal {heal,heal-next,list,show,apply,reject} ...   (alias: python -m pipeline_agent.healing)
+"""CLI:  pa heal {heal,heal-next,baseline,list,show,apply,reject} ...   (alias: python -m pipeline_agent.healing)
+
+`baseline` runs each pipeline (no agent) through the same runner healing uses, on the full data
+root into a scratch warehouse, and lists every phase and every declared check with pass/fail.
 
 NOTE (research design): healing code and the healing agent must NEVER read a file matching the
 workspace's `restricted_files` (the evaluation answer key). Nothing here opens one; case assembly
@@ -28,6 +31,9 @@ def main(argv=None) -> int:
                        help="heal the oldest open warn/critical incident (skips run_health.*)")
     p.add_argument("--dry-run", action="store_true", help="only explain which incident would be picked")
     p.add_argument("--no-manifest", action="store_true")
+    p = sub.add_parser("baseline", help="every pipeline's checks, one by one, without an agent")
+    p.add_argument("pipelines", nargs="*", help="pipeline ids (default: every pipeline with a contract)")
+    p.add_argument("--json", type=Path, help="also write the results here")
     p = sub.add_parser("list")
     p.add_argument("--open-incidents", action="store_true",
                    help="show open incidents (oldest first) instead of proposals")
@@ -57,6 +63,8 @@ def main(argv=None) -> int:
         from .heal import run_heal
         _, verdict = run_heal(s, pick["incident_id"])
         return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED") else 1
+    if a.cmd == "baseline":
+        return baseline(s, a.pipelines, a.json)
     if a.cmd == "list":
         if a.open_incidents:
             from .incidents import open_incident_summary
@@ -74,6 +82,40 @@ def main(argv=None) -> int:
     elif a.cmd == "reject":
         print(f"archived to {reject_proposal(s, a.proposal_id, a.reason)}")
     return 0
+
+
+def baseline(s: Settings, pids: list, out: Path | None) -> int:
+    """Run each pipeline's live files on the live data (scratch warehouse) and print every check."""
+    import json
+    import tempfile
+
+    from .case import is_runtime
+    from .checks import run_pipeline
+    contracts = s.contracts_dir or s.repo_root / "manifests"
+    pids = pids or sorted(p.stem for p in Path(contracts).glob("*.yaml"))
+    doc, bad = {}, 0
+    with tempfile.TemporaryDirectory(prefix="pa_baseline_") as tmp:
+        for pid in pids:
+            if not is_runtime(s, pid):
+                print(f"{pid}: not a runtime contract; skipped")
+                continue
+            res = run_pipeline(s, Path(s.repo_root), pid, ["extract", "transform", "validate", "load"],
+                               s.data_root, Path(tmp) / pid, "baseline")
+            r = res["results"]
+            checks = [k for k in r if k.startswith("validate:")]
+            failed = [k for k in r if r[k] != "pass"]
+            bad += bool(failed)
+            doc[pid] = {"results": r, "errors": res.get("errors"), "checks": len(checks),
+                        "passed": sum(r[k] == "pass" for k in checks)}
+            print(f"\n{pid}: {doc[pid]['passed']}/{len(checks)} checks pass"
+                  + (f"   ERRORS {res['errors']}" if res.get("errors") else ""))
+            for k, v in r.items():
+                print(f"  {v.upper():<7} {k}")
+    print(f"\n{len(doc)} pipeline(s); {sum(d['checks'] for d in doc.values())} checks; "
+          f"{bad} pipeline(s) with a failing phase or check")
+    if out:
+        Path(out).write_text(json.dumps(doc, indent=1))
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

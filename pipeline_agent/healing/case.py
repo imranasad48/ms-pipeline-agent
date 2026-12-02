@@ -38,9 +38,14 @@ class Case:
     root: Path                 # proposals/<id>
     incident: dict
     pipeline_id: str
-    steps: list                # function names, manifest order
+    steps: list                # function names, manifest order (runtime: its phases)
     live_files: list           # repo-relative paths the agent may change
     business_date: dt.date
+    runtime: bool = False      # a runtime contract: staged as pipelines/ + contracts/, run by the runtime
+
+    @property
+    def contract_rel(self) -> str:
+        return contract_rel(self.pipeline_id, self.runtime)
 
     @property
     def staging(self) -> Path:
@@ -57,6 +62,20 @@ class Case:
     @property
     def work(self) -> Path:
         return self.root / "work"
+
+
+def contract_rel(pid: str, runtime: bool) -> str:
+    """Where the contract sits in a proposal's originals/ and staging/: the workspace's real folder
+    names for runtime pipelines; the repo-era layout (dags/, manifests/) for legacy ones."""
+    return f"contracts/{pid}.yaml" if runtime else f"manifests/{pid}.yaml"
+
+
+def is_runtime(settings: Settings, pid: str) -> bool:
+    try:
+        raw = yaml.safe_load(settings.live_path(f"contracts/{pid}.yaml").read_text())
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(raw, dict) and "orchestration" in raw
 
 
 def load_incident(settings: Settings, incident_id: str) -> dict:
@@ -120,19 +139,27 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     """Create proposals/<id>/ with originals, staged copies, scoped data and raw evidence."""
     inc = load_incident(settings, incident_id)
     pid = inc["pipeline_id"]
-    mpath = settings.live_path(f"manifests/{pid}.yaml")
+    runtime = is_runtime(settings, pid)
+    manifest_rel = contract_rel(pid, runtime)
+    mpath = settings.live_path(manifest_rel)
     raw_manifest = yaml.safe_load(mpath.read_text())
-    steps = []
-    for s in raw_manifest["steps"]:
-        if s["function"] not in steps:
-            steps.append(s["function"])
-    live = {f"manifests/{pid}.yaml"}
-    for s in raw_manifest["steps"]:
-        live.add(s["file"])
-        init = Path(s["file"]).parent / "__init__.py"
-        if settings.live_path(init).exists():
-            live.add(str(init))
-    manifest_rel = f"manifests/{pid}.yaml"
+    live = {manifest_rel}
+    if runtime:
+        from pipeline_agent.runtime.context import PHASES
+        steps = list(PHASES)
+        live.add(f"pipelines/{pid}/pipeline.py")
+        if settings.live_path(f"pipelines/{pid}/__init__.py").exists():
+            live.add(f"pipelines/{pid}/__init__.py")
+    else:
+        steps = []
+        for s in raw_manifest["steps"]:
+            if s["function"] not in steps:
+                steps.append(s["function"])
+        for s in raw_manifest["steps"]:
+            live.add(s["file"])
+            init = Path(s["file"]).parent / "__init__.py"
+            if settings.live_path(init).exists():
+                live.add(str(init))
     if not settings.include_manifest:      # ablation: the agent never sees (or edits) the manifest
         live.discard(manifest_rel)
     live_files = sorted(live)
@@ -141,7 +168,7 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     prop_id = f"p-{incident_id.replace('inc_', '')[:8]}-{stamp}"
     root = settings.proposals_dir / prop_id
     case = Case(prop_id, root, inc, pid, steps, live_files,
-                dt.date.fromisoformat(inc["business_date"]))
+                dt.date.fromisoformat(inc["business_date"]), runtime)
     for rel in live_files:
         src = settings.live_path(rel)
         for base in (case.originals, case.staging):
@@ -151,7 +178,7 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
         (case.originals / manifest_rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(settings.live_path(manifest_rel), case.originals / manifest_rel)
     case.work.mkdir(parents=True, exist_ok=True)
-    (case.staging / "agent_out").mkdir(exist_ok=True)
+    (case.staging / "agent_out" / "work").mkdir(parents=True, exist_ok=True)
 
     det_manifest = load_manifest(mpath, settings.detection_config())
     scope = build_scoped_root(settings, det_manifest, case.business_date, case.scoped_root,
@@ -167,7 +194,7 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     (case.staging / "case" / "incident.json").write_text(json.dumps(inc, indent=1, default=str))
     (case.staging / "case" / "scope.json").write_text(json.dumps(scope, indent=1))
     (root / "case.json").write_text(json.dumps({
-        "proposal_id": prop_id, "incident_id": incident_id, "pipeline_id": pid,
+        "proposal_id": prop_id, "incident_id": incident_id, "pipeline_id": pid, "runtime": runtime,
         "business_date": inc["business_date"], "steps": steps, "live_files": live_files,
         "original_sha256": {r: sha256(case.originals / r) for r in live_files},
         "data_root": str(settings.data_root), "scope": scope,

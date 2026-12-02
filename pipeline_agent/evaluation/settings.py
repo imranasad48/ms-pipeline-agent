@@ -28,8 +28,15 @@ PYTHON = sys.executable
 DEFAULT_END_DATE = "2026-11-11"
 DEFAULT_SEED = 20260904        # the generator config's base seed
 
-# Generator source needed to build a scenario (everything else -- data, review pack, zips -- is skipped).
-GENERATOR_SOURCE = ("generate.py", "pharma_synth", "config.yaml")
+
+
+def generator_source(generator_dir: Path) -> list:
+    """What building a scenario copies from the generator: its top-level Python files, config.yaml
+    and its Python packages (folders with __init__.py). Data, review packs and archives are skipped."""
+    d = Path(generator_dir)
+    return sorted(p.name for p in d.iterdir()
+                  if (p.is_file() and (p.suffix == ".py" or p.name == "config.yaml"))
+                  or (p.is_dir() and (p / "__init__.py").exists()))
 
 HOME: Path | None = None
 GENERATOR_DIR: Path | None = None

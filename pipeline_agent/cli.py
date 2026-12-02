@@ -339,7 +339,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timezone", help="IANA zone of the data's file times (default: this machine's)")
     p.add_argument("--user", help="actor name for decisions (default: the OS user)")
     p.add_argument("--restricted", action="append", metavar="GLOB",
-                   help="file-name pattern no component may read (repeatable), e.g. 'error_manifest.*'")
+                   help="file-name pattern no component may read (repeatable), e.g. 'answer_key.*'")
     p.set_defaults(fn=cmd_init)
     p = sub.add_parser("up", help="start Airflow and the service (foreground; Ctrl+C keeps Airflow running)")
     p.add_argument("--port", type=int)

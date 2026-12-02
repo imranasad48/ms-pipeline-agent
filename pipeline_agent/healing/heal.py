@@ -84,8 +84,7 @@ def run_baseline(settings: Settings, case: Case) -> dict:
     """Step 2: unpatched pipeline on the case data + detection checks."""
     res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps,
                        case.scoped_root, case.work, "baseline")
-    det = detection_failures(settings, case.originals / f"manifests/{case.pipeline_id}.yaml",
-                             case.business_date)
+    det = detection_failures(settings, case.originals / case.contract_rel, case.business_date)
     # CONTROL: same scope minus the incident's own files. Whatever fails here is an
     # artifact of the case being a partial slice, not of the incident or the patch.
     control_root = case.work / "control_root"
@@ -143,6 +142,8 @@ def run_baseline(settings: Settings, case: Case) -> dict:
                                 and _has_check_level_evidence(ctl3)):
                             ctl, control_mode = ctl3, "reduced_source"
     baseline = {"pipeline": res["results"], "errors": res["errors"],
+                "checks": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
+                                                  "message", "sample_json")} for c in res.get("checks") or []],
                 "detection_failing": sorted(det),
                 "control": ctl["results"], "control_mode": control_mode,
                 "scope_artifacts": sorted(k for k, v in ctl["results"].items() if v == FAIL)}
@@ -155,7 +156,7 @@ def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
     """Step 4: same checks on the staged (patched) copy; decide the verdict."""
     res = run_pipeline(settings, case.staging, case.pipeline_id, case.steps,
                        case.scoped_root, case.work, "patched")
-    mrel = f"manifests/{case.pipeline_id}.yaml"
+    mrel = case.contract_rel
     after_failing = detection_failures(
         settings, (case.staging if (case.staging / mrel).exists() else case.originals) / mrel,
         case.business_date)
@@ -163,7 +164,7 @@ def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
     det_key = f"{inc['source_id']}:{inc['check_id']}"
     db, da = merge_detection(baseline["pipeline"], after_failing, set(baseline["detection_failing"]))
     before, after = {**baseline["pipeline"], **db}, {**res["results"], **da}
-    pol = manifest_policy(case.root, case.pipeline_id)
+    pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status
     targets = select_targets(before, f"detect:{det_key}")
@@ -173,6 +174,8 @@ def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
         d["verdict"] = FAILED
         d["regressions"] = sorted(d["regressions"] + ["policy:manifest_versioned"])
     out = {**d, "rows": table_rows(before, after, targets, baseline.get("scope_artifacts", [])), "before": before, "after": after,
+           "checks_after": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
+                                                   "message")} for c in res.get("checks") or []],
            "errors_after": res["errors"], "errors_before": baseline["errors"]}
     (case.root / "validation.json").write_text(json.dumps(out, indent=1))
     return out

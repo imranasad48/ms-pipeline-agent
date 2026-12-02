@@ -1,9 +1,9 @@
 """Paths and knobs for one healing session (injectable so tests can use a toy repo).
 
-Live pipeline files are addressed by repo-style relative paths, as the contracts write them:
-``dags/<pid>/pipeline.py``, ``dags/<pid>_dag.py``, ``manifests/<pid>.yaml``. ``live_path`` maps
-them onto the workspace (``pipelines/``, ``contracts/``); case staging keeps the dags/ + manifests/
-layout so the agent's view does not change.
+Live pipeline files are addressed by relative paths. A runtime pipeline (contract with
+``orchestration``) is staged under the workspace's real folder names, ``pipelines/<pid>/pipeline.py``
+and ``contracts/<pid>.yaml``; a legacy one keeps the repo-era ``dags/`` + ``manifests/`` names its
+contract's steps use. ``live_path`` maps either onto the workspace.
 
 Proposals: the full working folder (originals, staging, work, transcripts) lives in
 ``proposals_dir`` (the workspace's state/proposals, git-ignored); the small decision record

@@ -73,7 +73,7 @@ def build_scenario(failure_type: str, seed: int = S.DEFAULT_SEED,
     cfg = make_config(base_config(), failure_type, seed, end_date)
     with tempfile.TemporaryDirectory(prefix=f"evalbuild_{failure_type}_") as tmp:
         scratch = Path(tmp)
-        for name in S.GENERATOR_SOURCE:
+        for name in S.generator_source(S.require("GENERATOR_DIR")):
             src = S.require("GENERATOR_DIR") / name
             if src.is_dir():
                 shutil.copytree(src, scratch / name,

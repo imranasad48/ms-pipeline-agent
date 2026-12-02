@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from claude_agent_sdk import ClaudeAgentOptions, query
+from claude_agent_sdk import query
 
 from .case import Case
 from .checks import runner_argv
@@ -19,24 +19,25 @@ and, if it is a plumbing defect, patch STAGED COPIES of the pipeline so a human 
 review and approve the change.
 
 ABSOLUTE RULES{restricted}
-- Your working directory is the STAGING directory. Edit ONLY files under it:
-  dags/<pipeline>/pipeline.py and (only if the contract itself must change)
-  manifests/<pipeline>.yaml. NEVER write anywhere else: not the live pipelines/ or
-  contracts/, not the data root, not the warehouse, not the system code.
+- Your working directory is the STAGING directory. Edit ONLY these staged files:
+  {editable}. Your tools refuse anything else: the live pipelines, contracts, data root,
+  warehouse and system code are out of reach.
 - Do not change anything under case/. Do not install packages. No git commands.
 - Never weaken or delete the pipeline's own validation checks to make a run pass.
 
 CASE FILES (all under ./case/)
 - incident.json: the detection incident (check_id, expected/observed evidence, files).
-- baseline.json: what happened when the UNPATCHED pipeline ran on the case data
-  (per-check pass/fail/skipped and error messages).
+- baseline.json: what happened when the UNPATCHED pipeline ran on the case data:
+  `pipeline` has one result per phase (step:<phase>) and one per declared validation check
+  (validate:<check id>: pass/fail/skipped); `checks` has each check's rows checked, failing
+  rows, message and a sample of offending rows; `errors` has the failing phase's error.
 - raw_files/: copies of the affected raw file(s). data_root/: the case DATA_ROOT the
   pipeline runs against (the incident date's files; other incidents' files removed).
 - scope.json explains which files are in data_root. baseline.json also has `control`:
   results of the unpatched pipeline with THIS incident's files removed; anything failing
   there (`scope_artifacts`) is caused by the partial data slice, NOT by this incident or
   your patch -- do not try to fix it and do not alter validation checks for it.
-
+{reference}
 WORKFLOW
 1. DIAGNOSE: read incident.json, baseline.json, the pipeline code and the raw file(s).
    Find the root cause in plain language.
@@ -49,29 +50,41 @@ WORKFLOW
               ambiguous or needs a business decision. Patching would hide a signal.
    If ESCALATE: write agent_out/diagnosis.md (what you saw, why it needs a human,
    recommendation), write agent_out/decision.json, change NO other file, and STOP.
-3. If FIX: make the smallest robust patch to the staged pipeline.py. Prefer accepting
-   both the old and new form (e.g. map the renamed key back to the canonical name before
-   the existing schema check) over breaking the old behaviour. Only edit the staged
-   manifest if the contract genuinely changes; if you do, increment its `version`
-   integer and append an entry (string describing the change) to a top-level
-   `change_log:` list in that yaml.
+3. If FIX: make the smallest robust patch to the staged pipeline module. Prefer accepting
+   both the old and new form (e.g. map the renamed column back to the canonical name) over
+   breaking the old behaviour. Only edit the staged contract if the contract genuinely
+   changes; if you do, increment its `version` integer and append an entry (a string
+   describing the change) to a top-level `change_log:` list in that yaml.
 4. SELF-TEST (max {max_attempts} attempts): run exactly this command from the staging dir
-   and read its output; iterate until all steps and validate checks pass:
+   and read its output; iterate until every phase and every validation check passes:
    {selftest}
-   Results are written to agent_out/selftest.json (key `results`: step:* / validate:*).
+   Results are written to agent_out/selftest.json (`results`: step:* / validate:*; `checks`:
+   the details of each check).
 5. WRITE OUTPUTS:
    - agent_out/diagnosis.md : root cause, evidence, classification reasoning, what you
      changed and why (plain language, a human reads it in a minute).
    - agent_out/decision.json : {{"decision": "FIX"|"ESCALATE", "root_cause": "<one sentence>",
-     "attempts": <int>, "files_changed": ["dags/.../pipeline.py", ...]}}
+     "attempts": <int>, "files_changed": ["<staged path>", ...]}}
 6. Final line of your reply: `DECISION: FIX` or `DECISION: ESCALATE`.
 """
 
 
+def reference_text(case: Case) -> str:
+    """For a runtime pipeline: the runtime and contract documentation the module is written against."""
+    if not case.runtime:
+        return ""
+    docs = Path(__file__).resolve().parents[2] / "docs"
+    return ("\nREFERENCE (the pipeline is built on pipeline_agent.runtime; the module follows these rules)\n\n"
+            + (docs / "runtime.md").read_text() + "\n\n" + (docs / "contract.md").read_text() + "\n")
+
+
 def selftest_command(settings: Settings, case: Case) -> str:
-    argv = runner_argv(settings, Path("."), case.pipeline_id, case.steps, case.scoped_root,
-                       case.work / "agent", "agent", Path("agent_out/selftest.json"))
-    return " ".join(f'"{a}"' if " " in a else a for a in argv)
+    """The validation run's command on the staged copy; its scratch space is inside staging, the
+    only place the agent's sandboxed shell may write."""
+    from .checks import REPO
+    argv = runner_argv(settings, Path("."), case.pipeline_id, case.steps, Path("case/data_root"),
+                       Path("agent_out/work"), "agent", Path("agent_out/selftest.json"))
+    return f"PYTHONPATH={REPO} " + " ".join(f'"{a}"' if " " in a else a for a in argv)
 
 
 def restricted_rule(patterns) -> str:
@@ -85,8 +98,10 @@ def restricted_rule(patterns) -> str:
 
 
 def build_prompts(settings: Settings, case: Case) -> tuple[str, str]:
+    editable = ", ".join(r for r in case.live_files if not r.endswith("__init__.py"))
     system = SYSTEM.format(max_attempts=settings.max_attempts,
-                           selftest=selftest_command(settings, case),
+                           selftest=selftest_command(settings, case), editable=editable,
+                           reference=reference_text(case),
                            restricted=restricted_rule(settings.restricted_files))
     user = (f"Incident {case.incident['incident_id']} on pipeline {case.pipeline_id} "
             f"(business date {case.incident['business_date']}): "
@@ -98,11 +113,8 @@ def build_prompts(settings: Settings, case: Case) -> tuple[str, str]:
 async def run_agent(settings: Settings, case: Case) -> dict:
     """Run the SDK session; returns {'ok': bool, 'error': str|None, 'transcript': [...]}."""
     system, user = build_prompts(settings, case)
-    opts = ClaudeAgentOptions(
-        system_prompt=system, cwd=str(case.staging),
-        allowed_tools=["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
-        permission_mode="bypassPermissions", max_turns=80,
-        env={"PYTHONDONTWRITEBYTECODE": "1"})
+    box = containment(settings, case)
+    opts = box.options(system, max_turns=80)
     log: list = []
     try:
         async for msg in query(prompt=user, options=opts):
@@ -116,9 +128,27 @@ async def run_agent(settings: Settings, case: Case) -> dict:
                     print(line.replace("\n", " "))
                     log.append(line)
     except Exception as e:  # SDK/auth/network failure -> recorded, verdict FAILED
-        return {"ok": False, "error": f"{type(e).__name__}: {e}", "transcript": log}
+        return {"ok": False, "error": f"{type(e).__name__}: {e}", "transcript": log, "refused": box.log}
+    log.append(f"containment: {len(box.log)} tool call(s) refused" + "".join(
+        f"\n  refused {t}: {r}" for t, r in box.log))
     (case.root / "agent_transcript.txt").write_text("\n".join(log))
-    return {"ok": True, "error": None, "transcript": log}
+    (case.root / "refusals.json").write_text(json.dumps(box.log, indent=1))
+    return {"ok": True, "error": None, "transcript": log, "refused": box.log}
+
+
+def containment(settings: Settings, case: Case):
+    """The healing session's containment (generation/containment.py): edits only to the staged
+    pipeline files, reads only inside staging, a sandboxed shell that may write only in staging and
+    cannot read the live workspace folders or the live data root."""
+    from ..generation.containment import Containment
+    deny = [settings.data_root, *settings.live_dirs(), settings.warehouse_db, settings.incidents_db]
+    for p in (settings.records_dir, settings.learned, settings.thresholds, settings.airflow_snapshot):
+        if p:
+            deny.append(p)
+    deny = [str(Path(p).resolve()) for p in deny
+            if not str(case.staging.resolve()).startswith(str(Path(p).resolve()) + "/")]
+    return Containment(staging=case.staging, read_roots=(), restricted=settings.restricted_files,
+                       readonly=("case",), deny_read=tuple(deny))
 
 
 def read_decision(case: Case) -> dict | None:

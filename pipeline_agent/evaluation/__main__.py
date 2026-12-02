@@ -46,8 +46,9 @@ def main(argv=None) -> int:
     p.add_argument("--repeats", type=int, default=1)
     p.add_argument("--no-manifest", action="store_true", help="ablation: agent gets no manifest")
     p.add_argument("--pipeline-ref", default=None,
-                   help="git ref whose dags/+manifests/ the agent is graded against "
-                        "(default: parent of the first real heal; '' = live working tree)")
+                   help="workspace git ref whose pipelines/ + contracts/ the agent is graded against "
+                        "(default: the last workspace commit before the first applied proposal, else HEAD; "
+                        "'' = the live workspace files)")
     p = sub.add_parser("report")
     p.add_argument("--seed", type=int, default=S.DEFAULT_SEED)
     a = ap.parse_args(argv)
