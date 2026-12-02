@@ -50,16 +50,31 @@ The SOURCE PROFILE below was measured from the files. Use it:
   - unique keys: candidate_keys, unique within each date's data (all files of one date together,
     as the duplicates check reads them; a column unique only per file is not a key); critical_columns: the keys,
     reference columns and the columns the TASK cannot do without;
-  - ranges with `learn: true` for numeric measures (plus hard bounds only where the meaning
-    demands them, e.g. a quantity cannot be negative); closed_sets for stable categories
-    (closed_set_candidates); null_tolerance 1.0 only for free-text columns that are often empty;
+  - ranges: a learned range (`learn: true`) flags every value outside the history's spread, so use it
+    only where an unusual size means bad data (amounts, prices, counts, quantities). A measurement of
+    the world (a reading, a duration, a delay) can be extreme because something really happened:
+    that is information, not a data error. Give it only the bounds the value can physically or by
+    definition take (`learn: false` with min/max, wide enough for any real event), never a range
+    learned from history. Hard bounds also where the meaning demands them (a quantity cannot be
+    negative, a percentage stays within 0..100);
+  - closed_sets only for categories fixed by definition (types, units, currencies, flags, codes of
+    a fixed list), from closed_set_candidates. Not for identifiers of entities (new ones appear; a
+    reference checks them), not for status or state columns of events (a state the history has not
+    shown yet is news, not bad data), not for names or free text;
+  - null_tolerance 1.0 only for free-text columns that are often empty;
   - ordering for time columns the profile shows inside each file's period; series when the
     profile shows an entity with regular readings;
   - delivery: snapshot when each file repeats most of the previous one (then
     max_unchanged_periods: learned), otherwise incremental;
-  - references: for each column contained 100% in a parent column that is unique within each
-    parent file, declare a reference to that parent source id. A parent must be declared in a
-    contract: in this one, or in context/contracts/ (then name it by its id there).
+  - references: one reference for EVERY identifier column the profile lists as contained 100% in a
+    parent (every such column, not one per parent). Point it at a parent column that is unique
+    within each parent file (parent_column_unique_within_each_file) when the profile shows one (the
+    entity's own source). When none is, and
+    the column is an identifier (many distinct values, not a closed-set candidate), point it at the
+    parent column that holds those identifiers even though they repeat there (a header id repeated on
+    its lines). Never reference category columns that merely share values (cities, types). A parent
+    must be declared in a contract: in this one, or in context/contracts/ (then name it by its id
+    there).
   - a source that `declared_in` shows in another pipeline's contract is SHARED: copy that
     declaration exactly (every field except `observed`); a shared source must be identical in
     every contract. A source the profile shows declared only by the pipeline you are replacing

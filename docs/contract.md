@@ -39,7 +39,7 @@ sources:
     ordering: {time_column: started, within_period: true, sorted: false}
   - id: bike_fleet
     format: json
-    path_pattern: ${DATA_ROOT}/fleet/bikes.json
+    path_pattern: ${DATA_ROOT}/register/bikes.json
     reader: {records_path: payload.bikes, generated_at_path: meta.exported}
     schedule: {cadence: static, period: none}
     expected_schema: {bike_ref: string, model: string}
