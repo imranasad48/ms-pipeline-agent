@@ -182,6 +182,11 @@ class AirflowCLI:
         self._guard(dag_id)
         self._exec(["airflow", "dags", "pause", dag_id])
 
+    def delete(self, dag_id: str) -> None:
+        """Remove the DAG's records (runs, task instances) from Airflow's database."""
+        self._guard(dag_id)
+        self._exec(["airflow", "dags", "delete", dag_id, "--yes"])
+
     def trigger(self, dag_id: str, run_id: str) -> None:
         self._guard(dag_id)
         self._exec(["airflow", "dags", "trigger", dag_id, "--run-id", run_id])

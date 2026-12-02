@@ -80,6 +80,11 @@ class FakeAirflow:
         self._rec("pause", dag_id)
         self.paused[dag_id] = True
 
+    def delete(self, dag_id):
+        assert self.manageable(dag_id)
+        self._rec("delete", dag_id)
+        self.paused.pop(dag_id, None)
+
     def trigger(self, dag_id, run_id):
         assert self.manageable(dag_id)
         self._rec("trigger", dag_id, run_id)
@@ -108,7 +113,30 @@ class FakeAirflow:
         return self.logs.get((run_id, task_id), "(no log)")
 
     def _execute(self, dag_id):
-        """What the Airflow run does: the pipeline's steps, against the data Airflow reads."""
+        """What the Airflow run does: the pipeline's steps, against the data Airflow reads (a runtime
+        pipeline through the runtime's phases, as make_dag's tasks would)."""
+        import yaml
+        contract = Path(self.repo_root) / "contracts" / f"{dag_id}.yaml"
+        raw = yaml.safe_load(contract.read_text()) if contract.exists() else {}
+        if isinstance(raw, dict) and "orchestration" in raw:
+            from pipeline_agent.runtime.__main__ import run
+            from pipeline_agent.runtime.context import RunLocations
+            loc = RunLocations(data_root=Path(self.data_root), contracts=contract.parent,
+                               warehouse=Path(self.warehouse), scratch=Path(self.warehouse).parent / "rt_scratch",
+                               restricted=self.restricted)
+            import sys
+            for m in (dag_id, f"{dag_id}.pipeline"):
+                sys.modules.pop(m, None)
+            path = list(sys.path)
+            try:
+                res = run(Path(self.repo_root) / "pipelines", dag_id, loc, log=lambda *_: None)
+            finally:
+                sys.path[:] = path
+                for m in (dag_id, f"{dag_id}.pipeline"):
+                    sys.modules.pop(m, None)
+            if res["errors"]:
+                raise RuntimeError("; ".join(f"{k}: {v}" for k, v in res["errors"].items()))
+            return
         path = Path(self.repo_root) / "pipelines" / dag_id / "pipeline.py"
         old = {k: os.environ.get(k) for k in ("DATA_ROOT", "WAREHOUSE_DB", "STAGING_DIR")}
         os.environ.update(DATA_ROOT=str(self.data_root), WAREHOUSE_DB=str(self.warehouse),

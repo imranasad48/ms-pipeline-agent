@@ -1,30 +1,29 @@
-"""Pipeline generation jobs started from the dashboard (POST /generate).
+"""Pipeline jobs: generate, replace, remove, enable (dashboard and `pa pipelines ...`).
 
-One job at a time. All paths are the workspace's (see pipeline_agent/workspace.py). A job:
-  1. snapshots pipelines/ and contracts/ (copies + hashes, in the job dir),
-  2. runs the generation agent as a background subprocess in its own process group, with an
-     argument list (never a shell; the user's prompt is one argv element), streaming its output
-     into log.txt,
-  3. checks what it produced (FINAL STATUS line, the three expected files, the contract, and that
-     nothing else under pipelines/ or contracts/ was created or changed),
-  4. runs it through Airflow ("orchestrating", see airflow.orchestrate): waits until Airflow has
-     parsed the DAG, refuses catchup=True, unpauses it (from then on it runs on its schedule),
-     triggers one run `dashboard__<job_id>` and waits for it; the run writes the warehouse,
-  5. appends one line to the workspace's history/generation_history.jsonl.
-Any unsuccessful end (failure, cancel, time limit, server restart) pauses the DAG again, drops the
-table the run created, and restores pipelines/ and contracts/ to the snapshot; whatever the job
-wrote there is moved into <job>/quarantine/.
+One job at a time. All paths are the workspace's (pipeline_agent/workspace.py). A generate or replace
+job (files: generation/job.py):
+  1. prepares <job>/staging: empty contracts/ and pipelines/<id>/, and a read-only context/ with the
+     deterministic profile of the selected sources and the workspace's other contracts;
+  2. runs the generation agent as a background subprocess in its own process group, in the staging
+     folder (an argument list, never a shell; the prompt travels in request.json), contained to
+     staging + the read-only data root (generation/containment.py), streaming into log.txt;
+  3. validates what the agent staged (generation/validate.py: file set, contract against the schema,
+     the other contracts and the data, code rules, a full runtime run into a scratch warehouse with
+     every check reported), and only then
+  4. installs the pipeline's own three files into the workspace (a replace backs up the old ones)
+     and runs it through Airflow (airflow.orchestrate): parse, catchup check, unpause, trigger
+     `dashboard__<job_id>`, wait; the run loads the table atomically,
+  5. appends one line to history/generation_history.jsonl.
+Before install, a failure leaves the workspace untouched (nothing was written there). After it, the
+job uninstalls exactly the files it installed and restores the backed-up ones; a replaced table keeps
+serving throughout (the runtime only swaps it in after a fully validated run).
 
-Preflight at submit (before any agent usage): Airflow must be healthy and the warehouse must be the
-file Airflow writes. The agent and Airflow read the same data root (the workspace has exactly one;
-Airflow mounts it read-only), so there is nothing to compare.
+A remove job pauses and deletes the DAG in Airflow, moves the pipeline's files into the job folder,
+drops its table and records the removal in the history. An orchestrate job ("Enable schedule and
+run now") runs only step 4's Airflow part.
 
-"Enable schedule and run now" for an existing pipeline (submit_orchestrate) runs only step 4, as a
-tracked job; on failure its DAG is paused again and nothing else is touched.
-
-Auth: the subprocess inherits the server's environment (the Claude subscription login). No API
-key is read, set or required here. Files matching the workspace's restricted_files are never
-listed, and log lines mentioning them are withheld.
+Auth: the agent subprocess inherits the environment (the Claude subscription login). No API key is
+read, set or required. Restricted files are never listed, and log lines mentioning them are withheld.
 """
 from __future__ import annotations
 
@@ -51,12 +50,13 @@ from . import airflow as afl
 from .catalog import build_catalog
 from .data import read_manifest
 
+from ..generation import job as G
 from ..workspace import is_restricted, mentions_restricted
 
 PKG = Path(__file__).resolve().parent.parent
-RUNNER = PKG / "healing" / "_runner.py"
 
-ACTIVE = ("queued", "generating", "loading", "orchestrating")
+ACTIVE = ("queued", "preparing", "generating", "validating", "installing", "orchestrating", "removing")
+KINDS = ("generate", "replace", "remove", "orchestrate")
 TERMINAL = ("succeeded", "failed", "cancelled", "interrupted")
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 JOB_ID_RE = re.compile(r"^g-\d{8}-\d{6}-[0-9a-f]{4}$")
@@ -68,7 +68,6 @@ RESERVED = set(getattr(sys, "stdlib_module_names", ())) | {
     "airflow", "pandas", "numpy", "yaml", "pytest", "dags", "agent", "detection", "healing",
     "orchestrator", "alerts", "dashboard", "evaluation", "pipeline", "tests", "test", "smoke_test",
     "pipeline_agent", "pipelines", "system", "detection_watch"}
-WATCHED = ("pipelines", "contracts")
 
 
 def _default_limit() -> float:
@@ -85,7 +84,7 @@ class GenConfig:
     warehouse: Path
     jobs_dir: Path
     history: Path
-    generator: list | None = None                # argv prefix; "--data-root <dir> --brief <text>" appended
+    generator: list | None = None                # argv prefix; "--job-dir <dir>" appended
     python: str = sys.executable
     time_limit_s: float = field(default_factory=_default_limit)
     kill_grace_s: float = 5.0
@@ -95,12 +94,16 @@ class GenConfig:
     airflow_poll_s: float = 5.0
     restricted_files: tuple = ()
     user: str | None = None
+    deny_read: tuple = ()                        # workspace paths the agent's shell may not read
+    channel: str = "dashboard"
 
     @classmethod
     def from_workspace(cls, ws, **over) -> "GenConfig":
+        from ..generation.containment import workspace_deny_read
         kw = dict(repo_root=ws.root, data_root=ws.data_root, warehouse=ws.warehouse, jobs_dir=ws.jobs,
                   history=ws.history, airflow_warehouse=ws.warehouse, restricted_files=ws.restricted_files,
-                  user=ws.user, time_limit_s=float(ws.limits["generation_time_limit_min"]) * 60)
+                  user=ws.user, time_limit_s=float(ws.limits["generation_time_limit_min"]) * 60,
+                  deny_read=tuple(workspace_deny_read(ws, keep=ws.jobs)))
         if os.environ.get("PIPELINE_GEN_TIME_LIMIT_MIN"):
             kw["time_limit_s"] = _default_limit()
         kw.update(over)
@@ -120,12 +123,11 @@ class GenConfig:
         return Path(self.repo_root) / "pipelines"
 
     def generator_argv(self) -> list:
-        return list(self.generator or [self.python, str(PKG / "agent" / "generate_pipeline.py")])
+        return list(self.generator or [self.python, "-m", "pipeline_agent.generation", "agent"])
 
-    def job_argv(self, brief: str) -> list:
-        """The full generator command: the agent inspects and self-tests against the SAME data
-        root Airflow loads from: the workspace's one data root."""
-        return self.generator_argv() + ["--data-root", str(Path(self.data_root).resolve()), "--brief", brief]
+    def job_argv(self, job_dir) -> list:
+        """The agent command: it reads the request from the job folder and works in its staging."""
+        return self.generator_argv() + ["--job-dir", str(Path(job_dir).resolve())]
 
 
 def now_iso() -> str:
@@ -177,14 +179,19 @@ def active_job_on_disk(jobs_dir: Path | None = None) -> dict | None:
         except (OSError, ValueError):
             continue
         if job.get("status") in ACTIVE:
-            pid = job.get("pid")
-            if pid:
-                try:
-                    os.kill(pid, 0)
-                except OSError:
-                    continue
+            alive = [p for p in (job.get("owner_pid"), job.get("pid")) if p]
+            if alive and not all(_alive(p) for p in alive):
+                continue
             return job
     return None
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 def refuse_if_generating(jobs_dir: Path | None = None) -> None:
@@ -221,13 +228,44 @@ def id_problem(cfg: GenConfig, pid: str) -> str:
     return ""
 
 
-def validate_request(cfg: GenConfig, form: dict) -> tuple[dict, list[str]]:
-    """form is parse_qs-shaped. Returns (clean request, errors)."""
+def latest_prompt(history: Path, pid: str) -> str:
+    """The prompt of the pipeline's latest successful generation (history), else ''."""
+    out = ""
+    try:
+        lines = Path(history).read_text().splitlines()
+    except OSError:
+        return out
+    for ln in lines:
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        if r.get("pipeline_id") == pid and r.get("outcome") == "succeeded" and r.get("prompt"):
+            out = r["prompt"]
+    return out
+
+
+def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tuple[dict, list[str]]:
+    """form is parse_qs-shaped. Returns (clean request, errors). For a replace, the id must exist;
+    sources default to those the pipeline covers now, the prompt to its last recorded prompt."""
     errors = []
     if answer_key_present(cfg.data_root, cfg.restricted_files):
         errors.append(ANSWER_KEY_REFUSAL)
     catalog = {s["key"]: s for s in build_catalog(cfg.data_root, cfg.manifests, cfg.restricted_files)}
+    pid = ((form.get("pipeline_id") or [""])[0]).strip()
+    prev = {}
+    if kind == "replace":
+        if not ID_RE.match(pid) or not (cfg.manifests / f"{pid}.yaml").is_file():
+            errors.append(f"No pipeline “{pid}” with contracts/{pid}.yaml to replace.")
+        else:
+            prev = G.previous(cfg.manifests, pid)
+    else:
+        p = id_problem(cfg, pid)
+        if p:
+            errors.append(p)
     raw = [s for s in (form.get("source") or []) if s]
+    if not raw and kind == "replace" and pid:
+        raw = [k for k, s in catalog.items() if pid in s["covered_by"]]
     sources = list(dict.fromkeys(raw))
     if not sources:
         errors.append("Select at least one source.")
@@ -236,11 +274,9 @@ def validate_request(cfg: GenConfig, form: dict) -> tuple[dict, list[str]]:
     unknown = [s for s in sources if s not in catalog]
     if unknown:
         errors.append("Unknown source(s); pick from the catalog: " + ", ".join(repr(s[:80]) for s in unknown[:5]))
-    pid = ((form.get("pipeline_id") or [""])[0]).strip()
-    p = id_problem(cfg, pid)
-    if p:
-        errors.append(p)
     prompt = ((form.get("prompt") or [""])[0]).replace("\r\n", "\n").strip()
+    if not prompt and kind == "replace" and pid:
+        prompt = latest_prompt(cfg.history, pid) or str(prev.get("brief") or "").strip()
     if not prompt:
         errors.append("Describe what the pipeline should produce.")
     elif len(prompt) > PROMPT_MAX:
@@ -249,8 +285,9 @@ def validate_request(cfg: GenConfig, form: dict) -> tuple[dict, list[str]]:
         errors.append("The prompt contains a NUL character.")
     picked = [catalog[s] for s in sources if s in catalog]
     errors += preflight_problems(cfg, picked)
-    return {"sources": sources, "pipeline_id": pid, "prompt": prompt,
-            "covered": sorted({x for s in picked for x in s["covered_by"]}),
+    return {"kind": kind, "sources": sources, "pipeline_id": pid, "prompt": prompt,
+            "covered": sorted({x for s in picked for x in s["covered_by"]} - {pid}),
+            "previous_source_ids": prev.get("source_ids") or [], "previous_table": prev.get("table"),
             "source_info": picked}, errors
 
 
@@ -262,104 +299,6 @@ def preflight_problems(cfg: GenConfig, sources: list[dict]) -> list[str]:
         errors.append(f"The dashboard's warehouse ({cfg.warehouse}) is not the file Airflow writes "
                       f"({cfg.airflow_warehouse}); regenerate the Airflow files with `pa up`.")
     return errors
-
-
-def compose_brief(req: dict, restricted=()) -> str:
-    """The --brief text: the user's prompt verbatim, then the id and sources it must use."""
-    pid = req["pipeline_id"]
-    lines = [req["prompt"], "",
-             f"Pipeline id: {pid}  (write exactly pipelines/{pid}/pipeline.py, pipelines/{pid}_dag.py and "
-             f"contracts/{pid}.yaml; do not create or modify any other pipeline's files).",
-             "Source(s), relative to DATA_ROOT:"]
-    for s in req["source_info"]:
-        if s["kind"] == "table":
-            lines.append(f"- {s['key']}  (SQLite table `{s['name']}` in {s['file']}, {s['columns']} columns)")
-        else:
-            rng = f", {s['date_range'][0]} .. {s['date_range'][1]}" if s.get("date_range") else ""
-            lines.append(f"- {s['key']}  ({s['count']} file{'s' if s['count'] != 1 else ''}{rng})")
-    lines += ["Orchestration: the dashboard runs this pipeline through Airflow right after you finish "
-              "(it unpauses the DAG and triggers the first run), so the DAG must use schedule=\"@daily\", "
-              "catchup=False and a fixed start_date in the past.",
-              "The destination table must have a loaded_at column holding the UTC load timestamp "
-              "(ISO 8601 with offset, e.g. 2026-11-28T02:30:00+00:00).",
-              ]
-    if restricted:
-        lines.append("Never open or list files matching " + ", ".join(restricted)
-                     + " (restricted: evaluation ground truth).")
-    return "\n".join(lines)
-
-
-# ------------------------------------------------------------------ snapshot / restore
-def _sha(p: Path) -> str:
-    return hashlib.sha256(p.read_bytes()).hexdigest()
-
-
-def _is_pyc(rel: str) -> bool:
-    return "__pycache__" in rel.split("/")
-
-
-def _walk(root: Path) -> tuple[dict, set]:
-    files, dirs = {}, set()
-    for top in WATCHED:
-        base = root / top
-        if not base.exists():
-            continue
-        dirs.add(top)
-        for p in base.rglob("*"):
-            rel = p.relative_to(root).as_posix()
-            if p.is_dir() and not p.is_symlink():
-                dirs.add(rel)
-            elif p.is_file() or p.is_symlink():
-                files[rel] = "pyc" if _is_pyc(rel) or p.is_symlink() else _sha(p)
-    return files, dirs
-
-
-def snapshot(root: Path, job_dir: Path) -> dict:
-    files, dirs = _walk(root)
-    for rel, h in files.items():
-        if h != "pyc":
-            dst = job_dir / "before" / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(root / rel, dst)
-    snap = {"files": files, "dirs": sorted(dirs)}
-    (job_dir / "before.json").write_text(json.dumps(snap, indent=1, sort_keys=True))
-    return snap
-
-
-def changes(root: Path, snap: dict) -> dict:
-    now, _ = _walk(root)
-    before = snap["files"]
-    return {"new": sorted(set(now) - set(before)),
-            "modified": sorted(r for r in set(now) & set(before)
-                               if before[r] != "pyc" and now[r] != before[r]),
-            "deleted": sorted(r for r in set(before) - set(now) if before[r] != "pyc")}
-
-
-def restore(root: Path, job_dir: Path) -> dict:
-    """Put pipelines/ and contracts/ back to the snapshot; move what the job wrote into quarantine/."""
-    snap = json.loads((job_dir / "before.json").read_text())
-    ch = changes(root, snap)
-    q = job_dir / "quarantine"
-    for rel in ch["new"]:
-        dst = q / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(root / rel), dst)
-    for rel in ch["modified"]:
-        dst = q / (rel + ".modified")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(root / rel), dst)
-        shutil.copy2(job_dir / "before" / rel, root / rel)
-    for rel in ch["deleted"]:
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(job_dir / "before" / rel, root / rel)
-    keep = set(snap["dirs"])
-    for top in WATCHED:
-        base = root / top
-        if base.exists():
-            for d in sorted((p for p in base.rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
-                if d.relative_to(root).as_posix() not in keep and not any(d.iterdir()):
-                    d.rmdir()
-    return ch
 
 
 # ------------------------------------------------------------------ warehouse helpers
@@ -424,14 +363,16 @@ def _pid_alive_and_ours(pid: int | None) -> bool:
                              timeout=5).stdout
     except Exception:
         return False
-    return "--brief" in cmd or str(RUNNER) in cmd
+    return "--job-dir" in cmd
 
 
 # ------------------------------------------------------------------ history
 def append_history(path: Path, job: dict) -> None:
-    rec = {"pipeline_id": job["pipeline_id"], "sources": job["sources"], "prompt": job["prompt"],
-           "actor": job["actor"], "channel": "dashboard", "started_at": job.get("started_at"),
-           "finished_at": job.get("finished_at"), "outcome": job["status"],
+    outcome = "removed" if job.get("kind") == "remove" and job["status"] == "succeeded" else job["status"]
+    rec = {"pipeline_id": job["pipeline_id"], "kind": job.get("kind", "generate"), "sources": job["sources"],
+           "prompt": job["prompt"], "actor": job["actor"], "channel": job.get("channel", "dashboard"),
+           "started_at": job.get("started_at"),
+           "finished_at": job.get("finished_at"), "outcome": outcome,
            "rows_loaded": job.get("rows_loaded"), "job_id": job["job_id"],
            "airflow_run_id": job.get("airflow_run_id"), "airflow_state": job.get("airflow_state")}
     Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -520,31 +461,54 @@ class JobManager:
             f.write(f"[dashboard] {text}\n")
 
     # ---------------------------------------------------------- submit / cancel
-    def submit(self, form: dict) -> str:
-        """Validate and start a job; returns its id. Raises Refused(list_of_messages)."""
+    def submit(self, form: dict, kind: str = "generate") -> str:
+        """Validate and start a generate or replace job; returns its id. Raises Refused(messages)."""
         with self._lock:
-            if self._active:
-                raise Refused([f"A generation job is already running ({self._active}). "
+            other = self._active or (active_job_on_disk(self.cfg.jobs_dir) or {}).get("job_id")
+            if other:
+                raise Refused([f"A pipeline job is already running ({other}). "
                                "Wait for it to finish or cancel it, then try again."])
             ok, msg = self.airflow.is_available()
             if not ok:
                 raise Refused([msg])
-            req, errors = validate_request(self.cfg, form)
+            req, errors = validate_request(self.cfg, form, kind)
             if errors:
                 raise Refused(errors)
             job_id = self._new_id()
             d = Path(self.cfg.jobs_dir) / job_id
             d.mkdir(parents=True)
-            brief = compose_brief(req, self.cfg.restricted_files)
-            job = {"job_id": job_id, "kind": "generate", "pipeline_id": req["pipeline_id"], "sources": req["sources"],
-                   "prompt": req["prompt"], "brief": brief, "covered_by": req["covered"],
-                   "actor": actor(self.cfg.user), "channel": "dashboard", "created_at": now_iso(),
+            job = {"job_id": job_id, "kind": kind, "pipeline_id": req["pipeline_id"], "sources": req["sources"],
+                   "prompt": req["prompt"], "brief": "", "covered_by": req["covered"],
+                   "previous_source_ids": req["previous_source_ids"], "previous_table": req["previous_table"],
+                   "actor": actor(self.cfg.user), "channel": self.cfg.channel, "created_at": now_iso(),
                    "started_at": None, "finished_at": None, "status": "queued", "exit_code": None,
                    "error": "", "rows_loaded": None, "destination_table": None, "created_table": None,
-                   "pid": None, "warnings": [], "time_limit_s": self.cfg.time_limit_s,
+                   "installed": False, "restored": [], "checks": [], "pid": None, "warnings": [],
+                   "time_limit_s": self.cfg.time_limit_s,
                    "data_root": str(self.cfg.data_root), "warehouse": str(self.cfg.warehouse),
-                   "command": self.cfg.job_argv("<brief: see 'brief'>"), **self._airflow_fields(job_id)}
+                   "command": self.cfg.job_argv(d), **self._airflow_fields(job_id)}
             return self._start(job, self._run)
+
+    def submit_remove(self, pid: str) -> str:
+        """Remove a pipeline: DAG (paused, deleted in Airflow), files, table, history line."""
+        with self._lock:
+            if self._active or active_job_on_disk(self.cfg.jobs_dir):
+                raise Refused(["A pipeline job is running; try again after it finishes."])
+            if pid in afl.system_dag_ids() or not ID_RE.match(pid or ""):
+                raise Refused([afl.not_manageable_msg(pid)])
+            if not any((Path(self.cfg.repo_root) / rel).exists() for rel in G.own_files(pid)):
+                raise Refused([f"No pipeline '{pid}' in contracts/ or pipelines/."])
+            prev = G.previous(self.cfg.manifests, pid)
+            job_id = self._new_id()
+            (Path(self.cfg.jobs_dir) / job_id).mkdir(parents=True)
+            job = {"job_id": job_id, "kind": "remove", "pipeline_id": pid, "sources": prev["source_ids"],
+                   "prompt": "", "brief": "", "covered_by": [], "actor": actor(self.cfg.user),
+                   "channel": self.cfg.channel, "created_at": now_iso(), "started_at": None, "finished_at": None,
+                   "status": "queued", "exit_code": None, "error": "", "rows_loaded": None,
+                   "destination_table": prev["table"], "created_table": None, "pid": None, "warnings": [],
+                   "time_limit_s": self.cfg.time_limit_s, "data_root": str(self.cfg.data_root),
+                   "warehouse": str(self.cfg.warehouse), **self._airflow_fields(job_id)}
+            return self._start(job, self._run_remove)
 
     def submit_orchestrate(self, pid: str) -> str:
         """'Enable schedule and run now' for an existing pipeline: a tracked job that runs only the
@@ -588,6 +552,7 @@ class JobManager:
 
     def _start(self, job: dict, target) -> str:
         job_id = job["job_id"]
+        job["owner_pid"] = os.getpid()
         self._save(job)
         (self.job_dir(job_id) / "log.txt").write_text("")
         self._active = job_id
@@ -635,13 +600,15 @@ class JobManager:
                 f.flush()
         stream.close()
 
-    def _spawn(self, job_id: str, argv: list, deadline: float) -> tuple[str, int | None]:
+    def _spawn(self, job_id: str, argv: list, deadline: float, cwd: Path | None = None) -> tuple[str, int | None]:
         """Run argv in its own process group; ('exit'|'cancelled'|'timeout', returncode)."""
         if job_id in self._cancel:
             return "cancelled", None
-        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PA_WORKSPACE": str(self.cfg.repo_root),
-               "PA_RESTRICTED_FILES": "\n".join(self.cfg.restricted_files)}
-        proc = subprocess.Popen(argv, cwd=str(self.cfg.repo_root), stdin=subprocess.DEVNULL,
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
+               "PYTHONPATH": str(PKG.parent) + (os.pathsep + os.environ["PYTHONPATH"]
+                                                if os.environ.get("PYTHONPATH") else "")}
+        env.pop("PA_WORKSPACE", None)
+        proc = subprocess.Popen(argv, cwd=str(cwd or self.cfg.repo_root), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
                                 start_new_session=True)
         with self._lock:
@@ -675,34 +642,54 @@ class JobManager:
         pid = job["pipeline_id"]
         root = Path(self.cfg.repo_root)
         status, error, warnings = "failed", "", []
-        snap = None
         try:
-            snap = snapshot(root, jd)
             deadline = time.monotonic() + self.cfg.time_limit_s
-            job = self._update(job_id, status="generating", started_at=now_iso())
-            self._log(job_id, f"generating pipeline '{pid}' (time limit {self.cfg.time_limit_s / 60:g} min)")
-            self._log(job_id, "command: " + " ".join(job["command"]))
-            if answer_key_present(self.cfg.data_root, self.cfg.restricted_files):   # re-checked right before the agent starts
+            job = self._update(job_id, status="preparing", started_at=now_iso())
+            verb = "replacing" if job["kind"] == "replace" else "generating"
+            self._log(job_id, f"{verb} pipeline '{pid}' (time limit {self.cfg.time_limit_s / 60:g} min)")
+            if answer_key_present(self.cfg.data_root, self.cfg.restricted_files):   # right before the agent starts
                 error = ANSWER_KEY_REFUSAL
                 return
-            outcome, rc = self._spawn(job_id, self.cfg.job_argv(job["brief"]), deadline)
+            req = {k: job[k] for k in ("kind", "pipeline_id", "sources", "prompt", "previous_source_ids",
+                                       "previous_table", "actor", "channel")}
+            req["deny_read"] = list(self.cfg.deny_read)
+            st = G.prepare(jd, req, root, self.cfg.data_root, self.cfg.restricted_files, self.cfg.python)
+            self._log(job_id, f"staging folder ready: {st} (profile of {len(job['sources'])} source(s) in context/)")
+            self._update(job_id, status="generating")
+            self._log(job_id, "command: " + " ".join(job["command"]))
+            outcome, rc = self._spawn(job_id, self.cfg.job_argv(jd), deadline, cwd=st)
             self._update(job_id, exit_code=rc)
             if outcome != "exit":
                 status, error = self._stopped(outcome)
                 return
-            error = self._check_generation(job_id, pid, rc, snap)
+            error = self._check_agent(job_id, rc)
             if error:
                 return
-            man = yaml.safe_load((self.cfg.manifests / f"{pid}.yaml").read_text())
-            table = str((man.get("destination") or {}).get("table", ""))
-            self._update(job_id, status="orchestrating", destination_table=table, created_table=table)
-            status, error, warnings = self._airflow_run(job_id, pid, table, deadline)
-            if status != "succeeded":
+            self._update(job_id, status="validating")
+            self._log(job_id, "validating the staged pipeline (the workspace is unchanged so far)")
+            rep = G.validate(jd, root, self.cfg.data_root, self.cfg.restricted_files, self.cfg.warehouse,
+                             python=self.cfg.python)
+            for ln in rep.text().splitlines():
+                self._log(job_id, ln)
+            self._update(job_id, checks=rep.checks, destination_table=rep.table, validation_run=rep.run)
+            if not rep.ok:
+                error = "The staged pipeline did not pass validation: " + "; ".join(rep.errors[:5])
                 return
+            if job_id in self._cancel:
+                status, error = self._stopped("cancelled")
+                return
+            table = rep.table
+            existed = table in _tables(self.cfg.warehouse)
+            self._update(job_id, status="installing")
+            written = G.install(jd, root, pid)
+            self._update(job_id, installed=True, created_table=None if existed else table)
+            self._log(job_id, "installed into the workspace: " + ", ".join(written))
+            self._update(job_id, status="orchestrating")
+            status, error, warnings = self._airflow_run(job_id, pid, table, deadline)
         except Exception as ex:                                    # never leave a job "running"
             error = f"internal error: {type(ex).__name__}: {ex}"
         finally:
-            self._finish(job_id, status, error, warnings, snap is not None)
+            self._finish(job_id, status, error, warnings)
 
     def _stopped(self, outcome: str) -> tuple[str, str]:
         if outcome == "cancelled":
@@ -710,7 +697,7 @@ class JobManager:
         return "failed", (f"Time limit reached ({self.cfg.time_limit_s / 60:g} min); "
                           "the process group was stopped.")
 
-    def _check_generation(self, job_id: str, pid: str, rc: int, snap: dict) -> str:
+    def _check_agent(self, job_id: str, rc: int) -> str:
         text, _ = self.read_log(job_id, 0, 50_000_000, whole_lines=False)
         failed = re.findall(r"FINAL STATUS:\s*FAILED[^\n]*", text)
         if failed:
@@ -720,35 +707,7 @@ class JobManager:
             return f"The generation agent exited with code {rc}." + (f" Last output: {' | '.join(tail)}" if tail else "")
         if not re.search(r"FINAL STATUS:\s*SUCCESS", text):
             return "The generation agent finished without reporting 'FINAL STATUS: SUCCESS'."
-        need = [f"pipelines/{pid}/pipeline.py", f"pipelines/{pid}_dag.py", f"contracts/{pid}.yaml"]
-        missing = [n for n in need if not (Path(self.cfg.repo_root) / n).is_file()]
-        if missing:
-            return "The agent reported success but these files are missing: " + ", ".join(missing)
-        ch = changes(Path(self.cfg.repo_root), snap)
-        if ch["modified"] or ch["deleted"]:
-            return "The agent changed existing files, which is not allowed: " + ", ".join(ch["modified"] + ch["deleted"])
-        ok = lambda r: (r.startswith(f"pipelines/{pid}/") or r in need or _is_pyc(r))  # noqa: E731
-        stray = [r for r in ch["new"] if not ok(r)]
-        if stray:
-            return "The agent wrote files outside its pipeline id: " + ", ".join(stray)
-        try:
-            man = yaml.safe_load((self.cfg.manifests / f"{pid}.yaml").read_text())
-        except yaml.YAMLError as ex:
-            return f"contracts/{pid}.yaml is not valid YAML: {ex}"
-        if not isinstance(man, dict):
-            return f"contracts/{pid}.yaml is not a mapping."
-        if not isinstance(man.get("destination"), dict) or not isinstance(man.get("steps") or [], list):
-            return f"contracts/{pid}.yaml needs a destination mapping and a steps list."
-        if man.get("pipeline_id") != pid:
-            return f"contracts/{pid}.yaml has pipeline_id {man.get('pipeline_id')!r}, expected {pid!r}."
-        table = str((man.get("destination") or {}).get("table", ""))
-        if not TABLE_RE.match(table):
-            return f"contracts/{pid}.yaml has no valid destination.table ({table!r})."
-        if table in _claimed_tables(self.cfg.manifests, pid):
-            return f"Destination table '{table}' belongs to another pipeline; refusing to overwrite it."
-        if table in _tables(self.cfg.warehouse):
-            return f"Destination table '{table}' already exists in the warehouse; refusing to overwrite it."
-        self._log(job_id, "generation finished: files and manifest look complete")
+        self._log(job_id, "the agent finished; its files are in staging/")
         return ""
 
     def _airflow_run(self, job_id: str, pid: str, table: str, deadline: float) -> tuple[str, str, list]:
@@ -782,8 +741,10 @@ class JobManager:
         if table and rows is None:
             return "failed", (f"The Airflow run succeeded but table '{table}' is not in {self.cfg.warehouse}."), []
         warnings = []
-        if table and "loaded_at" not in _columns(self.cfg.warehouse, table):
-            warnings.append(f"Table '{table}' has no loaded_at column, so detection cannot check load freshness.")
+        man = read_manifest(self.cfg.manifests / f"{pid}.yaml") or {}
+        ltc = (man.get("destination") or {}).get("load_time_column") if isinstance(man.get("destination"), dict) else None
+        if table and ltc and ltc not in _columns(self.cfg.warehouse, table):
+            warnings.append(f"Table '{table}' has no {ltc} column, so detection cannot check load freshness.")
         self._update(job_id, rows_loaded=rows)
         self._log(job_id, f"Airflow run {job['airflow_run_id']} succeeded: {rows} rows in '{table}'. "
                           f"DAG '{pid}' is enabled and runs on its schedule ({res['schedule']}).")
@@ -799,19 +760,48 @@ class JobManager:
         except Exception as ex:
             error = f"internal error: {type(ex).__name__}: {ex}"
         finally:
-            self._finish(job_id, status, error, warnings, False)
+            self._finish(job_id, status, error, warnings)
 
-    def _finish(self, job_id: str, status: str, error: str, warnings: list, snapped: bool) -> None:
+    def _run_remove(self, job_id: str) -> None:
+        job = self.get(job_id)
+        pid, table = job["pipeline_id"], job.get("destination_table")
+        status, error, warnings = "failed", "", []
+        try:
+            self._update(job_id, status="removing", started_at=now_iso())
+            ok, msg = self.airflow.is_available()
+            if ok and self.airflow.manageable(pid):
+                for step in ("pause", "delete"):
+                    try:
+                        getattr(self.airflow, step)(pid)
+                        self._log(job_id, f"airflow: DAG '{pid}' {step}d")
+                    except Exception as ex:                         # noqa: BLE001
+                        warnings.append(f"Airflow could not {step} DAG '{pid}': {ex}")
+            elif not ok:
+                warnings.append("Airflow is not running: its record of the DAG goes once it re-parses the folder.")
+            moved = G.remove_files(self.cfg.repo_root, pid, self.job_dir(job_id) / "removed")
+            self._log(job_id, "moved out of the workspace (kept in this job's removed/): " + ", ".join(moved))
+            if table and TABLE_RE.match(table) and table not in _claimed_tables(self.cfg.manifests, pid):
+                rows = _count(self.cfg.warehouse, table)
+                _drop(self.cfg.warehouse, table)
+                _drop(self.cfg.warehouse, f"{table}__pa_build")
+                self._log(job_id, f"dropped table '{table}' ({rows} rows)")
+            status = "succeeded"
+        except Exception as ex:
+            error = f"internal error: {type(ex).__name__}: {ex}"
+        finally:
+            self._finish(job_id, status, error, warnings)
+
+    def _finish(self, job_id: str, status: str, error: str, warnings: list) -> None:
         try:
             if status != "succeeded":
-                self._undo(job_id, snapped)
+                self._undo(job_id)
         except Exception as ex:
             error = (error + " | " if error else "") + f"cleanup error: {type(ex).__name__}: {ex}"
         if error:
             self._log(job_id, f"{status.upper()}: {error}")
         job = self._update(job_id, status=status, error=error, warnings=warnings, finished_at=now_iso(), pid=None)
         try:
-            if job.get("kind", "generate") == "generate":
+            if job.get("kind", "generate") in ("generate", "replace", "remove"):
                 append_history(self.cfg.history, job)
         finally:
             with self._lock:
@@ -819,28 +809,37 @@ class JobManager:
                 if self._active == job_id:
                     self._active = None
 
-    def _undo(self, job_id: str, snapped: bool) -> None:
+    def _undo(self, job_id: str) -> None:
+        """After a failed job: the DAG back to how it was, a table this job created dropped, the
+        installed files removed and the replaced ones restored. Nothing else is touched."""
         job = self.get(job_id)
         jd = self.job_dir(job_id)
+        pid = job["pipeline_id"]
         if job.get("dag_enabled"):                       # e.g. the server stopped mid-run
             try:
-                self.airflow.pause(job["pipeline_id"])
-                self._log(job_id, f"airflow: DAG '{job['pipeline_id']}' paused again")
+                if self.airflow.manageable(pid):
+                    self.airflow.pause(pid)
+                    self._log(job_id, f"airflow: DAG '{pid}' paused again")
             except Exception as ex:
-                self._log(job_id, f"airflow: could not pause DAG '{job['pipeline_id']}': {ex}")
+                self._log(job_id, f"airflow: could not pause DAG '{pid}': {ex}")
             self._update(job_id, dag_enabled=False)
         if job.get("created_table"):
             _drop(self.cfg.warehouse, job["created_table"])
-            self._log(job_id, f"dropped partially loaded table '{job['created_table']}'")
-        if snapped and (jd / "before.json").exists():
-            ch = restore(Path(self.cfg.repo_root), jd)
-            moved = ch["new"] + [r + " (restored)" for r in ch["modified"] + ch["deleted"]]
-            self._update(job_id, quarantined=moved)
-            if moved:
-                self._log(job_id, "pipelines/ and contracts/ restored; moved into this job's quarantine/: "
-                                  + ", ".join(moved))
-            else:
-                self._log(job_id, "pipelines/ and contracts/ unchanged")
+            self._log(job_id, f"dropped table '{job['created_table']}' that this job created")
+        if job.get("installed"):
+            restored = G.uninstall(jd, self.cfg.repo_root)
+            self._update(job_id, installed=False, restored=restored)
+            self._log(job_id, "installed files removed from the workspace"
+                      + (f"; restored the previous {', '.join(restored)}" if restored else ""))
+            if job.get("kind") == "replace" and restored:
+                try:
+                    if self.airflow.is_available()[0] and self.airflow.manageable(pid):
+                        self.airflow.unpause(pid)
+                        self._log(job_id, f"airflow: DAG '{pid}' (previous version) runs on its schedule again")
+                except Exception as ex:
+                    self._log(job_id, f"airflow: could not unpause DAG '{pid}': {ex}")
+        elif job.get("kind") in ("generate", "replace"):
+            self._log(job_id, "nothing was installed: the workspace is unchanged")
 
     # ---------------------------------------------------------- restart
     def recover(self) -> None:
@@ -849,6 +848,9 @@ class JobManager:
             job = self.get(d.name)
             if not job or job["status"] not in ACTIVE:
                 continue
+            owner = job.get("owner_pid")
+            if owner and owner != os.getpid() and _alive(owner):
+                continue                                  # another live process (CLI or server) runs it
             if _pid_alive_and_ours(job.get("pid")):
                 try:
                     os.killpg(job["pid"], signal.SIGTERM)
@@ -858,5 +860,4 @@ class JobManager:
                     pass
             self._log(job["job_id"], "the dashboard server restarted while this job was running")
             self._finish(job["job_id"], "interrupted",
-                         "The dashboard server stopped while this job was running.", [],
-                         job.get("kind", "generate") == "generate")
+                         "The dashboard server stopped while this job was running.", [])

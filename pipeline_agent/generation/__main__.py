@@ -1,0 +1,99 @@
+"""python -m pipeline_agent.generation agent --job-dir DIR     run the generation agent for a prepared job
+python -m pipeline_agent.generation selftest                 (in a staging folder) the platform's checks
+
+`agent` is what a generation job starts as its subprocess (its argv can be replaced by a fake in
+tests). It works only in <job>/staging (containment.py) with instructions from instructions.py.
+`selftest` is what the agent runs: validate.validate_staged with the job's settings from
+context/job.json, against context/contracts (the workspace's other contracts) and the data root.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+
+def cmd_selftest(a) -> int:
+    from .validate import validate_staged
+    st = Path(a.staging or ".").resolve()
+    cfg = json.loads((st / "context" / "job.json").read_text())
+    rep = validate_staged(st, cfg["pipeline_id"], st / "context" / "contracts", Path(cfg["data_root"]),
+                          tuple(cfg.get("restricted") or ()), warehouse=None, run=not a.no_run,
+                          python=cfg.get("python"))
+    prev = cfg.get("previous_table")
+    if cfg.get("kind") == "replace" and prev and rep.table and rep.table != prev:
+        rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")
+    print(rep.text())
+    if rep.checks:
+        print("\nchecks:")
+        for c in rep.checks:
+            print(f"  {'PASS' if c['passed'] else 'FAIL'} {c['check_id']} ({c['type']}) rows={c['rows_checked']} "
+                  f"failing={c['failing_rows']}" + ("" if c["passed"] else f": {c['message']}"))
+    return 0 if rep.ok else 1
+
+
+def cmd_agent(a) -> int:
+    import anyio
+    from claude_agent_sdk import query
+    from .containment import Containment
+    from .instructions import system_prompt, task_text
+    from .job import selftest_command, staging_dir
+    jd = Path(a.job_dir).resolve()
+    req = json.loads((jd / "request.json").read_text())
+    st = staging_dir(jd)
+    cfg = json.loads((st / "context" / "job.json").read_text())
+    pid = req["pipeline_id"]
+    restricted = tuple(cfg.get("restricted") or ())
+    box = Containment(staging=st, read_roots=(Path(cfg["data_root"]),), restricted=restricted,
+                      deny_read=tuple(req.get("deny_read") or ()))
+    prompt = system_prompt(pid, (st / "context" / "profile.md").read_text(), cfg["data_root"],
+                           selftest_command(cfg.get("python")), restricted, attempts=a.attempts)
+    task = task_text(req["prompt"], pid, req["sources"], req.get("kind", "generate"),
+                     req.get("previous_source_ids") or ())
+    if req.get("kind") == "replace" and req.get("previous_table"):
+        task += f"\nThe destination table stays {req['previous_table']!r}."
+    opts = box.options(prompt, max_turns=a.max_turns)
+    print(f"generation agent: pipeline {pid}, staging {st}")
+    print(f"containment: tools {', '.join(opts.tools)}; hook-enforced paths; sandboxed shell "
+          f"({len(opts.sandbox['filesystem']['denyRead'])} paths unreadable)")
+    print("TASK-BEGIN\n" + task + "\nTASK-END", flush=True)
+
+    async def go():
+        async for msg in query(prompt=task, options=opts):
+            for block in getattr(msg, "content", []) or []:
+                t = getattr(block, "text", None)
+                if t:
+                    print(t, flush=True)
+                name = getattr(block, "name", None)
+                if name:
+                    inp = str(getattr(block, "input", ""))[:160].replace("\n", " ")
+                    print(f"  [tool] {name}: {inp}", flush=True)
+            if type(msg).__name__ == "ResultMessage":
+                print(f"\n=== turns: {getattr(msg, 'num_turns', '?')} | subscription ===", flush=True)
+
+    anyio.run(go)
+    print(f"containment: {len(box.log)} tool call(s) refused" + "".join(
+        f"\n  refused {t}: {r}" for t, r in box.log))
+    (jd / "refusals.json").write_text(json.dumps(box.log, indent=1))
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m pipeline_agent.generation")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("agent")
+    p.add_argument("--job-dir", required=True)
+    p.add_argument("--max-turns", type=int, default=150)
+    p.add_argument("--attempts", type=int, default=6)
+    p.set_defaults(fn=cmd_agent)
+    p = sub.add_parser("selftest")
+    p.add_argument("--staging")
+    p.add_argument("--no-run", action="store_true")
+    p.set_defaults(fn=cmd_selftest)
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

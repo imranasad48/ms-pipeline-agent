@@ -1,0 +1,184 @@
+"""The generation job's file side: staging, validation, install and uninstall (shared by
+`pa pipelines generate/replace`, the dashboard and healing's apply).
+
+    <job>/request.json        what was asked (kind, id, sources, prompt, actor, channel)
+    <job>/staging/            the agent's working directory, and the only place it may write
+        contracts/<id>.yaml           written by the agent
+        pipelines/<id>/pipeline.py    written by the agent
+        context/                      read-only for the agent: job.json (for the self-test),
+                                      profile.md/json, contracts/ (the workspace's other contracts)
+        scratch/                      the self-test's scratch warehouse
+    <job>/backup/             the live files a replace overwrote (restored if the job fails)
+    <job>/installed.json      exactly what install wrote into the workspace
+
+Nothing in the workspace changes before the staged files have passed `validate.validate_staged`.
+Install writes only the pipeline's own three files; uninstall removes exactly those and restores the
+backup. The workspace is never snapshotted or restored as a whole.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import yaml
+
+from ..runtime.dag import dag_file_text
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def staging_dir(job_dir: Path) -> Path:
+    return Path(job_dir) / "staging"
+
+
+def own_files(pid: str) -> list:
+    """The workspace files that make up a runtime pipeline (relative to the workspace)."""
+    return [f"contracts/{pid}.yaml", f"pipelines/{pid}", f"pipelines/{pid}_dag.py"]
+
+
+def selftest_command(python: str | None = None) -> str:
+    return f"PYTHONPATH={REPO} {python or sys.executable} -m pipeline_agent.generation selftest"
+
+
+def _contract(path: Path) -> dict | None:
+    try:
+        raw = yaml.safe_load(Path(path).read_text())
+    except (OSError, yaml.YAMLError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def previous(contracts: Path, pid: str) -> dict:
+    """What a replace keeps from the pipeline it replaces: its source ids and table."""
+    raw = _contract(Path(contracts) / f"{pid}.yaml") or {}
+    return {"source_ids": [s.get("id") for s in raw.get("sources") or [] if isinstance(s, dict) and s.get("id")],
+            "table": (raw.get("destination") or {}).get("table") if isinstance(raw.get("destination"), dict) else None,
+            "brief": raw.get("brief")}
+
+
+def prepare(job_dir: Path, req: dict, workspace_root: Path, data_root: Path, restricted=(),
+            python: str | None = None) -> Path:
+    """Create the staging folder: empty contracts/ and pipelines/, and the read-only context."""
+    from ..profiling.profile import profile_sources, render_markdown
+    pid = req["pipeline_id"]
+    st = staging_dir(job_dir)
+    if st.exists():
+        shutil.rmtree(st)
+    for d in ("contracts", f"pipelines/{pid}", "context/contracts"):
+        (st / d).mkdir(parents=True, exist_ok=True)
+    live = Path(workspace_root) / "contracts"
+    for p in sorted(live.glob("*.yaml")) if live.is_dir() else []:
+        if p.stem != pid:
+            shutil.copy2(p, st / "context" / "contracts" / p.name)
+    doc = profile_sources(req["sources"], data_root, live, restricted,
+                          exclude_pipeline=pid if req.get("kind") == "replace" else None)
+    (st / "context" / "profile.json").write_text(json.dumps(doc, indent=1, sort_keys=True, default=str))
+    (st / "context" / "profile.md").write_text(render_markdown(doc))
+    (st / "context" / "job.json").write_text(json.dumps({
+        "pipeline_id": pid, "data_root": str(Path(data_root).resolve()), "restricted": list(restricted),
+        "kind": req.get("kind", "generate"), "python": python or sys.executable,
+        "previous_table": req.get("previous_table")}, indent=1))
+    (Path(job_dir) / "request.json").write_text(json.dumps(req, indent=1, sort_keys=True, default=str))
+    return st
+
+
+def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=(), warehouse: Path | None = None,
+             run: bool = True, python: str | None = None):
+    """validate.validate_staged against the live workspace, plus the replace rule (same table)."""
+    from .validate import validate_staged
+    req = json.loads((Path(job_dir) / "request.json").read_text())
+    pid = req["pipeline_id"]
+    replacing = pid if req.get("kind") == "replace" else None
+    rep = validate_staged(staging_dir(job_dir), pid, Path(workspace_root) / "contracts", data_root, restricted,
+                          warehouse=warehouse, replacing=replacing, run=run, python=python)
+    prev = req.get("previous_table")
+    if replacing and prev and rep.table and rep.table != prev:
+        rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")
+    return rep
+
+
+def install(job_dir: Path, workspace_root: Path, pid: str) -> list:
+    """Copy the staged pipeline into the workspace (backing up what it replaces). Returns the
+    workspace-relative paths written."""
+    root, st, backup = Path(workspace_root), staging_dir(job_dir), Path(job_dir) / "backup"
+    written = []
+    for rel in own_files(pid):
+        live = root / rel
+        if live.exists():
+            dst = backup / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if live.is_dir():
+                shutil.copytree(live, dst, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+            else:
+                shutil.copy2(live, dst)
+    (Path(job_dir) / "installed.json").write_text(json.dumps({"pid": pid, "files": own_files(pid),
+                                                              "backup": backup.exists()}, indent=1))
+    (root / "contracts").mkdir(parents=True, exist_ok=True)
+    (root / "pipelines").mkdir(parents=True, exist_ok=True)
+    # pipeline package: built next to the live one, then swapped in
+    new = root / "pipelines" / f".{pid}.installing"
+    shutil.rmtree(new, ignore_errors=True)
+    shutil.copytree(st / "pipelines" / pid, new, ignore=shutil.ignore_patterns("__pycache__"))
+    old = root / "pipelines" / pid
+    if old.exists():
+        shutil.rmtree(old)
+    os.replace(new, old)
+    written.append(f"pipelines/{pid}")
+    _atomic_copy(st / "contracts" / f"{pid}.yaml", root / "contracts" / f"{pid}.yaml")
+    written.append(f"contracts/{pid}.yaml")
+    _atomic_write(root / "pipelines" / f"{pid}_dag.py", dag_file_text(pid))
+    written.append(f"pipelines/{pid}_dag.py")
+    return written
+
+
+def uninstall(job_dir: Path, workspace_root: Path) -> list:
+    """Undo install: remove exactly what it wrote, put the backup back. Returns what was restored."""
+    f = Path(job_dir) / "installed.json"
+    if not f.exists():
+        return []
+    info = json.loads(f.read_text())
+    root, backup = Path(workspace_root), Path(job_dir) / "backup"
+    restored = []
+    for rel in info["files"]:
+        live = root / rel
+        if live.is_dir():
+            shutil.rmtree(live)
+        elif live.exists():
+            live.unlink()
+        if (backup / rel).exists():
+            if (backup / rel).is_dir():
+                shutil.copytree(backup / rel, live)
+            else:
+                live.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup / rel, live)
+            restored.append(rel)
+    f.rename(f.with_suffix(".undone.json"))
+    return restored
+
+
+def _atomic_copy(src: Path, dst: Path) -> None:
+    tmp = dst.with_name(f".{dst.name}.tmp")
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+def _atomic_write(dst: Path, text: str) -> None:
+    tmp = dst.with_name(f".{dst.name}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, dst)
+
+
+def remove_files(workspace_root: Path, pid: str, keep_in: Path) -> list:
+    """Move a pipeline's files out of the workspace into keep_in (a removal record). Returns them."""
+    root, moved = Path(workspace_root), []
+    for rel in own_files(pid):
+        live = root / rel
+        if live.exists():
+            dst = Path(keep_in) / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(live), dst)
+            moved.append(rel)
+    return moved

@@ -14,7 +14,7 @@ import pytest
 
 from tests.helpers import inert_settings
 from pipeline_agent.dashboard.airflow import NOT_RUNNING, StatusCache, orchestrate
-from pipeline_agent.dashboard.jobs import JobManager, Refused, compose_brief, validate_request
+from pipeline_agent.dashboard.jobs import JobManager, Refused, validate_request
 from pipeline_agent.dashboard.layout import fmt_utc
 from pipeline_agent.dashboard.pages import route
 from pipeline_agent.dashboard.server import make_server
@@ -54,10 +54,20 @@ def test_preflight_refuses_a_warehouse_airflow_does_not_write(gw, tmp_path):
     assert any("not the file Airflow writes" in e for e in validate_request(gw.cfg, form())[1])
 
 
-def test_brief_states_daily_schedule_catchup_off_and_utc_loaded_at(gw):
-    req, _ = validate_request(gw.cfg, form())
-    b = compose_brief(req)
-    assert 'schedule="@daily"' in b and "catchup=False" in b and "loaded_at" in b and "UTC" in b
+def test_schedule_catchup_off_and_utc_load_time_are_owned_by_the_platform(gw):
+    """The agent no longer writes the DAG: the job installs make_dag(<id>) (catchup off, schedule
+    from the contract's orchestration) and the runtime adds the UTC load-time column."""
+    from pipeline_agent.generation.instructions import CONVENTIONS
+    from pipeline_agent.runtime.dag import dag_file_text
+    assert dag_file_text("x").strip().endswith('dag = make_dag("x")')
+    assert "orchestration" in CONVENTIONS and "load-time column" in CONVENTIONS
+    m = JobManager(gw.cfg, gw.af)
+    job = m.wait(m.submit(form()), 60)
+    assert job["status"] == "succeeded", job["error"]
+    con = sqlite3.connect(gw.wh)
+    (ts,) = con.execute("SELECT DISTINCT loaded_at FROM customers_daily_t").fetchone()
+    con.close()
+    assert ts.endswith("+00:00")
 
 
 # ------------------------------------------------------------------ happy path
@@ -109,8 +119,9 @@ def test_airflow_failures_fail_pause_and_roll_back(gw, knob, needle, unpaused):
     assert gw.af.paused.get("customers_daily", True) is True         # never left enabled
     assert _actions(gw.af) == (["unpause", "trigger", "pause"] if unpaused else [])
     assert tree(gw.repo) == before and tables(gw.wh) == tables_before
-    assert (gw.cfg.jobs_dir / job["job_id"] / "quarantine" / "pipelines" / "customers_daily" / "pipeline.py").exists()
-    assert job["dag_enabled"] is False
+    assert (gw.cfg.jobs_dir / job["job_id"] / "staging" / "pipelines" / "customers_daily" / "pipeline.py").exists()
+    assert job["dag_enabled"] is False and job["installed"] is False
+    assert "installed files removed from the workspace" in m.read_log(job["job_id"], 0, whole_lines=False)[0]
     h = json.loads(gw.cfg.history.read_text().splitlines()[-1])
     assert h["outcome"] == "failed" and h["airflow_run_id"] == f"dashboard__{job['job_id']}"
     if knob.get("outcome") == "failed":

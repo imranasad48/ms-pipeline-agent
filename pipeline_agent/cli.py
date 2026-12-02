@@ -6,6 +6,9 @@
     pa status                        workspace, Airflow, service, alerts
     pa pipelines list
     pa pipelines enable --all | ID ...   unpause + trigger a first run (waits for each), report rows
+    pa pipelines generate --id ID --sources KEY ... --prompt TEXT   generation job (staged, validated, installed, run)
+    pa pipelines replace ID [--prompt TEXT] [--sources KEY ...]     the same; the old version serves until it passed
+    pa pipelines remove ID --yes                                    DAG, files, table; recorded in the history
     pa contracts validate [--all | ID]       contracts against the schema and the data; exit 1 on errors
     pa learn [--source ID ...]               learn every value detection needs from the data history
     pa profile SOURCE ... [--json] | --list  a deterministic profile of sources (catalog keys or source ids)
@@ -145,9 +148,51 @@ def _rows(ws, table: str | None):
         return None
 
 
+def _pipeline_job(ws, a) -> int:
+    """generate / replace / remove through the same job as the dashboard, its log on stdout."""
+    from .dashboard import airflow as afl
+    from .dashboard.jobs import TERMINAL, GenConfig, JobManager, Refused
+    m = JobManager(GenConfig.from_workspace(ws, channel="cli"), afl.AirflowCLI.for_workspace(ws))
+    pid = a.id or (a.ids[0] if a.ids else "")
+    try:
+        if a.action == "remove":
+            if not a.yes:
+                print(f"`pa pipelines remove {pid}` pauses and deletes its DAG in Airflow, moves "
+                      f"pipelines/{pid}/, pipelines/{pid}_dag.py and contracts/{pid}.yaml out of the workspace "
+                      "and drops its table. Run it again with --yes to do it.")
+                return 2
+            jid = m.submit_remove(pid)
+        else:
+            form = {"pipeline_id": [pid], "source": list(a.sources or []), "prompt": [a.prompt or ""]}
+            jid = m.submit(form, kind=a.action)
+    except Refused as ex:
+        print("refused:\n  " + "\n  ".join(ex.args[0]))
+        return 2
+    print(f"job {jid} ({a.action} {pid}); folder {m.job_dir(jid)}", flush=True)
+    off = 0
+    while True:
+        job = m.get(jid)
+        text, off = m.read_log(jid, off, whole_lines=job["status"] not in TERMINAL)
+        if text:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        if job["status"] in TERMINAL:
+            m.wait(jid, 30)
+            text, off = m.read_log(jid, off, whole_lines=False)
+            sys.stdout.write(text)
+            break
+        time.sleep(1)
+    job = m.get(jid)
+    print(f"\n{a.action} {pid}: {job['status']}" + (f": {job['error']}" if job.get("error") else "")
+          + (f"; {job['rows_loaded']} rows in {job['destination_table']}" if job.get("rows_loaded") is not None else ""))
+    return 0 if job["status"] == "succeeded" else 1
+
+
 def cmd_pipelines(a) -> int:
     from .dashboard import airflow as afl
     ws = _ws(a)
+    if a.action in ("generate", "replace", "remove"):
+        return _pipeline_job(ws, a)
     ids = _pipeline_ids(ws)
     if a.action == "list":
         for pid in ids:
@@ -301,9 +346,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_up)
     sub.add_parser("down", help="stop the service and Airflow").set_defaults(fn=cmd_down)
     sub.add_parser("status", help="report each part").set_defaults(fn=cmd_status)
-    p = sub.add_parser("pipelines", help="list / enable workspace pipelines")
-    p.add_argument("action", choices=["list", "enable"])
+    p = sub.add_parser("pipelines", help="list / enable / generate / replace / remove workspace pipelines")
+    p.add_argument("action", choices=["list", "enable", "generate", "replace", "remove"])
     p.add_argument("ids", nargs="*")
+    p.add_argument("--id", help="pipeline id (generate)")
+    p.add_argument("--sources", nargs="+", help="catalog keys (see `pa profile --list`)")
+    p.add_argument("--prompt", help="what the pipeline should produce (replace: default the recorded prompt)")
+    p.add_argument("--yes", action="store_true", help="remove: really remove")
     p.add_argument("--all", action="store_true")
     p.add_argument("--parallel", type=int, default=4)
     p.add_argument("--timeout", type=float, default=1800, help="seconds for the whole enable run")

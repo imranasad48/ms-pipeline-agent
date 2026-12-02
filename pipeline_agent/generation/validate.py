@@ -1,0 +1,305 @@
+"""What a staged pipeline must pass before it is installed (the generation job, `pa pipelines
+generate/replace`, healing's apply and the agent's own self-test all run this one function).
+
+  1. the file set: exactly contracts/<id>.yaml and pipelines/<id>/pipeline.py (an empty
+     pipelines/<id>/__init__.py is tolerated); context/, scratch/ and caches are ignored;
+  2. the contract: valid v2 and a runtime contract (`orchestration`), pipeline_id = <id>, valid as a
+     set with the workspace's other contracts (shared sources identical, references resolve), and
+     valid against the data root (patterns match, files readable with the declared options);
+     the destination table belongs to no other pipeline;
+  3. the code rules (docs/runtime.md): imports only the runtime, pandas, numpy and pure standard
+     modules; no open/eval/exec, no os/sys/subprocess, no paths; exactly one Pipeline("<id>"), one
+     @pipeline.transform, and a @pipeline.check for exactly the custom checks;
+  4. a run through the runtime into a scratch warehouse (python -m pipeline_agent.runtime run):
+     every phase passes, every declared check is reported on its own and passes, rows > 0.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+REPO = Path(__file__).resolve().parents[2]
+IGNORED_TOP = {"context", "scratch", "agent_out", ".claude"}
+ALLOWED_IMPORTS = {"pandas", "numpy", "datetime", "re", "math", "json", "decimal", "collections",
+                   "itertools", "functools", "statistics", "typing", "dataclasses", "string", "hashlib",
+                   "unicodedata", "__future__", "operator", "enum", "fractions", "textwrap"}
+FORBIDDEN_CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint", "globals"}
+PATH_HINTS = ("/opt/", "/tmp/", "/Users/", "/home/", "${DATA_ROOT}", "${WAREHOUSE_DB}", "DATA_ROOT",
+              "WAREHOUSE_DB", "C:\\")
+
+
+@dataclass
+class Report:
+    pipeline_id: str
+    errors: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    checks: list = field(default_factory=list)        # [{check_id, passed, failing_rows, message}]
+    run: dict | None = None
+    table: str | None = None
+    lines: list = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def text(self) -> str:
+        out = list(self.lines)
+        out += [f"WARNING {w}" for w in self.warnings]
+        out += [f"ERROR   {e}" for e in self.errors]
+        out.append(f"\n{'PASSED' if self.ok else 'FAILED'}: {len(self.errors)} error(s), "
+                   f"{len(self.warnings)} warning(s)")
+        return "\n".join(out)
+
+    def to_dict(self) -> dict:
+        return {"pipeline_id": self.pipeline_id, "ok": self.ok, "errors": self.errors,
+                "warnings": self.warnings, "checks": self.checks, "run": self.run, "table": self.table}
+
+
+def file_set(staging: Path, pid: str) -> tuple[list, list]:
+    """(errors, files found) for the staged file set."""
+    need = {f"contracts/{pid}.yaml", f"pipelines/{pid}/pipeline.py"}
+    tolerated = {f"pipelines/{pid}/__init__.py"}
+    found, errors = [], []
+    for p in sorted(Path(staging).rglob("*")):
+        rel = p.relative_to(staging).as_posix()
+        if p.is_dir() or rel.split("/")[0] in IGNORED_TOP or "__pycache__" in rel.split("/") \
+                or p.name == ".DS_Store":
+            continue
+        found.append(rel)
+    for rel in sorted(need - set(found)):
+        errors.append(f"missing {rel}")
+    for rel in found:
+        if rel in need:
+            continue
+        if rel in tolerated:
+            if (Path(staging) / rel).read_text().strip():
+                errors.append(f"{rel} must be empty")
+            continue
+        if rel == f"pipelines/{pid}_dag.py":
+            errors.append(f"{rel}: the platform writes the DAG file; remove it")
+            continue
+        errors.append(f"unexpected file {rel} (write only contracts/{pid}.yaml and pipelines/{pid}/pipeline.py)")
+    return errors, found
+
+
+def code_rules(source: str, pid: str, custom_ids: set) -> list:
+    """The rules of docs/runtime.md, checked on the module's syntax tree."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        return [f"pipeline.py does not parse: {e}"]
+    errors, pipelines, transforms, checks = [], [], 0, []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.split(".")[0] not in ALLOWED_IMPORTS:
+                    errors.append(f"line {node.lineno}: import {a.name} is not allowed")
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == "pipeline_agent.runtime":
+                bad = [a.name for a in node.names if a.name != "Pipeline"]
+                if bad:
+                    errors.append(f"line {node.lineno}: import only Pipeline from pipeline_agent.runtime")
+            elif mod.split(".")[0] not in ALLOWED_IMPORTS or node.level:
+                errors.append(f"line {node.lineno}: from {'.' * node.level}{mod} import ... is not allowed")
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else None
+            if isinstance(fn, ast.Name) and name in FORBIDDEN_CALLS:
+                errors.append(f"line {node.lineno}: {name}() is not allowed")
+            if isinstance(fn, ast.Attribute) and fn.attr in ("read_csv", "read_json", "read_excel",
+                                                              "read_sql", "read_sql_query", "to_sql",
+                                                              "to_csv", "read_parquet", "to_pickle",
+                                                              "read_pickle"):
+                errors.append(f"line {node.lineno}: .{fn.attr}() reads or writes files; use sources.read()")
+            if name == "Pipeline":
+                arg = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
+                pipelines.append(arg)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if any(h in node.value for h in PATH_HINTS):
+                errors.append(f"line {getattr(node, 'lineno', '?')}: {node.value[:40]!r} looks like a path or "
+                              "an environment variable; the runtime resolves locations")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "os":
+            errors.append(f"line {node.lineno}: os.{node.attr} is not allowed")
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in node.decorator_list:
+                if isinstance(d, ast.Attribute) and d.attr == "transform":
+                    transforms += 1
+                if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == "check":
+                    checks.append(d.args[0].value if d.args and isinstance(d.args[0], ast.Constant) else None)
+    if pipelines != [pid]:
+        errors.append(f"define exactly one Pipeline({pid!r}) (found {pipelines or 'none'})")
+    if transforms != 1:
+        errors.append(f"register exactly one @pipeline.transform function (found {transforms})")
+    if None in checks:
+        errors.append("@pipeline.check needs the check id as a string literal")
+    got = {c for c in checks if c}
+    for cid in sorted(custom_ids - got):
+        errors.append(f"custom check {cid!r} is declared in the contract but no @pipeline.check({cid!r}) exists")
+    for cid in sorted(got - custom_ids):
+        errors.append(f"@pipeline.check({cid!r}) has no custom check with that id in the contract")
+    if len(checks) != len(got):
+        errors.append("a check id is registered twice")
+    return errors
+
+
+def contract_problems(raw, pid: str, others: dict, data_root: Path, restricted=(),
+                      warehouse_tables: set = frozenset(), replacing_table: str | None = None) -> tuple[list, list, list]:
+    """(errors, warnings, lines) for the staged contract (others: name -> raw of the other contracts)."""
+    from ..contracts.datacheck import check_source
+    from ..contracts.schema import validate_contract, validate_set
+    from ..detection.manifest import compile_source
+    errors, warnings, lines = [], [], []
+    if not isinstance(raw, dict):
+        return ["the contract is not a YAML mapping"], warnings, lines
+    errs = validate_contract(raw)
+    if errs:
+        return [f"contract: {e}" for e in errs], warnings, lines
+    if raw.get("pipeline_id") != pid:
+        errors.append(f"contract: pipeline_id is {raw.get('pipeline_id')!r}, expected {pid!r}")
+    if "orchestration" not in raw:
+        errors.append("contract: a generated pipeline needs `orchestration` (a runtime contract, docs/runtime.md)")
+    set_errs = validate_set({**others, f"{pid}.yaml": raw})
+    errors += [f"contract set: {e}" for e in set_errs]
+    table = raw["destination"]["table"]
+    owner = next((n for n, r in others.items() if (r.get("destination") or {}).get("table") == table), None)
+    if owner:
+        errors.append(f"destination table {table!r} belongs to {owner}")
+    elif table in warehouse_tables and table != replacing_table:
+        errors.append(f"destination table {table!r} already exists in the warehouse and belongs to no pipeline; "
+                      "choose another name")
+    for s in raw["sources"]:
+        e, w = check_source(compile_source(s), data_root, restricted)
+        errors += [f"data: {x}" for x in e]
+        warnings += [f"data: {x}" for x in w]
+        lines.append(f"  source {s['id']:<32} {s['format']:<6} {s['schedule']['cadence']:<9} "
+                     + ("ok" if not e else f"{len(e)} error(s)"))
+    return errors, warnings, lines
+
+
+def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: str | None = None,
+               timeout: int = 1800) -> dict:
+    """A full run through the runtime into staging/scratch/warehouse.db (a child process)."""
+    scratch = Path(staging) / "scratch"
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(parents=True)
+    out = scratch / "result.json"
+    argv = [python or sys.executable, "-m", "pipeline_agent.runtime", "run",
+            "--pipelines", str(Path(staging) / "pipelines"), "--pid", pid,
+            "--contracts", str(Path(staging) / "contracts"), "--data-root", str(data_root),
+            "--warehouse", str(scratch / "warehouse.db"), "--scratch", str(scratch / "run"),
+            "--out", str(out)]
+    for r in restricted:
+        argv += ["--restricted", r]
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+           "PYTHONPATH": str(REPO) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+    for k in ("PA_RT_CONTRACTS",):
+        env.pop(k, None)
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=timeout,
+                              cwd=str(staging))
+    except subprocess.TimeoutExpired:
+        return {"results": {}, "errors": {"runner": f"the test run took longer than {timeout}s"}, "checks": [],
+                "output": ""}
+    res = json.loads(out.read_text()) if out.exists() else {
+        "results": {}, "errors": {"runner": (proc.stderr or proc.stdout)[-1500:]}, "checks": []}
+    res["output"] = proc.stdout[-6000:]
+    return res
+
+
+def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: Path, restricted=(),
+                    warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
+                    python: str | None = None) -> Report:
+    """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
+    workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out."""
+    staging = Path(staging)
+    rep = Report(pid)
+    errs, _ = file_set(staging, pid)
+    rep.errors += [f"files: {e}" for e in errs]
+    cpath = staging / "contracts" / f"{pid}.yaml"
+    ppath = staging / "pipelines" / pid / "pipeline.py"
+    raw = None
+    if cpath.is_file():
+        try:
+            raw = yaml.safe_load(cpath.read_text())
+        except yaml.YAMLError as e:
+            rep.errors.append(f"contract: not valid YAML: {e}")
+    from ..contracts.schema import validate_contract
+    others = {}
+    for p in sorted(Path(other_contracts).glob("*.yaml")) if other_contracts and Path(other_contracts).is_dir() else []:
+        if p.stem in (pid, replacing):
+            continue
+        try:
+            other = yaml.safe_load(p.read_text())
+        except yaml.YAMLError:
+            other = None
+        if isinstance(other, dict) and not validate_contract(other):
+            others[p.name] = other
+        else:
+            rep.warnings.append(f"contracts/{p.name} is not a valid contract; not compared with this one")
+    replacing_table = None
+    if replacing:
+        old = Path(other_contracts) / f"{replacing}.yaml"
+        try:
+            replacing_table = (yaml.safe_load(old.read_text()).get("destination") or {}).get("table")
+        except (OSError, yaml.YAMLError, AttributeError):
+            replacing_table = None
+    if raw is not None:
+        tables = _tables(warehouse) if warehouse else set()
+        e, w, lines = contract_problems(raw, pid, others, data_root, restricted, tables, replacing_table)
+        rep.errors += e
+        rep.warnings += w
+        rep.lines += [f"contract {pid}: " + ("ok" if not e else f"{len(e)} error(s)")] + lines
+        if isinstance(raw, dict) and isinstance(raw.get("destination"), dict):
+            rep.table = raw["destination"].get("table")
+    custom = {c.get("id") for c in (raw or {}).get("validation_checks") or [] if isinstance(c, dict)
+              and c.get("type") == "custom"} if isinstance(raw, dict) else set()
+    if ppath.is_file():
+        rep.errors += [f"code: {e}" for e in code_rules(ppath.read_text(), pid, custom)]
+    if not run or rep.errors:
+        if rep.errors and run:
+            rep.lines.append("test run: not started (fix the errors above first)")
+        return rep
+    res = run_staged(staging, pid, data_root, restricted, python)
+    rep.run = res.get("run")
+    for k, v in (res.get("results") or {}).items():
+        if k.startswith("step:") and v != "pass":
+            rep.errors.append(f"run: {k} {v}" + (f": {res['errors'][k]}" if k in res.get("errors", {}) else ""))
+    if res.get("errors", {}).get("runner"):
+        rep.errors.append(f"run: {res['errors']['runner']}")
+    rep.checks = [{"check_id": c["check_id"], "type": c["check_type"], "passed": bool(c["passed"]),
+                   "rows_checked": c["rows_checked"], "failing_rows": c["failing_rows"],
+                   "message": c["message"]} for c in res.get("checks") or []]
+    rep.lines.append("test run (runtime, scratch warehouse):")
+    for k, v in (res.get("results") or {}).items():
+        rep.lines.append(f"  {k:<48} {v}")
+    for c in rep.checks:
+        if not c["passed"]:
+            rep.errors.append(f"check {c['check_id']} failed: {c['message']}")
+    if rep.run and not rep.run.get("rows_written"):
+        rep.errors.append("run: the table has no rows")
+    if rep.run:
+        rep.lines.append(f"  rows read {rep.run.get('rows_read')}, built {rep.run.get('rows_built')}, "
+                         f"written {rep.run.get('rows_written')}")
+    tail = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[extract]", "[transform]"))]
+    rep.lines += ["  " + ln for ln in tail[:20]]
+    return rep
+
+
+def _tables(db: Path | None) -> set:
+    if not db or not Path(db).exists():
+        return set()
+    from .. import sqlite_read
+    try:
+        return set(sqlite_read.read(Path(db), lambda con: [r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")], timeout_s=10))
+    except Exception:                                  # noqa: BLE001 (an unreadable warehouse: no clash known)
+        return set()

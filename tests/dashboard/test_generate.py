@@ -1,6 +1,6 @@
-"""Generate a pipeline from the browser: catalog, validation, jobs, load, history, rollback.
+"""Generate a pipeline from the browser: catalog, validation, staged jobs, install, load, history.
 
-Everything uses dashboard/tests/fake_generator.py in temp dirs. The real generation agent is
+Everything uses tests/dashboard/fake_generator.py in temp dirs. The real generation agent is
 never run (no LLM, no network, no subscription usage)."""
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import re
 import sqlite3
 import subprocess
 import sys
-import textwrap
 import threading
 import time
 import urllib.parse
@@ -25,8 +24,8 @@ import yaml
 from tests.helpers import inert_settings
 from pipeline_agent.dashboard.catalog import build_catalog
 from pipeline_agent.dashboard.data import Paths
-from pipeline_agent.dashboard.jobs import (GenConfig, JobManager, Refused, _walk, compose_brief, now_iso, snapshot,
-                            validate_request)
+from pipeline_agent.dashboard.jobs import GenConfig, JobManager, Refused, now_iso, validate_request
+from pipeline_agent.generation import job as G
 from pipeline_agent.dashboard.pages import route, static_routes
 from pipeline_agent.dashboard.server import make_server
 from tests.dashboard.fake_airflow import FakeAirflow
@@ -94,10 +93,15 @@ def form(pid="customers_daily", sources=("crm/customers_*.csv",), prompt=PROMPT)
 
 
 def tree(root: Path) -> dict:
-    """pipelines/ + contracts/ content, ignoring bytecode caches."""
-    files, dirs = _walk(root)
-    return {"files": {k: v for k, v in files.items() if v != "pyc"},
-            "dirs": sorted(d for d in dirs if "__pycache__" not in d)}
+    """The whole workspace folder's pipelines/ + contracts/ content (bytes), ignoring bytecode caches."""
+    out = {}
+    for top in ("pipelines", "contracts"):
+        for p in sorted((root / top).rglob("*")):
+            rel = p.relative_to(root).as_posix()
+            if "__pycache__" in rel:
+                continue
+            out[rel] = p.read_bytes() if p.is_file() else "dir"
+    return out
 
 
 def until(cond, timeout=20.0):
@@ -174,12 +178,18 @@ def test_existing_dag_without_manifest_also_blocks_id(gw):
     assert any("already exists" in e for e in errors)
 
 
-def test_brief_keeps_prompt_and_names_id_and_sources(gw):
+def test_task_keeps_prompt_and_names_id_and_sources(gw):
+    from pipeline_agent.generation.instructions import task_text
     req, errors = validate_request(gw.cfg, form(sources=["crm/customers_*.csv", "erp/erp.db#products"]))
     assert not errors
-    b = compose_brief(req)
-    assert b.startswith(PROMPT) and "Pipeline id: customers_daily" in b
-    assert "crm/customers_*.csv  (3 files, 2026-08-14 .. 2026-08-16)" in b and "SQLite table `products`" in b
+    b = task_text(req["prompt"], req["pipeline_id"], req["sources"])
+    assert PROMPT in b and "Pipeline id: customers_daily" in b
+    assert "- crm/customers_*.csv" in b and "- erp/erp.db#products" in b
+    st = G.prepare(gw.tmp / "jx", req, gw.repo, gw.data, gw.cfg.restricted_files)
+    prof = (st / "context" / "profile.md").read_text()                # the facts the agent decides from
+    assert "## crm/customers_*.csv" in prof and "${DATA_ROOT}/crm/customers_{YYYY}-{MM}-{DD}.csv" in prof
+    assert "## erp/erp.db#products" in prof
+    assert sorted(p.name for p in (st / "context" / "contracts").iterdir()) == ["orders.yaml"]
 
 
 # ------------------------------------------------------------------ happy path
@@ -190,11 +200,14 @@ def test_happy_path_generates_loads_records_and_shows(gw, monkeypatch):
     job = m.wait(jid, 60)
     assert job["status"] == "succeeded", job["error"]
     assert job["rows_loaded"] == 12 and job["destination_table"] == "customers_daily_t" and job["exit_code"] == 0
-    assert "customers_daily_t" in tables(gw.wh)
+    assert "customers_daily_t" in tables(gw.wh) and "_pa_runs" in tables(gw.wh)
     for f in ("pipelines/customers_daily/pipeline.py", "pipelines/customers_daily_dag.py", "contracts/customers_daily.yaml"):
         assert (gw.repo / f).exists()
+    assert (gw.repo / "pipelines" / "customers_daily_dag.py").read_text() == G.dag_file_text("customers_daily")
+    assert [(c["check_id"], c["passed"]) for c in job["checks"]] == [("has_rows", True), ("id_unique", True)]
     log = m.read_log(jid, 0, whole_lines=False)[0]
     assert "FINAL STATUS: SUCCESS" in log and "succeeded: 12 rows in 'customers_daily_t'" in log
+    assert log.index("PASSED") < log.index("installed into the workspace") < log.index("airflow:")
     run_id = f"dashboard__{jid}"
     assert job["airflow_run_id"] == run_id and job["airflow_state"] == "success" and job["dag_enabled"] is True
     assert [c[0] for c in gw.af.calls if c[0] in ("unpause", "trigger", "pause")] == ["unpause", "trigger"]
@@ -222,12 +235,16 @@ def test_happy_path_generates_loads_records_and_shows(gw, monkeypatch):
     ("report_fail", "FINAL STATUS: FAILED could not infer a key"),
     ("crash", "exited with code 3"),
     ("no_status", "without reporting"),
-    ("bad_load", "The Airflow run failed at task 'load'"),
-    ("touch", "changed existing files"),
+    ("bad_check", "check few_rows failed"),
+    ("extra_file", "unexpected file pipelines/helper.py"),
     ("table_clash", "already exists in the warehouse"),
+    ("airflow_fails", "The Airflow run failed at task 'transform'"),
 ])
-def test_failure_restores_dags_and_manifests(gw, mode, needle):
-    gw.cfg.generator = gen(mode)
+def test_failure_leaves_the_workspace_untouched(gw, mode, needle):
+    if mode == "airflow_fails":                    # passes validation, is installed, then fails in Airflow
+        gw.af.outcome = "failed"
+    else:
+        gw.cfg.generator = gen(mode)
     before = tree(gw.repo)
     tables_before = tables(gw.wh)
     m = JobManager(gw.cfg, gw.af)
@@ -235,9 +252,17 @@ def test_failure_restores_dags_and_manifests(gw, mode, needle):
     job = m.wait(jid, 60)
     assert job["status"] == "failed" and needle in job["error"], job["error"]
     assert tree(gw.repo) == before                                    # exactly as before
-    q = gw.cfg.jobs_dir / jid / "quarantine"
-    assert (q / "pipelines" / "customers_daily" / "pipeline.py").exists()  # moved, not deleted
-    assert tables(gw.wh) == tables_before
+    assert (gw.cfg.jobs_dir / jid / "staging" / "pipelines" / "customers_daily" / "pipeline.py").exists()
+    assert job["installed"] is False
+    log = m.read_log(jid, 0, whole_lines=False)[0]
+    if mode == "airflow_fails":
+        assert "installed files removed from the workspace" in log and gw.af.paused["customers_daily"] is True
+    else:
+        assert "installed into the workspace" not in log and "the workspace is unchanged" in log
+    if mode == "bad_check":                                           # every check reported on its own
+        assert [(c["check_id"], c["passed"]) for c in job["checks"]] == [
+            ("has_rows", True), ("id_unique", True), ("few_rows", False)]
+    assert tables(gw.wh) - {"_pa_runs", "_pa_run_sources", "_pa_run_files", "_pa_check_results"} == tables_before
     con = sqlite3.connect(gw.wh)
     assert con.execute("SELECT keep FROM customers").fetchall() == [("original",)]
     con.close()
@@ -257,7 +282,7 @@ def test_cancel_stops_process_group_and_restores(gw):
     job = m.wait(jid, 30)
     assert job["status"] == "cancelled" and "Cancelled" in job["error"]
     assert tree(gw.repo) == before
-    assert (gw.cfg.jobs_dir / jid / "quarantine" / "contracts" / "customers_daily.yaml").exists()
+    assert (gw.cfg.jobs_dir / jid / "staging" / "contracts" / "customers_daily.yaml").exists()
     until(lambda: subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode != 0, 10)
 
 
@@ -292,22 +317,23 @@ def test_restart_mid_job_marks_interrupted_and_restores(gw):
     class Crashes(JobManager):        # starts the generator, then "the server dies"
         def _run(self, job_id):
             job = self.get(job_id)
-            snapshot(Path(self.cfg.repo_root), self.job_dir(job_id))
+            jd = self.job_dir(job_id)
+            req = {k: job[k] for k in ("kind", "pipeline_id", "sources", "prompt")}
+            st = G.prepare(jd, req, Path(self.cfg.repo_root), self.cfg.data_root, self.cfg.restricted_files)
             self._update(job_id, status="generating", started_at=now_iso())
-            p = subprocess.Popen(self.cfg.job_argv(job["brief"]), cwd=self.cfg.repo_root,
-                                 stdout=subprocess.DEVNULL, start_new_session=True)
+            p = subprocess.Popen(self.cfg.job_argv(jd), cwd=st, stdout=subprocess.DEVNULL, start_new_session=True)
             procs.append(p)
             self._update(job_id, pid=p.pid)
 
     jid = Crashes(gw.cfg, gw.af).submit(form())
-    until(lambda: (gw.repo / "contracts" / "customers_daily.yaml").exists())
+    until(lambda: (gw.cfg.jobs_dir / jid / "staging" / "contracts" / "customers_daily.yaml").exists())
     assert json.loads((gw.cfg.jobs_dir / jid / "job.json").read_text())["status"] == "generating"
     m2 = JobManager(gw.cfg, gw.af)                                           # server restart
     job = m2.get(jid)
     assert job["status"] == "interrupted" and "server stopped" in job["error"]
     procs[0].wait(10)                                                 # orphan was stopped
     assert tree(gw.repo) == before
-    assert (gw.cfg.jobs_dir / jid / "quarantine" / "pipelines" / "customers_daily" / "pipeline.py").exists()
+    assert (gw.cfg.jobs_dir / jid / "staging" / "pipelines" / "customers_daily" / "pipeline.py").exists()
     assert json.loads(gw.cfg.history.read_text().splitlines()[-1])["outcome"] == "interrupted"
     assert m2.active() is None
 
@@ -320,7 +346,8 @@ def test_prompt_with_shell_metacharacters_is_data(gw):
     job = m.wait(jid, 60)
     assert job["status"] == "succeeded", job["error"]
     log = m.read_log(jid, 0, whole_lines=False)[0]
-    assert nasty in log.split("BRIEF-BEGIN\n", 1)[1]                  # arrived verbatim as one argv item
+    assert nasty in log.split("PROMPT-BEGIN\n", 1)[1]                 # arrived verbatim (request.json)
+    assert json.loads((gw.cfg.jobs_dir / jid / "request.json").read_text())["prompt"] == nasty.strip()
     for p in (gw.repo, Path.cwd(), gw.tmp):
         assert not any((p / n).exists() for n in ("PWNED", "PWNED2", "PWNED3", "x"))
     assert (gw.repo / "pipelines" / "orders" / "pipeline.py").exists()
@@ -428,73 +455,70 @@ def test_dates_never_wrap_in_tables(gw):
 
 
 # ------------------------------------------------------------------ inspection root + guards
-def _agent_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("generate_pipeline", REPO_ROOT / "pipeline_agent" / "agent" / "generate_pipeline.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_job_passes_its_own_data_root_to_the_agent(gw):
+def test_job_passes_its_own_folder_and_data_root_to_the_agent(gw):
     m = JobManager(gw.cfg, gw.af)
     jid = m.submit(form())
     job = m.wait(jid, 60)
     assert job["status"] == "succeeded", job["error"]
-    log = m.read_log(jid, 0, whole_lines=False)[0]
-    assert f"DATA-ROOT: {gw.data.resolve()}" in log
-    i = job["command"].index("--data-root")
-    assert job["command"][i + 1] == str(gw.data.resolve()) and job["command"][-2] == "--brief"
-    assert gw.cfg.job_argv("b")[-4:] == ["--data-root", str(gw.data.resolve()), "--brief", "b"]
+    jd = (gw.cfg.jobs_dir / jid).resolve()
+    assert job["command"][-2:] == ["--job-dir", str(jd)]
+    ctx = json.loads((jd / "staging" / "context" / "job.json").read_text())
+    assert ctx["data_root"] == str(gw.data.resolve()) and ctx["restricted"] == ["error_manifest.*"]
     default = GenConfig(repo_root=gw.repo, data_root=gw.data, warehouse=gw.wh, jobs_dir=gw.tmp / "j",
-                        history=gw.tmp / "h.jsonl").job_argv("b")
-    assert default[1].endswith("agent/generate_pipeline.py") and "--data-root" in default
+                        history=gw.tmp / "h.jsonl").job_argv(gw.tmp / "j" / "x")
+    assert default[1:4] == ["-m", "pipeline_agent.generation", "agent"] and default[-2] == "--job-dir"
 
 
-def test_agent_prompt_uses_the_workspace_data_root_everywhere():
-    g = _agent_module()
-    custom = g.system_prompt("/abs/demo_root", ["error_manifest.*"], python="/v/bin/python")
-    assert "data_generation" not in custom and "/opt/testbed" not in custom and "@@" not in custom
-    assert custom.count("/abs/demo_root") == 4
-    assert "DATA_ROOT=/abs/demo_root WAREHOUSE_DB=./state/test_build.db" in custom
+def test_agent_prompt_is_generic_and_uses_the_workspace_data_root():
+    from pipeline_agent.generation.instructions import system_prompt
+    custom = system_prompt("p1", "PROFILE-TEXT", "/abs/demo_root", "SELFTEST-CMD", ["error_manifest.*"])
+    assert "data_generation" not in custom and "/opt/" not in custom and "@@" not in custom
+    assert "/abs/demo_root" in custom and "SELFTEST-CMD" in custom and "PROFILE-TEXT" in custom
     assert "${DATA_ROOT}/" in custom                               # contract placeholder kept literally
-    assert "/opt/pa/data" in custom and "/v/bin/python" in custom   # container path + project python
-    assert "./pipelines/" in custom and "./contracts/" in custom
+    assert "contracts/p1.yaml" in custom and "pipelines/p1/pipeline.py" in custom
+    assert "# Pipeline runtime" in custom and "Contract format" in custom.replace("contract format", "Contract format")
     assert "error_manifest.*" in custom                          # restricted patterns are named ...
-    assert "error_manifest" not in g.system_prompt("/abs/demo_root")   # ... and only when configured
+    assert "error_manifest" not in system_prompt("p1", "", "/abs/demo_root", "x")   # ... only when configured
 
 
-def test_agent_cli_reads_flag_then_env(monkeypatch):
-    import argparse
-    g = _agent_module()
-    seen = {}
-    monkeypatch.setattr(g.anyio, "run", lambda fn, brief, root, restricted: seen.update(
-        brief=brief, root=root, restricted=restricted))
-    monkeypatch.delenv("PIPELINE_GEN_DATA_ROOT", raising=False)
-    monkeypatch.delenv("PA_RESTRICTED_FILES", raising=False)
-    src = textwrap.dedent((REPO_ROOT / "pipeline_agent" / "agent" / "generate_pipeline.py").read_text()
-                          .split('if __name__ == "__main__":')[1])
-    run = lambda argv: exec(src.replace("ap.parse_args()", "ap.parse_args(argv)"),  # noqa: E731
-                            {**vars(g), "argparse": argparse, "argv": argv})
-    with pytest.raises(SystemExit):                        # no flag, no env, no workspace: refuse
-        run(["--brief", "x"])
-    assert seen == {}
-    from pipeline_agent import workspace as W
-    data = Path.cwd() / "wsdata"
-    data.mkdir()
-    ws = W.init(Path.cwd() / "ws", data, git=False)
-    monkeypatch.setenv("PA_WORKSPACE", str(ws.root))
-    monkeypatch.setenv("PA_RESTRICTED_FILES", "error_manifest.*\nsecret_*")
-    run(["--brief", "x"])
-    assert seen == {"brief": "x", "root": str(data.resolve()), "restricted": ["error_manifest.*", "secret_*"]}
-    monkeypatch.setenv("PIPELINE_GEN_DATA_ROOT", "/env/root")
-    run(["--brief", "x"])
-    assert seen["root"] == "/env/root"
-    run(["--brief", "x", "--data-root", "/flag/root"])
-    assert seen["root"] == "/flag/root"
+def test_containment_decides_every_tool_call(tmp_path):
+    from pipeline_agent.generation.containment import Containment
+    st, data = tmp_path / "job" / "staging", tmp_path / "data"
+    (st / "context").mkdir(parents=True)
+    (data / "deep").mkdir(parents=True)
+    (data / "deep" / "error_manifest.json").write_text("{}")
+    box = Containment(staging=st, read_roots=(data,), restricted=("error_manifest.*",),
+                      deny_read=(str(tmp_path / "ws" / "contracts"),))
+    ok = lambda tool, **inp: box.check(tool, inp) is None                      # noqa: E731
+    assert ok("Write", file_path="contracts/p.yaml") and ok("Edit", file_path=str(st / "pipelines/p/pipeline.py"))
+    assert not ok("Write", file_path=str(tmp_path / "ws" / "contracts" / "p.yaml"))
+    assert not ok("Write", file_path="../../ws/contracts/p.yaml")                # relative escape
+    assert not ok("Write", file_path="context/profile.md")                       # read-only part
+    assert not ok("Write", file_path=str(data / "x.csv"))
+    assert ok("Read", file_path=str(data / "a.csv")) and ok("Read", file_path="context/profile.md")
+    assert not ok("Read", file_path=str(data / "deep" / "error_manifest.json"))
+    assert not ok("Read", file_path=str(tmp_path / "ws" / "contracts" / "other.yaml"))
+    assert not ok("Glob", pattern="**/*", path=str(data)) and ok("Glob", pattern="**/*.py")
+    assert not ok("Grep", pattern="x", path=str(data))
+    assert not ok("Bash", command="cat data/deep/error_manifest.json")
+    assert not ok("Bash", command="ls", dangerouslyDisableSandbox=True)
+    assert not ok("Bash", command="docker compose ps") and ok("Bash", command="python -m x selftest")
+    assert not ok("WebFetch", url="https://example.com") and not ok("Task", prompt="x")
+    sb = box.sandbox()
+    assert sb["enabled"] and sb["allowUnsandboxedCommands"] is False and sb["filesystem"]["allowWrite"] == [str(st.resolve())]
+    assert str((data / "deep" / "error_manifest.json").resolve()) in sb["filesystem"]["denyRead"]
+    assert str(tmp_path / "ws" / "contracts") in sb["filesystem"]["denyRead"]
+    opts = box.options("SYS", max_turns=3)
+    assert opts.cwd == str(st.resolve()) and opts.permission_mode == "dontAsk" and opts.setting_sources == []
+    assert sorted(opts.tools) == ["Bash", "Edit", "Glob", "Grep", "Read", "Write"]
+    m = opts.hooks["PreToolUse"][0]
+    assert m.on_failure == "block" and m.matcher is None
+    import asyncio
+    out = asyncio.run(m.hooks[0]({"tool_name": "Write", "tool_input": {"file_path": "/etc/x"}}, None, None))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny" and box.log
 
 
 def test_answer_key_in_data_root_refuses_generation(gw):
@@ -515,17 +539,18 @@ def test_answer_key_in_data_root_refuses_generation(gw):
 def test_answer_key_appearing_after_submit_stops_before_agent_starts(gw):
     import pipeline_agent.dashboard.jobs as J
     m = JobManager(gw.cfg, gw.af)
-    orig = J.snapshot
+    orig = J.validate_request
 
-    def snap(root, jd):                      # the file shows up between validation and launch
+    def checked(*a, **k):                    # the file shows up between validation and launch
+        out = orig(*a, **k)
         (gw.data / "error_manifest.csv").write_text("x")
-        return orig(root, jd)
+        return out
 
-    J.snapshot = snap
+    J.validate_request = checked
     try:
         job = m.wait(m.submit(form()), 30)
     finally:
-        J.snapshot = orig
+        J.validate_request = orig
     assert job["status"] == "failed" and "answer key" in job["error"] and job["exit_code"] is None
     assert "fake generator starting" not in m.read_log(job["job_id"], 0, whole_lines=False)[0]
 
