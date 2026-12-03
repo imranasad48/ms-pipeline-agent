@@ -433,3 +433,16 @@ def test_a_heal_process_ended_by_a_service_stop_is_interrupted_not_crashed(syste
     finally:
         w._stop.clear()
     assert job["job_id"] == jid
+
+
+def test_the_service_keeps_the_detection_dag_scheduled(system):
+    """A detection DAG left paused (an earlier session, or by hand in Airflow) would silently stop
+    detection: the service's Airflow poller unpauses it; no other DAG's pause state is touched."""
+    s = system
+    s.af.paused.update({"detection_watch": True, "trips": True})
+    s.svc.poll_airflow()
+    assert s.af.paused == {**s.af.paused, "detection_watch": False, "trips": True}
+    assert ("schedule_detection",) in s.af.calls and ("unpause", "trips") not in s.af.calls
+    n = s.af.calls.count(("schedule_detection",))
+    s.svc.poll_airflow()
+    assert s.af.calls.count(("schedule_detection",)) == n               # already scheduled: left alone

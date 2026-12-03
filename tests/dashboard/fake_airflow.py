@@ -64,6 +64,10 @@ class FakeAirflow:
         return {"paused": self.paused.get(dag_id, True), "schedule": "At 00:00", "last_run_state": None,
                 "last_run_time": None, "last_run_id": None, "active": True, "has_import_errors": False}
 
+    def schedule_detection(self):
+        self._rec("schedule_detection")
+        self.paused["detection_watch"] = False
+
     def status_all(self):
         self._rec("status_all")
         return {d: {"paused": p, "schedule": "At 00:00", "last_run_state": "success",

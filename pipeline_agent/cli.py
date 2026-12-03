@@ -127,7 +127,7 @@ def _enable_system_dag(ws, wait_s: float = 120) -> None:
             info = af.dag_info(SYSTEM_DAG)
             if info is not None:
                 if info.get("paused"):
-                    af.unpause(SYSTEM_DAG)
+                    af.schedule_detection()
                 print(f"detection: DAG {SYSTEM_DAG} is scheduled every {ws.detection.get('interval_minutes', 5):g} min")
                 return
         except afl.AirflowError as ex:

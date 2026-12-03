@@ -39,7 +39,7 @@ class Service:
         ws.apply_timezone()
         ws.ensure_dirs()
         self.ws, self.log = ws, log
-        self.port = port or ws.dashboard_port
+        self.port = ws.dashboard_port if port is None else port      # 0: any free port (tests)
         self.started_at = dt.datetime.now().astimezone().isoformat(timespec="seconds")
         self.paths = Paths.from_workspace(ws)
         self.settings = Settings.from_workspace(ws)
@@ -160,7 +160,7 @@ class Service:
     def poll_airflow(self) -> None:
         """One poll: refresh the DAG status, write the run-state snapshot, turn run-health findings
         into incidents (a failed run becomes an incident and a "pipeline broke" alert)."""
-        from .dashboard.airflow import write_snapshot
+        from .dashboard.airflow import DETECTION_DAG, write_snapshot
         from .detection import config as C
         from .detection.checks.run_health import runtime_findings
         from .detection.manifest import load_manifests
@@ -170,6 +170,12 @@ class Service:
             self.poller.update(error=msg)
             return
         dags = self.airflow.status_all()
+        if (dags.get(DETECTION_DAG) or {}).get("paused"):
+            # detection must stay scheduled while the service runs (a DAG paused in an earlier
+            # session, or by hand in Airflow, would otherwise silently stop it)
+            self.airflow.schedule_detection()
+            dags[DETECTION_DAG]["paused"] = False
+            self.log(f"airflow-poller: DAG {DETECTION_DAG} was paused; unpaused (detection stays scheduled)")
         self.airflow_status.put(dags)
         write_snapshot(dags, self.ws.airflow_snapshot)
         self.poller.update(last_ok_at=dt.datetime.now().isoformat(timespec="seconds"), error="",

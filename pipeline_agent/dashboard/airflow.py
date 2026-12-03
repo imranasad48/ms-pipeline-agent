@@ -40,6 +40,9 @@ def manageable(pipelines_dir, dag_id: str) -> bool:
     return (Path(pipelines_dir) / f"{dag_id}_dag.py").is_file()
 
 
+DETECTION_DAG = "detection_watch"
+
+
 def system_dag_ids() -> set:
     """DAG ids shipped with the package (pipeline_agent/airflow/dags/<id>.py, dag_id == file stem)."""
     return {p.stem for p in SYSTEM_DAGS_DIR.glob("*.py") if not p.name.startswith("_")}
@@ -181,6 +184,11 @@ class AirflowCLI:
     def pause(self, dag_id: str) -> None:
         self._guard(dag_id)
         self._exec(["airflow", "dags", "pause", dag_id])
+
+    def schedule_detection(self) -> None:
+        """Unpause the detection DAG: the one system DAG the platform itself keeps scheduled (people
+        and jobs can never pause, trigger or delete a system DAG through this class)."""
+        self._exec(["airflow", "dags", "unpause", DETECTION_DAG])
 
     def delete(self, dag_id: str) -> None:
         """Remove the DAG's records (runs, task instances) from Airflow's database."""
