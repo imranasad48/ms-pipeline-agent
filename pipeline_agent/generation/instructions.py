@@ -64,9 +64,13 @@ The SOURCE PROFILE below was measured from the files. Use it:
     plus hard bounds where the meaning demands them (a quantity cannot be negative, a percentage
     stays within 0..100);
   - closed_sets only for categories fixed by definition (types, units, currencies, flags, codes of
-    a fixed list), from closed_set_candidates. Not for identifiers of entities (new ones appear; a
-    reference checks them), not for status or state columns of events (a state the history has not
-    shown yet is news, not bad data), not for names or free text;
+    a fixed list), from closed_set_candidates. NEVER an identifier: no column the profile lists
+    under identifier_columns (a key, a column nearly unique within a file, a column contained in
+    another source's key), no column that is a source's key, no column that is the child of a
+    reference, however few distinct values the history shows (new customers, devices and orders
+    appear; the reference checks them). The validator rejects such a contract. Also not for status
+    or state columns of events (a state the history has not shown yet is news, not bad data), not
+    for names or free text;
   - null_tolerance 1.0 only for free-text columns that are often empty;
   - ordering for time columns the profile shows inside each file's period; series when the
     profile shows an entity with regular readings;
@@ -83,8 +87,9 @@ The SOURCE PROFILE below was measured from the files. Use it:
     there).
   - a source that `declared_in` shows in another pipeline's contract is SHARED: copy that
     declaration exactly (every field except `observed`); a shared source must be identical in
-    every contract. A source the profile shows declared only by the pipeline you are replacing
-    keeps that source id.
+    every contract. The one exception: where that declaration breaks a rule above (the validator
+    says so), declare the source correctly here; the other contract is then replaced next. A source
+    the profile shows declared only by the pipeline you are replacing keeps that source id.
 
 THE PIPELINE MODULE
 Follow RUNTIME exactly. Only `from pipeline_agent.runtime import Pipeline`, pandas, numpy and the
@@ -94,6 +99,10 @@ paths, no environment variables, no open(), no database connections, no os/sys/s
 runtime reads, loads and records. Return the destination table without the load-time column.
 Keep the transform faithful to the TASK; when the TASK asks to keep data "as it is", do not drop or
 alter those rows.
+A table column that has the name of a source field holds that field's values as delivered. A value
+you compute (a total, a converted unit, a cleaned or combined value, a default filled in) gets a
+name of its own; it never replaces the source field under the source's name. The test run compares
+every such column with its source and fails when the values are not the source's.
 
 WORKFLOW
 1. Read the TASK and the SOURCE PROFILE below (you may Read source files under the data root

@@ -208,6 +208,66 @@ def run_all(checks: list, table: pd.DataFrame, ctx) -> list:
     return out
 
 
+SOURCE_NAME_SHARE = 0.01     # more than this share of a column's distinct values absent from the source
+
+
+def _canon(v):
+    """One comparable form for a value as the table holds it and as the source delivered it."""
+    if _isna(v):
+        return None
+    if isinstance(v, (bool, int, float)) or type(v).__module__ == "numpy":
+        try:
+            return format(float(v), ".9g")
+        except (TypeError, ValueError):
+            return str(v)
+    if hasattr(v, "isoformat"):
+        t = pd.Timestamp(v)
+        return (t.tz_convert("UTC").tz_localize(None) if t.tzinfo is not None else t).isoformat()
+    s = str(v).strip()
+    try:
+        return format(float(s), ".9g")
+    except ValueError:
+        pass
+    if len(s) >= 10 and s[:4].isdigit() and s[4] == "-" and s[7] == "-":
+        try:
+            t = pd.Timestamp(s)
+            return (t.tz_convert("UTC").tz_localize(None) if t.tzinfo is not None else t).isoformat()
+        except (ValueError, TypeError):
+            pass
+    return s
+
+
+def derived_under_source_names(table: pd.DataFrame, sources, load_time_column=None) -> list:
+    """Table columns that carry a source column's name but not its values.
+
+    A column named like a field of a source the transform read must hold that field as delivered
+    (rows may be dropped or repeated; values may not be computed). [{column, sources, differing,
+    distinct, examples}] for every column where more than SOURCE_NAME_SHARE of the distinct values
+    appear in no source under that name."""
+    out = []
+    read = [sid for sid in sources.ids if sid in sources.as_read]
+    frames: dict = {}
+    for col in table.columns:
+        if col == load_time_column:
+            continue
+        owners = [sid for sid in read if col in sources.schema(sid)]
+        if not owners:
+            continue
+        have = {_canon(v) for v in table[col].unique()} - {None}
+        if not have:
+            continue
+        known = set()
+        for sid in owners:
+            if sid not in frames:
+                frames[sid] = sources.read_as_transform(sid)
+            known |= {_canon(v) for v in frames[sid][col].unique()}
+        missing = sorted(have - known)
+        if missing and len(missing) / len(have) > SOURCE_NAME_SHARE:
+            out.append({"column": col, "sources": owners, "differing": len(missing), "distinct": len(have),
+                        "examples": missing[:3]})
+    return out
+
+
 def format_line(r: CheckResult) -> str:
     head = f"[validate] {'PASS' if r.passed else 'FAIL'} {r.id} rows={r.rows_checked} failing={r.failing_rows}"
     if r.passed:

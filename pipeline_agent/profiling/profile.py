@@ -52,6 +52,8 @@ MAX_FILES = 24
 HOURLY_DAYS = 3          # hourly sources: sample whole days, so keys are measured per date as detection does
 MAX_PARENT_FILES = 400
 CLOSED_SET_MAX = 30
+NEAR_UNIQUE_SHARE = 0.9          # distinct / non-null within a file: the column names records, not categories
+NEAR_UNIQUE_MIN_VALUES = 10      # ... judged only on files with at least this many values
 FORMAT_BY_EXT = {".csv": "csv", ".tsv": "csv", ".txt": "csv", ".json": "json", ".jsonl": "jsonl",
                  ".ndjson": "jsonl", ".xlsx": "xlsx", ".db": "sqlite", ".sqlite": "sqlite",
                  ".sqlite3": "sqlite"}
@@ -504,10 +506,32 @@ def profile_entry(entry: dict, data_root: Path, restricted=(), max_files: int = 
     out["closed_set_candidates"] = [c["name"] for c in out["columns"]
                                     if c["type"] == "string" and 2 <= c["distinct"] <= CLOSED_SET_MAX
                                     and c["non_null"] >= 5 * c["distinct"]]
+    _identifiers(out)
     out["series_candidates"] = _series(ok, out["columns"])
     if pers and len(rels) > 1:
         out["delivery"] = _delivery(root, rels, pers, probe, tokens, keys)
     return out
+
+
+def _identifiers(prof: dict) -> None:
+    """`identifier_columns`: columns that name records or entities (a single-column key, a column
+    whose values are nearly all distinct within a file, a column contained in another source's
+    key). New identifiers appear all the time, so such a column is never a closed-set candidate."""
+    why: dict = {}
+    names = {c["name"] for c in prof.get("columns") or [] if c["type"] in ("string", "int64")}
+    for k in prof.get("candidate_keys") or []:
+        if len(k["columns"]) == 1 and k["columns"][0] in names:
+            why.setdefault(k["columns"][0], "key: unique within each file")
+    for c in prof.get("columns") or []:
+        if c.get("near_unique_within_file"):
+            why.setdefault(c["name"], "near-unique: " + c["near_unique_within_file"])
+    for r in prof.get("references") or []:
+        if r.get("parent_column_unique_within_each_file"):
+            why.setdefault(r["column"], f"reference child: contained in {r['parent']}.{r['parent_column']}")
+    order = [c["name"] for c in prof.get("columns") or []]
+    prof["identifier_columns"] = [{"column": c, "why": why[c]} for c in order if c in why]
+    if "closed_set_candidates" in prof:
+        prof["closed_set_candidates"] = [c for c in prof["closed_set_candidates"] if c not in why]
 
 
 def _periods(rels: list, pers: dict) -> dict:
@@ -587,6 +611,7 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
         vals, nulls, total = [], 0, 0
         per_date_unique, sorted_files, files_with = True, 0, 0
         within, within_n = 0, 0
+        nu_distinct, nu_values = 0, 0
         seen_by_date: dict = {}
         for rel, p in ok:
             if c not in p.columns:
@@ -596,6 +621,9 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             nn = [v for v in fv if not _null(v, tokens)]
             nulls += len(fv) - len(nn)
             vals += nn
+            if len(nn) >= NEAR_UNIQUE_MIN_VALUES:
+                nu_distinct += len({json.dumps(v, default=str) for v in nn})
+                nu_values += len(nn)
             seen = seen_by_date.setdefault(_date_group(rel, pers), set())
             for v in nn:
                 k = json.dumps(v, default=str)
@@ -615,6 +643,8 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             if len(ex) == 3:
                 break
         rec["examples"] = [v[:40] if isinstance(v, str) else v for v in ex]
+        if nu_values and typ in ("string", "int64") and nu_distinct / nu_values >= NEAR_UNIQUE_SHARE:
+            rec["near_unique_within_file"] = f"{round(100 * nu_distinct / nu_values, 1)}% of values are distinct"
         if note:
             rec["note"] = note
         if present[c] != n_files:
@@ -852,6 +882,7 @@ def _references(profiles: list, specs: dict, contracts: list, root: Path, tokens
         found.sort(key=lambda f: (f["column"], not f["parent_column_unique_within_each_file"],
                                   f["child_values_inside"] != "100.0%", f["parent"]))
         prof["references"] = found[:30]
+        _identifiers(prof)                 # again: a reference child is an identifier too
 
 
 # ------------------------------------------------------------------ selection + entry point

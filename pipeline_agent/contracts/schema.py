@@ -271,6 +271,11 @@ def _source(e: _Errors, where: str, s) -> None:
                     e.at(w, "learn: false and no bound: nothing to check (drop the entry)")
     if "closed_sets" in s:
         _columns(e, f"{where}.closed_sets", s["closed_sets"], schema)
+        keys = {u[0] for u in s.get("unique") or [] if isinstance(u, list) and len(u) == 1}
+        for c in s["closed_sets"] if isinstance(s["closed_sets"], list) else []:
+            if c in keys:
+                e.at(f"{where}.closed_sets", f"{c!r} is this source's key: an identifier is never a closed "
+                                             "set (new ones appear); drop it from closed_sets")
     if "ordering" in s:
         o = s["ordering"]
         if e.keys(f"{where}.ordering", o, ORDERING_KEYS, {"time_column"}):
@@ -423,17 +428,72 @@ def _comparable(s: dict) -> dict:
     return {k: v for k, v in s.items() if k != "observed"}
 
 
-def validate_set(contracts: dict) -> list:
-    """Cross-contract errors. ``contracts`` maps a name (file) -> raw document (already valid)."""
-    e = _Errors()
-    defs: dict = {}
+def shared_sources(contracts: dict) -> list:
+    """Sources declared by more than one contract: [{source, contracts, identical, differing_fields}].
+    ``contracts`` maps a name (file) -> raw document."""
+    by: dict = {}
+    for name, raw in sorted(contracts.items()):
+        for s in (raw.get("sources") or []) if isinstance(raw, dict) else []:
+            if isinstance(s, dict) and s.get("id"):
+                by.setdefault(s["id"], []).append((name, _comparable(s)))
+    out = []
+    for sid, decls in sorted(by.items()):
+        if len(decls) < 2:
+            continue
+        first = decls[0][1]
+        fields = sorted({k for _, d in decls[1:] for k in set(first) | set(d) if first.get(k) != d.get(k)})
+        out.append({"source": sid, "contracts": [n for n, _ in decls], "identical": not fields,
+                    "differing_fields": fields})
+    return out
+
+
+def closed_identifiers(contracts: dict) -> list:
+    """[(contract name, source id, column, reference's contract)]: a closed set declared on a column
+    that is the child of a reference. The reference already says which values may appear; a closed
+    set on an identifier turns every new entity into an incident."""
+    children: dict = {}
+    for name, raw in sorted(contracts.items()):
+        for r in raw.get("references") or []:
+            children.setdefault((r["child"]["source"], r["child"]["column"]), name)
+    out = []
     for name, raw in sorted(contracts.items()):
         for s in raw.get("sources") or []:
-            if s["id"] in defs and _comparable(defs[s["id"]][1]) != _comparable(s):
+            for c in s.get("closed_sets") or []:
+                if (s["id"], c) in children:
+                    out.append((name, s["id"], c, children[(s["id"], c)]))
+    return out
+
+
+def stale_contracts(contracts: dict) -> set:
+    """Names of contracts that no longer validate on their own under the current rules: such a
+    contract has to be replaced, and nobody is asked to copy its declarations."""
+    return {name for name, raw in contracts.items() if validate_contract(raw)} | {
+        name for name, _, _, _ in closed_identifiers(contracts)}
+
+
+def validate_set(contracts: dict, superseded=()) -> list:
+    """Cross-contract errors. ``contracts`` maps a name (file) -> raw document (already valid).
+
+    ``superseded``: contracts known to be invalid on their own (stale_contracts), given when a
+    replacement is being validated next to them: their source declarations are not what a shared
+    source is compared with, and their own errors are not repeated here."""
+    e = _Errors()
+    defs: dict = {}
+    superseded = set(superseded)
+    for name, raw in sorted(contracts.items(), key=lambda kv: (kv[0] in superseded, kv[0])):
+        for s in raw.get("sources") or []:
+            if (s["id"] in defs and name not in superseded
+                    and _comparable(defs[s["id"]][1]) != _comparable(s)):
                 e.at(f"{name}: sources.{s['id']}",
                      f"declared differently in {defs[s['id']][0]}: a shared source must be "
                      "declared identically in every contract")
             defs.setdefault(s["id"], (name, s))
+    for name, sid, col, ref in closed_identifiers(contracts):
+        if name not in superseded:
+            e.at(f"{name}: sources.{sid}.closed_sets",
+                 f"{col!r} is the child of a reference" + (f" (in {ref})" if ref != name else "")
+                 + ": an identifier is never a closed set (new ones appear; the reference checks "
+                   "them); drop it from closed_sets")
     for name, raw in sorted(contracts.items()):
         for i, r in enumerate(raw.get("references") or []):
             for where, side in [(f"references[{i}].child", r["child"])] + [

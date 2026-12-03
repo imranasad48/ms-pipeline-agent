@@ -11,7 +11,14 @@ generate/replace`, healing's apply and the agent's own self-test all run this on
      modules; no open/eval/exec, no os/sys/subprocess, no paths; exactly one Pipeline("<id>"), one
      @pipeline.transform, and a @pipeline.check for exactly the custom checks;
   4. a run through the runtime into a scratch warehouse (python -m pipeline_agent.runtime run):
-     every phase passes, every declared check is reported on its own and passes, rows > 0.
+     every phase passes, every declared check is reported on its own and passes, rows > 0;
+  5. generation only (``source_names``): no table column carries a source field's name with values
+     that are not that field's (a derived value gets its own name).
+
+An identifier (a key, the child of a reference, a column nearly unique within a file) is never a
+closed set: rejected in step 2. Another contract that no longer validates on its own is
+*superseded*: the staged contract is not asked to copy its declarations, and a warning says it has
+to be replaced next.
 """
 from __future__ import annotations
 
@@ -167,8 +174,16 @@ def contract_problems(raw, pid: str, others: dict, data_root: Path, restricted=(
         errors.append(f"contract: pipeline_id is {raw.get('pipeline_id')!r}, expected {pid!r}")
     if "orchestration" not in raw:
         errors.append("contract: a generated pipeline needs `orchestration` (a runtime contract, docs/runtime.md)")
-    set_errs = validate_set({**others, f"{pid}.yaml": raw})
+    from ..contracts.schema import stale_contracts
+    stale = stale_contracts(others)
+    set_errs = validate_set({**others, f"{pid}.yaml": raw}, superseded=stale)
     errors += [f"contract set: {e}" for e in set_errs]
+    mine = {s["id"] for s in raw["sources"]}
+    for name in sorted(stale):
+        if mine & {s["id"] for s in others[name].get("sources") or []}:
+            warnings.append(f"contract set: {name} shares a source with this contract and no longer validates "
+                            "on its own; its declaration was not copied. Replace that pipeline next "
+                            "(until then the workspace's contracts do not validate as a set)")
     table = raw["destination"]["table"]
     owner = next((n for n, r in others.items() if (r.get("destination") or {}).get("table") == table), None)
     if owner:
@@ -186,7 +201,7 @@ def contract_problems(raw, pid: str, others: dict, data_root: Path, restricted=(
 
 
 def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: str | None = None,
-               timeout: int = 1800) -> dict:
+               timeout: int = 1800, source_names: bool = False) -> dict:
     """A full run through the runtime into staging/scratch/warehouse.db (a child process)."""
     scratch = Path(staging) / "scratch"
     shutil.rmtree(scratch, ignore_errors=True)
@@ -201,8 +216,10 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
         argv += ["--restricted", r]
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
            "PYTHONPATH": str(REPO) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
-    for k in ("PA_RT_CONTRACTS",):
+    for k in ("PA_RT_CONTRACTS", "PA_RT_SOURCE_NAMES"):
         env.pop(k, None)
+    if source_names:
+        env["PA_RT_SOURCE_NAMES"] = "1"
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=timeout,
                               cwd=str(staging))
@@ -217,7 +234,7 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
 
 def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: Path, restricted=(),
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
-                    python: str | None = None) -> Report:
+                    python: str | None = None, source_names: bool = False) -> Report:
     """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
     workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out."""
     staging = Path(staging)
@@ -268,7 +285,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         if rep.errors and run:
             rep.lines.append("test run: not started (fix the errors above first)")
         return rep
-    res = run_staged(staging, pid, data_root, restricted, python)
+    res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names)
     rep.run = res.get("run")
     for k, v in (res.get("results") or {}).items():
         if k.startswith("step:") and v != "pass":
@@ -289,6 +306,11 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
     if rep.run:
         rep.lines.append(f"  rows read {rep.run.get('rows_read')}, built {rep.run.get('rows_built')}, "
                          f"written {rep.run.get('rows_written')}")
+    for ln in (res.get("output") or "").splitlines():
+        if ln.startswith("[source-names] "):
+            rep.errors.append("derived value under a source field's name: " + ln[len("[source-names] "):]
+                              + ". Keep the source's values under its name and give the derived value "
+                                "its own column name")
     tail = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[extract]", "[transform]"))]
     rep.lines += ["  " + ln for ln in tail[:20]]
     return rep

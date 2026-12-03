@@ -17,6 +17,9 @@ from pathlib import Path
 
 from . import periods as P
 
+NEAR_UNIQUE_SHARE = 0.9          # as in profiling/profile.py
+NEAR_UNIQUE_MIN_VALUES = 10
+
 
 def _sample(items: list, n: int = 5) -> list:
     if len(items) <= n:
@@ -50,12 +53,18 @@ def check_source(spec, data_root: Path, restricted=()) -> tuple[list, list]:
         rels = [rel]
     from ..detection.config import load_config
     tokens = load_config(workspace=False)["nulls"]["null_tokens"]
+    near = {c: [0, 0] for c in spec.closed_sets}        # column -> [distinct, values] over the sample
     for rel in _sample(rels):
         p = profile_file(_slot(spec, root, rel, None, None), spec, tokens)
         if p.status != "ok":
             errors.append(f"{sid}: {rel} is {p.status} with the declared reader options"
                           + (f" ({p.detail})" if p.detail else ""))
             continue
+        for c, acc in near.items():
+            vals = [str(r.get(c)) for r in p.records or [] if r.get(c) not in (None, "") and str(r.get(c)) not in tokens]
+            if len(vals) >= NEAR_UNIQUE_MIN_VALUES:
+                acc[0] += len(set(vals))
+                acc[1] += len(vals)
         missing = [c for c in spec.expected_schema if c not in p.columns]
         if missing and p.row_count:
             (errors if len(missing) == len(spec.expected_schema) else warnings).append(
@@ -75,6 +84,11 @@ def check_source(spec, data_root: Path, restricted=()) -> tuple[list, list]:
                 bad = [v for v in vals if not _iso(v)]
                 if vals and len(bad) == len(vals):
                     errors.append(f"{sid}: {what} time column {col} is not an ISO timestamp in {rel}")
+    for c, (distinct, values) in near.items():
+        if values and distinct / values >= NEAR_UNIQUE_SHARE:
+            errors.append(f"{sid}: closed_sets names {c}, but {round(100 * distinct / values)}% of its values "
+                          "are distinct within a file: it identifies records, and an identifier is never a "
+                          "closed set; drop it from closed_sets")
     return errors, warnings
 
 

@@ -20,7 +20,7 @@ def cmd_selftest(a) -> int:
     cfg = json.loads((st / "context" / "job.json").read_text())
     rep = validate_staged(st, cfg["pipeline_id"], st / "context" / "contracts", Path(cfg["data_root"]),
                           tuple(cfg.get("restricted") or ()), warehouse=None, run=not a.no_run,
-                          python=cfg.get("python"))
+                          python=cfg.get("python"), source_names=True)
     prev = cfg.get("previous_table")
     if cfg.get("kind") == "replace" and prev and rep.table and rep.table != prev:
         rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")

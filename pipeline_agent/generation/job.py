@@ -93,7 +93,7 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
     pid = req["pipeline_id"]
     replacing = pid if req.get("kind") == "replace" else None
     rep = validate_staged(staging_dir(job_dir), pid, Path(workspace_root) / "contracts", data_root, restricted,
-                          warehouse=warehouse, replacing=replacing, run=run, python=python)
+                          warehouse=warehouse, replacing=replacing, run=run, python=python, source_names=True)
     prev = req.get("previous_table")
     if replacing and prev and rep.table and rep.table != prev:
         rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")

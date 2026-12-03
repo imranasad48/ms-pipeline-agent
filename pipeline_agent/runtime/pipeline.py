@@ -28,6 +28,7 @@ the warehouse's run metadata (runtime/metadata.py), including its failure.
 """
 from __future__ import annotations
 
+import os
 import pickle
 import re
 import shutil
@@ -197,6 +198,10 @@ class Pipeline:
         for cid in undeclared:
             log(f"[validate] WARNING {cid}: registered with @pipeline.check but not declared in the "
                 "contract; it does not run")
+        if os.environ.get("PA_RT_SOURCE_NAMES") == "1":      # asked for by the generation test run
+            for d in CK.derived_under_source_names(table, ctx.sources, raw["destination"].get("load_time_column")):
+                log(f"[source-names] {d['column']}: {d['differing']} of {d['distinct']} distinct value(s) are "
+                    f"not in {', '.join(d['sources'])}.{d['column']} (e.g. {', '.join(map(str, d['examples']))})")
         M.record_checks(loc.warehouse, self.id, run_id, results)
         failed = [r.id for r in results if not r.passed]
         log(f"[validate] {len(results) - len(failed)}/{len(results)} checks passed")
