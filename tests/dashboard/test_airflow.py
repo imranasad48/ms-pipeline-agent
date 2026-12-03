@@ -327,3 +327,20 @@ def test_airflow_snapshot_cli_refuses_cleanly_when_airflow_is_down(tmp_path, mon
     monkeypatch.setattr(da.AirflowCLI, "is_available", lambda self: (False, NOT_RUNNING))
     assert dm.main(["airflow-snapshot", "--workspace", str(ws.root), "--out", str(tmp_path / "s.json")]) == 1
     assert "Airflow is not running" in capsys.readouterr().err and not (tmp_path / "s.json").exists()
+
+
+def test_a_failed_hand_started_run_leaves_an_already_active_pipeline_active(server):
+    """Only a DAG the job unpaused is paused again: a pipeline that was running on its schedule
+    stays on it when a run started by hand fails (its failure is reported as an incident instead)."""
+    gw, m, port = server
+    m.wait(m.submit(form()), 60)
+    assert gw.af.paused["customers_daily"] is False                     # enabled by its generation job
+    gw.af.outcome = "failed"
+    n = len(gw.af.calls)
+    status, loc, _ = _req(port, "POST", "/pipeline/customers_daily/orchestrate", {})
+    job = m.wait(loc.rsplit("/", 1)[1], 60)
+    assert job["status"] == "failed"
+    assert gw.af.paused["customers_daily"] is False                     # still on its schedule
+    later = gw.af.calls[n:]
+    assert ("pause", "customers_daily") not in later and ("unpause", "customers_daily") not in later
+    assert "already active" in m.read_log(job["job_id"], 0, whole_lines=False)[0]

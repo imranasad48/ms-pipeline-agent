@@ -304,3 +304,19 @@ def test_dashboard_card_shows_redefined_checks_first_and_approve_needs_each_name
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ------------------------------------------------------------------ the agent's self-test command
+def test_the_self_test_command_never_names_a_restricted_pattern(tmp_path, monkeypatch):
+    """The agent's shell refuses any command that names a restricted file pattern; the prescribed
+    self-test (run on the case's scoped data, which holds no restricted file) must be runnable."""
+    from types import SimpleNamespace
+
+    from pipeline_agent.healing import agent as A
+    s = _workspace(tmp_path, _renamed, "schema.renamed:fare_eur->fare")
+    s = Settings(**{**s.__dict__, "restricted_files": ("answer_key.*", "error_manifest.*")})
+    monkeypatch.chdir(s.repo_root)                                      # a runtime root, as the staging copy is
+    cmd = A.selftest_command(s, SimpleNamespace(pipeline_id="trips", steps=[]))
+    assert "pipeline_agent.runtime" in cmd and "--restricted" not in cmd
+    assert "answer_key" not in cmd and "error_manifest" not in cmd
+    assert "--data-root case/data_root" in cmd and "--out agent_out/selftest.json" in cmd

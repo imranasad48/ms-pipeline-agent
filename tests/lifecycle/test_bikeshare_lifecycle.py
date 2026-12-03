@@ -410,3 +410,26 @@ def test_learning_leaves_out_periods_with_a_confirmed_incident(system):
     assert s.store.job(jid)["payload"]["sources"] == ["dock_feed", "rides"]
     assert s.work() == 1 and s.store.job(jid)["status"] == "succeeded"
     assert (s.ws.learned / "rides.yaml").exists()
+
+
+def test_a_heal_process_ended_by_a_service_stop_is_interrupted_not_crashed(system):
+    """`pa down` ends the heal's process group itself; the worker must read that as a stop (the job is
+    queued again and the attempt is not counted), never as a crashed heal."""
+    import signal
+    import subprocess
+
+    from pipeline_agent.worker import Interrupted
+    s = system
+    w = s.svc.worker
+    jid = s.store.enqueue("heal", {"incident_ids": []}, max_attempts=2)
+    job = s.store.lease(("heal",))
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    w._stop.set()                                   # the service is stopping ...
+    proc.send_signal(signal.SIGTERM)                # ... and has already ended the child
+    proc.wait()
+    try:
+        with pytest.raises(Interrupted):
+            w._wait(job, proc, 30)
+    finally:
+        w._stop.clear()
+    assert job["job_id"] == jid

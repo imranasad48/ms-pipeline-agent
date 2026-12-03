@@ -242,7 +242,9 @@ class Worker:
                     self._kill(proc)
                     raise HealCrashed(f"timed out after {timeout_s / 60:g} min; the process group was stopped")
                 time.sleep(0.2)
-            return proc.returncode
+            if self._stop.is_set() and proc.returncode != 0:
+                raise Interrupted()        # stopped with the service (stop() ends the children itself):
+            return proc.returncode         # not a crash, and not an attempt
         finally:
             with self._lock:
                 self._children.pop(job["job_id"], None)

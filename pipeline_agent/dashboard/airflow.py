@@ -229,7 +229,8 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
                 poll_s: float = 5.0, on_unpaused=lambda: None) -> dict:
     """wait parsed -> catchup check -> unpause -> trigger -> poll. Returns
     {ok, outcome: success|failed|cancelled|timeout, error, state, failed_task, log_tail, schedule, catchup,
-     unpaused}. On any unsuccessful end the DAG is paused again (if this call unpaused it)."""
+     unpaused}. On any unsuccessful end the DAG is paused again, but only if this call unpaused it:
+    a pipeline that was already active stays active when a run started by hand fails."""
     res = {"ok": False, "outcome": "failed", "error": "", "state": None, "failed_task": None, "log_tail": "",
            "schedule": None, "catchup": None, "unpaused": False}
 
@@ -285,10 +286,14 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
         if x:
             return stop(*x)
         # 3. unpause, 4. trigger
-        af.unpause(dag_id)
-        res["unpaused"] = True
-        on_unpaused()
-        log(f"airflow: DAG '{dag_id}' unpaused (it now runs on its schedule)")
+        was_paused = bool((af.dag_info(dag_id) or {}).get("paused", True))
+        if was_paused:
+            af.unpause(dag_id)
+            res["unpaused"] = True         # only then is it paused again when the run does not succeed
+            on_unpaused()
+            log(f"airflow: DAG '{dag_id}' unpaused (it now runs on its schedule)")
+        else:
+            log(f"airflow: DAG '{dag_id}' is already active (it stays on its schedule whatever this run does)")
         af.trigger(dag_id, run_id)
         log(f"airflow: triggered run {run_id}")
         # 5. poll
