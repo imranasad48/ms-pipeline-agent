@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 from html import escape as e
 
+from .data import state_label
 from .governance import audit_table
 from .layout import (Links, Raw, a, code, diff_files, diff_html, fmt_int, fmt_ts, fmt_utc, heading,  # noqa: F401
                      markdown_to_html, page, sev, status_class, table, tag)
@@ -43,12 +44,48 @@ later();
 })();</script>"""
 
 
+def redefined_names(red: dict) -> list:
+    """Names of the checks a proposal redefined (healing/redefined.py), in the order shown."""
+    from pipeline_agent.healing.redefined import names
+    return names(red or {})
+
+
+def redefined_card(red: dict) -> str:
+    """The definitions a proposal changed, before and after. Shown first on the card: a check the
+    fix rewrote cannot vouch for the fix."""
+    red = red or {}
+    rows = []
+    for c in red.get("checks") or []:
+        name = "validate() (every check of this pipeline)" if c["id"] == "*" else c["id"]
+        rows.append((name, c.get("change", "changed"), c.get("before", ""), c.get("after", "")))
+    for src in red.get("sources") or []:
+        rows.append((f"source:{src['id']}", "declaration changed: " + ", ".join(src.get("fields") or []),
+                     src.get("before", ""), src.get("after", "")))
+    if not rows:
+        return ""
+    body = "".join(f'<tr><td><code>{e(n)}</code><br><span class="muted">{e(ch)}</span></td>'
+                   f'<td><pre class="def">{e(str(bf))}</pre></td><td><pre class="def">{e(str(af))}</pre></td></tr>'
+                   for n, ch, bf, af in rows)
+    return ('<div class="redefined"><h3>This proposal changes check definitions</h3>'
+            f'<p><b>{len(rows)} definition(s) are different after this fix.</b> A check the fix redefined is '
+            'never counted as evidence that the fix works. Read each change: approving asks you to confirm '
+            'each of them by name.</p>'
+            '<table><thead><tr><th>check</th><th>before</th><th>after</th></tr></thead><tbody>'
+            + body + "</tbody></table></div>")
+
+
 def _ready_card(r: dict, live: bool, generating: dict | None = None) -> str:
     pid = e(r["proposal_id"])
     files = diff_files(r["diff"])
+    red = r.get("redefined") or {}
+    need = redefined_names(red)
+    ids = r.get("incident_ids") or [r["incident_id"]]
     body = [f'<section class="card ready"><h2>Awaiting your approval &mdash; <code>{pid}</code></h2>',
             f'<p class="sub">{e(r["pipeline_id"])} &middot; <code>{e(r["check_id"])}</code> &middot; '
-            f'incident <code>{e(r["incident_id"])}</code> &middot; agent decision: {e(r["decision"] or "-")}</p>',
+            + (f'period {e(str(r["period"]))} &middot; ' if r.get("period") else "")
+            + f'incident{"s" if len(ids) > 1 else ""} ' + ", ".join(f"<code>{e(i)}</code>" for i in ids)
+            + f' &middot; agent decision: {e(r["decision"] or "-")}</p>',
+            redefined_card(red),
             '<h3>Diagnosis</h3>',
             f'<div class="md">{markdown_to_html(r["diagnosis"]) or "<p class=empty>No diagnosis recorded.</p>"}</div>',
             '<h3>Proposed change</h3>', diff_html(r["diff"]) if r["diff"] else '<p class="empty">No diff.</p>',
@@ -66,11 +103,17 @@ def _ready_card(r: dict, live: bool, generating: dict | None = None) -> str:
                 '<details class="confirm"><summary class="btn approve">Approve &amp; apply&hellip;</summary>'
                 '<div class="confirm-box">'
                 f'<p><b>This changes production.</b> Files overwritten with the staged version: {changes}.</p>'
-                f'<p>Incident <code>{e(r["incident_id"])}</code> moves to <code>resolved_pending_verification</code>; '
-                'the decision is logged with your name, channel <code>dashboard</code> and the time.</p>'
+                f'<p>The incident{"s" if len(ids) > 1 else ""} move{"" if len(ids) > 1 else "s"} to <code>applied</code> and '
+                'the fix is verified (the pipeline runs through Airflow, the affected periods are re-evaluated): '
+                'resolved only if both are clean. The decision is logged with your name, channel '
+                '<code>dashboard</code> and the time.</p>'
                 f'<form method="post" action="/approve"><input type="hidden" name="proposal_id" value="{pid}">'
                 '<input type="hidden" name="confirm" value="apply">'
-                '<button class="approve" type="submit">Confirm apply to production</button></form>'
+                + ((f'<p class="warn"><b>Second confirmation.</b> This proposal redefines {len(need)} check(s). '
+                    'Tick each one to confirm you have read its definition before and after:</p>'
+                    + "".join(f'<label class="confirm-check"><input type="checkbox" name="confirm_check" '
+                              f'value="{e(n)}" required> <code>{e(n)}</code></label>' for n in need)) if need else "")
+                + '<button class="approve" type="submit">Confirm apply to production</button></form>'
                 '</div></details>')
         body.append(
             '<div class="actions">' + approve +
@@ -93,30 +136,51 @@ def pipelines_table(pipelines: list[dict], open_by_pipeline: dict, links: Links)
                  {4, 5}, empty="No manifests found.")
 
 
+def state_tag(r: dict) -> Raw:
+    return tag(state_label(r), status_class(str(r.get("status") or "")))
+
+
 def incident_rows(records: list[dict], links: Links, with_pipeline: bool = True) -> list[list]:
-    return [[r["business_date"], sev(r["severity"]),
+    return [[r["period"], sev(r["severity"]), state_tag(r),
              *([a(links.pipeline(r["pipeline_id"]), r["pipeline_id"])] if with_pipeline else []),
              r["source_id"], code(r["check_id"]), r.get("check_family", ""), code(r["incident_id"])]
             for r in records]
 
 
-INCIDENT_HEADERS = ["date", "severity", "pipeline", "source", "check", "family", "id"]
+INCIDENT_HEADERS = ["period", "severity", "state", "pipeline", "source", "check", "family", "id"]
+
+
+def runtime_banner(rt: dict | None) -> str:
+    """What the service is doing right now: replay clock, running heals and verifications."""
+    if not rt:
+        return ""
+    out = []
+    ck = rt.get("clock") or {}
+    if ck.get("mode") == "replay":
+        out.append('<section class="card notice warn replay"><b>Replay mode.</b> Schedule checks judge time as of '
+                   f'<code>{e(str(ck.get("as_of", "")))}</code>, not the wall clock. '
+                   '<code>pa clock advance &lt;duration&gt;</code> moves it; <code>pa clock live</code> returns to now.</section>')
+    for j in (rt.get("queue") or {}).get("open") or []:
+        if j["kind"] in ("heal", "verify"):
+            verb = {"heal": "Healing", "verify": "Verifying an approved fix for"}[j["kind"]]
+            out.append(f'<section class="card notice warn">{verb} <code>{e(str(j.get("what") or ""))}</code> '
+                       f'({e(j["status"])}, attempt {e(str(j["attempts"]))}) &mdash; '
+                       + ("a proposal will appear here when ready." if j["kind"] == "heal"
+                          else "the incident resolves only if the run and the re-evaluated periods are clean.")
+                       + "</section>")
+    return "".join(out)
 
 
 def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: str = "",
-           flash_error: bool = False, generating: dict | None = None) -> str:
+           flash_error: bool = False, generating: dict | None = None, runtime: dict | None = None) -> str:
     links = Links(live, {p["pipeline_id"] for p in d["pipelines"]})
     inc = d["incidents"]
     sev_counts = inc["by_severity"]
-    orch = d.get("orchestrator") or {}
     pending = d["proposal_counts"].get("READY_FOR_APPROVAL", 0)
     s = []
     if flash:
         s.append(f'<section class="card notice{" err" if flash_error else ""}">{e(flash)}</section>')
-    if orch.get("state") == "healing":
-        s.append(f'<section class="card notice warn">Orchestrator is healing incident '
-                 f'<code>{e(orch.get("incident_id", ""))}</code> (<code>{e(orch.get("check_id", ""))}</code>) '
-                 f'since {e(fmt_ts(orch.get("since", "")))} &mdash; a proposal will appear here when ready.</section>')
+    s.append(runtime_banner(runtime))
     ready = d.get("ready", [])
     s += [_ready_card(r, live, generating) for r in ready]
     if not ready:
@@ -136,16 +200,17 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
     s += [f'<section class=card><h2>Pipelines <a class="more" href="{e(links.pipelines())}">all pipelines &rarr;</a></h2>',
           pipelines_table(d["pipelines"], inc.get("by_pipeline", {}), links), "</section>"]
 
-    other = ", ".join(f"{e(k)}={v}" for k, v in inc["status_counts"].items() if k != "open") or "none"
+    other = ", ".join(f"{e(k)}={v}" for k, v in sorted(inc["status_counts"].items())) or "none"
     s += [f'<section class=card><h2>Open incidents <a class="more" href="{e(links.incidents())}">all incidents &rarr;</a></h2>',
           f'<p class="sub">{inc["open"]} open of {inc["total"]} recorded'
-          + (f" &middot; business dates {e(inc['date_range'][0])} &rarr; {e(inc['date_range'][1])}"
-             if inc["date_range"] else "") + f"; other statuses: {other}</p>",
+          + (f" &middot; {inc['needs_human']} need a human" if inc.get("needs_human") else "")
+          + (f" &middot; periods {e(inc['date_range'][0])} &rarr; {e(inc['date_range'][1])}"
+             if inc["date_range"] else "") + f"; by state: {other}</p>",
           "<h3>Most recent open</h3>",
           table(INCIDENT_HEADERS, incident_rows(inc["recent_open"][:8], links), empty="No open incidents."),
-          "<h3>Recently resolved / closed</h3>",
-          table(["date", "status", "pipeline", "check", "id"],
-                [[r["business_date"], tag(r["status"]), a(links.pipeline(r["pipeline_id"]), r["pipeline_id"]),
+          "<h3>Recently resolved</h3>",
+          table(["period", "state", "pipeline", "check", "id"],
+                [[r["period"], state_tag(r), a(links.pipeline(r["pipeline_id"]), r["pipeline_id"]),
                   code(r["check_id"]), code(r["incident_id"])] for r in inc.get("recent_closed", [])[:5]],
                 empty="Nothing resolved yet."),
           "</section>"]

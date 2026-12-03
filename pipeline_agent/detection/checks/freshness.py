@@ -22,6 +22,9 @@ def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context)
     groups: dict[str, dict] = {}
     late: dict = {}
     for p in profiles:
+        if (p.status == "missing" and ctx.as_of is not None and p.slot.available_at is not None
+                and ctx.as_of < p.slot.available_at + tol):
+            continue                            # not due yet by the workspace clock
         ctx.stats.evaluate("freshness.file")
         if p.status != "ok":
             groups.setdefault(_KIND[p.status], {})[p.rel] = (
@@ -32,6 +35,8 @@ def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context)
             continue
         # Use the later of file mtime and the file's own declared generation time (if any).
         arrived = max(t for t in (p.mtime, p.generated_at) if t is not None)
+        if ctx.replay and ctx.as_of is not None and arrived > ctx.as_of:
+            continue                            # written after the replayed time: no arrival time in it
         delay = arrived - avail
         ctx.stats.utilisation("freshness.late_file", max(delay.total_seconds(), 0.0),
                               tol.total_seconds())

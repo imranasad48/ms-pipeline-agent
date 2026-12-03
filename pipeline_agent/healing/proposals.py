@@ -13,13 +13,11 @@ from pathlib import Path
 
 import yaml
 
-from pipeline_agent.detection.incidents import mark_resolved_pending_verification
-
 from .case import sha256
 from .settings import Settings
 from .verdict import READY, table_rows
 
-APPLIED, REJECTED = "APPLIED", "REJECTED"
+APPLIED, REJECTED, SUPERSEDED = "APPLIED", "REJECTED", "SUPERSEDED"
 
 
 # ------------------------------------------------------------------ index
@@ -30,7 +28,7 @@ def _read_index(settings: Settings) -> dict:
 
 @contextlib.contextmanager
 def _index_lock(settings: Settings):
-    """Cross-process lock: the orchestrator and the dashboard both write index.json."""
+    """Lock around index.json: the service's worker, its request handlers and host commands write it."""
     settings.proposals_dir.mkdir(parents=True, exist_ok=True)
     with open(settings.proposals_dir / ".index.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -50,7 +48,7 @@ def update_index(settings: Settings, proposal_id: str, **fields) -> None:
 
 # ------------------------------------------------------- tracked records
 RECORD_FILES = ("proposal.md", "case.json", "baseline.json", "validation.json", "diff.patch",
-                "rejection.json", "agent_transcript.txt", "decision.json")
+                "rejection.json", "agent_transcript.txt", "decision.json", "redefined.json")
 RECORD_CASE_FILES = ("staging/agent_out/diagnosis.md", "staging/agent_out/decision.json")
 
 
@@ -125,19 +123,23 @@ def manifest_policy(root: Path, pipeline_id: str, rel: str | None = None) -> dic
 
 # ------------------------------------------------------------ proposal.md
 def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
-                    diff: str, validation: dict | None, notes: list) -> str:
+                    diff: str, validation: dict | None, notes: list, redefined: dict | None = None) -> str:
+    from . import redefined as R
     inc = case.incident
+    targets = case.targets or [inc]
     L = [f"# Proposal {case.proposal_id}", "",
-         f"**Verdict: {verdict}**", "",
-         f"- Incident: `{inc['incident_id']}`  ({inc['severity']})  `{inc['check_id']}`",
-         f"- Pipeline: `{case.pipeline_id}`   Source: `{inc['source_id']}`   "
-         f"Business date: {inc['business_date']}",
-         f"- Affected files: {', '.join(json.loads(inc['affected_files_json']))}",
+         f"**Verdict: {verdict}**", ""]
+    L += [f"- Incident: `{t['incident_id']}`  ({t['severity']})  `{t['check_id']}`" for t in targets]
+    L += [f"- Pipeline: `{case.pipeline_id}`   Source: `{inc['source_id']}`   "
+         f"Period: {inc['period']}" + (f"   (occurrence {inc['occurrence']})" if inc.get("occurrence", 1) > 1 else ""),
+         f"- Affected files: {', '.join(case.affected_files)}",
          f"- Agent decision: {decision['decision'] if decision else 'none'}"
          + (f"  (attempts: {decision.get('attempts')})" if decision else ""), ""]
     for n in notes:
         L.append(f"> {n}")
-    L += ["", "## Diagnosis", "", diagnosis.strip() or "_no diagnosis written_", ""]
+    L.append("")
+    L += R.markdown(redefined or {})          # first: a reader must see it before anything else
+    L += ["## Diagnosis", "", diagnosis.strip() or "_no diagnosis written_", ""]
     if verdict != "ESCALATED":
         L += ["## Proposed change", "", "```diff", diff.rstrip() or "(no changes)", "```", ""]
     if validation and "rows" in validation:
@@ -151,13 +153,18 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
             L.append(f"| _{hidden} other checks_ | | pass | _unchanged or newly passing; full list in validation.json_ |")
         L += ["", f"Targets: {', '.join(v['target_keys']) or 'none'}  |  "
               f"regressions: {', '.join(v['regressions']) or 'none'}  |  "
-              f"unmasked failures: {', '.join(v['unmasked_failures']) or 'none'}", "",
-              "_Scope note: the case runs on one business date's files with other incidents' "
+              f"unmasked failures: {', '.join(v['unmasked_failures']) or 'none'}", ""]
+        if v.get("redefined_targets"):
+            L += ["**Not counted as evidence** (this proposal redefined them): "
+                  + ", ".join(v["redefined_targets"]), ""]
+        L += ["_Scope note: the case runs on one source period's files with other incidents' "
               "files removed. Checks that also fail on a control run without this incident's "
               "files are marked 'scope artifact' and do not block approval._", ""]
     L += ["## Decision", ""]
     if verdict == READY:
-        L.append(f"Approve:  `pa heal apply {case.proposal_id}`")
+        need = R.names(redefined or {})
+        L.append(f"Approve:  `pa heal apply {case.proposal_id}`"
+                 + (f" `--confirm-redefined {','.join(need)}`" if need else ""))
         L.append(f"Decline:  `pa heal reject {case.proposal_id} --reason \"...\"`")
     elif verdict == "ESCALATED":
         L.append("No patch proposed. Needs a human decision (see diagnosis). "
@@ -181,12 +188,20 @@ def decision_record(channel: str, actor: str | None = None) -> dict:
 
 
 def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = False,
-                   channel: str = "cli") -> list:
-    """Copy changed staged files over the live ones (human-run)."""
+                   channel: str = "cli", confirm_redefined=None, lifecycle=None) -> list:
+    """Copy changed staged files over the live ones (human-run). A proposal that redefines checks
+    is applied only with ``confirm_redefined`` naming exactly those checks (the second confirmation).
+    With ``lifecycle``, the proposal's incidents become `applied` and a verify job is queued."""
     root = proposal_dir(settings, proposal_id)
-    status = _read_index(settings).get(proposal_id, {}).get("status")
+    entry = _read_index(settings).get(proposal_id, {})
+    status = entry.get("status")
     if status != READY:
         raise SystemExit(f"{proposal_id} is {status}; only {READY} proposals can be applied")
+    need = redefined_names(settings, proposal_id)
+    if need and set(confirm_redefined or []) != set(need):
+        raise SystemExit(f"{proposal_id} changes the definition of: {', '.join(need)}. Approving it needs the "
+                         "second confirmation naming exactly these (dashboard: tick each one; CLI: "
+                         f"--confirm-redefined {','.join(need)}). Nothing was applied.")
     meta = json.loads((root / "case.json").read_text())
     changed = changed_files(settings, root)
     if not changed:
@@ -201,11 +216,20 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
         for r in changed:
             shutil.copy2(root / "staging" / r, settings.live_path(r))
     update_index(settings, proposal_id, status=APPLIED, applied_files=changed,
-                 **decision_record(channel, settings.actor))
-    incident_id = _read_index(settings).get(proposal_id, {}).get("incident_id")
-    if incident_id:      # the one sanctioned healing -> detection write (see its docstring)
-        mark_resolved_pending_verification(settings.incidents_db, incident_id)
+                 confirmed_redefined=sorted(need), **decision_record(channel, settings.actor))
+    if lifecycle is not None:        # incidents -> applied; the verify job runs the pipeline and re-evaluates
+        lifecycle.applied(proposal_id, meta["pipeline_id"])
     return changed
+
+
+def redefined_names(settings: Settings, proposal_id: str) -> list:
+    """The checks whose definition this proposal changes (what an approver must name)."""
+    from . import redefined as R
+    try:
+        root = proposal_dir(settings, proposal_id)
+        return R.names(json.loads((root / "redefined.json").read_text()))
+    except (SystemExit, OSError, ValueError):
+        return list(_read_index(settings).get(proposal_id, {}).get("redefined_checks") or [])
 
 
 def install_runtime_proposal(settings: Settings, root: Path, pid: str) -> list:
@@ -224,8 +248,10 @@ def install_runtime_proposal(settings: Settings, root: Path, pid: str) -> list:
     return G.install(root, contracts.parent, pid)
 
 
-def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: str = "cli") -> Path:
-    """Archive the proposal under proposals/_archive/ with the reason."""
+def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: str = "cli",
+                    lifecycle=None, status: str = REJECTED) -> Path:
+    """Archive the proposal under proposals/_archive/ with the reason. With ``lifecycle``, its
+    incidents stay open, marked as needing a human."""
     root = proposal_dir(settings, proposal_id)
     if root.parent.name == "_archive":
         raise SystemExit(f"{proposal_id} is already archived")
@@ -237,5 +263,16 @@ def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: 
     dest = settings.proposals_dir / "_archive" / proposal_id
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(root), str(dest))
-    update_index(settings, proposal_id, status=REJECTED, reject_reason=reason, **rec)
+    update_index(settings, proposal_id, status=status, reject_reason=reason, **rec)
+    if lifecycle is not None and status == REJECTED:
+        lifecycle.rejected(proposal_id, reason)
     return dest
+
+
+def supersede_proposal(settings: Settings, proposal_id: str, reason: str) -> Path | None:
+    """The system archives a proposal that no longer applies (its evidence changed, or the problem
+    went away by itself). Not a human decision: recorded as SUPERSEDED, decided via `system`."""
+    entry = _read_index(settings).get(proposal_id, {})
+    if entry.get("status") in (APPLIED, REJECTED, SUPERSEDED) or not entry:
+        return None
+    return reject_proposal(settings, proposal_id, reason, channel="system", status=SUPERSEDED)

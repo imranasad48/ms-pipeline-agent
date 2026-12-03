@@ -13,20 +13,20 @@ from pathlib import Path
 
 import pandas as pd
 
-from .data import (INCIDENT_FILTERS, SEVERITIES, Paths, assemble, filter_incidents, load_incidents,
+from .data import (INCIDENT_FILTERS, RESOLVED, SEVERITIES, unresolved, Paths, assemble, filter_incidents, load_incidents,
                    load_check_status, load_pipelines, parse_incident_filters, summarize_audit)
 from .governance import (assemble_governance, audit_stats, audit_table, load_contracts, provenance_html,
                          render_governance)
 from .layout import (Links, Raw, a, bars, code, fmt_int, fmt_ts, fmt_utc, heading, not_found, page, sev, static_name,
                      status_class, table, tag)
-from .render import INCIDENT_HEADERS, incident_rows, pipelines_table, render
+from .render import INCIDENT_HEADERS, incident_rows, pipelines_table, render, state_tag
 
 MAX_INCIDENT_ROWS = 500
-FILTER_LABEL = {"severity": "severity", "pipeline": "pipeline", "family": "check family", "date": "business date"}
+FILTER_LABEL = {"severity": "severity", "pipeline": "pipeline", "family": "check family", "period": "source period", "state": "state"}
 
 
 def _open(df: pd.DataFrame) -> pd.DataFrame:
-    return df[df["status"] == "open"] if len(df) else df
+    return unresolved(df)
 
 
 def _vc(df: pd.DataFrame, col: str) -> dict:
@@ -229,7 +229,7 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
     links = Links(live, {x["pipeline_id"] for x in d["pipelines"]})
     c = next((x for x in contracts if x["pipeline_id"] == pid), None) or {"checks": [], "file": ""}
     op = _open(filter_incidents(df, {"pipeline": pid}))
-    op = op.sort_values(["business_date", "severity"], ascending=[False, True]) if len(op) else op
+    op = op.sort_values(["period", "severity"], ascending=[False, True]) if len(op) else op
     hist = [r for r in d.get("audit", []) if r["pipeline_id"] == pid]
     sources = ", ".join(f"<code>{e(x)}</code>" for x in p["sources"]) or "&mdash;"
     contract = ('<section class="card"><h2>Contract</h2><dl class="kv">'
@@ -272,12 +272,13 @@ def _filter_form(op_all: pd.DataFrame, filters: dict, pipelines: list[str], link
             f'<a class="chip" href="{e(links.incidents(severity=s))}"'
             f'{" aria-current=page" if filters.get("severity") == s else ""}>{e(s)}</a>' for s in SEVERITIES)
         return (f'<div class="chips"><span class="muted">Severity:</span>{chips}</div>'
-                '<p class="muted">Pipeline, family and date filters need the live server '
+                '<p class="muted">Pipeline, family, period and state filters need the live server '
                 '(<code>pa up</code>).</p>')
     options = {"severity": list(SEVERITIES),
                "pipeline": sorted(set(pipelines) | set(_vc(op_all, "pipeline_id"))),
                "family": sorted(_vc(op_all, "check_family")),
-               "date": sorted(_vc(op_all, "business_date"), reverse=True)}
+               "period": sorted(_vc(op_all, "period"), reverse=True),
+               "state": sorted(_vc(op_all, "status"))}
     fields = []
     for k in INCIDENT_FILTERS:
         vals = options[k]
@@ -311,9 +312,9 @@ def render_incidents(df: pd.DataFrame, filters: dict, pipelines: list[str], now=
     problems = []
     if filters.get("severity") and filters["severity"] not in SEVERITIES:
         problems.append(f"Unknown severity “{filters['severity']}” (use {', '.join(SEVERITIES)}).")
-    op = op.sort_values(["business_date", "severity"], ascending=[False, True]) if len(op) else op
-    closed = filter_incidents(df[df["status"] != "open"] if len(df) else df, filters)
-    closed = closed.sort_values(["business_date", "detected_at"], ascending=False).head(10) if len(closed) else closed
+    op = op.sort_values(["period", "severity"], ascending=[False, True]) if len(op) else op
+    closed = filter_incidents(df[df["status"] == RESOLVED] if len(df) else df, filters)
+    closed = closed.sort_values(["updated_at", "period"], ascending=False).head(10) if len(closed) else closed
 
     def add(k):
         return lambda v: links.incidents(**{**filters, k: v})
@@ -334,10 +335,10 @@ def render_incidents(df: pd.DataFrame, filters: dict, pipelines: list[str], now=
                   [r + [Raw(f'<span class="nowrap">{e(fmt_ts(x["detected_at"]))}</span>')]
                    for r, x in zip(incident_rows(shown, links), shown)],
                   empty="No open incidents for this filter."), "</section>",
-            '<section class="card"><h2>Recently resolved / closed</h2>',
-            table(["date", "status", "pipeline", "check", "id"],
-                  [[r["business_date"], tag(r["status"]), a(links.pipeline(r["pipeline_id"]), r["pipeline_id"]),
-                    code(r["check_id"]), code(r["incident_id"])] for r in closed.to_dict("records")],
+            '<section class="card"><h2>Recently resolved</h2>',
+            table(["period", "state", "pipeline", "check", "why", "id"],
+                  [[r["period"], state_tag(r), a(links.pipeline(r["pipeline_id"]), r["pipeline_id"]),
+                    code(r["check_id"]), r.get("reason", ""), code(r["incident_id"])] for r in closed.to_dict("records")],
                   empty="Nothing resolved for this filter."), "</section>"]
     return page("Incidents", "incidents", "".join(body), links, now)
 
@@ -372,13 +373,14 @@ def _q(query: dict, k: str) -> str:
 
 def route(paths: Paths, path: str, query: dict | None = None, live: bool = True, now: dt.datetime | None = None,
           flash: str = "", flash_error: bool = False,
-          generating: dict | None = None, airflow: dict | None = None) -> tuple[int, str]:
+          generating: dict | None = None, airflow: dict | None = None,
+          runtime: dict | None = None) -> tuple[int, str]:
     """`airflow` is the cached status (StatusCache.get()); None in the static build."""
     """(status, html) for a logical path; unknown paths and pipeline ids give a 404 page."""
     query = query or {}
     path = urllib.parse.unquote(path.rstrip("/")) or "/"
     if path in ("/", "/index.html"):
-        return 200, render(assemble(paths), now, live, flash, flash_error, generating)
+        return 200, render(assemble(paths), now, live, flash, flash_error, generating, runtime)
     if path == "/governance":
         return 200, render_governance(assemble_governance(paths), now, live, open_pid=_q(query, "open"))
     if path == "/incidents":

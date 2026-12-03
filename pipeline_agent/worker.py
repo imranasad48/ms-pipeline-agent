@@ -1,0 +1,370 @@
+"""The worker inside the service: leases jobs from the durable queue (pipeline_agent/state.py) and
+runs them.
+
+    generate, replace, heal          agent jobs: one at a time by default (limits.agent_jobs)
+    remove, orchestrate, verify, learn   no agent: one at a time, in their own lane
+
+    heal     the healing flow for one incident group and pipeline, as a subprocess in its own process
+             group (so a timeout or a service stop can end it): case -> baseline -> agent ->
+             validation -> proposal. The incidents follow (pipeline_agent/lifecycle.py).
+    verify   after a human approved: run the pipeline through Airflow, re-evaluate the affected
+             source periods, resolve the incidents only if both are clean.
+    learn    re-learn the values detection needs for a pipeline's sources (after generate/replace).
+    generate / replace / remove / orchestrate   the pipeline jobs (dashboard/jobs.py).
+
+Restart: a job found `running` whose owner process is gone was interrupted. A heal or verify is
+queued again (the interrupted attempt is not counted, its half-made proposal folder is removed); a
+pipeline job is marked interrupted and undone (dashboard/jobs.py: recover). Nothing runs twice at
+once: a job is leased inside one transaction, and one heal job exists per group, occurrence and
+pipeline (its dedupe key), so an occurrence never gets a second proposal or alert.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import state as S
+
+PKG = Path(__file__).resolve().parent
+AGENT_LANE = ("generate", "replace", "heal")
+SYSTEM_LANE = ("remove", "orchestrate", "verify", "learn")
+PIPELINE_KINDS = ("generate", "replace", "remove", "orchestrate")
+
+
+class Interrupted(Exception):
+    """The service is stopping: the job stays `running` and is recovered at the next start."""
+
+
+class HealCrashed(Exception):
+    pass
+
+
+def _alive(pid) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+class Worker:
+    def __init__(self, ws, store: S.Store, lifecycle, settings, jobs=None, airflow=None, heal_fn=None,
+                 detect_fn=None, log=print, poll_s: float = 1.0, airflow_poll_s: float = 5.0):
+        self.ws, self.store, self.life, self.settings = ws, store, lifecycle, settings
+        self.jobs, self.airflow = jobs, airflow            # dashboard.jobs.JobManager, AirflowCLI (or fakes)
+        self.heal_fn = heal_fn or self._heal_subprocess     # (job, incident_ids) -> (proposal_id, verdict)
+        self.detect_fn = detect_fn or self._detect_units    # (units) -> pass result
+        self.log, self.poll_s, self.airflow_poll_s = log, poll_s, airflow_poll_s
+        self.agent_jobs = max(1, int((ws.limits if ws is not None else {}).get("agent_jobs", 1)))
+        self._stop = threading.Event()
+        self._threads: list = []
+        self._children: dict = {}
+        self._lock = threading.Lock()
+        self.running: dict = {}                             # job_id -> kind (for `pa status`)
+
+    # ------------------------------------------------------------------ lifecycle of the worker
+    def start(self) -> None:
+        self.recover()
+        lanes = [("agent", AGENT_LANE)] * self.agent_jobs + [("system", SYSTEM_LANE)]
+        for n, (name, kinds) in enumerate(lanes):
+            t = threading.Thread(target=self._loop, args=(kinds,), name=f"worker-{name}-{n}", daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def stop(self, wait_s: float = 20) -> None:
+        """Stop leasing; end running children (their jobs stay `running` for the next start)."""
+        self._stop.set()
+        with self._lock:
+            procs = list(self._children.values())
+        for proc in procs:
+            self._kill(proc)
+        if self.jobs is not None:
+            for jid, kind in list(self.running.items()):
+                if kind in PIPELINE_KINDS:
+                    try:
+                        self.jobs.cancel(jid)
+                    except KeyError:
+                        pass
+        end = time.monotonic() + wait_s
+        for t in self._threads:
+            t.join(max(0.0, end - time.monotonic()))
+
+    def _loop(self, kinds) -> None:
+        while not self._stop.is_set():
+            try:
+                busy = self.run_once(kinds)
+            except Exception as ex:                                   # noqa: BLE001  (never end the lane)
+                self.log(f"worker: {type(ex).__name__}: {ex}")
+                busy = False
+            if not busy:
+                self._stop.wait(self.poll_s)
+
+    def recover(self) -> None:
+        """Jobs left `running` by a process that is gone."""
+        for job in self.store.jobs(status=S.RUNNING):
+            if job["owner_pid"] == os.getpid() or _alive(job["owner_pid"]):
+                continue
+            if _alive(job.get("child_pid")):
+                try:
+                    os.killpg(int(job["child_pid"]), signal.SIGTERM)
+                except (OSError, ValueError):
+                    pass
+            kind = job["kind"]
+            self.log(f"worker: job {job['job_id']} ({kind}) was interrupted by a service stop")
+            if kind == "heal":
+                self._drop_orphan_proposal(job)
+                self.life.heal_interrupted(job)
+            elif kind in ("verify", "learn"):
+                self.store.update_job(job["job_id"], status=S.QUEUED, attempts=max(0, job["attempts"] - 1),
+                                      owner_pid=None, child_pid=None, error="interrupted by a service stop")
+            else:
+                self._sync_pipeline_job(job, default=S.INTERRUPTED)
+        for job in self.store.jobs(status=S.QUEUED, kind=PIPELINE_KINDS):
+            self._sync_pipeline_job(job, default=None)
+
+    def _sync_pipeline_job(self, job: dict, default) -> None:
+        """A pipeline job's own record (jobs/<id>/job.json) decides: the manager marks jobs of a
+        dead process interrupted and undoes them when it starts."""
+        rec = self.jobs.get(job["job_id"]) if self.jobs is not None else None
+        status = (rec or {}).get("status")
+        if status in S.JOB_TERMINAL:
+            self.store.finish_job(job["job_id"], status, {"pipeline_id": (rec or {}).get("pipeline_id")},
+                                  (rec or {}).get("error") or "")
+        elif default:
+            self.store.finish_job(job["job_id"], default, error="interrupted by a service stop")
+
+    # ------------------------------------------------------------------ one job
+    def run_once(self, kinds=AGENT_LANE + SYSTEM_LANE) -> bool:
+        """Lease and run one job of `kinds`. False when none is queued."""
+        job = self.store.lease(kinds)
+        if job is None:
+            return False
+        self.running[job["job_id"]] = job["kind"]
+        self.log(f"worker: {job['kind']} {job['job_id']} started (attempt {job['attempts']} of {job['max_attempts']})")
+        try:
+            getattr(self, f"_run_{job['kind']}" if job["kind"] not in PIPELINE_KINDS else "_run_pipeline_job")(job)
+        except Interrupted:
+            self.log(f"worker: {job['kind']} {job['job_id']} interrupted (the service is stopping)")
+        except Exception as ex:                                       # noqa: BLE001
+            self.log(f"worker: {job['kind']} {job['job_id']} failed: {type(ex).__name__}: {ex}")
+            cur = self.store.job(job["job_id"])
+            if cur and cur["status"] == S.RUNNING:
+                self.store.finish_job(job["job_id"], S.FAILED, error=f"{type(ex).__name__}: {ex}")
+        finally:
+            self.running.pop(job["job_id"], None)
+            done = self.store.job(job["job_id"]) or {}
+            self.log(f"worker: {job['kind']} {job['job_id']} -> {done.get('status')}"
+                     + (f" ({done.get('error')})" if done.get("error") else ""))
+        return True
+
+    # ------------------------------------------------------------------ heal
+    def _run_heal(self, job: dict) -> None:
+        ids = self.life.heal_started(job)
+        if not ids:
+            self.store.finish_job(job["job_id"], S.CANCELLED, error="nothing left to heal: the incidents moved on")
+            self.life._group_outcome(job["payload"]["group_id"], job["payload"]["occurrence"])
+            return
+        try:
+            proposal_id, verdict = self.heal_fn(job, ids)
+        except Interrupted:
+            raise
+        except Exception as ex:                                       # noqa: BLE001  (a crash, not a verdict)
+            self._drop_orphan_proposal(job)
+            retried = self.life.heal_crashed(job, f"{type(ex).__name__}: {ex}")
+            self.log(f"worker: heal {job['job_id']} crashed: {ex}" + ("; queued again" if retried else "; needs a human"))
+            return
+        self.life.heal_finished(job, proposal_id, verdict)
+
+    def heal_dir(self, job_id: str) -> Path:
+        d = self.ws.state / "heal_jobs" / job_id
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _drop_orphan_proposal(self, job: dict) -> None:
+        """An attempt that ended without a verdict leaves a proposal folder nobody indexed: remove
+        it, so an occurrence never shows two proposals."""
+        if self.ws is None:
+            return
+        marker = self.ws.state / "heal_jobs" / job["job_id"] / "proposal_id"
+        try:
+            pid = marker.read_text().strip()
+        except OSError:
+            return
+        from .healing.proposals import _read_index
+        if pid and pid not in _read_index(self.settings):
+            shutil.rmtree(self.settings.proposals_dir / pid, ignore_errors=True)
+        marker.unlink(missing_ok=True)
+
+    def _heal_subprocess(self, job: dict, incident_ids: list) -> tuple:
+        d = self.heal_dir(job["job_id"])
+        result, marker, log = d / "result.json", d / "proposal_id", d / "log.txt"
+        result.unlink(missing_ok=True)
+        argv = [self.settings.python or sys.executable, "-m", "pipeline_agent.healing",
+                "--workspace", str(self.ws.root), "run-job", "--incidents", ",".join(incident_ids),
+                "--result", str(result), "--marker", str(marker)]
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
+               "PA_WORKSPACE": str(self.ws.root),
+               "PYTHONPATH": str(PKG.parent) + (os.pathsep + os.environ["PYTHONPATH"]
+                                                if os.environ.get("PYTHONPATH") else "")}
+        with open(log, "a") as out:
+            out.write(f"\n===== attempt {job['attempts']} at {dt.datetime.now():%Y-%m-%d %H:%M:%S}: "
+                      f"{', '.join(incident_ids)} =====\n")
+            out.flush()
+            proc = subprocess.Popen(argv, cwd=str(self.ws.root), stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            rc = self._wait(job, proc, float(job.get("timeout_s") or self.life.policy.heal_timeout_s))
+        try:
+            doc = json.loads(result.read_text())
+            return doc.get("proposal_id"), doc["verdict"]
+        except (OSError, ValueError, KeyError):
+            tail = " | ".join(ln for ln in log.read_text(errors="replace").splitlines()[-3:] if ln.strip())
+            raise HealCrashed(f"the heal process exited {rc} without a verdict: {tail[-300:]}") from None
+
+    def _wait(self, job: dict, proc: subprocess.Popen, timeout_s: float) -> int:
+        with self._lock:
+            self._children[job["job_id"]] = proc
+        self.store.update_job(job["job_id"], child_pid=proc.pid)
+        deadline = time.monotonic() + timeout_s
+        try:
+            while proc.poll() is None:
+                if self._stop.is_set():
+                    self._kill(proc)
+                    raise Interrupted()
+                if time.monotonic() > deadline:
+                    self._kill(proc)
+                    raise HealCrashed(f"timed out after {timeout_s / 60:g} min; the process group was stopped")
+                time.sleep(0.2)
+            return proc.returncode
+        finally:
+            with self._lock:
+                self._children.pop(job["job_id"], None)
+
+    @staticmethod
+    def _kill(proc: subprocess.Popen, grace_s: float = 5.0) -> None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.wait(grace_s)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
+
+    # ------------------------------------------------------------------ verify
+    def _run_verify(self, job: dict) -> None:
+        from .dashboard import airflow as afl
+        ids = self.life.verify_started(job)
+        if not ids:
+            self.store.finish_job(job["job_id"], S.SUCCEEDED, {"verified": None, "detail": "nothing left to verify"})
+            return
+        p = job["payload"]
+        pid, proposal = p["pipeline_id"], p.get("proposal_id")
+        run_id = f"verify__{proposal}__{job['attempts']}"
+        ok, msg = self.airflow.is_available() if self.airflow is not None else (False, "no Airflow adapter")
+        if not ok:
+            self.store.update_job(job["job_id"], status=S.QUEUED, attempts=max(0, job["attempts"] - 1),
+                                  owner_pid=None, error=f"waiting for Airflow: {msg}")
+            self._stop.wait(15)
+            return
+        deadline = time.monotonic() + float(job.get("timeout_s") or self.life.policy.verify_timeout_s)
+        res = afl.orchestrate(self.airflow, pid, run_id, deadline, log=lambda t: self.log(f"verify {proposal}: {t}"),
+                              cancelled=self._stop.is_set, poll_s=self.airflow_poll_s)
+        if res["outcome"] == "cancelled":
+            raise Interrupted()
+        if not res["ok"]:
+            self.life.verify_finished(job, False, f"Airflow run {run_id}: {res['error']}")
+            return
+        run = self._run_record(pid, run_id)
+        if run and (run.get("status") != "succeeded" or run.get("checks_failed")):
+            self.life.verify_finished(job, False, f"Airflow run {run_id} ended {run.get('status')} with "
+                                                  f"{run.get('checks_failed')} failing check(s)")
+            return
+        units = {(s, per) for s, per in p.get("units") or []}
+        result = self.detect_fn(units)
+        if result.get("errors"):
+            self.life.verify_finished(job, False, "the periods could not be re-evaluated: " + "; ".join(result["errors"][:3]))
+            return
+        summary = self.life.apply_pass(result, verifying=set(ids))
+        new = [self.store.incident(i) for i in summary.raised]
+        new = [i for i in new if i and i["pipeline_id"] == pid]
+        if new:
+            self.life.verify_finished(job, False, "the re-evaluated periods are not clean: "
+                                      + ", ".join(f"{i['source_id']} {i['period']} {i['check_id']}" for i in new[:5]))
+            return
+        checks = f"{run['checks_total']} validation checks passed" if run else "the run succeeded"
+        self.life.verify_finished(job, True, f"Airflow run {run_id} succeeded ({checks}); "
+                                  f"{len(units)} source period(s) re-evaluated with nothing new")
+
+    def _run_record(self, pid: str, run_id: str) -> dict | None:
+        from . import sqlite_read
+        try:
+            return sqlite_read.read(self.ws.warehouse, lambda con: (lambda r: dict(zip(
+                ("status", "checks_total", "checks_failed"), r)) if r else None)(con.execute(
+                    "SELECT status, checks_total, checks_failed FROM _pa_runs WHERE pipeline_id=? AND run_id=?",
+                    (pid, run_id)).fetchone()), timeout_s=10)
+        except Exception:                                             # noqa: BLE001  (no run metadata)
+            return None
+
+    def _detect_units(self, units: set) -> dict:
+        """Re-evaluate the given source periods on the host, as they are now."""
+        from . import clock as CK
+        from .detection import config as C
+        from .detection import watch
+        from .detection.manifest import load_manifests
+        cfg = C.load_config(workspace=self.ws)
+        ck = CK.load(self.ws.root)
+        return watch.run_pass(load_manifests(self.ws.contracts, cfg), watch.context_for(self.ws, cfg), None,
+                              ck.now(), ck.replay, self.ws.restricted_files, only_units=units)
+
+    # ------------------------------------------------------------------ learn
+    def _run_learn(self, job: dict) -> None:
+        from .detection import config as C
+        from .detection import learn as L
+        from .detection import watch
+        from .detection.manifest import load_manifests
+        cfg = C.load_config(workspace=self.ws)
+        manifests = load_manifests(self.ws.contracts, cfg)
+        known = {s.source_id for m in manifests for s in m.sources}
+        only = set(job["payload"].get("sources") or []) & known
+        if job["payload"].get("sources") and not only:
+            self.store.finish_job(job["job_id"], S.SUCCEEDED, {"sources": [], "note": "no such source any more"})
+            return
+        docs = L.learn(manifests, watch.context_for(self.ws, cfg), only or None,
+                       exclude=self.life.confirmed_periods())
+        L.write(docs, self.ws.learned)
+        self.store.finish_job(job["job_id"], S.SUCCEEDED, {"sources": sorted(docs)})
+
+    # ------------------------------------------------------------------ pipeline jobs
+    def _run_pipeline_job(self, job: dict) -> None:
+        if self.jobs is None:
+            self.store.finish_job(job["job_id"], S.FAILED, error="no job manager in this process")
+            return
+        self.jobs.run_queued(job["job_id"])
+        rec = self.jobs.get(job["job_id"]) or {}
+        status = rec.get("status") if rec.get("status") in S.JOB_TERMINAL else S.FAILED
+        if self._stop.is_set() and status == S.CANCELLED:
+            status = S.INTERRUPTED
+        self.store.finish_job(job["job_id"], status, {"pipeline_id": rec.get("pipeline_id")}, rec.get("error") or "")
+        if status == S.SUCCEEDED and job["kind"] in ("generate", "replace"):
+            self.enqueue_learn(rec.get("pipeline_id"), f"learn:{job['job_id']}")
+
+    def enqueue_learn(self, pipeline_id: str | None, dedupe_key: str | None = None) -> str | None:
+        """Re-learn the sources of a pipeline that was just generated or replaced."""
+        from .lifecycle import source_pipelines
+        sources = sorted(s for s, pids in source_pipelines(self.ws.contracts).items() if pipeline_id in pids)
+        if not sources:
+            return None
+        return self.store.enqueue("learn", {"pipeline_id": pipeline_id, "sources": sources}, dedupe_key=dedupe_key,
+                                  max_attempts=2)

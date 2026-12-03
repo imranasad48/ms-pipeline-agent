@@ -1,36 +1,24 @@
-"""Read-only views over detection's incident DB for the healing CLI (no writes here)."""
+"""Read-only views over the incident store for the healing CLI (no writes here)."""
 from __future__ import annotations
 
-import sqlite3
-from pathlib import Path
-
+from ..lifecycle import NEVER_HEALED_PREFIX
+from ..state import read_only
 from .proposals import list_proposals
 from .settings import Settings
 
 # Incidents about the live warehouse, not the data feeding it: nothing a pipeline patch can heal.
-SKIP_PREFIX = "run_health."
-
-
-def _rows(db: Path, sql: str, args=()) -> list:
-    if not Path(db).exists():
-        return []
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    con.row_factory = sqlite3.Row
-    try:
-        return [dict(r) for r in con.execute(sql, args)]
-    finally:
-        con.close()
+SKIP_PREFIX = NEVER_HEALED_PREFIX
 
 
 def open_incidents(settings: Settings, healable_only: bool = False) -> list:
-    """Open incidents, oldest first (business date, then detection time, then id).
-    ``healable_only``: warn/critical, excluding run_health.*"""
-    where = "status='open'"
+    """Unresolved incidents, oldest first (period, then detection time, then id).
+    ``healable_only``: open warn/critical, excluding run_health.*"""
+    where = "status<>'resolved'"
     if healable_only:
-        where += f" AND severity IN ('warn','critical') AND check_id NOT LIKE '{SKIP_PREFIX}%'"
-    return _rows(settings.incidents_db,
-                 f"SELECT * FROM incidents WHERE {where} "
-                 "ORDER BY business_date, detected_at, incident_id")
+        where = (f"status='open' AND severity IN ('warn','critical') "
+                 f"AND check_id NOT LIKE '{SKIP_PREFIX}%'")
+    return read_only(settings.incidents_db,
+                     f"SELECT * FROM incidents WHERE {where} ORDER BY period, detected_at, incident_id")
 
 
 LIVE_STATUSES = ("READY_FOR_APPROVAL", "ESCALATED", "APPLIED")
@@ -38,8 +26,11 @@ LIVE_STATUSES = ("READY_FOR_APPROVAL", "ESCALATED", "APPLIED")
 
 def incidents_with_proposals(settings: Settings, statuses=LIVE_STATUSES) -> set:
     """Incident ids that already have a proposal in one of ``statuses``."""
-    return {p["incident_id"] for p in list_proposals(settings)
-            if p.get("incident_id") and p.get("status") in statuses}
+    out = set()
+    for p in list_proposals(settings):
+        if p.get("status") in statuses:
+            out |= set(p.get("incident_ids") or ([p["incident_id"]] if p.get("incident_id") else []))
+    return out
 
 
 def pick_next_incident(settings: Settings) -> dict | None:
@@ -63,8 +54,8 @@ def explain_pick(settings: Settings) -> str:
         return "\n".join(lines + ["nothing to heal."])
     lines += [f"would heal: {pick['incident_id']}",
               f"  {pick['severity']}  {pick['pipeline_id']} / {pick['source_id']}  {pick['check_id']}",
-              f"  business date {pick['business_date']}, detected {pick['detected_at']}",
-              "  why: oldest by (business_date, detected_at) among healable open incidents"
+              f"  period {pick['period']}, detected {pick['detected_at']}",
+              "  why: oldest by (period, detected_at) among healable open incidents"
               " without a live proposal",
               f"  then runs: pa heal heal --incident-id {pick['incident_id']}"]
     return "\n".join(lines)
@@ -75,8 +66,8 @@ def open_incident_summary(settings: Settings) -> dict:
     rows = open_incidents(settings)
     by_prop = {}
     for p in list_proposals(settings):
-        if p.get("incident_id"):
-            by_prop[p["incident_id"]] = p.get("status", "")
+        for iid in p.get("incident_ids") or ([p["incident_id"]] if p.get("incident_id") else []):
+            by_prop[iid] = p.get("status", "")
     for r in rows:
         r["proposal"] = by_prop.get(r["incident_id"], "")
     sev, kind = {}, {}

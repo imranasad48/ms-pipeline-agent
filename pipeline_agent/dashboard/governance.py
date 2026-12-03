@@ -2,7 +2,7 @@
 
 Claim made checkable here: "nothing touches production without a logged human decision."
 Everything is read from existing state (contracts/*.yaml, proposals/**), the autonomy
-policy is imported from the orchestrator's own constants, and no LLM is involved.
+policy is read from the life cycle's own code (pipeline_agent/lifecycle.py), and no LLM is involved.
 """
 from __future__ import annotations
 
@@ -11,8 +11,7 @@ import json
 from html import escape as e
 from pathlib import Path
 
-from pipeline_agent.healing.incidents import SKIP_PREFIX
-from pipeline_agent.orchestrator.watcher import ALL_PROPOSAL_STATUSES, is_eligible, load_config
+from pipeline_agent.lifecycle import NEVER_HEALED_PREFIX as SKIP_PREFIX, auto_heal_prefixes, is_eligible
 
 from .data import (NOT_RECORDED, Paths, load_audit, read_manifest, load_history, load_proposal_detail,  # noqa: F401
                    provenance, summarize_audit)
@@ -35,14 +34,19 @@ def load_contracts(manifests_dir: Path) -> list[dict]:
     return out
 
 
-def autonomy_policy() -> dict:
-    """Allowlist and the never-auto-healed rules, taken from the orchestrator's own code."""
-    prefixes = tuple(load_config()["auto_heal_prefixes"])
+def autonomy_policy(ws=None) -> dict:
+    """Allowlist and the never-auto-healed rules, taken from the life cycle's own code."""
+    if ws is None:
+        from .. import workspace as W
+        try:
+            ws = W.resolve()
+        except W.WorkspaceError:
+            ws = None
+    prefixes = tuple(auto_heal_prefixes(ws))
     probe = lambda cid: is_eligible({"check_id": cid, "severity": "critical", "status": "open"}, prefixes)  # noqa: E731
     return {"allow": list(prefixes), "skip_prefix": SKIP_PREFIX,
             "run_health_auto": probe(SKIP_PREFIX + "x"),
-            "freshness_auto": probe("freshness.late_file"),
-            "statuses": list(ALL_PROPOSAL_STATUSES)}
+            "freshness_auto": probe("freshness.late_file")}
 
 
 def assemble_governance(paths: Paths | None = None) -> dict:
@@ -99,7 +103,7 @@ def _autonomy_html(p: dict) -> str:
             '<p class="muted">The agent only writes a <i>staged proposal</i>; nothing is applied.</p>'
             '<h3>What always needs a human</h3>'
             '<ul class="rules">'
-            '<li>Every production change requires a human <b>Approve</b> (dashboard button or <code>healing apply</code>); '
+            '<li>Every production change requires a human <b>Approve</b> (dashboard button or <code>pa heal apply</code>); '
             'it is logged with who, how and when.</li>'
             f'<li>Any check not on the allowlist is escalated, never auto-healed &mdash; '
             f'including <code>freshness.*</code> (auto-heal: {"yes" if p["freshness_auto"] else "no"}).</li>'
@@ -110,8 +114,13 @@ def _autonomy_html(p: dict) -> str:
             '<h3>Validation gate</h3>'
             '<p>READY only if the target check passes after the patch, there are zero regressions and no newly '
             'surfaced failures, and any still-failing check is excused only when it also fails in the control run.</p>'
-            f'<p class="muted">Proposal statuses the orchestrator will not re-heal: '
-            f'{", ".join(f"<code>{e(x)}</code>" for x in p["statuses"])}.</p></section>')
+            '<p>A check the proposal itself redefined is never counted as evidence; approving such a proposal '
+            'needs a second confirmation that names each redefined check.</p>'
+            '<h3>Life cycle</h3>'
+            '<p class="muted">One heal per incident group and occurrence. A rejected, failed or escalated '
+            'occurrence is never healed again while its files are unchanged; changed evidence that still fails '
+            'is a new occurrence. An approved fix is verified (pipeline run, periods re-evaluated) before the '
+            'incident is resolved.</p></section>')
 
 
 _short_ts = fmt_ts          # kept for callers of the old name

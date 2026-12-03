@@ -40,7 +40,7 @@ def dump(paths: Paths) -> str:
                  f"info={r['info']:<3} total={r['total']}")
     L.append("  most recent open:")
     for r in inc["recent_open"][:8]:
-        L.append(f"    {r['business_date']} {r['severity']:<8} {r['pipeline_id']}/{r['source_id']}  {r['check_id']}")
+        L.append(f"    {r['period']} {r['severity']:<8} {r['status']:<14} {r['pipeline_id']}/{r['source_id']}  {r['check_id']}")
     L += ["", "== HEALING PROPOSALS ==  " + ", ".join(f"{k}={v}" for k, v in sorted(d["proposal_counts"].items()))]
     for r in d["proposals"]:
         L.append(f"  {r['proposal_id']}  {r['status']:<18} {r['pipeline_id']}  {r['check_id']}  {r['note'][:60]}")

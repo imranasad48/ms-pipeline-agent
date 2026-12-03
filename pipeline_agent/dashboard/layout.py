@@ -75,6 +75,10 @@ details.confirm[open]>summary{background:transparent;border-color:var(--line);co
 details.confirm[open]>summary::after{content:" (cancel)"}
 .confirm-box{margin-top:var(--s3);padding:var(--s3);border:1px solid var(--warn);border-radius:var(--radius);max-width:560px}
 .confirm-box p{margin:0 0 var(--s2)}
+.confirm-check{display:block;margin:0 0 var(--s2)}
+.redefined{margin:var(--s3) 0;padding:var(--s3);border:2px solid var(--critical);border-radius:var(--radius)}
+.redefined h3{margin-top:0;color:var(--critical)}
+.redefined pre.def{white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px;max-height:260px;overflow:auto}
 textarea,select,input[type=text],input[type=date]{font:inherit;font-size:var(--t-sm);border:1px solid var(--line);border-radius:var(--radius);padding:5px var(--s2);background:var(--bg);color:var(--ink)}
 textarea{width:320px;max-width:100%;height:34px;resize:vertical}
 form.filters{display:flex;flex-wrap:wrap;gap:var(--s3);align-items:flex-end;margin:0 0 var(--s3)}
@@ -207,7 +211,9 @@ def fmt_int(n) -> str:
 STATUS_CLASS = {"APPLIED": "ok", "READY_FOR_APPROVAL": "warn", "ESCALATED": "info", "REJECTED": "muted",
                 "FAILED": "critical", "FAILED_VALIDATION": "critical",
                 "critical": "critical", "warn": "warn", "info": "info",
-                "open": "warn", "resolved_pending_verification": "ok", "resolved": "ok", "closed": "muted",
+                "open": "warn", "resolved": "ok", "closed": "muted",
+                "heal_queued": "info", "healing": "info", "proposal_ready": "warn", "escalated": "critical",
+                "heal_failed": "critical", "applied": "info", "verifying": "info",
                 "queued": "info", "generating": "info", "loading": "info", "succeeded": "ok", "failed": "critical",
                 "cancelled": "muted", "interrupted": "warn", "orchestrating": "info",
                 "preparing": "info", "validating": "info", "installing": "info", "removing": "info",
@@ -345,7 +351,7 @@ def page(title: str, active: str, body: str, links: Links, now: dt.datetime | No
             + '</div></header>'
             f"<main>{body}</main>"
             f'<footer class="foot">Generated <span id="generated-at">{e(fmt_ts(now))}</span>'
-            " &middot; read-only view of manifests, detection/incidents.db, healing/proposals and evaluation results"
+            " &middot; read-only view of contracts, state/incidents.db, proposals and evaluation results"
             f"{' &middot; ' + foot_note if foot_note else ''}</footer>{body_end}</body></html>")
 
 

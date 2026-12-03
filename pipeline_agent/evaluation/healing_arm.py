@@ -103,6 +103,29 @@ def pick_incident(db: Path, env_prefixes: tuple) -> dict | None:
     return rows[0] if rows else None
 
 
+def runtime_copy(replay_db: Path, dest: Path) -> Path:
+    """The incidents of an evaluation replay (one row per day, detection/incidents.py) as the store
+    healing reads (pipeline_agent/state.py). The source period of each is its replay day, so the
+    case is built for exactly the day the replay raised it on."""
+    from pipeline_agent.state import Store
+    dest = Path(dest)
+    for f in (dest, dest.with_name(dest.name + "-wal"), dest.with_name(dest.name + "-shm")):
+        f.unlink(missing_ok=True)
+    con = sqlite3.connect(replay_db)
+    con.row_factory = sqlite3.Row
+    rows = [dict(r) for r in con.execute("SELECT * FROM incidents ORDER BY business_date, incident_id")]
+    con.close()
+    store = Store(dest)
+    for r in rows:
+        store.insert_incident(
+            pipeline_id=r["pipeline_id"], source_id=r["source_id"], check_id=r["check_id"],
+            period=r["business_date"], severity=r["severity"], check_family=r["check_family"],
+            expected=json.loads(r["expected_json"] or "{}"), observed=json.loads(r["observed_json"] or "{}"),
+            files=json.loads(r["affected_files_json"] or "[]"), incident_id_=r["incident_id"],
+            detected_at=r["detected_at"], reason="from the evaluation replay")
+    return dest
+
+
 def manufacture_incident(sdir: Path, failure_type: str, seed: int, target: tuple) -> Path:
     """Write a clearly-SYNTHETIC incident (own db; never mixed into the detection db)."""
     from pipeline_agent.detection.incidents import SCHEMA, make_incident_id
@@ -156,7 +179,8 @@ def run_one(failure_type: str, seed: int, incident_db: Path, incident_id: str, s
 
     from pipeline_agent import workspace as W
     ws = W.load(S.require("WORKSPACE"))
-    over = dict(data_root=(sdir / "data").resolve(), incidents_db=incident_db.resolve(),
+    runtime_db = runtime_copy(incident_db, sdir / f"{Path(incident_db).stem}_runtime.db")
+    over = dict(data_root=(sdir / "data").resolve(), incidents_db=runtime_db.resolve(),
                 proposals_dir=(S.require("RESULTS_DIR") / "healing_runs" / failure_type / str(seed)).resolve(),
                 records_dir=None, include_manifest=not no_manifest)
     if eval_repo is not None:           # snapshot of the workspace's pipelines/ + contracts/

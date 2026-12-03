@@ -10,6 +10,7 @@ import anyio
 from . import agent as agent_mod
 from .case import Case, assemble_case, sha256
 from .checks import detection_failures, run_pipeline
+from . import redefined as R
 from .proposals import (manifest_policy, render_proposal, unified_diff, update_index,
                         changed_files)
 from .settings import Settings
@@ -84,13 +85,13 @@ def run_baseline(settings: Settings, case: Case) -> dict:
     """Step 2: unpatched pipeline on the case data + detection checks."""
     res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps,
                        case.scoped_root, case.work, "baseline")
-    det = detection_failures(settings, case.originals / case.contract_rel, case.business_date)
+    det = detection_failures(settings, case.originals / case.contract_rel, case.day)
     # CONTROL: same scope minus the incident's own files. Whatever fails here is an
     # artifact of the case being a partial slice, not of the incident or the patch.
     control_root = case.work / "control_root"
     shutil.rmtree(control_root, ignore_errors=True)
     shutil.copytree(case.scoped_root, control_root)
-    for f in json.loads(case.incident["affected_files_json"]):
+    for f in case.affected_files:
         (control_root / f.split("#", 1)[0]).unlink(missing_ok=True)
     ctl = run_pipeline(settings, case.originals, case.pipeline_id, case.steps,
                        control_root, case.work, "control")
@@ -106,7 +107,7 @@ def run_baseline(settings: Settings, case: Case) -> dict:
         shutil.rmtree(emptied, ignore_errors=True)
         shutil.copytree(case.scoped_root, emptied)
         ok = True
-        for f in json.loads(case.incident["affected_files_json"]):
+        for f in case.affected_files:
             target = emptied / f.split("#", 1)[0]
             content = _emptied_content(target) if target.exists() else None
             if content is None:
@@ -126,7 +127,7 @@ def run_baseline(settings: Settings, case: Case) -> dict:
                     shutil.rmtree(reduced, ignore_errors=True)
                     shutil.copytree(case.scoped_root, reduced)
                     contents = {}
-                    for f in json.loads(case.incident["affected_files_json"]):
+                    for f in case.affected_files:
                         t = reduced / f.split("#", 1)[0]
                         c = _reduced_content(t) if t.exists() else None
                         if c is None:
@@ -159,21 +160,24 @@ def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
     mrel = case.contract_rel
     after_failing = detection_failures(
         settings, (case.staging if (case.staging / mrel).exists() else case.originals) / mrel,
-        case.business_date)
-    inc = case.incident
-    det_key = f"{inc['source_id']}:{inc['check_id']}"
+        case.day)
     db, da = merge_detection(baseline["pipeline"], after_failing, set(baseline["detection_failing"]))
     before, after = {**baseline["pipeline"], **db}, {**res["results"], **da}
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status
-    targets = select_targets(before, f"detect:{det_key}")
+    # A check the patch itself redefined never counts as evidence that the fix worked.
+    red = redefined_by(case)
+    non_evidence = R.non_evidence(red, set(before) | set(after))
+    targets = select_targets(before, case.detection_keys)
     d = decide(before, after, targets, baseline.get("scope_artifacts", []),
-               excuse_targets=baseline.get("control_mode") in ("emptied_source", "reduced_source"))
+               excuse_targets=baseline.get("control_mode") in ("emptied_source", "reduced_source"),
+               non_evidence=non_evidence)
     if pol_status != PASS:
         d["verdict"] = FAILED
         d["regressions"] = sorted(d["regressions"] + ["policy:manifest_versioned"])
-    out = {**d, "rows": table_rows(before, after, targets, baseline.get("scope_artifacts", [])), "before": before, "after": after,
+    out = {**d, "rows": table_rows(before, after, d["target_keys"], baseline.get("scope_artifacts", []), non_evidence),
+           "before": before, "after": after, "redefined": red, "non_evidence": sorted(non_evidence),
            "checks_after": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
                                                    "message")} for c in res.get("checks") or []],
            "errors_after": res["errors"], "errors_before": baseline["errors"]}
@@ -181,10 +185,22 @@ def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
     return out
 
 
-def run_heal(settings: Settings, incident_id: str, agent_fn=None) -> tuple[Case, str]:
-    """Run the whole flow. `agent_fn(settings, case)` is injectable (tests use a fake)."""
+def redefined_by(case: Case) -> dict:
+    """Every check definition the staged patch changed (healing/redefined.py)."""
+    return R.redefined(case.originals, case.staging, case.pipeline_id, case.contract_rel,
+                       [r for r in case.live_files if r.endswith(".py")])
+
+
+def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None) -> tuple[Case, str]:
+    """Run the whole flow for one incident, or for every incident of one group and pipeline (a list
+    of ids: all of them are the heal's targets). `agent_fn(settings, case)` is injectable (tests use
+    a fake); `on_case(case)` is called as soon as the proposal folder exists."""
     case = assemble_case(settings, incident_id)
-    print(f"[1/5] case assembled: {case.proposal_id}  ({case.pipeline_id}, {case.incident['check_id']})")
+    incident_id = case.incident["incident_id"]
+    if on_case:
+        on_case(case)
+    print(f"[1/5] case assembled: {case.proposal_id}  ({case.pipeline_id}, "
+          f"{', '.join(t['check_id'] for t in case.targets)})")
     baseline = run_baseline(settings, case)
     failing = [k for k, v in baseline["pipeline"].items() if v == FAIL]
     print(f"[2/5] baseline: failing={failing}  errors={baseline['errors']}")
@@ -221,10 +237,17 @@ def run_heal(settings: Settings, incident_id: str, agent_fn=None) -> tuple[Case,
         if not diff.strip():
             verdict = FAILED
             notes.append("Agent said FIX but staged files are identical to live.")
-    proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes)
+    red = (validation or {}).get("redefined") or (redefined_by(case) if diff.strip() else {})
+    proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes, red)
     (case.root / "proposal.md").write_text(proposal)
+    (case.root / "redefined.json").write_text(json.dumps(red, indent=1))
     update_index(settings, case.proposal_id, incident_id=incident_id,
+                 incident_ids=[t["incident_id"] for t in case.targets],
+                 group_id=case.incident.get("group_id"), occurrence=case.incident.get("group_occurrence"),
+                 period=case.incident["period"], source_id=case.incident["source_id"],
                  pipeline_id=case.pipeline_id, check_id=case.incident["check_id"],
+                 check_ids=[t["check_id"] for t in case.targets],
+                 redefined_checks=R.names(red),
                  status=verdict, decision=(decision or {}).get("decision"),
                  created_at=json.loads((case.root / "case.json").read_text())["created_at"])
     print(f"[5/5] verdict: {verdict}  -> {case.root / 'proposal.md'}")

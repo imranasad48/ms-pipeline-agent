@@ -23,16 +23,19 @@ ABSOLUTE RULES{restricted}
   {editable}. Your tools refuse anything else: the live pipelines, contracts, data root,
   warehouse and system code are out of reach.
 - Do not change anything under case/. Do not install packages. No git commands.
-- Never weaken or delete the pipeline's own validation checks to make a run pass.
+- Never weaken or delete the pipeline's own validation checks to make a run pass. If a check's
+  definition must genuinely change, say so in the diagnosis: every definition you change is
+  detected, listed for the approver, and cannot count as evidence that your fix works.
 
 CASE FILES (all under ./case/)
-- incident.json: the detection incident (check_id, expected/observed evidence, files).
+- incident.json: the detection incident (check_id, expected/observed evidence, files). Its
+  `targets` lists every incident of this source period you are asked to fix together.
 - baseline.json: what happened when the UNPATCHED pipeline ran on the case data:
   `pipeline` has one result per phase (step:<phase>) and one per declared validation check
   (validate:<check id>: pass/fail/skipped); `checks` has each check's rows checked, failing
   rows, message and a sample of offending rows; `errors` has the failing phase's error.
 - raw_files/: copies of the affected raw file(s). data_root/: the case DATA_ROOT the
-  pipeline runs against (the incident date's files; other incidents' files removed).
+  pipeline runs against (the files of the incident's source period; other incidents' files removed).
 - scope.json explains which files are in data_root. baseline.json also has `control`:
   results of the unpatched pipeline with THIS incident's files removed; anything failing
   there (`scope_artifacts`) is caused by the partial data slice, NOT by this incident or
@@ -104,8 +107,9 @@ def build_prompts(settings: Settings, case: Case) -> tuple[str, str]:
                            reference=reference_text(case),
                            restricted=restricted_rule(settings.restricted_files))
     user = (f"Incident {case.incident['incident_id']} on pipeline {case.pipeline_id} "
-            f"(business date {case.incident['business_date']}): "
-            f"{case.incident['check_id']}. Start by reading case/incident.json and "
+            f"(source {case.incident['source_id']}, period {case.incident['period']}): "
+            f"{', '.join(t['check_id'] for t in (case.targets or [case.incident]))}. "
+            f"Start by reading case/incident.json and "
             f"case/baseline.json. Staged files you may edit: {', '.join(case.live_files)}.")
     return system, user
 

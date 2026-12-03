@@ -14,6 +14,7 @@ x-airflow-common: &airflow-common
     PYTHONDONTWRITEBYTECODE: '1'
     TZ: @@TZ@@
     PA_WORKSPACE: /opt/pa/workspace
+    PA_IN_CONTAINER: '1'
     PA_DATA_ROOT: /opt/pa/data
     PA_WAREHOUSE: @@WAREHOUSE_DB@@
     DATA_ROOT: /opt/pa/data
@@ -54,12 +55,20 @@ x-airflow-common: &airflow-common
       source: @@WS_LEARNED@@
       target: /opt/pa/workspace/learned
       read_only: true
+    # The service on the host owns the workspace state. Airflow gets a scratch folder for the
+    # pipelines it runs and, read-only, where to reach the service's internal API (and its token).
     - type: bind
-      source: @@WS_STATE@@
-      target: /opt/pa/workspace/state
+      source: @@WS_RUNTIME@@
+      target: /opt/pa/workspace/state/runtime
+    - type: bind
+      source: @@WS_INTERNAL@@
+      target: /opt/pa/workspace/state/internal
+      read_only: true
     - type: bind
       source: @@LOGS@@
       target: /opt/airflow/logs
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   depends_on:
     postgres:
       condition: service_healthy

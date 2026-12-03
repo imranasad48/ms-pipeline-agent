@@ -82,7 +82,8 @@ def test_each_incident_filter_narrows(world):  # noqa: F811
     allopen = _open_ids(route(world, "/incidents", {})[1])
     assert allopen == {"i1", "i2", "i3"}
     for q, expect in [({"severity": ["critical"]}, {"i2"}), ({"pipeline": ["p_b"]}, {"i3"}),
-                      ({"family": ["schema"]}, {"i1", "i3"}), ({"date": ["2026-08-15"]}, {"i2", "i3"}),
+                      ({"family": ["schema"]}, {"i1", "i3"}), ({"period": ["2026-08-15"]}, {"i2", "i3"}),
+                      ({"state": ["heal_queued"]}, {"i2"}), ({"state": ["open"]}, {"i1", "i3"}),
                       ({"pipeline": ["p_a"], "family": ["schema"]}, {"i1"})]:
         html = route(world, "/incidents", q)[1]
         assert _open_ids(html) == expect, q
@@ -90,7 +91,7 @@ def test_each_incident_filter_narrows(world):  # noqa: F811
 
 
 @pytest.mark.parametrize("q", [{"severity": ["bogus"]}, {"pipeline": ["nope"]}, {"family": ["x"]},
-                               {"date": ["not-a-date"]}, {"date": ["2030-01-01"]},
+                               {"period": ["not-a-date"]}, {"period": ["2030-01-01"]}, {"state": ["bogus"]},
                                {"severity": ["<script>alert(1)</script>"]}])
 def test_unknown_filter_value_gives_empty_state(world, q):  # noqa: F811
     code, html = route(world, "/incidents", q)
@@ -100,7 +101,7 @@ def test_unknown_filter_value_gives_empty_state(world, q):  # noqa: F811
 
 def test_bad_filter_over_http_is_not_a_traceback(live):  # noqa: F811
     _, _, port = live
-    status, _, html = _req(port, "GET", "/incidents?severity=%ff&date=&&pipeline=" + "x" * 300)
+    status, _, html = _req(port, "GET", "/incidents?severity=%ff&period=&&pipeline=" + "x" * 300)
     assert status == 200 and "Traceback" not in html and "No open incidents for this filter." in html
 
 
@@ -114,8 +115,7 @@ def test_proposals_status_filter(world):  # noqa: F811
 # ------------------------------------------------------------------ per-pipeline
 def _repo_paths(tmp_path) -> Paths:
     return Paths(manifests=CONTRACTS, warehouse=tmp_path / "none.db", incidents=tmp_path / "none.db",
-                 proposals=tmp_path / "index.json", eval_summary=tmp_path / "none.md", site=tmp_path / "site",
-                 orch_status=tmp_path / "st.json")
+                 proposals=tmp_path / "index.json", eval_summary=tmp_path / "none.md", site=tmp_path / "site")
 
 
 def test_pipeline_page_for_each_of_the_five_manifests(tmp_path):

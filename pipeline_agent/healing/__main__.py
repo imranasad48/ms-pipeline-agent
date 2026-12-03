@@ -1,5 +1,9 @@
 """CLI:  pa heal {heal,heal-next,baseline,list,show,apply,reject} ...   (alias: python -m pipeline_agent.healing)
 
+Healing normally needs no command: the service queues one heal job per incident group and its
+worker runs it (`run-job` below is what the worker executes). `heal` / `heal-next` run one heal by
+hand; `apply` / `reject` are the human decision, exactly as on the dashboard.
+
 `baseline` runs each pipeline (no agent) through the same runner healing uses, on the full data
 root into a scratch warehouse, and lists every phase and every declared check with pass/fail.
 
@@ -40,6 +44,12 @@ def main(argv=None) -> int:
     p = sub.add_parser("show"); p.add_argument("proposal_id")
     p = sub.add_parser("apply"); p.add_argument("proposal_id")
     p.add_argument("--force-drift", action="store_true")
+    p.add_argument("--confirm-redefined", default="", metavar="A,B",
+                   help="the second confirmation for a proposal that redefines checks: name each of them")
+    p = sub.add_parser("run-job", help="(used by the service's worker) heal the incidents of one group")
+    p.add_argument("--incidents", required=True, help="comma-separated incident ids (one pipeline, one period)")
+    p.add_argument("--result", type=Path, required=True)
+    p.add_argument("--marker", type=Path, help="written with the proposal id as soon as the case exists")
     p = sub.add_parser("reject"); p.add_argument("proposal_id"); p.add_argument("--reason", required=True)
     a = ap.parse_args(argv)
 
@@ -48,10 +58,20 @@ def main(argv=None) -> int:
         s.data_root = a.data_root.resolve()
     if a.incidents_db:
         s.incidents_db = a.incidents_db.resolve()
+    if a.cmd == "run-job":
+        import json
+        from .heal import run_heal
+        ids = [i for i in a.incidents.split(",") if i]
+        case, verdict = run_heal(s, ids, on_case=(lambda c: a.marker.write_text(c.proposal_id)) if a.marker else None)
+        tmp = a.result.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"proposal_id": case.proposal_id, "verdict": verdict}))
+        tmp.replace(a.result)
+        return 0
     if a.cmd == "heal":
         s.include_manifest = not a.no_manifest
         from .heal import run_heal
-        _, verdict = run_heal(s, a.incident_id)
+        case, verdict = run_heal(s, a.incident_id)
+        s.lifecycle().manual_result([a.incident_id], case.proposal_id, verdict)
         return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED") else 1
     if a.cmd == "heal-next":
         from .incidents import explain_pick, pick_next_incident
@@ -61,7 +81,8 @@ def main(argv=None) -> int:
             return 0
         s.include_manifest = not a.no_manifest
         from .heal import run_heal
-        _, verdict = run_heal(s, pick["incident_id"])
+        case, verdict = run_heal(s, pick["incident_id"])
+        s.lifecycle().manual_result([pick["incident_id"]], case.proposal_id, verdict)
         return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED") else 1
     if a.cmd == "baseline":
         return baseline(s, a.pipelines, a.json)
@@ -75,13 +96,58 @@ def main(argv=None) -> int:
         root = proposal_dir(s, a.proposal_id)
         print((root / "proposal.md").read_text())
     elif a.cmd == "apply":
-        from pipeline_agent.dashboard.jobs import refuse_if_generating; refuse_if_generating(s.proposals_dir.parent / "jobs")  # noqa: E702 (dashboard job active)
-        files = apply_proposal(s, a.proposal_id, a.force_drift)
+        named = [x for x in a.confirm_redefined.split(",") if x]
+        via = _service(a)
+        if via is not None:                 # the running service owns the state: the decision goes through it
+            files = via.post("/internal/proposals/apply", {"proposal_id": a.proposal_id, "confirm_redefined": named,
+                                                           "force_drift": a.force_drift})["applied"]
+        else:
+            from pipeline_agent.dashboard.jobs import refuse_if_generating; refuse_if_generating(s.proposals_dir.parent / "jobs")  # noqa: E702 (dashboard job active)
+            files = apply_proposal(s, a.proposal_id, a.force_drift, lifecycle=s.lifecycle(), confirm_redefined=named)
         print(f"applied {a.proposal_id}: " + ", ".join(files))
-        print("incident status -> resolved_pending_verification (if it was open)")
+        print("incident -> applied; verification is queued (Airflow run, periods re-evaluated)"
+              + ("" if via is not None else "; it runs when the service is up (`pa up`)"))
     elif a.cmd == "reject":
-        print(f"archived to {reject_proposal(s, a.proposal_id, a.reason)}")
+        via = _service(a)
+        if via is not None:
+            dest = via.post("/internal/proposals/reject", {"proposal_id": a.proposal_id, "reason": a.reason})["archived"]
+        else:
+            dest = reject_proposal(s, a.proposal_id, a.reason, lifecycle=s.lifecycle())
+        print(f"archived to {dest}\nthe incident stays open and is marked as needing a human")
     return 0
+
+
+def _service(a):
+    """A client of the running service of this workspace, or None when it is down (or when the
+    command was pointed at another incident store by hand)."""
+    from .. import workspace as W
+    from ..internal_api import ApiError, Client
+    from ..service import service_state
+    if a.incidents_db or a.data_root:
+        return None
+    ws = W.resolve_or_none(a.workspace)
+    if ws is None or not service_state(ws):
+        return None
+    try:
+        c = Client.for_workspace(ws)
+        c.get("/internal/status")
+        return _Refusing(c)
+    except ApiError:
+        return None
+
+
+class _Refusing:
+    """Turns the service's refusal (HTTP 409) into the same exit a direct call gives."""
+
+    def __init__(self, client):
+        self.c = client
+
+    def post(self, path, body):
+        from ..internal_api import ApiError
+        try:
+            return self.c.post(path, body)
+        except ApiError as e:
+            raise SystemExit(str(e)) from None
 
 
 def baseline(s: Settings, pids: list, out: Path | None) -> int:

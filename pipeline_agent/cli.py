@@ -1,9 +1,11 @@
 """`pa`: the one command for the whole system. Run `bin/pa` (no install needed) or `python -m pipeline_agent`.
 
     pa init PATH --data-root DIR [--name N] [--timezone TZ] [--user U] [--restricted GLOB ...]
-    pa up [--port N]                 generate Airflow files, start Airflow, wait healthy, run the service
+    pa up [--detach] [--port N]      the one command: start Airflow, then the service (dashboard, internal
+                                     API, worker, alerting, Airflow poller). Nothing else is started by hand.
     pa down                          stop the service and Airflow (docker compose stop; nothing removed)
-    pa status                        workspace, Airflow, service, alerts
+    pa status                        each part, the job queue, the clock, the DAGs
+    pa clock show | set TIME | advance DURATION | live     the time schedule checks judge against
     pa pipelines list
     pa pipelines enable --all | ID ...   unpause + trigger a first run (waits for each), report rows
     pa pipelines generate --id ID --sources KEY ... --prompt TEXT   generation job (staged, validated, installed, run)
@@ -15,7 +17,7 @@
     pa check calibration [--from D --to D]   detection over the data history; exit 1 on any incident
     pa secrets set smtp-password     hidden prompt -> macOS Keychain
     pa alerts test|list
-    pa detect ...  pa heal ...  pa orchestrator watch ...  pa dashboard ...  pa evaluation ...
+    pa detect ...  pa heal ...  pa dashboard ...  pa evaluation ...
 
 Workspace: --workspace PATH, else $PA_WORKSPACE, else the nearest workspace.yaml above the current
 directory. Once resolved it is exported as PA_WORKSPACE so every child process uses the same one.
@@ -37,7 +39,6 @@ from . import workspace as W
 DELEGATE = {
     "detect": "pipeline_agent.detection.__main__",
     "heal": "pipeline_agent.healing.__main__",
-    "orchestrator": "pipeline_agent.orchestrator.__main__",
     "dashboard": "pipeline_agent.dashboard.__main__",
     "alerts": "pipeline_agent.alerts.__main__",
     "evaluation": "pipeline_agent.evaluation.__main__",
@@ -63,21 +64,78 @@ def cmd_init(a) -> int:
 
 
 # -------------------------------------------------------------------- up/down
+SYSTEM_DAG = "detection_watch"
+
+
 def cmd_up(a) -> int:
+    from . import internal_api
     from .airflow import compose
-    from .service import run_service, service_state
+    from .service import run_service, service_state, wait_for_service
     ws = _ws(a)
+    if getattr(a, "service_only", False):          # the detached child: Airflow is already up
+        return run_service(ws, a.port, log=_stamped)
     print(f"workspace {ws.name}: {ws.root}")
     running = service_state(ws)
     if running:
         print(f"the service is already running (pid {running['pid']}, http://localhost:{running['port']})")
         return 1
+    ws.ensure_dirs()
+    internal_api.ensure(ws, a.port)                # the container mounts it: it must exist before Airflow starts
     if not compose.up(ws):
         print("Airflow did not start; the service was not started.")
         return 1
+    _enable_system_dag(ws)
     dags = _pipeline_ids(ws)
     print(f"pipelines: {len(dags)} in {ws.pipelines}  (enable with: pa pipelines enable --all)")
-    return run_service(ws, a.port)
+    if not a.detach:
+        return run_service(ws, a.port)
+    import subprocess
+    ws.service_log.parent.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, "-m", "pipeline_agent", "--workspace", str(ws.root), "up", "--service-only"]
+    if a.port:
+        argv += ["--port", str(a.port)]
+    env = {**os.environ, "PYTHONUNBUFFERED": "1",
+           "PYTHONPATH": str(Path(__file__).resolve().parent.parent)
+                         + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+    with open(ws.service_log, "a") as out:
+        proc = subprocess.Popen(argv, cwd=str(ws.root), stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    st = wait_for_service(ws, proc.pid, timeout=90)
+    if st is None:
+        print(f"the service did not come up; see {ws.service_log}")
+        return 1
+    print(f"service: running in the background  pid {proc.pid}  http://localhost:{st['port']}")
+    print(f"         pid file {ws.service_file}   log {ws.service_log}")
+    print("         `pa status` shows each part; `pa down` stops everything")
+    return 0
+
+
+def _stamped(*parts) -> None:
+    text = " ".join(str(p) for p in parts)
+    for ln in text.splitlines() or [""]:
+        print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {ln}" if ln.strip() else ln, flush=True)
+
+
+def _enable_system_dag(ws, wait_s: float = 120) -> None:
+    """The detection DAG must be scheduled: unpause it (a DAG paused by hand in an earlier session
+    would otherwise silently stop detection)."""
+    from .dashboard import airflow as afl
+    af = afl.AirflowCLI.for_workspace(ws)
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            info = af.dag_info(SYSTEM_DAG)
+            if info is not None:
+                if info.get("paused"):
+                    af.unpause(SYSTEM_DAG)
+                print(f"detection: DAG {SYSTEM_DAG} is scheduled every {ws.detection.get('interval_minutes', 5):g} min")
+                return
+        except afl.AirflowError as ex:
+            last = str(ex)
+        if time.monotonic() > end:
+            print(f"detection: DAG {SYSTEM_DAG} is not known to Airflow yet; it is unpaused when created")
+            return
+        time.sleep(5)
 
 
 def cmd_down(a) -> int:
@@ -87,20 +145,23 @@ def cmd_down(a) -> int:
     ws = _ws(a)
     svc = service_state(ws)
     if svc:
-        os.kill(int(svc["pid"]), signal.SIGINT)      # the service's own Ctrl+C path
-        for _ in range(50):
+        os.kill(int(svc["pid"]), signal.SIGTERM)     # the service's own shutdown path: jobs stay recoverable
+        for _ in range(450):
             if not service_state(ws):
                 break
             time.sleep(0.1)
-        print(f"service: stopped (pid {svc['pid']})")
+        print(f"service: stopped (pid {svc['pid']})" if not service_state(ws)
+              else f"service: pid {svc['pid']} did not stop within 45 s")
     else:
         print("service: not running")
     return 0 if compose.stop(ws) else 1
 
 
 def cmd_status(a) -> int:
+    from . import clock as CK
     from .airflow import compose
     from .alerts.secrets import password_source
+    from .internal_api import ApiError, Client
     from .service import service_state
     ws = _ws(a)
     print(f"workspace   {ws.name}  {ws.root}")
@@ -114,14 +175,87 @@ def cmd_status(a) -> int:
     print(f"airflow     {state}  http://localhost:{int(ws.airflow.get('webserver_port', 8080))}"
           + ("".join(f"\n              {c['service']:<20} {c['state']} {c['health']}" for c in ctr)))
     svc = service_state(ws)
-    print(f"service     " + (f"running  pid {svc['pid']}  http://localhost:{svc['port']}  since {svc['started_at']}"
-                             if svc else "not running  (start with: pa up)"))
+    st = None
+    if svc:
+        try:
+            st = Client.for_workspace(ws, timeout=20).get("/internal/status")
+        except ApiError as ex:
+            print(f"service     pid {svc['pid']} is alive but does not answer: {ex}")
+    if st:
+        parts = st["parts"]
+        print(f"service     running  pid {st['pid']}  since {st['started_at']}")
+        print(f"  dashboard       {parts['dashboard']}")
+        print(f"  internal API    {parts['internal_api']}")
+        w = parts["worker"]
+        print(f"  worker          {w['agent_jobs']} agent job(s) at a time; running: "
+              + (", ".join(f"{k} {j}" for j, k in w["running"].items()) or "nothing"))
+        print(f"  alerting        {parts['alerts']}")
+        ap_ = parts["airflow_poller"]
+        print(f"  Airflow poller  " + (f"last poll {ap_['last_ok_at']}" if ap_["last_ok_at"] else "no poll yet")
+              + (f"  ({ap_['error']})" if ap_["error"] else ""))
+        q = st["queue"]
+        print("queue       " + (", ".join(f"{k}={v}" for k, v in sorted(q["counts"].items())) or "empty"))
+        for j in q["open"]:
+            print(f"  {j['status']:<8} {j['kind']:<11} {j['what']:<28} attempt {j['attempts']}  {j['job_id']}")
+        det = st["detection"]
+        print(f"detection   every {det['interval_minutes']:g} min; last pass "
+              + (f"{det['last_pass_at']} (as of {det['last_pass_as_of']}) {det['last_pass']}" if det["last_pass_at"]
+                 else "none yet"))
+        inc = st["incidents"]
+        print("incidents   " + (", ".join(f"{k}={v}" for k, v in sorted(inc["by_status"].items())) or "none")
+              + f"   needs a human: {inc['needs_human']}   found at first evaluation: {inc['backlog']}")
+        if st["dags"]:
+            print("dags        (as Airflow reports them)")
+            for d, i in st["dags"].items():
+                print(f"  {d:<28} {'paused' if i['paused'] else 'active':<7} last run: {i['last_run_state'] or 'none'}")
+    elif not svc:
+        print("service     not running  (start everything with: pa up)")
+        _offline_queue(ws)
+    print(f"clock       {CK.load(ws.root).describe()}")
     al = ws.alerts
     smtp = al.get("smtp") or {}
     backend = al.get("backend", "file")
     print(f"alerts      {'enabled' if al.get('enabled', True) else 'disabled'}  backend {backend}"
           + (f"  {smtp.get('host')}:{smtp.get('port')} -> {smtp.get('to')}  password: {password_source(ws)}"
              if backend == "smtp" else f"  outbox {ws.outbox}"))
+    return 0
+
+
+def _offline_queue(ws) -> None:
+    from .state import read_only
+    try:
+        rows = read_only(ws.incidents_db, "SELECT status, COUNT(*) n FROM jobs GROUP BY status")
+    except sqlite3.Error:
+        rows = []
+    print("queue       " + (", ".join(f"{r['status']}={r['n']}" for r in rows) or "empty")
+          + "   (jobs wait for the service)")
+
+
+# ---------------------------------------------------------------------- clock
+def cmd_clock(a) -> int:
+    from . import clock as CK
+    ws = _ws(a)
+    try:
+        if a.action == "set":
+            if not a.value:
+                print("pa clock set TIME   e.g. 2026-11-28T23:59 or '2026-11-28 23:59'")
+                return 2
+            ck = CK.set_time(ws.root, CK.parse_time(a.value))
+        elif a.action == "advance":
+            if not a.value:
+                print("pa clock advance DURATION   e.g. 30m, 6h, 1d, 1d12h")
+                return 2
+            ck = CK.advance(ws.root, CK.parse_duration(a.value))
+        elif a.action == "live":
+            ck = CK.go_live(ws.root)
+        else:
+            ck = CK.load(ws.root)
+    except CK.ClockError as ex:
+        print(ex)
+        return 2
+    print(f"clock: {ck.describe()}   ({CK.path(ws.root)})")
+    if a.action != "show":
+        print("the next detection pass judges schedules (missing, late, silent sources) against it")
     return 0
 
 
@@ -149,18 +283,30 @@ def _rows(ws, table: str | None):
 
 
 def _pipeline_job(ws, a) -> int:
-    """generate / replace / remove through the same job as the dashboard, its log on stdout."""
+    """generate / replace / remove through the same job as the dashboard, its log on stdout. With
+    the service running the job goes onto its queue (one worker, one queue); with the service down
+    the job runs in this process."""
     from .dashboard import airflow as afl
     from .dashboard.jobs import TERMINAL, GenConfig, JobManager, Refused
-    m = JobManager(GenConfig.from_workspace(ws, channel="cli"), afl.AirflowCLI.for_workspace(ws))
+    from .internal_api import ApiError, Client
+    from .service import service_state
     pid = a.id or (a.ids[0] if a.ids else "")
+    if a.action == "remove" and not a.yes:
+        print(f"`pa pipelines remove {pid}` pauses and deletes its DAG in Airflow, moves "
+              f"pipelines/{pid}/, pipelines/{pid}_dag.py and contracts/{pid}.yaml out of the workspace "
+              "and drops its table. Run it again with --yes to do it.")
+        return 2
+    m = JobManager(GenConfig.from_workspace(ws, channel="cli"), afl.AirflowCLI.for_workspace(ws))
+    via_service = bool(service_state(ws))
     try:
-        if a.action == "remove":
-            if not a.yes:
-                print(f"`pa pipelines remove {pid}` pauses and deletes its DAG in Airflow, moves "
-                      f"pipelines/{pid}/, pipelines/{pid}_dag.py and contracts/{pid}.yaml out of the workspace "
-                      "and drops its table. Run it again with --yes to do it.")
-                return 2
+        if via_service:
+            res = Client.for_workspace(ws).post("/internal/pipelines/submit", {
+                "action": a.action, "pipeline_id": pid, "sources": list(a.sources or []),
+                "prompt": a.prompt or "", "channel": "cli"})
+            if res.get("refused"):
+                raise Refused(res["refused"])
+            jid = res["job_id"]
+        elif a.action == "remove":
             jid = m.submit_remove(pid)
         else:
             form = {"pipeline_id": [pid], "source": list(a.sources or []), "prompt": [a.prompt or ""]}
@@ -168,7 +314,11 @@ def _pipeline_job(ws, a) -> int:
     except Refused as ex:
         print("refused:\n  " + "\n  ".join(ex.args[0]))
         return 2
-    print(f"job {jid} ({a.action} {pid}); folder {m.job_dir(jid)}", flush=True)
+    except ApiError as ex:
+        print(ex)
+        return 1
+    print(f"job {jid} ({a.action} {pid}); folder {m.job_dir(jid)}"
+          + ("; queued in the service" if via_service else ""), flush=True)
     off = 0
     while True:
         job = m.get(jid)
@@ -177,7 +327,8 @@ def _pipeline_job(ws, a) -> int:
             sys.stdout.write(text)
             sys.stdout.flush()
         if job["status"] in TERMINAL:
-            m.wait(jid, 30)
+            if not via_service:
+                m.wait(jid, 30)
             text, off = m.read_log(jid, off, whole_lines=False)
             sys.stdout.write(text)
             break
@@ -185,7 +336,25 @@ def _pipeline_job(ws, a) -> int:
     job = m.get(jid)
     print(f"\n{a.action} {pid}: {job['status']}" + (f": {job['error']}" if job.get("error") else "")
           + (f"; {job['rows_loaded']} rows in {job['destination_table']}" if job.get("rows_loaded") is not None else ""))
+    if job["status"] == "succeeded" and a.action in ("generate", "replace"):
+        if via_service:
+            print("re-learning its sources is queued in the service")
+        else:
+            _relearn(ws, pid)
     return 0 if job["status"] == "succeeded" else 1
+
+
+def _relearn(ws, pid: str) -> None:
+    """After generate / replace with the service down: learn the pipeline's sources here."""
+    from .detection import __main__ as det
+    from .lifecycle import source_pipelines
+    sources = sorted(s for s, pids in source_pipelines(ws.contracts).items() if pid in pids)
+    if sources:
+        print(f"\nre-learning {len(sources)} source(s) of {pid}:")
+        argv = ["learn", "--workspace", str(ws.root)]
+        for sid in sources:
+            argv += ["--source", sid]
+        det.main(argv)
 
 
 def cmd_pipelines(a) -> int:
@@ -341,11 +510,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--restricted", action="append", metavar="GLOB",
                    help="file-name pattern no component may read (repeatable), e.g. 'answer_key.*'")
     p.set_defaults(fn=cmd_init)
-    p = sub.add_parser("up", help="start Airflow and the service (foreground; Ctrl+C keeps Airflow running)")
+    p = sub.add_parser("up", help="start Airflow and the service (foreground; --detach for the background)")
     p.add_argument("--port", type=int)
+    p.add_argument("--detach", "-d", action="store_true",
+                   help="run the service in the background (pid file state/service.json, log logs/service.log)")
+    p.add_argument("--service-only", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_up)
     sub.add_parser("down", help="stop the service and Airflow").set_defaults(fn=cmd_down)
-    sub.add_parser("status", help="report each part").set_defaults(fn=cmd_status)
+    sub.add_parser("status", help="each part, the job queue, the clock").set_defaults(fn=cmd_status)
+    p = sub.add_parser("clock", help="the time schedule checks judge against (wall clock, or a replay time)")
+    p.add_argument("action", choices=["show", "set", "advance", "live"], nargs="?", default="show")
+    p.add_argument("value", nargs="?", help="set: a time (2026-11-28T23:59); advance: a duration (30m, 6h, 1d)")
+    p.set_defaults(fn=cmd_clock)
     p = sub.add_parser("pipelines", help="list / enable / generate / replace / remove workspace pipelines")
     p.add_argument("action", choices=["list", "enable", "generate", "replace", "remove"])
     p.add_argument("ids", nargs="*")

@@ -95,11 +95,13 @@ A source used by two contracts is checked once and reported under each `pipeline
 
 ## Incidents
 
-`<workspace>/state/incidents.db`, table `incidents`: `incident_id, detected_at, business_date,
-pipeline_id, source_id, check_id, check_family, severity, expected_json, observed_json,
-affected_files_json, status`. One incident is one check on one source for one date, listing all
-affected files. `incident_id` is a hash of (date, pipeline, source, check), so re-running a day
-updates rows instead of duplicating them and keeps `detected_at`/`status`. Severity comes from
+In the running system, a detection pass (`watch.py`) evaluates the (source, period) units that
+changed and reports its findings to the service, which owns `<workspace>/state/incidents.db`
+(`pipeline_agent/state.py`): one incident is one check on one source for one period and one
+pipeline, with an evidence fingerprint, a state, an occurrence number and a group. See the
+top-level README for the life cycle. The offline tools below (`run`, `replay`, `calibrate`,
+`incidents`) evaluate whole days and write to their own `state/replay.db`, never to the live
+store. Severity comes from
 `config.yaml → severity`. A schema change, null spike or orphan on one of a source's
 `critical_columns` is `critical`.
 
@@ -109,7 +111,8 @@ updates rows instead of duplicating them and keeps `detected_at`/`status`. Sever
 pa contracts validate --all               # contracts vs schema and data
 pa learn                                  # (re)learn <workspace>/learned/ from the data history
 pa detect status                          # active / warming up / not applicable, per source and family
-pa detect run       --business-date D
+pa detect pass [--dry-run]                # one pass over what changed (what the system DAG runs)
+pa detect run       --business-date D     # offline: one whole day into state/replay.db
 pa check calibration                      # = pa detect calibrate: replay the history, must print 0 incidents
 pa detect replay    --from D1 --to D2
 pa detect incidents --date D

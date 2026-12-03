@@ -386,8 +386,12 @@ class Refused(Exception):
 
 
 class JobManager:
-    def __init__(self, cfg: GenConfig, airflow=None):
+    def __init__(self, cfg: GenConfig, airflow=None, queue=None):
+        """``queue``: the service's durable job queue (pipeline_agent/state.py: Store). With it a
+        submitted job is only recorded and queued; the service's worker runs it (run_queued).
+        Without it (tests, tools) the job runs in a thread of this process."""
         self.cfg = cfg
+        self.queue = queue
         self.airflow = airflow if airflow is not None else afl.AirflowCLI(
             Path(self.cfg.repo_root) / "airflow", self.cfg.dags, restricted=self.cfg.restricted_files)
         self._lock = threading.RLock()
@@ -556,10 +560,26 @@ class JobManager:
         self._save(job)
         (self.job_dir(job_id) / "log.txt").write_text("")
         self._active = job_id
+        if self.queue is not None:
+            self.queue.enqueue(job["kind"], {"job_id": job_id, "pipeline_id": job["pipeline_id"]}, job_id=job_id,
+                               dedupe_key=f"pipeline-job:{job_id}", timeout_s=self.cfg.time_limit_s)
+            return job_id
         t = threading.Thread(target=target, args=(job_id,), name=f"gen-{job_id}", daemon=True)
         self._threads[job_id] = t
         t.start()
         return job_id
+
+    def run_queued(self, job_id: str) -> dict | None:
+        """Run a queued job to its end in the calling thread (the service's worker)."""
+        job = self.get(job_id)
+        if not job or job["status"] != "queued":
+            return job
+        with self._lock:
+            self._active = job_id
+        self._update(job_id, owner_pid=os.getpid())
+        target = {"remove": self._run_remove, "orchestrate": self._run_orchestrate}.get(job.get("kind"), self._run)
+        target(job_id)
+        return self.get(job_id)
 
     def cancel(self, job_id: str) -> str:
         """Ask the job thread to stop; it kills the whole process group within ~0.2 s."""
@@ -576,6 +596,10 @@ class JobManager:
         t = self._threads.get(job_id)
         if t:
             t.join(timeout)
+        elif self.queue is not None:
+            end = time.monotonic() + timeout
+            while time.monotonic() < end and (self.get(job_id) or {}).get("status") not in TERMINAL:
+                time.sleep(0.1)
         return self.get(job_id)
 
     # ---------------------------------------------------------- process control

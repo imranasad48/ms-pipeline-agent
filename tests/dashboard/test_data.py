@@ -12,9 +12,17 @@ from pipeline_agent.dashboard.data import (Paths, assemble, load_eval_summary, l
                             load_proposals, summarize_incidents, summarize_proposals)
 from pipeline_agent.dashboard.render import markdown_to_html, render
 
-SCHEMA = """CREATE TABLE incidents (incident_id TEXT PRIMARY KEY, detected_at TEXT, business_date TEXT,
-pipeline_id TEXT, source_id TEXT, check_id TEXT, check_family TEXT, severity TEXT,
-expected_json TEXT, observed_json TEXT, affected_files_json TEXT, status TEXT)"""
+def record(db, rows):
+    """Incidents on record as the service stores them (pipeline_agent/state.py). A row:
+    (id, period, pipeline, source, check, family, severity, status)."""
+    from pipeline_agent.state import Store
+    st = Store(db)
+    for iid, period, pid, src, check, family, sev, status in rows:
+        st.insert_incident(pipeline_id=pid, source_id=src, check_id=check, period=period, severity=sev,
+                           check_family=family, incident_id_=iid, detected_at="d")
+        if status != "open":
+            st.transition(iid, status, "test", **({"resolution": "fix_verified"} if status == "resolved" else {}))
+    return st
 
 
 @pytest.fixture
@@ -33,15 +41,10 @@ def world(tmp_path):
     con.execute("INSERT INTO tb VALUES (1)")
     con.commit(); con.close()
     db = tmp_path / "inc.db"
-    con = sqlite3.connect(db)
-    con.execute(SCHEMA)
-    rows = [("i1", "d", "2026-08-14", "p_a", "s1", "schema.renamed:a->b", "schema", "warn", "{}", "{}", "[]", "open"),
-            ("i2", "d", "2026-08-15", "p_a", "s1", "nulls.spike:q", "volume_nulls", "critical", "{}", "{}", "[]", "open"),
-            ("i3", "d", "2026-08-15", "p_b", "s2", "schema.new_column:z", "schema", "info", "{}", "{}", "[]", "open"),
-            ("i4", "d", "2026-08-16", "p_b", "s2", "schema.renamed:c->d", "schema", "warn", "{}", "{}", "[]",
-             "resolved_pending_verification")]
-    con.executemany("INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
-    con.commit(); con.close()
+    record(db, [("i1", "2026-08-14", "p_a", "s1", "schema.renamed:a->b", "schema", "warn", "open"),
+                ("i2", "2026-08-15", "p_a", "s1", "nulls.spike:q", "volume_nulls", "critical", "heal_queued"),
+                ("i3", "2026-08-15", "p_b", "s2", "schema.new_column:z", "schema", "info", "open"),
+                ("i4", "2026-08-16", "p_b", "s2", "schema.renamed:c->d", "schema", "warn", "resolved")])
     idx = tmp_path / "index.json"
     idx.write_text(json.dumps({
         "p-1": {"status": "APPLIED", "pipeline_id": "p_a", "check_id": "c", "incident_id": "i1",
@@ -72,7 +75,7 @@ def test_incident_summary_counts_only_open(world):
     assert (s["total"], s["open"]) == (4, 3)
     assert s["by_severity"] == {"critical": 1, "warn": 1, "info": 1}
     assert s["by_family"] == {"schema": 2, "volume_nulls": 1}
-    assert s["status_counts"]["resolved_pending_verification"] == 1
+    assert s["status_counts"] == {"open": 2, "heal_queued": 1, "resolved": 1}    # every state but resolved is open
     assert s["date_range"] == ["2026-08-14", "2026-08-16"]
     by = {r["source_id"]: r for r in s["by_source"]}
     assert by["s1"]["total"] == 2 and by["s1"]["critical"] == 1 and by["s2"]["info"] == 1

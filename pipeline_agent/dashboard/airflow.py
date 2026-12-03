@@ -319,7 +319,7 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
 
 # ---------------------------------------------------------------- run-state snapshot
 def snapshot_doc(dags: dict, now: dt.datetime | None = None) -> dict:
-    """The JSON detection reads (detection/checks/run_health.py): one entry per DAG with its
+    """The run-state snapshot (state/airflow_runs.json; replay tools read it): one entry per DAG with its
     paused flag and latest run (run id, logical date, state, start/end, failed tasks)."""
     out = {}
     for dag_id, i in sorted(dags.items()):
@@ -376,6 +376,11 @@ class StatusCache:
     def invalidate(self) -> None:
         with self._lock:
             self._at = 0.0
+
+    def put(self, data: dict) -> None:
+        """A status the service's poller just fetched."""
+        with self._lock:
+            self._data, self._error, self._at = data, "", time.monotonic()
 
     def _refresh(self) -> None:
         try:

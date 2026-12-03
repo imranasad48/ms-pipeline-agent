@@ -60,7 +60,8 @@ def render(ws) -> str:
         "WS_THRESHOLDS": str(ws.thresholds),
         "WS_CONTRACTS": str(ws.contracts),
         "WS_LEARNED": str(ws.learned),
-        "WS_STATE": str(ws.state),
+        "WS_RUNTIME": str(ws.runtime_scratch),
+        "WS_INTERNAL": str(ws.internal_dir),
         "PIPELINES": str(ws.pipelines),
         "SYSTEM_DAGS": str(SYSTEM_DAGS),
         "PACKAGE": str(PKG),
@@ -81,8 +82,8 @@ def render(ws) -> str:
 
 def write(ws) -> Path:
     """(Re)generate the compose file. Creates the host folders the mounts need."""
-    for d in (ws.pipelines, ws.contracts, ws.learned, ws.state, ws.warehouse.parent, ws.logs / "airflow",
-              ws.airflow_dir):
+    for d in (ws.pipelines, ws.contracts, ws.learned, ws.state, ws.runtime_scratch, ws.internal_dir,
+              ws.warehouse.parent, ws.logs / "airflow", ws.airflow_dir):
         d.mkdir(parents=True, exist_ok=True)
     if not ws.thresholds.exists():
         ws.thresholds.write_text("{}\n")

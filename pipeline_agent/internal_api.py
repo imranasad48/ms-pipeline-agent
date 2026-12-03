@@ -1,0 +1,125 @@
+"""The service's internal API: how work that does not own state reports to the process that does.
+
+Only the host service writes the workspace state (pipeline_agent/state.py). The detection task in
+the Airflow container, and host commands run while the service is up, talk to it here:
+
+    GET  /internal/status              parts of the service, queue, clock, last detection pass
+    GET  /internal/detect/plan         the clock and the detection ledger (file hashes, unit signatures)
+    POST /internal/detect/report       a detection pass result (detection/watch.py); applied in one transaction
+    POST /internal/pipelines/submit    {action: generate|replace|remove|orchestrate, pipeline_id, sources, prompt}
+    POST /internal/proposals/apply     {proposal_id, confirm_redefined: [...], force_drift}
+    POST /internal/proposals/reject    {proposal_id, reason}
+
+Local only: the server listens on 127.0.0.1, and every call must carry the token generated into
+<workspace>/state/internal/api.json (mode 0600), which the compose file mounts read-only into the
+container. A wrong or missing token is refused with 403. If the service is down, the caller's
+request fails; the Airflow task then fails and is retried, and nothing is lost: the ledger only
+moves when a report has been applied.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import secrets
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HEADER = "X-PA-Token"
+MAX_BODY = 256 * 1024 * 1024
+CONTAINER_HOST = "host.docker.internal"
+
+
+def api_file(ws) -> Path:
+    return ws.state / "internal" / "api.json"
+
+
+def ensure(ws, port: int | None = None) -> dict:
+    """Create (once) the token and record where the service listens. Returns the document."""
+    f = api_file(ws)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        doc = json.loads(f.read_text())
+    except (OSError, ValueError):
+        doc = {}
+    port = int(port or ws.dashboard_port)
+    new = {"token": doc.get("token") or secrets.token_urlsafe(32), "port": port,
+           "host_url": f"http://127.0.0.1:{port}", "container_url": f"http://{CONTAINER_HOST}:{port}"}
+    if new != doc:
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(new, indent=1))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, f)
+    return new
+
+
+class ApiError(RuntimeError):
+    pass
+
+
+class Client:
+    def __init__(self, url: str, token: str, timeout: float = 600):
+        self.url, self.token, self.timeout = url.rstrip("/"), token, timeout
+
+    @classmethod
+    def for_workspace(cls, ws, timeout: float = 600) -> "Client":
+        try:
+            doc = json.loads(api_file(ws).read_text())
+        except (OSError, ValueError):
+            raise ApiError(f"no internal API file at {api_file(ws)}: start the service with `pa up`") from None
+        in_container = os.environ.get("PA_IN_CONTAINER") == "1"
+        return cls(doc["container_url" if in_container else "host_url"], doc["token"], timeout)
+
+    def call(self, method: str, path: str, body=None):
+        data = None if body is None else json.dumps(body, default=str).encode()
+        req = urllib.request.Request(self.url + path, data=data, method=method,
+                                     headers={HEADER: self.token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return json.loads(r.read().decode() or "{}")
+        except urllib.error.HTTPError as ex:
+            text = ex.read().decode(errors="replace")[:500]
+            raise ApiError(f"the service refused {method} {path}: HTTP {ex.code} {text}") from None
+        except (urllib.error.URLError, OSError) as ex:
+            raise ApiError(f"the service is not reachable at {self.url} ({ex}); it is started by `pa up`") from None
+
+    def get(self, path: str):
+        return self.call("GET", path)
+
+    def post(self, path: str, body: dict):
+        return self.call("POST", path, body)
+
+
+class Api:
+    """The handlers. `service` is the running Service (pipeline_agent/service.py)."""
+
+    def __init__(self, service, token: str):
+        self.svc, self.token = service, token
+
+    def authorised(self, headers) -> bool:
+        return hmac.compare_digest(str(headers.get(HEADER) or ""), self.token)
+
+    def handle(self, method: str, path: str, body: dict | None) -> tuple[int, dict]:
+        svc = self.svc
+        try:
+            if (method, path) == ("GET", "/internal/status"):
+                return 200, svc.status()
+            if (method, path) == ("GET", "/internal/detect/plan"):
+                return 200, {"clock": svc.clock().to_doc(), "ledger": svc.store.ledger()}
+            if (method, path) == ("POST", "/internal/detect/report"):
+                return 200, svc.apply_pass(body or {})
+            if (method, path) == ("POST", "/internal/pipelines/submit"):
+                return 200, svc.submit_pipeline_job(body or {})
+            if (method, path) == ("POST", "/internal/proposals/apply"):
+                return 200, svc.apply_proposal(str((body or {}).get("proposal_id") or ""),
+                                               list((body or {}).get("confirm_redefined") or []),
+                                               bool((body or {}).get("force_drift")), channel="cli")
+            if (method, path) == ("POST", "/internal/proposals/reject"):
+                return 200, svc.reject_proposal(str((body or {}).get("proposal_id") or ""),
+                                                str((body or {}).get("reason") or ""), channel="cli")
+        except SystemExit as ex:                       # healing signals refusals this way
+            return 409, {"refused": [str(ex)]}
+        except Exception as ex:                        # noqa: BLE001
+            return 500, {"error": f"{type(ex).__name__}: {ex}"}
+        return 404, {"error": "no such internal endpoint"}

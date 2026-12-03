@@ -10,8 +10,7 @@ import datetime as dt
 import hashlib
 import json
 import shutil
-import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -40,8 +39,20 @@ class Case:
     pipeline_id: str
     steps: list                # function names, manifest order (runtime: its phases)
     live_files: list           # repo-relative paths the agent may change
-    business_date: dt.date
+    day: dt.date               # the calendar day of the incident's source period (the case data's scope)
     runtime: bool = False      # a runtime contract: staged as pipelines/ + contracts/, run by the runtime
+    targets: list = field(default_factory=list)   # every incident this heal covers (the first is `incident`)
+
+    @property
+    def affected_files(self) -> list:
+        out: list = []
+        for t in self.targets or [self.incident]:
+            out += [f for f in json.loads(t["affected_files_json"]) if f not in out]
+        return out
+
+    @property
+    def detection_keys(self) -> list:
+        return [f"detect:{t['source_id']}:{t['check_id']}" for t in self.targets or [self.incident]]
 
     @property
     def contract_rel(self) -> str:
@@ -79,47 +90,58 @@ def is_runtime(settings: Settings, pid: str) -> bool:
 
 
 def load_incident(settings: Settings, incident_id: str) -> dict:
-    con = sqlite3.connect(settings.incidents_db)
-    con.row_factory = sqlite3.Row
-    try:
-        row = con.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
-        if row is None:
-            raise SystemExit(f"incident {incident_id} not found in {settings.incidents_db}")
-        inc = dict(row)
-        inc["same_day"] = [dict(r) for r in con.execute(
-            "SELECT * FROM incidents WHERE business_date=? AND pipeline_id=? AND incident_id<>?",
-            (inc["business_date"], inc["pipeline_id"], incident_id))]
-        return inc
-    finally:
-        con.close()
+    """The incident as recorded (pipeline_agent/state.py), plus `same_period`: the pipeline's other
+    incidents in the same source period."""
+    from ..state import read_only
+    rows = read_only(settings.incidents_db, "SELECT * FROM incidents WHERE incident_id=?", (incident_id,))
+    if not rows:
+        raise SystemExit(f"incident {incident_id} not found in {settings.incidents_db}")
+    inc = rows[0]
+    inc["same_period"] = read_only(
+        settings.incidents_db, "SELECT * FROM incidents WHERE period=? AND pipeline_id=? AND incident_id<>? "
+        "AND status<>'resolved'", (inc["period"], inc["pipeline_id"], incident_id))
+    return inc
+
+
+def case_day(settings: Settings, det_manifest, incident: dict) -> dt.date:
+    """The calendar day whose files make up the case data: the day of the incident's source period.
+    For an undated source: the latest day any dated source of the pipeline has a file for."""
+    from pipeline_agent.detection.schedule import due_dates
+    from pipeline_agent.detection.watch import period_day
+    spec = next((s for s in det_manifest.sources if s.source_id == incident["source_id"]), None)
+    day = period_day(spec, incident["period"])
+    if day is not None:
+        return day
+    days = [d for s in det_manifest.sources for d in due_dates(s, settings.data_root)]
+    return max(days) if days else dt.date.today()
 
 
 def _clean_rel(f: str) -> str:
     return f.split("#", 1)[0]
 
 
-def quarantine_files(incident: dict) -> set:
-    """Files hit by OTHER warn/critical incidents the same day (excluding the target's files).
+def quarantine_files(incident: dict, mine: set | None = None, targets: set = frozenset()) -> set:
+    """Files hit by OTHER warn/critical incidents of the same period (excluding the targets' files).
 
     They are left out of the case data root so the target failure is isolated:
     a single failing file elsewhere would otherwise mask whether the fix works.
     """
-    mine = set(json.loads(incident["affected_files_json"]))
+    mine = set(json.loads(incident["affected_files_json"])) if mine is None else set(mine)
     out = set()
-    for o in incident["same_day"]:
-        if o["severity"] == "info":
+    for o in incident["same_period"]:
+        if o["severity"] == "info" or o["incident_id"] in targets:
             continue
         out |= set(json.loads(o["affected_files_json"]))
     return {_clean_rel(f) for f in out - mine}
 
 
-def build_scoped_root(settings: Settings, det_manifest, business_date: dt.date,
+def build_scoped_root(settings: Settings, det_manifest, day: dt.date,
                       dest: Path, quarantine: set) -> dict:
-    """Copy the business date's files for the pipeline's sources into `dest`."""
+    """Copy the day's files for the pipeline's sources into `dest`."""
     dcfg_ = settings.detection_config()
     copied, quarantined = [], []
     for spec in det_manifest.sources:
-        for slot in expected_files(spec, business_date, settings.data_root, dcfg_):
+        for slot in expected_files(spec, day, settings.data_root, dcfg_):
             rel = _clean_rel(slot.rel)
             _guard(slot.path, settings.restricted_files)
             if not slot.path.exists():
@@ -131,13 +153,20 @@ def build_scoped_root(settings: Settings, det_manifest, business_date: dt.date,
                 (dest / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(slot.path, dest / rel)
                 copied.append(rel)
-    return {"business_date": business_date.isoformat(), "files_copied": len(copied),
+    return {"day": day.isoformat(), "files_copied": len(copied),
             "copied": sorted(copied), "quarantined": sorted(set(quarantined))}
 
 
-def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None = None) -> Case:
-    """Create proposals/<id>/ with originals, staged copies, scoped data and raw evidence."""
-    inc = load_incident(settings, incident_id)
+def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = None) -> Case:
+    """Create proposals/<id>/ with originals, staged copies, scoped data and raw evidence.
+    ``incident_id``: one id, or the ids of every incident the heal covers (one pipeline, one source
+    period); the first is the case's primary incident."""
+    ids = [incident_id] if isinstance(incident_id, str) else list(incident_id)
+    incident_id = ids[0]
+    targets = [load_incident(settings, i) for i in ids]
+    inc = targets[0]
+    if any(t["pipeline_id"] != inc["pipeline_id"] or t["period"] != inc["period"] for t in targets):
+        raise SystemExit("one heal covers the incidents of one pipeline in one source period")
     pid = inc["pipeline_id"]
     runtime = is_runtime(settings, pid)
     manifest_rel = contract_rel(pid, runtime)
@@ -167,8 +196,10 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     stamp = (now or dt.datetime.now()).strftime("%Y%m%d%H%M%S")
     prop_id = f"p-{incident_id.replace('inc_', '')[:8]}-{stamp}"
     root = settings.proposals_dir / prop_id
-    case = Case(prop_id, root, inc, pid, steps, live_files,
-                dt.date.fromisoformat(inc["business_date"]), runtime)
+    det_manifest = load_manifest(mpath, settings.detection_config())
+    inc["targets"] = [{k: v for k, v in t.items() if k != "same_period"} for t in targets]
+    case = Case(prop_id, root, inc, pid, steps, live_files, case_day(settings, det_manifest, inc), runtime,
+                targets=targets)
     for rel in live_files:
         src = settings.live_path(rel)
         for base in (case.originals, case.staging):
@@ -180,11 +211,10 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     case.work.mkdir(parents=True, exist_ok=True)
     (case.staging / "agent_out" / "work").mkdir(parents=True, exist_ok=True)
 
-    det_manifest = load_manifest(mpath, settings.detection_config())
-    scope = build_scoped_root(settings, det_manifest, case.business_date, case.scoped_root,
-                              quarantine_files(inc))
+    scope = build_scoped_root(settings, det_manifest, case.day, case.scoped_root,
+                              quarantine_files(inc, set(case.affected_files), {t["incident_id"] for t in targets}))
     raw_dir = case.staging / "case" / "raw_files"
-    for f in json.loads(inc["affected_files_json"]):
+    for f in case.affected_files:
         src = settings.data_root / _clean_rel(f)
         _guard(src, settings.restricted_files)
         if src.exists() and src.is_file():
@@ -194,8 +224,10 @@ def assemble_case(settings: Settings, incident_id: str, now: dt.datetime | None 
     (case.staging / "case" / "incident.json").write_text(json.dumps(inc, indent=1, default=str))
     (case.staging / "case" / "scope.json").write_text(json.dumps(scope, indent=1))
     (root / "case.json").write_text(json.dumps({
-        "proposal_id": prop_id, "incident_id": incident_id, "pipeline_id": pid, "runtime": runtime,
-        "business_date": inc["business_date"], "steps": steps, "live_files": live_files,
+        "proposal_id": prop_id, "incident_id": incident_id, "incident_ids": ids, "pipeline_id": pid,
+        "runtime": runtime, "period": inc["period"], "day": case.day.isoformat(),
+        "group_id": inc.get("group_id"), "occurrence": inc.get("group_occurrence"),
+        "steps": steps, "live_files": live_files,
         "original_sha256": {r: sha256(case.originals / r) for r in live_files},
         "data_root": str(settings.data_root), "scope": scope,
         "created_at": dt.datetime.now().isoformat(timespec="seconds"),

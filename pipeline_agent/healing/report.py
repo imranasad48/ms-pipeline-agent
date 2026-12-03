@@ -24,7 +24,7 @@ def print_open_incidents(summary: dict, limit: int = 25) -> None:
         return
     print()
     print(table(["incident", "date", "sev", "pipeline", "check", "proposal"],
-                [[r["incident_id"], r["business_date"], r["severity"], r["pipeline_id"],
+                [[r["incident_id"], r["period"], r["severity"], r["pipeline_id"],
                   r["check_id"][:44], r["proposal"] or "-"] for r in rows]))
     if summary["total"] > limit:
         print(f"... {summary['total'] - limit} more (oldest {limit} shown)")

@@ -93,15 +93,22 @@ def _num(v: float):
     return round(v, 6) if isinstance(v, float) else v
 
 
-def learn_source(spec, ctx, dates=None) -> dict:
-    """The learned document for one source (no I/O besides reading its files)."""
+def learn_source(spec, ctx, dates=None, exclude=()) -> dict:
+    """The learned document for one source (no I/O besides reading its files). ``exclude``: source
+    periods (as the runtime names them: a day, an ISO week) with a confirmed incident; they are
+    left out, so a period a human confirmed as bad is never learned as normal."""
+    from .watch import period_key
+    exclude = set(exclude or ())
     lcfg = ctx.config["learning"]
     k, floor = lcfg["fence_k"], lcfg["fence_min_scale"]
     tokens = ctx.config["nulls"]["null_tokens"]
     dates = list(dates) if dates is not None else learning_dates(spec, ctx.data_root, ctx.cache)
     periods: list = []                          # (date, profile) of readable files
     expected = 0
+    excluded = sorted({period_key(spec, d) for d in dates} & exclude) if spec.dated else []
     for d in dates:
+        if spec.dated and period_key(spec, d) in exclude:
+            continue
         for slot in expected_files(spec, d, ctx.data_root, cache=ctx.cache):
             expected += 1
             p = cached_profile(slot, spec, tokens, ctx.cache)
@@ -121,6 +128,7 @@ def learn_source(spec, ctx, dates=None) -> dict:
             "periods_expected": expected,
             "periods_read": len(periods),
             "unreadable_or_missing": expected - len(periods),
+            **({"excluded_confirmed_incident_periods": excluded} if excluded else {}),
         },
         "values": {},
     }
@@ -237,14 +245,15 @@ def learn_source(spec, ctx, dates=None) -> dict:
     return doc
 
 
-def learn(manifests, ctx, only: set | None = None) -> dict:
-    """source_id -> learned document for every (or the named) source of the contracts."""
+def learn(manifests, ctx, only: set | None = None, exclude: dict | None = None) -> dict:
+    """source_id -> learned document for every (or the named) source of the contracts.
+    ``exclude``: {source_id: {periods with a confirmed incident}} (lifecycle.confirmed_periods)."""
     out: dict = {}
     for m in manifests:
         for spec in m.sources:
             if spec.source_id in out or (only and spec.source_id not in only):
                 continue
-            out[spec.source_id] = learn_source(spec, ctx)
+            out[spec.source_id] = learn_source(spec, ctx, exclude=(exclude or {}).get(spec.source_id, ()))
     return out
 
 

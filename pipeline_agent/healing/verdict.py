@@ -7,22 +7,23 @@ ESCALATED = "ESCALATED"
 PASS, FAIL, SKIPPED = "pass", "fail", "skipped"
 
 
-def select_targets(before: dict, incident_key: str | None) -> list:
-    """Which checks must turn green for the incident to count as resolved.
+def select_targets(before: dict, incident_key) -> list:
+    """Which checks must turn green for the incident(s) to count as resolved.
 
     The pipeline-level checks that *failed* at baseline (step:/validate:). If the
     pipeline itself was fine (e.g. a null spike it tolerates), fall back to the
-    detection check that raised the incident.
+    detection check(s) that raised the incident(s): one key, or a list of keys.
     """
     failing = sorted(k for k, v in before.items()
                      if v == FAIL and not k.startswith("detect:"))
     if failing:
         return failing
-    return [incident_key] if incident_key and incident_key in before else []
+    keys = [incident_key] if isinstance(incident_key, str) or incident_key is None else list(incident_key)
+    return [k for k in keys if k and k in before]
 
 
 def decide(before: dict, after: dict, target_keys: list, scope_artifacts=(),
-           excuse_targets: bool = False) -> dict:
+           excuse_targets: bool = False, non_evidence=()) -> dict:
     """Verdict rules (all must hold for READY_FOR_APPROVAL):
 
     1. every target check passes after the patch;
@@ -38,8 +39,14 @@ def decide(before: dict, after: dict, target_keys: list, scope_artifacts=(),
     evidence about the patch, so such checks are removed from the targets (and from the
     required-green set) -- but at least one remaining target must still go green (rule 4), and
     rules 2-3 (no regressions, no new failures) are unchanged.
+
+    ``non_evidence``: checks whose definition the patch itself changed (healing/redefined.py). A
+    redefined check passing proves nothing about the fix, so it is never a target: if no other
+    target remains, there is nothing to verify (rule 4) and the verdict is FAILED_VALIDATION.
     """
     artifacts = set(scope_artifacts)
+    redefined_targets = sorted(k for k in target_keys if k in set(non_evidence))
+    target_keys = [k for k in target_keys if k not in set(non_evidence)]
     if excuse_targets:
         target_keys = [k for k in target_keys if k not in artifacts]
     unresolved = [k for k in target_keys if after.get(k) != PASS]
@@ -54,7 +61,7 @@ def decide(before: dict, after: dict, target_keys: list, scope_artifacts=(),
     return {"verdict": READY if ok else FAILED, "target_keys": list(target_keys),
             "target_resolved": bool(target_keys) and not unresolved,
             "unresolved_targets": unresolved, "regressions": regressions,
-            "unmasked_failures": unmasked,
+            "unmasked_failures": unmasked, "redefined_targets": redefined_targets,
             "scope_artifacts": sorted(k for k in artifacts if after.get(k) == FAIL)}
 
 
@@ -66,13 +73,15 @@ def merge_detection(before: dict, after_failing: set, before_failing: set) -> tu
     return b, a
 
 
-def table_rows(before: dict, after: dict, target_keys: list, scope_artifacts=()) -> list:
+def table_rows(before: dict, after: dict, target_keys: list, scope_artifacts=(), non_evidence=()) -> list:
     """(check, before, after, note) rows, sorted for display."""
     rows = []
     for k in sorted(set(before) | set(after)):
         b, a = before.get(k, "-"), after.get(k, "-")
         note = "TARGET" if k in target_keys else ""
-        if b == PASS and a != PASS:
+        if k in non_evidence and not (b == PASS and a != PASS):
+            note = "REDEFINED by this proposal: not evidence"
+        elif b == PASS and a != PASS:
             note = "REGRESSION"
         elif a == FAIL and k in scope_artifacts:
             note = "scope artifact (also fails without the incident's files)"

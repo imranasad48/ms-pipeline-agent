@@ -122,3 +122,47 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
                        {"latest_loaded_at": latest.isoformat() if latest else None,
                         "lag_hours": round(lag_h, 1)})
     return []
+
+
+# ------------------------------------------------------------------ the runtime's view
+def runtime_findings(manifest: Manifest, dag: dict | None, ctx: Context, today: dt.date) -> list:
+    """Run-health findings of one pipeline for the running service (pipeline_agent/service.py: the
+    Airflow poller), as plain dicts with the evidence fingerprint each was raised on.
+
+    ``dag``: the pipeline's entry of the poller's fresh Airflow status (paused, last_run_id,
+    last_run_state, last_run_failed_tasks, ...), or None when Airflow does not know the DAG: then
+    nothing is reported (absence of evidence is not a failure).
+
+    The DAG's state and its latest run are reported independently: a paused DAG whose last run
+    failed is both `dag_paused` (info) and `airflow_run_failed` (critical), never one hiding the
+    other. A paused or never-run DAG is not also reported as a stale load: it is stale by design.
+    """
+    if not isinstance(dag, dict):
+        return []
+    pid = manifest.pipeline_id
+    out = []
+
+    def add(source_id, kind, expected, observed, files, fingerprint):
+        out.append({"source_id": source_id, "check_id": kind, "family": "run_health",
+                    "severity": resolve_severity(ctx.config, kind), "expected": expected, "observed": observed,
+                    "files": files, "fingerprint": str(fingerprint)})
+
+    sid = f"airflow.{pid}"
+    paused, run_id, state = bool(dag.get("paused")), dag.get("last_run_id"), dag.get("last_run_state")
+    if state == "failed":
+        add(sid, "run_health.airflow_run_failed", {"latest_run_state": "success"},
+            {"dag_id": pid, "run_id": run_id, "logical_date": dag.get("last_run_logical_date"), "state": "failed",
+             "failed_tasks": list(dag.get("last_run_failed_tasks") or []), "start": dag.get("last_run_start"),
+             "end": dag.get("last_run_end"), "dag_paused": paused}, [f"dag:{pid}"], f"run:{run_id}")
+    if paused:
+        add(sid, "run_health.dag_paused", {"dag_paused": False},
+            {"dag_id": pid, "paused": True, "latest_run_id": run_id}, [f"dag:{pid}"], "paused")
+    elif not run_id:
+        add(sid, "run_health.dag_never_run", {"dag_runs": ">= 1"}, {"dag_id": pid, "dag_runs": 0},
+            [f"dag:{pid}"], "never_run")
+    for f in check_warehouse(manifest, today - dt.timedelta(days=1), ctx):
+        if f.check_id == "run_health.load_stale" and (paused or not run_id):
+            continue
+        add(f.source_id, f.check_id, f.expected, f.observed, list(f.files),
+            f"{f.check_id}:{f.observed.get('latest_loaded_at', '')}")
+    return out

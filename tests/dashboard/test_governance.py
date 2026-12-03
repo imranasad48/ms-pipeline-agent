@@ -12,13 +12,12 @@ from tests.helpers import CONTRACTS
 from pipeline_agent.dashboard.governance import assemble_governance, load_audit, render_governance
 from tests.dashboard.test_server import _req, live  # noqa: F401  (fixture re-use)
 from pipeline_agent.healing.proposals import reject_proposal
-from pipeline_agent.orchestrator.watcher import ALL_PROPOSAL_STATUSES, load_config
+from pipeline_agent.lifecycle import DEFAULT_PREFIXES
 
 
 def _paths(tmp_path, proposals_index: Path, manifests: Path = CONTRACTS) -> Paths:
     return Paths(manifests=manifests, warehouse=tmp_path / "none.db", incidents=tmp_path / "none.db",
-                 proposals=proposals_index, eval_summary=tmp_path / "none.md", site=tmp_path / "site",
-                 orch_status=tmp_path / "st.json")
+                 proposals=proposals_index, eval_summary=tmp_path / "none.md", site=tmp_path / "site")
 
 
 def _mk_proposal(base: Path, pid: str, status: str, verdict: str, archived=False, **extra):
@@ -48,15 +47,16 @@ def test_governance_renders_every_manifest(tmp_path):
     assert "setInterval" not in html and "refresh" not in html.lower().replace("no auto-refresh", "")
 
 
-def test_allowlist_shown_equals_orchestrator_constant(tmp_path):
+def test_allowlist_shown_equals_the_life_cycles_constant(tmp_path):
     html = render_governance(assemble_governance(_paths(tmp_path, tmp_path / "index.json")))
-    allow = load_config()["auto_heal_prefixes"]
+    allow = DEFAULT_PREFIXES
     assert allow
     for p in allow:
         assert f"<code>{p}*</code>" in html
-    for s in ALL_PROPOSAL_STATUSES:
-        assert f"<code>{s}</code>" in html
     assert "run_health." in html and "auto-heal: no" in html
+    # what the watch loop's list of "statuses never re-healed" said, as the life cycle's rule
+    assert "never healed again while its files are unchanged" in html and "new occurrence" in html
+    assert "second confirmation" in html and "verified" in html
 
 
 def test_audit_includes_archived_and_failed_validation(tmp_path):

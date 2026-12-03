@@ -38,9 +38,9 @@ def main(argv=None) -> int:
     led = Ledger(ws.alerts_db)
     rows = led.rows(include_seeded=a.all)
     for r in rows:
-        print(f"{r['sent_at']}  {r['incident_id']}  {r['trigger']:<16} {r['backend'] or '-':<5} "
-              f"{r['proposal_id'] or '-'}  {r['recipient'] or '-'}  {r['outcome']}")
-    print(f"{len(rows)} alert(s)" + ("" if a.all else f"  ({led.seeded_count()} backlog incidents seeded; --all to show)"))
+        print(f"{r['sent_at']}  {r['key']}  {r['trigger']:<16} {r['backend'] or '-':<5} "
+              f"{r['proposal_id'] or '-'}  {r['recipient'] or '-'}  {r['outcome']}  {r['subject'] or ''}")
+    print(f"{len(rows)} alert(s)" + ("" if a.all else f"  ({led.seeded_count()} backlog alerts seeded; --all to show)"))
     return 0
 
 

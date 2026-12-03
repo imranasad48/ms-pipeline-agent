@@ -22,16 +22,17 @@ from tests.healing.conftest import good_agent
 def live(toy, tmp_path):
     case, verdict = run_heal(toy.settings, "inc_aaaa1111", agent_fn=good_agent)
     assert verdict == "READY_FOR_APPROVAL"
+    toy.life.manual_result(["inc_aaaa1111"], case.proposal_id, verdict)      # the incident waits for approval
     s = toy.settings
     paths = Paths(manifests=s.repo_root / "manifests", warehouse=tmp_path / "none.db",
                   incidents=s.incidents_db, proposals=s.index_path,
                   eval_summary=tmp_path / "none.md", site=tmp_path / "site",
-                  orch_status=tmp_path / "st.json", history=tmp_path / "history.jsonl")
+                  history=tmp_path / "history.jsonl")
     jobs = JobManager(GenConfig(repo_root=s.repo_root, data_root=tmp_path / "data", warehouse=tmp_path / "none.db",
                                 jobs_dir=tmp_path / "jobs", history=tmp_path / "history.jsonl",
                                 generator=[sys.executable, "-c", "raise SystemExit('generator not configured')"]),
                      FakeAirflow())
-    srv = make_server(paths, s, 0, jobs=jobs)
+    srv = make_server(paths, s, 0, jobs=jobs, lifecycle=toy.life)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield toy, case.proposal_id, srv.server_address[1]
     srv.shutdown()
@@ -49,11 +50,7 @@ def _req(port, method, path, body=None, headers=None):
 
 
 def _inc_status(toy, iid):
-    con = sqlite3.connect(toy.db)
-    try:
-        return con.execute("SELECT status FROM incidents WHERE incident_id=?", (iid,)).fetchone()[0]
-    finally:
-        con.close()
+    return toy.status(iid)
 
 
 def test_page_shows_ready_card_with_buttons_diff_validation_and_refresh(live):
@@ -67,7 +64,7 @@ def test_page_shows_ready_card_with_buttons_diff_validation_and_refresh(live):
     assert "Validation (before vs after)" in html and "<table>" in html
 
 
-def test_approve_applies_and_resolves_incident(live):
+def test_approve_applies_and_starts_verification_of_the_incident(live):
     toy, pid, port = live
     live_pipeline = toy.repo / "dags/toy/pipeline.py"
     before = live_pipeline.read_text()
@@ -75,10 +72,12 @@ def test_approve_applies_and_resolves_incident(live):
     assert status == 303 and loc.startswith("/?msg=Applied")
     assert live_pipeline.read_text() != before                       # the patch landed
     assert {p["proposal_id"]: p["status"] for p in list_proposals(toy.settings)}[pid] == "APPLIED"
-    assert _inc_status(toy, "inc_aaaa1111") == "resolved_pending_verification"
+    assert _inc_status(toy, "inc_aaaa1111") == "applied"             # not resolved: verified first
+    [job] = toy.store.jobs(kind="verify")
+    assert job["status"] == "queued" and job["payload"]["proposal_id"] == pid
     _, _, html = _req(port, "GET", "/")                              # next refresh shows it
     assert "Awaiting your approval" not in html
-    assert "resolved_pending_verification" in html and "APPLIED" in html
+    assert ">applied<" in html and "APPLIED" in html
 
 
 def test_reject_archives_with_reason(live):
@@ -87,7 +86,8 @@ def test_reject_archives_with_reason(live):
     assert status == 303 and "Rejected" in urllib.parse.unquote_plus(loc)
     p = {p["proposal_id"]: p for p in list_proposals(toy.settings)}[pid]
     assert p["status"] == "REJECTED" and p["reject_reason"] == "not now"
-    assert _inc_status(toy, "inc_aaaa1111") == "open"                # rejection leaves it open
+    assert _inc_status(toy, "inc_aaaa1111") == "open"                # rejection leaves it open ...
+    assert toy.store.incident("inc_aaaa1111")["needs_human"] == 1    # ... and marked as needing a human
     assert (toy.settings.proposals_dir / "_archive" / pid / "rejection.json").exists()
 
 
@@ -140,7 +140,7 @@ def test_approve_refused_while_generation_job_active_reject_still_allowed(live, 
     assert status == 303 and "err=1" in loc
     assert "approve after it finishes" in urllib.parse.unquote_plus(loc)
     assert {p["proposal_id"]: p["status"] for p in list_proposals(toy.settings)}[pid] == "READY_FOR_APPROVAL"
-    assert _inc_status(toy, "inc_aaaa1111") == "open"
+    assert _inc_status(toy, "inc_aaaa1111") == "proposal_ready"      # untouched by the refused approve
     status, loc, _ = _req(port, "POST", "/reject", {"proposal_id": pid, "reason": "not now"})
     assert "err=1" not in loc
     assert {p["proposal_id"]: p["status"] for p in list_proposals(toy.settings)}[pid] == "REJECTED"

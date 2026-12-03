@@ -1,11 +1,15 @@
 """Live dashboard server (stdlib only, localhost): rebuild per request + approve/reject POSTs.
 
 GET  /  /pipelines  /pipeline/<id>  /incidents  /proposals  /governance   (see pages.route)
-POST /approve  proposal_id, confirm=apply -> healing.proposals.apply_proposal   (== `healing apply`);
-               refused while a pipeline-generation job is active
-POST /reject   proposal_id, reason        -> healing.proposals.reject_proposal  (== `healing reject`)
+POST /approve  proposal_id, confirm=apply [, confirm_check=<name> ...] -> healing.proposals.apply_proposal
+               (== `pa heal apply`); refused while a pipeline-generation job is active. A proposal that
+               redefines checks is applied only if every redefined check is named in confirm_check
+               (the second confirmation). The incidents become `applied` and a verify job is queued.
+POST /reject   proposal_id, reason        -> healing.proposals.reject_proposal  (== `pa heal reject`)
 Both redirect (303) back to /?msg=... so the result shows as a flash message. An approve
 without confirm=apply (i.e. not sent from the "Confirm apply to production" step) is refused.
+
+/internal/...  the service's internal API (pipeline_agent/internal_api.py): token, JSON, no browser.
 
 Pipeline generation (live only; see jobs.py):
 GET  /new                      source catalog + form
@@ -55,15 +59,17 @@ def _pipeline_ids(paths: Paths) -> set:
 
 
 def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = None,
-                 airflow_status: StatusCache | None = None):
+                 airflow_status: StatusCache | None = None, service=None, lifecycle=None):
     if airflow_status is None and jobs is not None:
         airflow_status = StatusCache(jobs.airflow)
+    if lifecycle is None and service is not None:
+        lifecycle = service.life
 
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "PipelineAgentDashboard"
 
-        def log_message(self, fmt, *args):          # quiet: the orchestrator terminal is the demo log
-            if self.command == "POST":
+        def log_message(self, fmt, *args):          # quiet: only a person's POSTs are logged
+            if self.command == "POST" and not self.path.startswith("/internal/"):
                 super().log_message(fmt, *args)
 
         def _send(self, code: int, body: bytes, ctype="text/html; charset=utf-8", headers=()):
@@ -110,8 +116,31 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     return 200, html, None
             return 404, not_found("No such generation job.", Links(True)), None
 
+        def _internal(self, method: str):
+            """The internal API: token required, JSON in and out."""
+            import json
+            from ..internal_api import MAX_BODY as API_MAX
+            if service is None or not service.api.authorised(self.headers):
+                return self._send(403, b'{"error": "forbidden"}', "application/json")
+            body = None
+            if method == "POST":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = -1
+                if not 0 <= n <= API_MAX:
+                    return self._send(413, b'{"error": "body too large"}', "application/json")
+                try:
+                    body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                except ValueError:
+                    return self._send(400, b'{"error": "not JSON"}', "application/json")
+            code, doc = service.api.handle(method, urllib.parse.urlparse(self.path).path, body)
+            self._send(code, json.dumps(doc, default=str).encode(), "application/json")
+
         def do_GET(self):
             url = urllib.parse.urlparse(self.path)
+            if url.path.startswith("/internal/"):
+                return self._internal("GET")
             q = urllib.parse.parse_qs(url.query)
             try:
                 gen = self._gen_get(url.path.rstrip("/") or "/", q)
@@ -122,13 +151,16 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                    flash_error="err" in q,
                                    generating=self._generating() if (url.path in ("/", "/index.html")
                                                                       or url.path.startswith("/pipeline/")) else None,
-                                   airflow=airflow_status.get() if airflow_status is not None else None)
+                                   airflow=airflow_status.get() if airflow_status is not None else None,
+                                   runtime=service.status() if service is not None else None)
             except Exception as ex:                # never a traceback in the browser
                 self.log_error("GET %s failed: %s: %s", url.path, type(ex).__name__, ex)
                 code, page = 500, not_found("This page could not be rendered; see the server log.", Links(True))
             self._send(code, page.encode())
 
         def do_POST(self):
+            if self.path.startswith("/internal/"):
+                return self._internal("POST")
             origin = self.headers.get("Origin")
             if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
                 return self._send(403, b"cross-origin POST refused", "text/plain")
@@ -154,14 +186,16 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                               "(\u201cConfirm apply to production\u201d). Nothing was applied.", True)
                     if self._generating():
                         return self._redirect(GENERATING_REFUSAL + " Nothing was applied.", True)
-                    files = apply_proposal(settings, pid, channel="dashboard")
+                    named = [c for c in (form.get("confirm_check") or []) if c]
+                    files = apply_proposal(settings, pid, channel="dashboard", confirm_redefined=named,
+                                           lifecycle=lifecycle)
                     return self._redirect(f"Applied {pid}: {', '.join(files)}. "
-                                          "Incident -> resolved_pending_verification.")
+                                          "Incident -> applied; it is being verified (pipeline run, periods re-evaluated).")
                 reason = (form.get("reason") or [""])[0].strip()
                 if not reason:
                     return self._redirect("A rejection reason is required.", True)
-                reject_proposal(settings, pid, reason, channel="dashboard")
-                self._redirect(f"Rejected {pid}.")
+                reject_proposal(settings, pid, reason, channel="dashboard", lifecycle=lifecycle)
+                self._redirect(f"Rejected {pid}. The incident stays open and needs a human.")
             except SystemExit as ex:               # healing code signals refusals this way
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
@@ -210,11 +244,13 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
 def make_server(paths: Paths, settings: Settings, port: int = 8099,
                 jobs: JobManager | None = None,
-                airflow_status: StatusCache | None = None) -> http.server.ThreadingHTTPServer:
+                airflow_status: StatusCache | None = None, service=None,
+                lifecycle=None) -> http.server.ThreadingHTTPServer:
     """Threading server: pages stay responsive while a generation job runs in the background.
     `jobs` defaults to a JobManager on the real repo, writing into the dashboard's warehouse."""
     if jobs is None:
         jobs = JobManager(GenConfig(warehouse=paths.warehouse))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), make_handler(paths, settings, jobs, airflow_status))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port),
+                                          make_handler(paths, settings, jobs, airflow_status, service, lifecycle))
     srv.daemon_threads = True
     return srv

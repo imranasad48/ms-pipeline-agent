@@ -67,8 +67,8 @@ def run_pipeline(settings: Settings, pipeline_root: Path, pid: str, steps: list,
     return res
 
 
-def detection_failures(settings: Settings, manifest_path: Path, business_date) -> set:
-    """Detection check ids ('<source>:<check>') firing for this date, source-level only."""
+def detection_failures(settings: Settings, manifest_path: Path, day) -> set:
+    """Detection check ids ('<source>:<check>') firing for the case's day, source-level only."""
     cfg = settings.detection_config()
     ctx = Context(settings.data_root, settings.warehouse_db, cfg)
     try:
@@ -76,5 +76,5 @@ def detection_failures(settings: Settings, manifest_path: Path, business_date) -
     except ContractError as e:          # a patched contract that is not valid v2 is a failure
         print(f"[detection] {e}")
         return {"contract:invalid"}
-    return {f"{i.source_id}:{i.check_id}" for i in run_date([m], business_date, ctx)
+    return {f"{i.source_id}:{i.check_id}" for i in run_date([m], day, ctx)
             if i.check_family != "run_health"}

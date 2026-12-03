@@ -77,6 +77,13 @@ class Settings:
         return [self.pipelines_dir or self.repo_root / "dags",
                 self.contracts_dir or self.repo_root / "manifests"]
 
+    def lifecycle(self):
+        """The incident life cycle over this session's store (host commands: heal, apply, reject)."""
+        from ..lifecycle import Lifecycle, Policy
+        from ..state import Store
+        return Lifecycle(Store(self.incidents_db), self.contracts_dir or self.repo_root / "manifests",
+                         Policy(), healing_settings=self)
+
     def detection_config(self) -> dict:
         """Detection settings for this session: package defaults + workspace thresholds + learned values."""
         from pipeline_agent.detection import config as dcfg

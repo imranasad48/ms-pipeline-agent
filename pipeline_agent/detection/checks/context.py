@@ -16,6 +16,10 @@ class Context:
     now: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
     stats: Stats = field(default_factory=Stats)
     cache: dict = field(default_factory=dict)   # profiles / key sets reused across days
+    # The runtime's clock (pipeline_agent/clock.py), naive local time. None (replay tools,
+    # calibration): every expected file of the day asked about counts as due.
+    as_of: dt.datetime | None = None
+    replay: bool = False                        # as_of is a frozen replay time, not the wall clock
 
     def cfg(self, spec) -> dict:
         """The config for one source: package defaults + workspace thresholds (global and this

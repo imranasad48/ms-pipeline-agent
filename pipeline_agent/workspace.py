@@ -55,7 +55,9 @@ DEFAULTS: dict = {
     "dashboard": {"port": 8099},
     "alerts": {"enabled": True, "backend": "file", "dashboard_url": None, "scan_seconds": 30,
                "smtp": {"host": None, "port": 587, "user": None, "from": None, "to": None}},
-    "limits": {"generation_time_limit_min": 40, "orchestrator_poll_seconds": 5},
+    "limits": {"generation_time_limit_min": 40, "heal_time_limit_min": 30, "verify_time_limit_min": 30,
+               "heal_max_attempts": 2, "agent_jobs": 1},
+    "detection": {"interval_minutes": 5},
 }
 
 
@@ -142,6 +144,10 @@ class Workspace:
         return _merge(DEFAULTS["limits"], self.cfg.get("limits") or {})
 
     @property
+    def detection(self) -> dict:
+        return _merge(DEFAULTS["detection"], self.cfg.get("detection") or {})
+
+    @property
     def evaluation_dir(self) -> Path | None:
         raw = self.cfg.get("evaluation_dir")
         return self._abs(raw) if raw else None
@@ -164,7 +170,11 @@ class Workspace:
     jobs = property(lambda self: self.root / "state" / "jobs")
     proposals_work = property(lambda self: self.root / "state" / "proposals")
     airflow_snapshot = property(lambda self: self.root / "state" / "airflow_runs.json")
-    orchestrator_status = property(lambda self: self.root / "state" / "orchestrator_status.json")
+    replay_db = property(lambda self: self.root / "state" / "replay.db")      # offline `pa detect run|replay`
+    runtime_scratch = property(lambda self: self.root / "state" / "runtime")  # the one state folder Airflow writes
+    internal_dir = property(lambda self: self.root / "state" / "internal")    # internal API address and token
+    service_log = property(lambda self: self.root / "logs" / "service.log")
+    clock_file = property(lambda self: self.root / "clock.yaml")
     service_file = property(lambda self: self.root / "state" / "service.json")
     site = property(lambda self: self.root / "state" / "site")
     logs = property(lambda self: self.root / "logs")
@@ -275,7 +285,7 @@ def init(path, data_root, name: str | None = None, timezone: str | None = None,
     if user:
         cfg["user"] = user
     cfg["restricted_files"] = list(restricted_files)
-    cfg.update({k: v for k, v in DEFAULTS.items() if k in ("airflow", "dashboard", "alerts", "limits")})
+    cfg.update({k: v for k, v in DEFAULTS.items() if k in ("airflow", "dashboard", "alerts", "limits", "detection")})
     cfg.update(extra or {})
     (root / WORKSPACE_FILE).write_text(
         "# pipeline-agent workspace. Everything this dataset produces lives in this folder.\n"

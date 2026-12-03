@@ -40,9 +40,7 @@ def _setup(toy, csv=DUP_CSV, pipeline=STRICT):
     assert "FileNotFoundError" in pipeline and "unique_id" in pipeline
     (toy.repo / "dags/toy/pipeline.py").write_text(pipeline)
     (toy.data / "crm/toy_2026-08-14.csv").write_text(csv)
-    con = sqlite3.connect(toy.db)
-    con.execute("UPDATE incidents SET check_id='duplicates.key:id' WHERE incident_id=?", (INC,))
-    con.commit(); con.close()
+    toy.store.update_incident(INC, check_id="duplicates.key:id")
 
 
 def dedupe_agent(settings, case):

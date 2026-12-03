@@ -135,7 +135,7 @@ each at most once. Each cadence needs a particular set of tokens:
 Examples: `rentals_{YYYY}{MM}{DD}.csv` (YYYYMMDD), `events_{YYYY}-{MM}-{DD}T{HH}.json`,
 `summary_{GGGG}-W{WW}.xlsx`, `report_{GGGG}W{WW}.csv`.
 
-Expected files per business date D:
+Expected files per day D:
 - **hourly**: 24 files, one per hour of D.
 - **daily**: D's file.
 - **weekly**: on the due weekday, the file of the ISO week containing D.

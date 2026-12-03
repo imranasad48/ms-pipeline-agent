@@ -16,6 +16,7 @@ from pipeline_agent.healing.heal import run_heal
 from pipeline_agent.healing.proposals import apply_proposal
 from pipeline_agent.healing.settings import Settings
 from pipeline_agent.runtime.dag import dag_file_text
+from pipeline_agent.state import Store
 from tests.bikeshare.world import CONTRACTS, Bikeshare, D
 
 FIX = Path(__file__).parents[1] / "fixtures" / "bikeshare" / "runtime"
@@ -37,14 +38,10 @@ def ws(tmp_path):
     shutil.copytree(FIX / "pipelines" / "trips", root / "pipelines" / "trips", ignore=shutil.ignore_patterns("__pycache__"))
     (root / "pipelines" / "trips_dag.py").write_text(dag_file_text("trips"))
     db = tmp_path / "incidents.db"
-    con = sqlite3.connect(db)
-    con.executescript((Path(__file__).parents[2] / "pipeline_agent/detection/incidents.py").read_text()
-                      .split('SCHEMA = """')[1].split('"""')[0])
-    con.execute("INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (INC, "2027-04-01T00:00:00", day.isoformat(), "trips", "rides", "schema.renamed:fare_eur->fare",
-                 "schema", "warn", "{}", "{}", json.dumps([p.relative_to(w.root).as_posix()]), "open"))
-    con.commit()
-    con.close()
+    Store(db).insert_incident(pipeline_id="trips", source_id="rides", check_id="schema.renamed:fare_eur->fare",
+                              period=day.isoformat(), severity="warn", check_family="schema",
+                              files=[p.relative_to(w.root).as_posix()], incident_id_=INC,
+                              detected_at="2027-04-01T00:00:00")
     s = Settings(repo_root=root, data_root=w.root, incidents_db=db, proposals_dir=root / "state" / "proposals",
                  warehouse_db=root / "warehouse" / "wh.db", pipelines_dir=root / "pipelines",
                  contracts_dir=root / "contracts", restricted_files=("answer_key.*",))

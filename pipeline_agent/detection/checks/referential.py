@@ -67,19 +67,23 @@ def _parent_keys(spec, col: str, business_date: dt.date, ctx: Context, cfg: dict
     return keys, reliable
 
 
-def check_referential(manifests, business_date: dt.date, ctx: Context, profiles_of) -> dict:
-    """Return {child source fingerprint: [Finding]}. ``profiles_of(spec)`` -> this date's profiles."""
+def check_referential(manifests, business_date: dt.date, ctx: Context, profiles_of, only=None) -> dict:
+    """Return {child source fingerprint: [Finding]}. ``profiles_of(spec)`` -> this date's profiles.
+    ``only``: a set of source fingerprints; other sources are not checked."""
     specs = sources_by_id(manifests)
     out: dict = defaultdict(list)
     refs = list(dict.fromkeys(r for m in manifests for r in m.references))
     for ref in refs:
         child = specs.get(ref.child[0])
         parents = [(specs.get(sid), col) for sid, col in ref.parents]
+        if child is not None and only is not None and child.fingerprint not in only:
+            continue
         if child is None or any(s is None for s, _ in parents):
             ctx.stats.evaluate("referential.skipped_source_not_loaded")
             continue
         _check_pair(child, ref, parents, business_date, ctx, profiles_of, out)
-    _check_closed_sets(specs, ctx, profiles_of, out)
+    _check_closed_sets({k: s for k, s in specs.items() if only is None or s.fingerprint in only},
+                       ctx, profiles_of, out)
     return out
 
 

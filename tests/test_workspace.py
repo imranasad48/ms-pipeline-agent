@@ -142,7 +142,14 @@ def test_compose_file_mounts_the_workspace_and_sets_data_and_warehouse_env(ws):
     assert mounts["/opt/airflow/dags/system"]["source"].endswith("pipeline_agent/airflow/dags")
     assert mounts["/opt/pa/lib/pipeline_agent"]["read_only"]
     assert mounts["/opt/pa/warehouse"]["source"] == str(ws.warehouse.parent)
-    assert mounts["/opt/pa/workspace/state"].get("read_only") is not True
+    # The host service owns the workspace state: Airflow gets a scratch folder for the pipelines it
+    # runs and, read-only, where to reach the service's internal API. Never the state folder itself.
+    assert "/opt/pa/workspace/state" not in mounts
+    assert mounts["/opt/pa/workspace/state/runtime"]["source"] == str(ws.state / "runtime")
+    assert mounts["/opt/pa/workspace/state/runtime"].get("read_only") is not True
+    assert mounts["/opt/pa/workspace/state/internal"]["source"] == str(ws.state / "internal")
+    assert mounts["/opt/pa/workspace/state/internal"]["read_only"] is True
+    assert env["PA_IN_CONTAINER"] == "1" and "host.docker.internal:host-gateway" in common["extra_hosts"]
     assert doc["name"] == "pa-acme" and doc["services"]["airflow-webserver"]["ports"] == ["8080:8080"]
     assert "data_generation" not in f.read_text() and "/opt/testbed" not in f.read_text()
 

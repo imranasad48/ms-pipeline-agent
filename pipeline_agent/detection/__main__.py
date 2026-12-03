@@ -1,4 +1,9 @@
-"""CLI:  pa detect {run,calibrate,replay,incidents,learn,status} ...   (alias: python -m pipeline_agent.detection)
+"""CLI:  pa detect {pass,run,calibrate,replay,incidents,learn,status} ...   (alias: python -m pipeline_agent.detection)
+
+`pass` is what the running system does every few minutes (the Airflow DAG detection_watch): one
+detection pass over the files that arrived or changed, reported to the service. The others are
+offline tools over a day or a range of days; `run` and `replay` keep their incidents in their own
+file (<workspace>/state/replay.db), never in the running system's store.
 
 NOTE (research design): detection never reads a file matching the workspace's
 `restricted_files` (the evaluation answer key). It reads only the contracts, the values learned
@@ -43,7 +48,7 @@ def _common(p: argparse.ArgumentParser, data_root: bool = True) -> None:
                    help="learned values folder (default: <workspace>/learned)")
     p.add_argument("--warehouse", type=Path, default=None)
     p.add_argument("--db", "--incidents-db", dest="db", type=Path, default=None,
-                   help="incidents database (default: <workspace>/state/incidents.db)")
+                   help="where run/replay keep their incidents (default: <workspace>/state/replay.db)")
 
 
 def _fill(args) -> None:
@@ -54,7 +59,7 @@ def _fill(args) -> None:
     if ws is not None:
         ws.apply_timezone()
     for k, v in (("data_root", lambda: ws.data_root), ("manifests", lambda: ws.contracts),
-                 ("warehouse", lambda: ws.warehouse), ("db", lambda: ws.incidents_db)):
+                 ("warehouse", lambda: ws.warehouse), ("db", lambda: ws.replay_db)):
         if hasattr(args, k) and getattr(args, k) is None:
             setattr(args, k, v())
 
@@ -70,6 +75,34 @@ def _setup(args):
     ctx = Context(Path(args.data_root).resolve() if hasattr(args, "data_root") else Path("."),
                   args.warehouse, cfg)
     return manifests, ctx
+
+
+def cmd_pass(args) -> int:
+    """One detection pass now. With the service running it is reported to it (exactly what the
+    Airflow task does); --dry-run evaluates everything and only prints."""
+    from .. import clock as CK
+    from ..internal_api import ApiError
+    from . import watch
+    ws = W.resolve(args.workspace)
+    ws.apply_timezone()
+    if not args.dry_run:
+        try:
+            out = watch.run_and_report(ws, log=print)
+        except ApiError as e:
+            sys.exit(f"{e}\n(`pa detect pass --dry-run` evaluates without the service and stores nothing)")
+        print(out)
+        return 0
+    cfg = C.load_config(workspace=ws)
+    ck = CK.load(ws.root)
+    res = watch.run_pass(load_manifests(ws.contracts, cfg), watch.context_for(ws, cfg), None, ck.now(), ck.replay,
+                         ws.restricted_files, log=print)
+    n = 0
+    for u in res["units"]:
+        for f in u["findings"]:
+            n += 1
+            print(f"  [{f['severity']}] {u['source_id']} {u['period']} {f['check_id']}")
+    print(f"{n} finding(s) in {len(res['units'])} source period(s); nothing stored (--dry-run)")
+    return 0
 
 
 def cmd_run(args) -> int:
@@ -141,7 +174,9 @@ def cmd_learn(args) -> int:
     only = set(args.source or [])
     if only - known:
         sys.exit(f"unknown source(s): {', '.join(sorted(only - known))}")
-    docs = L.learn(manifests, ctx, only or None)
+    from ..lifecycle import confirmed_periods
+    exclude = confirmed_periods(args.ws.incidents_db) if args.ws else {}
+    docs = L.learn(manifests, ctx, only or None, exclude=exclude)
     out = args.learned or (args.ws.learned if args.ws else None)
     if args.dry_run or out is None:
         print(yaml.safe_dump(docs, sort_keys=False)[:20000])
@@ -176,7 +211,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pa detect",
                                  description="Deterministic data-pipeline watcher (no LLM).")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("run", help="run all checks for one business date")
+    p = sub.add_parser("pass", help="one detection pass now, reported to the running service")
+    p.add_argument("--workspace", type=Path, default=None)
+    p.add_argument("--dry-run", action="store_true", help="evaluate everything, print, store nothing")
+    p.set_defaults(fn=cmd_pass)
+    p = sub.add_parser("run", help="offline: all checks for one day (kept in state/replay.db)")
     p.add_argument("--business-date", required=True)
     _common(p)
     p.set_defaults(fn=cmd_run)

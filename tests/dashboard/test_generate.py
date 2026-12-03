@@ -84,7 +84,7 @@ def gw(tmp_path):
     af = FakeAirflow(repo, data, wh)
     paths = Paths(manifests=repo / "contracts", warehouse=wh, incidents=tmp_path / "none.db",
                   proposals=tmp_path / "index.json", eval_summary=tmp_path / "none.md", site=tmp_path / "site",
-                  orch_status=tmp_path / "st.json", history=cfg.history)
+                  history=cfg.history)
     return SimpleNamespace(repo=repo, data=data, wh=wh, cfg=cfg, paths=paths, tmp=tmp_path, af=af)
 
 

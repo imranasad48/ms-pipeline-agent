@@ -27,7 +27,6 @@ class Paths:
     proposals: Path                      # index.json of the proposal records
     eval_summary: Path | None = None     # optional: no evaluation configured
     site: Path | None = None             # static build output (pa dashboard build)
-    orch_status: Path | None = None      # orchestrator banner state
     history: Path | None = None          # generation_history.jsonl
     pipelines: Path | None = None        # default: <manifests>/../pipelines
     learned: Path | None = None          # default: <manifests>/../learned
@@ -43,7 +42,7 @@ class Paths:
         return cls(manifests=ws.contracts, warehouse=ws.warehouse, incidents=ws.incidents_db,
                    proposals=ws.proposals / "index.json",
                    eval_summary=(ev / "results" / "summary.md") if ev else ws.state / "no_evaluation.md",
-                   site=ws.site, orch_status=ws.orchestrator_status, history=ws.history,
+                   site=ws.site, history=ws.history,
                    pipelines=ws.pipelines, learned=ws.learned, thresholds=ws.thresholds)
 
 
@@ -95,21 +94,46 @@ def load_pipelines(manifests_dir: Path, warehouse_db: Path) -> list[dict]:
 # ---------------------------------------------------------------- incidents
 def load_incidents(db: Path) -> pd.DataFrame:
     """All incidents as a DataFrame (empty frame with the right columns if the DB is absent)."""
-    cols = ["incident_id", "detected_at", "business_date", "pipeline_id", "source_id",
-            "check_id", "check_family", "severity", "status"]
+    cols = list(INCIDENT_COLUMNS)
     if not Path(db).exists():
         return pd.DataFrame(columns=cols)
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
         return pd.read_sql_query(f"SELECT {', '.join(cols)} FROM incidents", con)
+    except (sqlite3.Error, pd.errors.DatabaseError):     # no store yet, or one of an older shape
+        return pd.DataFrame(columns=cols)
     finally:
         con.close()
+
+
+INCIDENT_COLUMNS = ("incident_id", "detected_at", "period", "pipeline_id", "source_id", "check_id", "check_family",
+                    "severity", "status", "occurrence", "needs_human", "backlog", "reason", "proposal_id",
+                    "resolution", "updated_at")
+RESOLVED = "resolved"
+
+
+def unresolved(df: pd.DataFrame) -> pd.DataFrame:
+    """Incidents still in their life cycle (every state but resolved): what the pages call open."""
+    return df[df["status"] != RESOLVED] if len(df) else df
+
+
+def state_label(r: dict) -> str:
+    """The life-cycle state as shown: the state, plus who has to act."""
+    s = str(r.get("status") or "")
+    if s == RESOLVED:
+        return {"condition_gone": "resolved (condition gone)", "fix_verified": "resolved (fix verified)"}.get(
+            r.get("resolution") or "", s)
+    if int(r.get("needs_human") or 0):
+        return s + " (needs a human)"
+    if int(r.get("backlog") or 0) and s == "open":
+        return "open (found at first evaluation)"
+    return s
 
 
 def summarize_incidents(df: pd.DataFrame) -> dict:
     """Open-incident breakdowns: by severity, family, source (+ status totals, newest list)."""
     status_counts = df["status"].value_counts().to_dict() if len(df) else {}
-    op = df[df["status"] == "open"]
+    op = unresolved(df)
 
     def counts(col):
         return {str(k): int(v) for k, v in op[col].value_counts().items()} if len(op) else {}
@@ -122,22 +146,27 @@ def summarize_incidents(df: pd.DataFrame) -> dict:
         sources.append({"source_id": sid, **{s: int(row.get(s, 0)) for s in SEVERITIES},
                         "total": int(row.sum())})
     sources.sort(key=lambda r: (-r["total"], r["source_id"]))
-    newest = op.sort_values(["business_date", "severity"], ascending=[False, True]).head(40)
+    newest = op.sort_values(["detected_at", "period", "severity"], ascending=[False, False, True]).head(40)
     return {"total": int(len(df)), "open": int(len(op)), "status_counts": status_counts,
             "by_severity": {s: sev.get(s, 0) for s in SEVERITIES},
             "by_family": dict(sorted(counts("check_family").items(), key=lambda kv: -kv[1])),
             "by_source": sources, "by_pipeline": counts("pipeline_id"),
-            "date_range": ([str(df["business_date"].min()), str(df["business_date"].max())]
-                           if len(df) else None),
+            "needs_human": int((op["needs_human"] == 1).sum()) if len(op) else 0,
+            "date_range": (_day_range(df["period"]) if len(df) else None),
             "recent_open": newest.to_dict("records"),
-            "recent_closed": (df[df["status"] != "open"].sort_values(
-                ["business_date", "detected_at"], ascending=False).head(10).to_dict("records")
+            "recent_closed": (df[df["status"] == RESOLVED].sort_values(
+                ["updated_at", "period"], ascending=False).head(10).to_dict("records")
                 if len(df) else [])}
 
 
-INCIDENT_FILTERS = ("severity", "pipeline", "family", "date")
+def _day_range(periods) -> list | None:
+    days = sorted(str(p) for p in periods if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(p)))
+    return [days[0], days[-1]] if days else None
+
+
+INCIDENT_FILTERS = ("severity", "pipeline", "family", "period", "state")
 _FILTER_COLUMN = {"severity": "severity", "pipeline": "pipeline_id", "family": "check_family",
-                  "date": "business_date"}
+                  "period": "period", "state": "status"}
 
 
 def parse_incident_filters(query: dict) -> dict:
@@ -167,6 +196,9 @@ def load_proposals(index_path: Path) -> list[dict]:
     rows = [{"proposal_id": k, "status": v.get("status", ""), "decision": v.get("decision") or "",
              "pipeline_id": v.get("pipeline_id", ""), "check_id": v.get("check_id", ""),
              "incident_id": v.get("incident_id", ""), "updated_at": v.get("updated_at", ""),
+             "incident_ids": list(v.get("incident_ids") or ([v["incident_id"]] if v.get("incident_id") else [])),
+             "period": v.get("period", ""), "occurrence": v.get("occurrence"),
+             "redefined_checks": list(v.get("redefined_checks") or []),
              "note": v.get("reject_reason", "")} for k, v in idx.items()]
     return sorted(rows, key=lambda r: r["updated_at"], reverse=True)
 
@@ -183,7 +215,7 @@ _SECTION = re.compile(r"^## (.+)$", re.M)
 
 def load_proposal_detail(index_path: Path, proposal_id: str) -> dict:
     """Diagnosis / diff / validation table of one proposal, cut out of its proposal.md."""
-    out = {"diagnosis": "", "diff": "", "validation": "", "header": ""}
+    out = {"diagnosis": "", "diff": "", "validation": "", "header": "", "redefined": {}}
     for base in (Path(index_path).parent, Path(index_path).parent / "_archive"):
         f = base / proposal_id / "proposal.md"
         if f.exists():
@@ -191,6 +223,10 @@ def load_proposal_detail(index_path: Path, proposal_id: str) -> dict:
     else:
         return out
     text = f.read_text()
+    try:
+        out["redefined"] = json.loads((f.parent / "redefined.json").read_text())
+    except (OSError, ValueError):
+        pass
     parts = _SECTION.split(text)          # [preamble, title1, body1, title2, body2, ...]
     out["header"] = parts[0]
     for title, body in zip(parts[1::2], parts[2::2]):
@@ -202,15 +238,6 @@ def load_proposal_detail(index_path: Path, proposal_id: str) -> dict:
         elif title.startswith("Validation"):
             out["validation"] = body.strip()
     return out
-
-
-def load_orchestrator_status(path: Path | None) -> dict:
-    if path is None:
-        return {}
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return {}
 
 
 # --------------------------------------------------------------- evaluation
@@ -343,7 +370,7 @@ def assemble(paths: Paths | None = None) -> dict:
         r["detail"] = load_proposal_detail(paths.proposals, r["proposal_id"])
     return {"audit": audit, "audit_counts": summarize_audit(audit),
             "provenance": provenance(load_history(paths.history)),
-            "ready": ready, "orchestrator": load_orchestrator_status(paths.orch_status),
+            "ready": ready,
             "pipelines": load_pipelines(paths.manifests, paths.warehouse),
             "incidents": summarize_incidents(inc),
             "proposals": props, "proposal_counts": summarize_proposals(props),

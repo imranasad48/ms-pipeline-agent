@@ -13,12 +13,45 @@ folder outside it.
 ```bash
 bin/pa init ~/work/acme --data-root ~/data/acme --name acme [--timezone Asia/Karachi] [--restricted 'error_manifest.*']
 cd ~/work/acme
-pa up                        # generates Airflow files, starts Airflow, waits until healthy, then runs
-                             # the dashboard, alert scanner and generation workers (Ctrl+C: Airflow keeps running)
+pa up                        # the only thing a person starts: Airflow, then one service process
+                             # (dashboard, internal API, job worker, alerting, Airflow status poller)
+pa up --detach               # the same in the background (state/service.pid, logs/service.log)
 pa pipelines enable --all    # unpause + first run of every pipeline, with row counts
-pa status
-pa down                      # docker compose stop (nothing is removed)
+pa status                    # each part, the job queue, the last detection pass, every DAG, the clock
+pa down                      # stops the service and Airflow (docker compose stop; nothing is removed)
 ```
+
+## How it runs
+
+* **Detection follows the data.** The system DAG `detection_watch` runs a pass every
+  `detection.interval_minutes` (default 5). A pass evaluates only the (source, period) units whose
+  files, contract, learned values or schedule state changed since the last pass (a content-hash
+  ledger); nobody passes a date in. Schedule checks (missing, late, silent) are judged against the
+  workspace clock: the wall clock, or a frozen replay time (`pa clock show | set <time> |
+  advance <duration> | live`). An undated source is one period and raises one incident.
+* **One owner of state.** The service on the host owns incidents, the job queue, the proposals
+  index and the alert ledger (`state/incidents.db`, `proposals/index.json`, `state/alerts.db`).
+  Airflow reads data, contracts and learned values read-only and reports findings to the service's
+  internal API (`/internal/...` on the dashboard port, token in `state/internal/api.json`, handed to
+  the container read-only). Service down: the task fails and Airflow retries; nothing is lost
+  because the pass is only recorded when the service accepts it.
+* **Incidents have a life cycle.** `open → heal queued → healing → proposal ready | escalated |
+  heal failed → applied → verifying → resolved`. Rejecting leaves the incident open and marked
+  *needs a human*. An incident whose condition disappears resolves by itself (with the reason);
+  when the evidence changes and the check still fails, that is a new occurrence. Findings on the
+  same source period in the same pass form one group: one heal job per group and pipeline, one
+  alert per group and occurrence. After an approval the fix is verified (Airflow run, periods
+  re-evaluated) before the incident is resolved; otherwise it is reopened and needs a human.
+* **One job queue, one worker.** generate, replace, heal, learn and verify jobs are rows in the
+  same durable queue, run by the worker inside the service (agent jobs one at a time unless
+  `limits.agent_jobs` says otherwise, each with a time limit). Jobs survive a restart: they are
+  retried or marked interrupted, never duplicated.
+* **Three alerts.** `PIPELINE BROKE` (something failed and is not being fixed by itself),
+  `FIX STAGED` (a proposal waits for approval), `NEEDS A HUMAN` (healing gave up, a fix failed
+  verification or was rejected and the problem remains).
+* **Healing never grades its own test.** A proposal lists every check definition it changes, before
+  and after; such a check never counts as evidence; approving needs a second confirmation naming
+  each one (`pa heal apply <id> --confirm-redefined <check> ...`, or the checkboxes on the card).
 
 `bin/pa` works from any directory and uses `../.venv` (override with `PA_PYTHON`). Link it onto your
 PATH or call it by path. No environment variables are needed. The workspace is `--workspace`, else
@@ -28,21 +61,24 @@ Other commands: `pa contracts validate --all` (contracts vs the schema, docs/con
 data), `pa learn` (learn every value detection needs from the data history), `pa check calibration`
 (replay the history: must be 0 incidents),
 `pa alerts test|list`, `pa secrets set smtp-password`, `pa detect ...`, `pa heal ...`,
-`pa orchestrator watch` (auto-healing, run separately), `pa dashboard ...`, `pa evaluation ...`.
+`pa clock ...`, `pa dashboard ...`, `pa evaluation ...`.
 Each `python -m pipeline_agent.<component>` still works.
 
 ## Workspace
 
 ```
 workspace.yaml     name, data_root, timezone, user, warehouse, airflow, dashboard, alerts, limits, restricted_files,
-                   orchestrator.auto_heal_prefixes (optional: which check ids may be healed automatically)
+                   detection.interval_minutes, autonomy.auto_heal_prefixes (which check ids may be healed
+                   automatically: workspace policy)
+clock.yaml         the workspace clock when it is not the wall clock (written by `pa clock`)
 thresholds.yaml    optional overrides of the generic detection thresholds (global or per source)
 pipelines/         <id>/pipeline.py + <id>_dag.py per pipeline (mounted into Airflow)
 contracts/         <id>.yaml: contract v2 (docs/contract.md), everything dataset-specific detection needs
 learned/           <source_id>.yaml per source, written by `pa learn` (with provenance)
 proposals/         reviewable healing records + index.json (bulky working copies: state/proposals)
 history/           generation_history.jsonl
-state/             incidents.db, alerts.db, outbox/, jobs/, airflow_runs.json      (git-ignored)
+state/             incidents.db (incidents, groups, jobs, detection ledger), alerts.db, outbox/, jobs/,
+                   internal/api.json, runtime/ (scratch for the container), service.pid   (git-ignored)
 warehouse/  logs/  airflow/                                                       (git-ignored)
 ```
 
@@ -65,8 +101,9 @@ paused, triggered or deleted from the dashboard.
 
 ```
 pipeline_agent/   runtime/ (what every generated pipeline is built on, docs/runtime.md)
-                  generation/  profiling/  runtime/  detection/  healing/  orchestrator/  alerts/  dashboard/
-                  airflow/ (compose template, system DAGs)  evaluation/  workspace.py  cli.py  service.py
+                  generation/  profiling/  detection/  healing/  alerts/  dashboard/
+                  state.py (the store)  lifecycle.py  worker.py  internal_api.py  clock.py  service.py
+                  airflow/ (compose template, system DAGs)  evaluation/  workspace.py  cli.py
 tests/            self-contained (fixtures under tests/fixtures); ../.venv/bin/python -m pytest
 bin/pa            launcher
 ```

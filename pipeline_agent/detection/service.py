@@ -1,6 +1,6 @@
-"""One call that runs detection for a business date and stores the incidents.
+"""One call that runs detection for one day and stores the incidents in the offline replay store.
 
-Used by the Airflow system DAG and the orchestrator. Every path defaults to the active workspace
+An offline tool (the running system evaluates by detection pass: detection/watch.py). Every path defaults to the active workspace
 (pipeline_agent/workspace.py), so host and container run the same code; inside the container the
 workspace's data root and warehouse are remapped by PA_DATA_ROOT / PA_WAREHOUSE.
 """
@@ -36,7 +36,7 @@ def run_and_store(business_date: dt.date | str, data_root: Path | str | None = N
     ctx = Context(root.resolve(), Path(warehouse or ws.warehouse), cfg)
     incidents = run_date(manifests, business_date, ctx)
     if store:
-        st = IncidentStore(db or ws.incidents_db)
+        st = IncidentStore(db or ws.replay_db)
         try:
             st.save(incidents)
         finally:
