@@ -267,3 +267,22 @@ def test_contract_errors_for_quarantine_and_optional_columns_are_specific():
                    "quarantine[4].rule: unparseable applies to line-based sources",
                    "quarantine[5].rule: must be one of"):
         assert needle in errs, (needle, errs)
+
+
+def test_a_padded_rule_sets_aside_the_rows_whose_value_has_whitespace_around_it(rt):
+    assert _run(rt, run_id="good")["results"]["step:load"] == "pass"
+    good = _q(rt, "SELECT COUNT(*) FROM trips")[0][0]
+    rows = rt.world.ride_rows(D(5))
+    rows[1]["ride_ref"] += " "
+    rows[6]["ride_ref"] = " " + rows[6]["ride_ref"]
+    rt.world.write_rides(D(5), rows)
+    _edit(rt, "trips", lambda raw: raw.update(quarantine=[
+        {"id": "padded_ride_ref", "source": "rides", "rule": "padded", "column": "ride_ref", "max_fraction": 0.2}]))
+    res = _run(rt, run_id="contained")
+    assert res["results"]["step:load"] == "pass", res["errors"]
+    q = _q(rt, "SELECT rule, row, reason FROM _pa_quarantine ORDER BY row")
+    assert [(r[0], r[1]) for r in q] == [("padded", 1), ("padded", 6)] and "has whitespace around it" in q[0][2]
+    assert _q(rt, "SELECT COUNT(*) FROM trips")[0][0] == good - 2
+    bad = yaml.safe_load((rt.contracts / "trips.yaml").read_text())
+    bad["quarantine"][0]["column"] = "no_such"
+    assert any("must be a column of the source's expected_schema" in e for e in validate_contract(bad))

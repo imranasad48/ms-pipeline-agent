@@ -41,6 +41,11 @@ referential:
   required_days: 3               # skip the day if a parent file due in D-3..D is missing/unreadable/stale
   max_orphan_rate: 0.0
 
+hygiene:
+  rate_margin: 0.25              # the learned share of padded / drifted values, widened by 25% ...
+  rate_slack: 0.0                # ... and by this much of a file's values
+  near_miss_min_length: 4        # shorter values are never judged a slip of another
+
 series:
   gap_multiple: 3                # silence longer than 3x the learned reporting interval
   flatline_min_run: 8            # identical consecutive values of one entity's watched column
@@ -64,11 +69,14 @@ learning:
     closed_sets: 7
     series: 3
     unchanged_runs: 7
+    text_hygiene: 7
   fence_k: 6.0                   # extremes: periods beyond median +- fence_k robust sd (on a
   fence_min_scale: 0.05          #   signed-log scale, sd floor 0.05) are treated as contamination
   closed_set_min_periods: 2      # a value joins a closed set only if seen in >= 2 periods
   closed_set_max_new_share: 0.05 # the set is "closed" only if <= 5% of its values first appear in
                                  #   the last third of the history (otherwise it is still growing)
+  vocabulary_max_values: 200     # a text column has a vocabulary when at most this many values recur
+  vocabulary_min_coverage: 0.95  #   and they make up >= 95% of what the column held
   always_on_share: 0.9           # entity reports the whole period on >= 90% of periods -> always on
 
 severity:
@@ -100,5 +108,8 @@ severity:
   ordering.non_monotonic:    warn
   value_range.out_of_bounds: {key: critical, other: warn}
   referential.orphan:        {key: critical, other: warn}
+  hygiene.padding:           warn
+  hygiene.format_drift:      warn
+  hygiene.near_miss:         warn
   series.cadence_gap:        critical
   series.flatline:           warn

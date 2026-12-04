@@ -5,6 +5,7 @@ history; every check family is quiet on its good periods and fires on a seeded p
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import shutil
 import sqlite3
@@ -149,7 +150,9 @@ def test_good_periods_are_quiet_and_the_contaminated_ones_are_still_caught(world
     assert fired[D(20)] == {("rides", "volume.row_count")}
     assert fired[D(15)] == {("telemetry", "value_range.out_of_bounds:battery_v"),
                             ("telemetry", "series.flatline:battery_v")}        # a constant -1 run
-    assert fired[D(30)] == {("dock_feed", "referential.unknown_value:dock_id")}
+    # a dock id typed with a letter O: unknown, and one edit from exactly one known dock
+    assert fired[D(30)] == {("dock_feed", "referential.unknown_value:dock_id"),
+                            ("dock_feed", "hygiene.near_miss:dock_id")}
     assert fired[D(40)] == {("rides", "nulls.spike:dock_to")}
 
 
@@ -236,6 +239,37 @@ def seed_unknown_value(w):
     w.write_rides(TEST_DAY, rows)
 
 
+def seed_padded_identifier(w):               # a text column with no reference and no vocabulary
+    rows = _rides(w)
+    rows[2]["ride_ref"] += " "
+    rows[9]["ride_ref"] = "\u00a0" + rows[9]["ride_ref"]
+    w.write_rides(TEST_DAY, rows)
+
+
+def seed_padded_key(w):
+    rows = _rides(w)
+    rows[3]["bike_ref"] += "  "
+    w.write_rides(TEST_DAY, rows)
+
+
+def seed_drift_in_a_vocabulary(w):           # no reference, no declared closed set: the learned vocabulary
+    rows = w.repair_rows(TEST_DAY)
+    rows[0][1] = {"brake pads": "Brake_Pads"}.get(rows[0][1], rows[0][1].upper())
+    w.write_repairs(TEST_DAY, rows)
+
+
+def seed_drift_in_a_closed_set(w):
+    rows = _rides(w)
+    rows[5]["dock_to"] = rows[5]["dock_to"].lower().replace("-", " ")
+    w.write_rides(TEST_DAY, rows)
+
+
+def seed_near_miss_key(w):
+    rows = _rides(w)
+    rows[4]["dock_from"] = rows[4]["dock_from"].replace("DK-", "DX-")
+    w.write_rides(TEST_DAY, rows)
+
+
 def seed_gap(w):
     w.write_telemetry(TEST_DAY, [r for r in w.pings(TEST_DAY)
                                  if not (r["bike_ref"] == "B01" and "10:00" <= r["ping_time"][11:16] < "14:00")])
@@ -275,6 +309,15 @@ SEEDED = [
     (seed_unit_change, {("rides", "value_range.out_of_bounds:fare_eur")}),
     (seed_orphan, {("rides", "referential.orphan:bike_ref->fleet_register.bike_ref")}),
     (seed_unknown_value, {("rides", "referential.unknown_value:dock_to")}),
+    (seed_padded_identifier, {("rides", "hygiene.padding:ride_ref")}),
+    # a padded key is also, as delivered, not a key of the parent
+    (seed_padded_key, {("rides", "hygiene.padding:bike_ref"),
+                       ("rides", "referential.orphan:bike_ref->fleet_register.bike_ref")}),
+    (seed_drift_in_a_vocabulary, {("repairs", "hygiene.format_drift:issue")}),
+    (seed_drift_in_a_closed_set, {("rides", "hygiene.format_drift:dock_to"),
+                                  ("rides", "referential.unknown_value:dock_to")}),
+    (seed_near_miss_key, {("rides", "hygiene.near_miss:dock_from"),
+                          ("rides", "referential.orphan:dock_from->dock_feed.dock_id")}),
     (seed_gap, {("telemetry", "series.cadence_gap")}),
     (seed_flatline, {("telemetry", "series.flatline:battery_v")}),
     (seed_table_gone, {("warehouse.safety_log", "run_health.table_missing")}),
@@ -283,6 +326,49 @@ SEEDED = [
 
 def test_the_test_day_is_clean(world):
     assert _ids(world) == set()
+
+
+def test_hygiene_findings_carry_the_rule_that_selects_their_rows(world):
+    from pipeline_agent.contracts import rowrules as RR
+    w, cfg, ms = world
+    rows = _rides(w)
+    rows[2]["ride_ref"] += " "
+    good = (rows[4]["dock_from"], rows[5]["dock_to"])
+    rows[4]["dock_from"] = rows[4]["dock_from"].replace("DK-", "DX-")
+    rows[5]["dock_to"] = rows[5]["dock_to"].lower()
+    w.write_rides(TEST_DAY, rows)
+    found = {i.check_id: i for i in run_date(ms, TEST_DAY, Context(w.root, w.warehouse, cfg, now=NOW))
+             if i.check_family == "hygiene"}
+    seen = {k: json.loads(i.observed_json) for k, i in found.items()}
+    rules = {k: o["row_rule"] for k, o in seen.items()}
+    assert rules == {"hygiene.padding:ride_ref": {"rule": "padded", "column": "ride_ref"},
+                     "hygiene.near_miss:dock_from": {"rule": "variant", "column": "dock_from",
+                                                     "of": {rows[4]["dock_from"]: good[0]}},
+                     "hygiene.format_drift:dock_to": {"rule": "variant", "column": "dock_to",
+                                                      "of": {rows[5]["dock_to"]: good[1]}}}
+    recs = [dict(r) for r in rows]
+    assert list(RR.select(rules["hygiene.padding:ride_ref"], recs)) == [2]
+    assert list(RR.select(rules["hygiene.near_miss:dock_from"], recs)) == [4]
+    assert list(RR.select(rules["hygiene.format_drift:dock_to"], recs)) == [5]
+    # the counterfactual read is the value as it should have been written
+    fixed, _ = RR.counterfactual(rules["hygiene.near_miss:dock_from"], recs, list(recs[0]))
+    assert fixed[4]["dock_from"] == good[0]
+    fixed, _ = RR.counterfactual(rules["hygiene.padding:ride_ref"], recs, list(recs[0]))
+    assert fixed[2]["ride_ref"] == rows[2]["ride_ref"].strip()
+    [per] = seen["hygiene.padding:ride_ref"]["per_file"].values()
+    assert per == {"padded": 1, "of": len(rows), "examples": [rows[2]["ride_ref"]]}
+
+
+def test_one_edit_and_fold():
+    from pipeline_agent.detection.checks.hygiene import Known, fold, one_edit
+    assert one_edit("DK-105", "DK-1O5") and one_edit("DK-105", "DK-15") and one_edit("DK-105", "DK-1005")
+    assert one_edit("DK-105", "DK-150") and not one_edit("DK-105", "DK-105") and not one_edit("DK-105", "DK-2O5")
+    assert fold("Brake_Pads ") == fold("brake pads") == fold("BRAKE-PADS") != fold("brake pad")
+    k = Known({"DK-101", "DK-102", "DK-103"})
+    assert k.classify(["dk 101", "DK-1O1", "DK-104", "DK-102 "], 4) == ({"dk 101": "DK-101"}, {"DK-1O1": "DK-101"})
+    # one edit from several known values is not a slip of any one of them; short values are never judged
+    assert Known({"B01", "B02"}).classify(["B0l"], 4) == ({}, {})
+    assert Known({"AB-11", "AB-12"}).classify(["AB-13"], 4) == ({}, {})
 
 
 @pytest.mark.parametrize("seed,expected", SEEDED, ids=[s.__name__[5:] for s, _ in SEEDED])

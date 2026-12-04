@@ -10,6 +10,7 @@ from .checks.ordering import check_ordering
 from .checks.referential import check_referential
 from .checks.run_health import check_run_health
 from .checks.schema import check_schema
+from .checks.hygiene import check_hygiene, merge
 from .checks.series import check_series
 from .checks.stale import check_stale
 from .checks.value_range import check_value_range
@@ -59,6 +60,7 @@ def check_source(spec: SourceSpec, business_date: dt.date, ctx: Context,
         findings += check_ordering(spec, profiles, ctx)
         findings += check_value_range(spec, profiles, ctx)
         findings += check_series(spec, profiles, ctx)
+        findings += check_hygiene(spec, profiles, ctx)
     return findings
 
 
@@ -82,8 +84,8 @@ def run_date(manifests: list[Manifest], business_date: dt.date, ctx: Context) ->
         findings = []
         for spec in m.sources:
             if spec.fingerprint not in cache:
-                cache[spec.fingerprint] = (check_source(spec, business_date, ctx, profiles_of(spec))
-                                           + cross.get(spec.fingerprint, []))
+                cache[spec.fingerprint] = merge(check_source(spec, business_date, ctx, profiles_of(spec)),
+                                                cross.get(spec.fingerprint, []))
             findings += cache[spec.fingerprint]
         findings += check_run_health(m, business_date, ctx)
         incidents += [to_incident(f, m.pipeline_id, business_date, detected_at)

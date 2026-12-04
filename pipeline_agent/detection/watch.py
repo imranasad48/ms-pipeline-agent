@@ -32,6 +32,7 @@ from pathlib import Path
 from ..contracts import periods as P
 from .checks.context import Context
 from .checks.freshness import check_silence
+from .checks.hygiene import merge
 from .checks.referential import check_referential
 from .engine import check_source, profile_source
 from .manifest import sources_by_id
@@ -269,7 +270,7 @@ def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime) -> tuple[d
         for key in keys:
             spec = todo[key]["spec"]
             try:
-                found = check_source(spec, day, ctx, profiles_of(spec)) + cross.get(spec.fingerprint, [])
+                found = merge(check_source(spec, day, ctx, profiles_of(spec)), cross.get(spec.fingerprint, []))
             except Exception as ex:                                   # noqa: BLE001
                 errors.append(f"{key[0]} {key[1]}: {type(ex).__name__}: {ex}")
                 continue

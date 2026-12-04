@@ -11,7 +11,7 @@ from .readers import CONTENT_FORMATS
 
 ACTIVE, WARMING, NA = "active", "warming up", "not applicable"
 FAMILIES = ("freshness", "schema", "volume", "nulls", "duplicates", "stale_data", "out_of_order",
-            "value_range", "referential", "closed_sets", "series")
+            "value_range", "referential", "closed_sets", "series", "hygiene")
 
 
 def _need(cfg: dict, kind: str, spec) -> int:
@@ -145,6 +145,22 @@ def source_status(cfg: dict, spec, manifests=None) -> dict:
                                   f"{len(v['always_on_entities'])} always-on") if v else (WARMING, why))
     else:
         out["series"] = (NA, "no series declared")
+    from .checks.hygiene import text_columns
+    text = text_columns(spec)
+    v, why = learned_value(cfg, spec, "text_hygiene")
+    if not text:
+        out["hygiene"] = (NA, "no text column declared")
+    elif v is None:
+        out["hygiene"] = (WARMING, why)
+    else:
+        cols = v.get("columns") or {}
+        against = sorted({r.child[1] for m in manifests or () for r in m.references if r.child[0] == spec.source_id}
+                         | set(spec.closed_sets))
+        vocab = [c for c in text if (cols.get(c) or {}).get("known") and c not in against]
+        out["hygiene"] = (ACTIVE, f"padding of {len([c for c in text if c in cols])} text columns"
+                          + (f"; format drift against the learned vocabulary of {', '.join(vocab)}" if vocab else "")
+                          + (f"; format drift and near-miss values of {', '.join(against)} against their known values"
+                             if against else ""))
     return out
 
 

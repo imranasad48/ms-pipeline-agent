@@ -49,7 +49,7 @@ def _select_rule(r: dict, spec) -> dict:
     kind = r["rule"]
     if kind == "out_of_range":
         return {"rule": kind, "column": r["column"], **{k: r[k] for k in RR.BOUND_KEYS if k in r}}
-    if kind in ("null", "orphan"):
+    if kind in ("null", "orphan", "padded"):
         return {"rule": kind, "column": r["column"]}
     return {"rule": kind, "columns": list(r["columns"]), "min_run": r["min_run"],
             "entity_column": spec.series["entity_column"], "time_column": spec.series["time_column"]}

@@ -24,7 +24,7 @@ ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "sources",
             "references", "steps", "validation_checks", "destination", "build", "change_log",
             "orchestration", "quarantine", "optional_columns"}
-QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable")
+QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded")
 QUARANTINE_KEYS = {"id", "source", "rule", "column", "columns", "min", "max", "min_exclusive",
                    "max_exclusive", "parent", "min_run", "max_fraction", "description"}
 TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
@@ -493,11 +493,11 @@ def _containment(e: _Errors, raw: dict) -> None:
             continue
         allowed = {"id", "source", "rule", "max_fraction", "description"} | {
             "out_of_range": {"column", "min", "max", "min_exclusive", "max_exclusive"},
-            "null": {"column"}, "orphan": {"column", "parent"},
+            "null": {"column"}, "padded": {"column"}, "orphan": {"column", "parent"},
             "frozen_run": {"columns", "min_run"}, "unparseable": set()}[kind]
         for k in sorted(set(r) - allowed):
             e.at(f"{w}.{k}", f"does not apply to rule {kind}")
-        if kind in ("out_of_range", "null", "orphan") and r.get("column") not in schema:
+        if kind in ("out_of_range", "null", "orphan", "padded") and r.get("column") not in schema:
             e.at(f"{w}.column", "must be a column of the source's expected_schema")
         if kind == "out_of_range":
             bounds = [k for k in ("min", "max", "min_exclusive", "max_exclusive") if k in r]

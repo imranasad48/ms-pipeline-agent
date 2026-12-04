@@ -44,6 +44,7 @@ family is active, warming up or not applicable, and why.
 | `value_range` | contract `ranges`: learned envelope and/or declared bounds | `value_range.out_of_bounds:<col>` |
 | `referential` | contract `references` (child key in the parents' history); `closed_sets` | `referential.orphan:<col>-><source.col>[\|...]`, `referential.unknown_value:<col>` |
 | `series` | contract `series`: per entity, gaps vs the learned interval; flatlines | `series.cadence_gap`, `series.flatline:<col>` |
+| `hygiene` | every text column of `expected_schema`: how its values are written, against the values the column is known to hold (the parents' keys of a reference, a declared closed set, else the vocabulary learned for it) | `hygiene.padding:<col>` (whitespace around a value, any text column), `hygiene.format_drift:<col>` (a known value in another case, spacing or separators), `hygiene.near_miss:<col>` (reference or closed set only: an unknown value one edit from exactly one known value) |
 
 ## Formats
 

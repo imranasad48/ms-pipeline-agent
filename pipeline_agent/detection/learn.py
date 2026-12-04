@@ -35,6 +35,13 @@ series          reporting interval = median of every entity's consecutive timest
                 up to half the gaps being wrong); always-on entities = those reporting across the
                 whole period in >= always_on_share of periods (tolerates dropouts in up to 1 - that
                 share of the periods, default 10%).
+text_hygiene    per text column (checks/hygiene.py): the largest per-period share of values with
+                whitespace around them, on the same fence (per thousand values), so a padded period
+                among clean ones is set aside, not learned. A column has a vocabulary when at most
+                vocabulary_max_values values recur (seen in >= closed_set_min_periods periods) and
+                make up >= vocabulary_min_coverage of everything it held; identifiers and free text
+                have none. With a vocabulary: the largest share of values that are a known value
+                written in another case, spacing or separators.
 unchanged_runs  snapshot sources: the longest run of consecutive periods with identical content.
                 No tolerance: a stale stretch in the history raises it (used only when the contract
                 says max_unchanged_periods: learned).
@@ -60,6 +67,9 @@ METHODS = {
     "closed_sets": "values seen in >= closed_set_min_periods periods; closed if few values are new late",
     "series": "median gap between an entity's readings; always-on = whole-period coverage in most periods",
     "unchanged_runs": "longest run of consecutive periods with identical content",
+    "text_hygiene": "per text column: largest per-period share of padded values (contaminated periods set "
+                    "aside); a vocabulary when few values recur and cover the column, with the largest "
+                    "share of values written differently from it",
 }
 
 
@@ -204,6 +214,46 @@ def learn_source(spec, ctx, dates=None, exclude=()) -> dict:
                         "new_in_last_third": len(late), "dropped_rare": len(seen) - len(values),
                         "periods": len(periods)}
         vals["closed_sets"] = {"columns": out, "method": METHODS["closed_sets"]}
+
+    # ---- how text values are written (checks/hygiene.py)
+    from .checks.hygiene import Known, is_padded, text_columns, text_values
+    out = {}
+    min_seen = 1 if not spec.dated else lcfg["closed_set_min_periods"]
+    for col in text_columns(spec):
+        per = [(p.rel, text_values(p.records, col, tokens)) for _, p in periods]
+        per = [(rel, tv) for rel, tv in per if tv]
+        if not per:
+            continue
+
+        def top(rates: list) -> tuple:
+            # the fence works on counts; shares are judged per thousand values
+            _, hi, ex = robust_extremes([r * 1000 for r in rates], k, floor)
+            return _num(hi / 1000), [per[i][0] for i in ex if rates[i] * 1000 > hi]
+
+        rate, aside = top([sum(map(is_padded, tv)) / len(tv) for _, tv in per])
+        entry = {"padded_rate": rate, "periods": len(per), "set_aside": aside}
+        seen: dict = defaultdict(int)
+        total = 0
+        occurrences: dict = defaultdict(int)
+        for _, tv in per:
+            total += len(tv)
+            for v in tv:
+                occurrences[v.strip()] += 1
+            for v in {v.strip() for v in tv}:
+                seen[v] += 1
+        known = sorted(v for v, n in seen.items() if n >= min_seen)
+        covered = sum(occurrences[v] for v in known) / total
+        if known and len(known) <= lcfg["vocabulary_max_values"] and covered >= lcfg["vocabulary_min_coverage"]:
+            kn = Known(known)
+            drift = []
+            for _, tv in per:
+                d, _ = kn.classify(tv, 10 ** 9)
+                drift.append(sum(1 for v in tv if v.strip() in d) / len(tv))
+            rate, aside = top(drift)
+            entry.update(known=known, drift_rate=rate, drift_set_aside=aside)
+        out[col] = entry
+    if out:
+        vals["text_hygiene"] = {"columns": out, "method": METHODS["text_hygiene"]}
 
     # ---- series behaviour
     if spec.series:

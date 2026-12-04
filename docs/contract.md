@@ -79,7 +79,7 @@ reach the transform, the good rows load, and the rows set aside are kept in the 
 quarantine:
   - id: temperature_impossible        # identifier, unique in the contract
     source: readings                  # a source of this contract
-    rule: out_of_range                # out_of_range | null | orphan | frozen_run | unparseable
+    rule: out_of_range                # out_of_range | null | orphan | frozen_run | unparseable | padded
     column: temp_c
     min: -40                          # out_of_range: min, max, min_exclusive, max_exclusive (at least one)
     max: 60
@@ -94,6 +94,7 @@ quarantine:
 | `orphan` | `column`, `parent: [{source, column}, ...]` (sources of this contract) | rows whose value is in none of the parent columns as read by the same run |
 | `frozen_run` | `columns`, `min_run` (the source needs `series`) | per entity in time order, `min_run` or more identical readings in a row: every reading of the run **after its first** (the first is the last value that was measured) |
 | `unparseable` | none (format `jsonl`) | lines the reader cannot parse, kept with their raw text |
+| `padded` | `column` | rows whose text value has whitespace before or after it |
 
 Rules:
 
@@ -266,6 +267,7 @@ tolerates is documented in `pipeline_agent/detection/learn.py`.
 | `value_ranges` | value_range (`learn: true`) | robust extremes of per-period minima / maxima |
 | `closed_sets` | referential (closed sets) | values seen in ≥ 2 periods; checked only if the set has stopped growing |
 | `series` | series | median reading interval, always-on entities |
+| `text_hygiene` | hygiene | per text column: largest share of padded values; a vocabulary when few values recur and cover the column, and the largest share of values written differently from it |
 | `unchanged_runs` | stale (`max_unchanged_periods: learned`) | longest identical run |
 
 A check that needs a learned value stays **warming up** until the value was learned from at least

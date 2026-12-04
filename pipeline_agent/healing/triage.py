@@ -43,7 +43,7 @@ from ..contracts import rowrules as RR
 from .verdict import FAIL, PASS
 
 COUNTERFACTUAL = ("layout", "arrival", "extra_column", "order", "repeat", "misfiled", "null", "orphan",
-                  "out_of_range")
+                  "out_of_range", "padded", "variant")
 NO_CHANGE = "NO_CHANGE_NEEDED"
 
 
@@ -161,7 +161,8 @@ def output_status(incident: dict, db: Path, table: str, tokens=()) -> str | None
         return FAIL if any(v is not None and RR._key(v) in listed for r in rows for v in r) else PASS
     need = {"out_of_range": [rule.get("column")], "null": [rule.get("column")],
             "frozen_run": [*(rule.get("columns") or []), rule.get("entity_column"), rule.get("time_column")],
-            "repeat": rule.get("key") or []}[rule["rule"]]
+            "repeat": rule.get("key") or [], "padded": [rule.get("column")],
+            "variant": [rule.get("column")]}[rule["rule"]]
     if rule["rule"] == "repeat" and need == ["*"]:
         return None
     if any(c not in cols for c in need):

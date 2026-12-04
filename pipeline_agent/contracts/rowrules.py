@@ -18,6 +18,10 @@ Rules that select rows (``select``):
                                                     last value that was measured; the repeats are
                                                     the frozen ones)
     {rule: repeat, key: [...]}                      every record after the first with the same key
+    {rule: padded, column}                          a text value with whitespace before or after it
+    {rule: variant, column, of: {value: known}}     a value (whitespace at its ends aside) that is
+                                                    one of the listed ones: a differently written
+                                                    or mistyped form of the known value beside it
 Rules that describe a deviation without selecting rows:
     {rule: unparseable}        lines the reader could not parse (the reader reports them)
     {rule: order, column}      the records are not in time order
@@ -32,7 +36,7 @@ import datetime as dt
 import json
 import math
 
-ROW_RULES = ("out_of_range", "null", "orphan", "frozen_run", "repeat")
+ROW_RULES = ("out_of_range", "null", "orphan", "frozen_run", "repeat", "padded", "variant")
 BOUND_KEYS = ("min", "max", "min_exclusive", "max_exclusive")
 VALUES_CAP = 5000          # a finding lists at most this many distinct orphan values
 
@@ -161,6 +165,18 @@ def select(rule: dict, records: list, tokens=(), parent_keys=None) -> dict:
             v = r.get(col)
             if not is_null(v, tokens) and v != "" and bad(v):
                 out[i] = f"{col} = {v!r} is not a known key"
+    elif kind == "padded":
+        col = rule["column"]
+        for i, r in enumerate(records):
+            v = r.get(col)
+            if isinstance(v, str) and v != v.strip() and not is_null(v, tokens):
+                out[i] = f"{col} = {v!r} has whitespace around it"
+    elif kind == "variant":
+        col, of = rule["column"], rule.get("of") or {}
+        for i, r in enumerate(records):
+            v = r.get(col)
+            if isinstance(v, str) and v.strip() in of:
+                out[i] = f"{col} = {v!r} is a differently written form of {of[v.strip()]!r}"
     elif kind == "frozen_run":
         ent, tcol, n = rule["entity_column"], rule["time_column"], int(rule["min_run"])
         per: dict = {}
@@ -221,6 +237,8 @@ def counterfactual(rule: dict, records: list, columns: list, tokens=(), seen: se
     order              the records in time order (stable)
     repeat             later records with a key already seen are left out (``seen`` carries the
                        keys across the files of one source period)
+    padded             each value without the whitespace around it
+    variant            each listed value replaced by the known value it is a form of
     null / orphan / out_of_range
                        each flagged cell takes the value of the same column in the nearest record
                        that is not flagged: if the destination is the same either way, the cell
@@ -249,6 +267,13 @@ def counterfactual(rule: dict, records: list, columns: list, tokens=(), seen: se
                 seen.add(ident)
             out.append(r)
         return out, list(columns)
+    if kind == "padded":
+        c = rule["column"]
+        return [({**r, c: r[c].strip()} if isinstance(r.get(c), str) else r) for r in records], list(columns)
+    if kind == "variant":
+        c, of = rule["column"], rule.get("of") or {}
+        return [({**r, c: of[r[c].strip()]} if isinstance(r.get(c), str) and r[c].strip() in of else r)
+                for r in records], list(columns)
     if kind in ("null", "orphan", "out_of_range"):
         try:
             flagged = set(select(rule, records, tokens))

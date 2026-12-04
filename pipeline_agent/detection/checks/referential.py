@@ -25,6 +25,7 @@ from ..schedule import expected_files
 from ..status import column_learned
 from .common import emit
 from .context import Context
+from .hygiene import Known, value_findings
 
 
 def _file_keys(spec, slot, col: str, ctx: Context) -> tuple:
@@ -118,6 +119,7 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
                 reliable = reliable and ok
             if not reliable:            # parent file missing/stale: cannot judge orphans
                 ctx.stats.evaluate("referential.skipped_unreliable_parent")
+                parent_keys = None
                 break
         bad = [v for v in vals if v not in parent_keys]
         ctx.stats.utilisation("referential.orphan", len(bad) / len(vals),
@@ -126,6 +128,10 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
             orphans[p.rel] = {"orphans": len(bad), "of": len(vals),
                               "examples": sorted(set(map(str, bad)))[:3]}
             values |= set(bad)
+    if parent_keys:
+        # which of the unknown values are a known key written differently or mistyped (hygiene.py)
+        out[child.fingerprint] += value_findings(ctx, child, ccol, Known(parent_keys), profiles,
+                                                 f"the keys of {ref.label}")
     if orphans:
         out[child.fingerprint].append(emit(
             ctx, child, "referential", f"referential.orphan:{ccol}->{ref.label}",
@@ -142,6 +148,8 @@ def _check_closed_sets(specs: dict, ctx: Context, profiles_of, out) -> None:
                 ctx.stats.evaluate("warming_up:referential.unknown_value")
                 continue
             domain = set(entry["values"])
+            out[spec.fingerprint] += value_findings(ctx, spec, col, Known(domain), profiles_of(spec),
+                                                    "the closed set learned from the history")
             orphans = {}
             values: set = set()
             for p in profiles_of(spec):
