@@ -72,8 +72,10 @@ def from_workspace(ws=None) -> RunLocations:
 
 
 def cache_dir(ws) -> Path:
-    """Where a workspace keeps parsed files between runs (any run on its data may share it)."""
-    return ws.state / "runtime_cache"
+    """Where a workspace keeps parsed files and built periods between runs: inside state/runtime,
+    the one state folder the Airflow containers may write, so runs in Airflow and on the host share
+    it (a pipeline id never starts with an underscore, so it cannot collide with a run's scratch)."""
+    return ws.state / "runtime" / "_cache"
 
 
 def resolve(explicit: RunLocations | None = None) -> RunLocations:

@@ -424,8 +424,8 @@ def loads(paths: Paths, model, pids: list) -> list:
                                 "ORDER BY r.started_at, r.rowid"):
                 d = out.setdefault(r["pipeline_id"], {"last": None, "last_new": None, "after": []})
                 d["last"] = r
-                if r["kind"] != "none":
-                    d["last_new"] = r
+                if r["files_new"] or r["kind"] == "periods" or d["last_new"] is None:
+                    d["last_new"] = r                       # the last load that had something new to load
                 if r["seconds_after_ready"] is not None and r["files_new"]:
                     d["after"].append(r["seconds_after_ready"])
             for pid, d in out.items():

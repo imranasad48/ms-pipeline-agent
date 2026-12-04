@@ -452,8 +452,10 @@ def _backfill(ws, a, ids) -> int:
         print(f"  Airflow is not running, so no run was started now. {msg}")
         return 0
     try:
-        af.trigger(pid, f"backfill__{doc['id']}")
-        print(f"  run backfill__{doc['id']} started in Airflow")
+        # (not "backfill__...": Airflow reads a run id's prefix as its type, and its scheduler
+        # never starts a run of type backfill)
+        af.trigger(pid, f"reprocess__{doc['id']}")
+        print(f"  run reprocess__{doc['id']} started in Airflow")
     except afl.AirflowError as ex:
         print(f"  no run could be started now: {ex}")
         return 1

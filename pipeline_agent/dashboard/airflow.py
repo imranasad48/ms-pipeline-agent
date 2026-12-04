@@ -147,7 +147,8 @@ class AirflowREST:
                     req = urllib.request.Request(
                         self.base + "/api/v1" + path, method=method,
                         data=json.dumps(body).encode() if body is not None else None,
-                        headers={"Content-Type": "application/json", "Accept": "application/json"})
+                        headers={"Accept": "application/json",
+                                 **({"Content-Type": "application/json"} if body is not None else {})})
                     with self._opener.open(req, timeout=self.timeout) as r:
                         return json.loads(r.read().decode() or "{}")
                 except urllib.error.HTTPError as ex:
