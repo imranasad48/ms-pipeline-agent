@@ -23,8 +23,19 @@ pa down                      # stops the service and Airflow (docker compose sto
 
 ## How it runs
 
-* **Detection follows the data.** The system DAG `detection_watch` runs a pass every
-  `detection.interval_minutes` (default 5). A pass evaluates only the (source, period) units whose
+* **Detection starts when a file is ready.** A file is *ready* when it has not changed for its
+  settle time (`detection.settle_seconds`, default 10; or the contract's `ready.settle_seconds`, or
+  its completion signal: a marker file, a checksum file, a stated record count) and the shared
+  reader can read it whole. Until then it is *arriving*: detection runs no check on it, no pipeline
+  run reads it (the run records it as left out), nothing is raised, and `pa status` and the
+  ingestion page show it. Still not ready when its lateness tolerance has passed (workspace clock):
+  an incident, and the load is held, until the file completes. The service watches the data root
+  (`stat` every `detection.watch_seconds`) and, when files become ready, asks Airflow to run the
+  system DAG `detection_watch` at once: one run for files that arrive together (released after
+  `detection.coalesce_seconds` of quiet, at the latest `detection.max_wait_seconds` after the
+  first). Each such run's latency, by stage, is in `pa status` and `state/internal/triggers.json`.
+  The DAG also runs every `detection.interval_minutes` (default 15), for what only the clock can
+  tell (missing, late, silent, incomplete past tolerance) and as a safety net. A pass evaluates only the (source, period) units whose
   files, contract, learned values or schedule state changed since the last pass (a content-hash
   ledger); nobody passes a date in. Schedule checks (missing, late, silent) are judged against the
   workspace clock: the wall clock, or a frozen replay time (`pa clock show | set <time> |
@@ -93,7 +104,8 @@ Each `python -m pipeline_agent.<component>` still works.
 
 ```
 workspace.yaml     name, data_root, timezone, user, warehouse, airflow, dashboard, alerts, limits, restricted_files,
-                   detection.interval_minutes, autonomy (workspace policy: triage, no_agent_prefixes,
+                   detection (interval_minutes, settle_seconds, trigger_on_ready, watch_seconds,
+                   coalesce_seconds, max_wait_seconds), autonomy (workspace policy: triage, no_agent_prefixes,
                    hold_prefixes, auto_heal_prefixes; see "How an incident ends")
 clock.yaml         the workspace clock when it is not the wall clock (written by `pa clock`)
 thresholds.yaml    optional overrides of the generic detection thresholds (global or per source)

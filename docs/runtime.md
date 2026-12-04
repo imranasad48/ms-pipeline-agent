@@ -204,6 +204,10 @@ run" of a pipeline is its `_pa_runs` row with the greatest `started_at`; the oth
 SQLite), `period` (from the file name; null when undated), `status` (`ok`, `empty`, `truncated`,
 `unreadable`, `missing`), `rows`, `bytes`.
 
+A file that is not ready to be read (`docs/contract.md`, "Ready") is never opened: it is listed in
+`_pa_run_files` with status `arriving` (or `incomplete`, past its tolerance), 0 rows, and no read of
+the source sees it. The next run after it becomes ready loads it.
+
 **`_pa_check_results`**: `pipeline_id, run_id, check_id, check_type, passed` (0/1),
 `rows_checked, failing_rows, sample_json` (up to 5 offending rows), `message, description`.
 

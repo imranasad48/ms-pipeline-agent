@@ -1,4 +1,7 @@
-"""Freshness family: expected files present, non-empty, intact and on time."""
+"""Freshness family: expected files present, non-empty, intact and on time.
+
+A file that is not ready yet (pipeline_agent/readiness.py) is "arriving" and raises nothing; one that
+is still not ready when its lateness tolerance has passed is `freshness.incomplete_file`."""
 from __future__ import annotations
 
 import datetime as dt
@@ -25,7 +28,12 @@ def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context)
         if (p.status == "missing" and ctx.as_of is not None and p.slot.available_at is not None
                 and ctx.as_of < p.slot.available_at + tol):
             continue                            # not due yet by the workspace clock
+        if p.status == "arriving":
+            continue                            # being written: not ready, nothing to judge yet
         ctx.stats.evaluate("freshness.file")
+        if p.status == "incomplete":            # still not ready although its tolerance has passed
+            groups.setdefault("freshness.incomplete_file", {})[p.rel] = {"detail": p.detail}
+            continue
         if p.status != "ok":
             groups.setdefault(_KIND[p.status], {})[p.rel] = (
                 {"detail": p.detail or "file absent (calendar says it is due)"})

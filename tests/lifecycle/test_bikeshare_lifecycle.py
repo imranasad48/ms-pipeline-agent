@@ -53,7 +53,10 @@ class Sys:
     def __init__(self, tmp: Path):
         self.world = Bikeshare(tmp / "data").build()
         self.ws = W.init(tmp / "ws", self.world.root, name="bike", timezone="UTC", git=False,
-                         restricted_files=["answer_key.*"])
+                         restricted_files=["answer_key.*"],
+                         # files in these tests are dropped whole and judged at once; the readiness
+                         # tests (tests/lifecycle/test_readiness.py) set their own settle time
+                         extra={"detection": {"settle_seconds": 0}})
         for name in ("fleet.yaml", "safety.yaml"):
             shutil.copy(CONTRACTS / name, self.ws.contracts / name)
         shutil.copy(FIX / "trips.yaml", self.ws.contracts / "trips.yaml")

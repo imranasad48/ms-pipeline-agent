@@ -24,6 +24,7 @@ import json
 import os
 import secrets
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -106,10 +107,14 @@ class Api:
         try:
             if (method, path) == ("GET", "/internal/status"):
                 return 200, svc.status()
-            if (method, path) == ("GET", "/internal/detect/plan"):
+            if method == "GET" and (path == "/internal/detect/plan" or path.startswith("/internal/detect/plan/")):
+                svc.note_run(urllib.parse.unquote(path.rsplit("/", 1)[1]) if path.count("/") > 3 else None, "plan_at")
                 return 200, {"clock": svc.clock().to_doc(), "ledger": svc.store.ledger()}
             if (method, path) == ("POST", "/internal/detect/report"):
-                return 200, svc.apply_pass(body or {})
+                doc = svc.apply_pass(body or {})
+                svc.note_run((body or {}).get("run_id"), "report_at", summary=doc,
+                             pass_started_at=(body or {}).get("started_at"))
+                return 200, doc
             if (method, path) == ("POST", "/internal/pipelines/submit"):
                 return 200, svc.submit_pipeline_job(body or {})
             if (method, path) == ("POST", "/internal/proposals/apply"):

@@ -64,6 +64,11 @@ class FakeAirflow:
         return {"paused": self.paused.get(dag_id, True), "schedule": "At 00:00", "last_run_state": None,
                 "last_run_time": None, "last_run_id": None, "active": True, "has_import_errors": False}
 
+    def trigger_detection(self, run_id):
+        self._rec("trigger_detection", run_id)
+        if getattr(self, "on_detection", None):
+            self.on_detection(run_id)
+
     def schedule_detection(self):
         self._rec("schedule_detection")
         self.paused["detection_watch"] = False
@@ -128,7 +133,9 @@ class FakeAirflow:
             loc = RunLocations(data_root=Path(self.data_root), contracts=contract.parent,
                                warehouse=Path(self.warehouse), scratch=Path(self.warehouse).parent / "rt_scratch",
                                restricted=self.restricted,
-                               holds=Path(self.repo_root) / "state" / "internal" / "holds.json")
+                               holds=Path(self.repo_root) / "state" / "internal" / "holds.json",
+                               workspace=(Path(self.repo_root) if (Path(self.repo_root) / "workspace.yaml").is_file()
+                                          else None))
             import sys
             for m in (dag_id, f"{dag_id}.pipeline"):
                 sys.modules.pop(m, None)

@@ -23,7 +23,7 @@ PHASES = ("extract", "transform", "validate", "load")
 LOAD_MODES = ("full_refresh",)
 ENV = {"data_root": "PA_RT_DATA_ROOT", "contracts": "PA_RT_CONTRACTS", "warehouse": "PA_RT_WAREHOUSE",
        "scratch": "PA_RT_SCRATCH", "restricted": "PA_RT_RESTRICTED"}
-OPTIONAL_ENV = {"holds": "PA_RT_HOLDS", "rewrite": "PA_RT_REWRITE"}
+OPTIONAL_ENV = {"holds": "PA_RT_HOLDS", "rewrite": "PA_RT_REWRITE", "workspace": "PA_RT_WORKSPACE"}
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ class RunLocations:
     restricted: tuple = field(default=())
     holds: Path | None = None       # the held loads (runtime/holds.py); None: nothing is ever held
     rewrite: Path | None = None     # a counterfactual plan for a test run (runtime/rewrite.py)
+    workspace: Path | None = None   # the workspace whose readiness rule applies (pipeline_agent/readiness.py)
 
     def env(self) -> dict:
         """The runner environment that resolves to these locations in a child process."""
@@ -63,7 +64,7 @@ def from_workspace(ws=None) -> RunLocations:
     ws.apply_timezone()
     return RunLocations(data_root=ws.data_root, contracts=ws.contracts, warehouse=ws.warehouse,
                         scratch=ws.state / "runtime", restricted=ws.restricted_files,
-                        holds=ws.state / "internal" / "holds.json")
+                        holds=ws.state / "internal" / "holds.json", workspace=ws.root)
 
 
 def resolve(explicit: RunLocations | None = None) -> RunLocations:

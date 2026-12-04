@@ -38,7 +38,7 @@ DEFAULT_RANGE = "30"
 # arrival states, worst first (the colour of a cell that stands for several files is the worst)
 MISSING, INCOMPLETE, LATE, ARRIVING, ON_TIME, NOT_DUE = "missing", "incomplete", "late", "still arriving", "on time", "not due"
 ARRIVAL_ORDER = (MISSING, INCOMPLETE, LATE, ARRIVING, ON_TIME, NOT_DUE)
-INCOMPLETE_CHECKS = ("freshness.empty_file", "freshness.truncated_file", "freshness.unreadable_file")
+INCOMPLETE_CHECKS = ("freshness.incomplete_file", "freshness.empty_file", "freshness.truncated_file", "freshness.unreadable_file")
 METADATA_PREFIX = "_pa_"
 
 _cache: dict = {}
@@ -275,6 +275,24 @@ def schedule_text(spec) -> str:
     return text
 
 
+def not_ready(paths: Paths, model: Model) -> dict:
+    """{rel: {"state", "reason", "since"}} of the files that are present but not ready to be read
+    (pipeline_agent/readiness.py), judged now."""
+    def build():
+        from .. import clock as CK
+        from .. import readiness as R
+        from .. import workspace as W
+        if paths.root is None or paths.data_root is None:
+            return {}
+        try:
+            ws = W.load(paths.root)
+            gate = R.Gate.for_workspace(ws, clock_now=CK.load(ws.root).now())
+            return {rel: r.to_doc() for rel, (_, r) in R.assess_all(model.specs, gate, paths.restricted).items()}
+        except Exception:                     # noqa: BLE001  (a page never fails on this)
+            return {}
+    return cached(("not_ready", str(paths.root)), build, ttl=3)
+
+
 def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict, holds: set) -> list:
     """Every file the schedule expects from one source in the range, with its state at the
     workspace clock: [{rel, period, day, hour, state, arrived, due, bytes, held, why}].
@@ -288,7 +306,12 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
     today = now.date()
     out = []
 
+    waiting = not_ready(paths, model)
+
     def state_of(slot, present):
+        w = waiting.get(slot.rel.split("#", 1)[0]) if present is not None else None
+        if w is not None:                     # there, but not ready to be read yet
+            return INCOMPLETE if w["state"] == "incomplete" else ARRIVING
         if present is None:
             if slot.available_at is None:
                 return MISSING if not spec.dated else ARRIVING
@@ -312,7 +335,8 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
         out.append({"rel": rel, "ref": slot.rel, "period": period, "day": day, "hour": slot.start.hour if (
             slot.start is not None and spec.cadence == "hourly") else None,
             "state": st, "arrived": present[2] if present else None, "due": slot.available_at,
-            "bytes": present[1] if present else None, "held": (spec.source_id, period) in holds, "why": why})
+            "bytes": present[1] if present else None, "held": (spec.source_id, period) in holds, "why": why,
+            "note": waiting[rel]["reason"] if rel in waiting and present is not None else ""})
 
     if not spec.dated:
         for slot in SC.expected_files(spec, today, paths.data_root or Path("."), cache={}):
@@ -417,7 +441,12 @@ def ingestion(paths: Paths, scope: Scope) -> dict:
             "held": sorted({s["period"] for s in slots if s["held"]}),
             "file_rows": frows})
     bad = [s for s in sources if s["counts"][MISSING] or s["counts"][LATE] or s["counts"][INCOMPLETE]]
+    waiting = not_ready(paths, model)
+    wanted = {s["source_id"] for s in sources}
+    by_file = {sl["rel"]: s["source_id"] for s in sources for sl in s["slots"]}
     return {"model": model, "sources": sources, "bad": bad, "holds": holds,
+            "not_ready": [{"rel": rel, "source_id": by_file.get(rel, ""), **w} for rel, w in sorted(waiting.items())
+                          if not (scope.source or scope.pipeline) or by_file.get(rel) in wanted],
             "runs": runs(paths, scope, model), "totals": {
                 "sources": len(sources), "files": sum(s["files"] for s in sources),
                 **{k: sum(s["counts"][k] for s in sources) for k in (LATE, MISSING, INCOMPLETE, ARRIVING)},

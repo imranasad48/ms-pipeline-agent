@@ -92,10 +92,11 @@ def cmd_pass(args) -> int:
             sys.exit(f"{e}\n(`pa detect pass --dry-run` evaluates without the service and stores nothing)")
         print(out)
         return 0
+    from .. import readiness as R
     cfg = C.load_config(workspace=ws)
     ck = CK.load(ws.root)
     res = watch.run_pass(load_manifests(ws.contracts, cfg), watch.context_for(ws, cfg), None, ck.now(), ck.replay,
-                         ws.restricted_files, log=print)
+                         ws.restricted_files, log=print, gate=R.Gate.for_workspace(ws, cfg))
     n = 0
     for u in res["units"]:
         for f in u["findings"]:

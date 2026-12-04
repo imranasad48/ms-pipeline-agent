@@ -23,6 +23,8 @@ Rows a contract ``quarantine`` rule set aside (runtime/quarantine.py) are not in
 read can see them.
 A file the reader cannot use (truncated, unreadable) fails the extract unless the pipeline reads
 that source with ``skip_unreadable=True`` (then it is skipped and recorded as such).
+A file that is not ready (still being written, or waiting for its completion signal:
+pipeline_agent/readiness.py) is never opened: the run leaves it out and records it as ``arriving``.
 """
 from __future__ import annotations
 
@@ -36,6 +38,7 @@ import pandas as pd
 from ..contracts import periods as P
 
 SOURCE_FILE, PERIOD = "_source_file", "_period"
+NOT_READY = ("arriving", "incomplete")         # a file left out because it is not ready to be read
 PANDAS_DTYPE = {"string": "string", "int64": "Int64", "float64": "Float64", "bool": "boolean",
                 "date": "string", "datetime": "string"}
 
@@ -87,13 +90,30 @@ def list_files(spec, data_root: Path, restricted=()) -> list:
     return [(rel, None)]
 
 
-def read_source(spec, data_root: Path, restricted=(), tokens=None) -> list[FileRead]:
-    """Every file of one compiled source (detection.manifest.SourceSpec), parsed by the shared reader."""
+def read_source(spec, data_root: Path, restricted=(), tokens=None, gate=None) -> list[FileRead]:
+    """Every file of one compiled source (detection.manifest.SourceSpec), parsed by the shared reader.
+    With a ``gate`` (pipeline_agent/readiness.py), a file that is not ready is not opened: it is
+    listed with status ``arriving`` (or ``incomplete``, past its tolerance) and no read sees it."""
     from ..detection.readers import profile_file
     from ..detection.schedule import _slot
     tokens = null_tokens() if tokens is None else tokens
     out = []
+    waiting = {}
+    if gate is not None:
+        from .. import readiness as R
+        for rel, per in R.source_files(spec, data_root, restricted):
+            r = gate.assess(spec, rel, R.available_at(spec, rel, per, data_root))
+            if r is not None and not r.ready:
+                waiting[rel] = r
     for rel, label in list_files(spec, data_root, restricted):
+        if rel in waiting:
+            try:
+                size = (Path(data_root) / rel).stat().st_size
+            except OSError:
+                size = 0
+            out.append(FileRead(rel + (f"#{spec.table}" if spec.table else ""), label, waiting[rel].state,
+                                waiting[rel].reason, size=size))
+            continue
         prof = profile_file(_slot(spec, Path(data_root), rel, None, None), spec, tokens)
         out.append(FileRead(prof.rel, label, prof.status, prof.detail, prof.row_count, prof.size,
                             list(prof.columns), list(prof.records),
@@ -198,6 +218,8 @@ class Sources:
             raise SourceError(f"{source_id}: aliases name undeclared column(s) {unknown}")
         rows, extra = [], []
         for f in self._files.get(source_id, []):
+            if f.status in NOT_READY:
+                continue                        # not ready: left out of every read, recorded by the run
             if f.status not in ("ok", "empty"):
                 if skip_unreadable:
                     continue

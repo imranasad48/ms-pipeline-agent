@@ -47,7 +47,7 @@ from . import holds as H
 from . import metadata as M
 from . import quarantine as Q
 from .load import drop_build_table, replace_table
-from .sources import SourceError, Sources, null_tokens, read_source
+from .sources import NOT_READY, SourceError, Sources, null_tokens, read_source
 
 PHASES, LOAD_MODES = C.PHASES, C.LOAD_MODES
 
@@ -152,10 +152,27 @@ class Pipeline:
                 drop_build_table(loc.warehouse, table)
             raise
 
+    @staticmethod
+    def _gate(loc):
+        """The readiness rule of the workspace the run belongs to (none outside a workspace)."""
+        from .. import clock as CK
+        from .. import readiness as R
+        from .. import workspace as W
+        if loc.rewrite:
+            return None                                               # a counterfactual test run reads what it is given
+        try:
+            ws = W.load(loc.workspace) if loc.workspace else W.resolve_or_none()
+        except Exception:                                             # noqa: BLE001  (no workspace: a bare run)
+            ws = None
+        if ws is None or Path(ws.data_root).resolve() != Path(loc.data_root).resolve():
+            return None                                               # a run outside a workspace, or on other data
+        return R.Gate.for_workspace(ws, clock_now=CK.load(ws.root).now())
+
     def _extract(self, loc, raw, run_id, log) -> dict:
         specs = self._specs(raw)
         tokens = null_tokens()
-        files = {sid: read_source(spec, loc.data_root, loc.restricted, tokens) for sid, spec in specs.items()}
+        gate = self._gate(loc)
+        files = {sid: read_source(spec, loc.data_root, loc.restricted, tokens, gate) for sid, spec in specs.items()}
         if loc.rewrite:
             from . import rewrite as RW
             RW.apply(loc.rewrite, files, tokens)
@@ -170,7 +187,11 @@ class Pipeline:
                 log(f"[extract] quarantine {o['rule_id']} ({o['rule']}): {o['rows']} row(s) of {o['source_id']} "
                     f"set aside in {o['files']} file(s)")
         for sid, fl in files.items():
-            bad = [f for f in fl if f.status not in ("ok", "empty")]
+            left = [f for f in fl if f.status in NOT_READY]
+            bad = [f for f in fl if f.status not in ("ok", "empty") and f not in left]
+            if left:
+                log(f"[extract] {sid}: {len(left)} file(s) not ready, left out: "
+                    + ", ".join(f"{f.rel} ({f.detail})" for f in left[:5]))
             log(f"[extract] {sid}: {len(fl)} file(s), {sum(f.rows for f in fl)} row(s)"
                 + (f", {len(bad)} not readable: " + ", ".join(f"{f.rel} ({f.status})" for f in bad[:5])
                    if bad else ""))

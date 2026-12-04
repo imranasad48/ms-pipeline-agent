@@ -57,7 +57,10 @@ DEFAULTS: dict = {
                "smtp": {"host": None, "port": 587, "user": None, "from": None, "to": None}},
     "limits": {"generation_time_limit_min": 40, "heal_time_limit_min": 30, "verify_time_limit_min": 30,
                "heal_max_attempts": 2, "agent_jobs": 1},
-    "detection": {"interval_minutes": 5},
+    # detection starts when a file is ready (pipeline_agent/readiness.py); the timed pass is for what
+    # only the clock can tell (missing, late, silent, incomplete past tolerance) and a safety net
+    "detection": {"interval_minutes": 15, "settle_seconds": 10, "trigger_on_ready": True, "watch_seconds": 2,
+                  "coalesce_seconds": 3, "max_wait_seconds": 30},
 }
 
 

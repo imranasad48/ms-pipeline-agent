@@ -153,8 +153,13 @@ def build_units(manifests, ctx: Context, files: dict, listing: dict, as_of: dt.d
     units: dict = {}
     cfg_hash = {sid: config_hash(ctx.config, spec) for sid, spec in specs.items()}
 
+    waiting = ctx.arriving or {}
+
     def sha_of(slot):
-        f = files.get(slot.rel.split("#", 1)[0])
+        rel = slot.rel.split("#", 1)[0]
+        f = files.get(rel)
+        if f and rel in waiting:                # not ready: its content is not evidence yet
+            return waiting[rel].state
         return f[2] if f else None
 
     def add(spec, period, day, slots, extra=None):
@@ -164,6 +169,7 @@ def build_units(manifests, ctx: Context, files: dict, listing: dict, as_of: dt.d
             "config": cfg_hash[spec.source_id],
             "files": _sha(sorted(ev.items(), key=lambda kv: kv[0])),
             "due": _sha([s.rel for s in slots if ev[s.rel] is None and _due(s, spec, cfg, as_of)]),
+            # (an arriving file whose tolerance passes becomes "incomplete": that changes `files`)
         }
         deps: dict = {"extra": extra}
         if spec.dated and day is not None:
@@ -265,13 +271,19 @@ def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime) -> tuple[d
 
 
 def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, replay: bool = False,
-             restricted=(), only_units=None, log=lambda *_: None) -> dict:
+             restricted=(), only_units=None, log=lambda *_: None, gate=None) -> dict:
     """One detection pass (module doc). ``ledger``: {"files": {...}, "units": {...}} from the
     service, or None for "evaluate everything". ``only_units``: restrict to these (source, period)
     keys and evaluate them whatever their signature (verification after a fix)."""
     ctx.as_of, ctx.replay = as_of, replay
     specs = sources_by_id(manifests)
     files, listing = scan(specs, ctx.data_root, restricted)
+    if gate is not None:
+        from .. import readiness as R
+        gate.clock_now, gate.cache = as_of, ctx.cache
+        ctx.arriving = {rel: r for rel, (_, r) in R.assess_all(specs, gate, restricted, listing).items()}
+    else:
+        ctx.arriving = {}
     units = build_units(manifests, ctx, files, listing, as_of)
     known = (ledger or {}).get("units") or {}
     todo: dict = {}
@@ -285,7 +297,10 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
             todo[key] = u
             u["cause"] = cause_of(u["parts"], before)
     log(f"detection pass as of {as_of.isoformat(sep=' ')}{' (replay)' if replay else ''}: "
-        f"{len(files)} files, {len(units)} source periods, {len(todo)} to evaluate")
+        f"{len(files)} files, {len(units)} source periods, {len(todo)} to evaluate"
+        + (f", {len(ctx.arriving)} file(s) not ready" if ctx.arriving else ""))
+    for rel, r in sorted(ctx.arriving.items()):
+        log(f"  {r.state}: {rel} ({r.reason})")
     found, errors = evaluate(manifests, ctx, todo, as_of)
     old_files = (ledger or {}).get("files") or {}
     out_units = []
@@ -297,12 +312,13 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
                           "evidence": u["evidence"], "extra": u["extra"], "findings": found[key]})
     return {"as_of": as_of.isoformat(), "replay": replay, "partial": only_units is not None,
             "files": files,
+            "arriving": {rel: r.to_doc() for rel, r in sorted(ctx.arriving.items())},
             "files_changed": sorted(r for r, v in files.items() if (old_files.get(r) or [None, None, None])[2] != v[2]),
             "files_removed": sorted(set(old_files) - set(files)),
             "unit_keys": sorted(f"{s}|{p}" for s, p in units),
             "units": out_units, "errors": errors,
             "stats": {"files": len(files), "units": len(units), "evaluated": len(out_units),
-                      "findings": sum(len(u["findings"]) for u in out_units)}}
+                      "findings": sum(len(u["findings"]) for u in out_units), "arriving": len(ctx.arriving)}}
 
 
 def context_for(ws, cfg=None) -> Context:
@@ -311,7 +327,7 @@ def context_for(ws, cfg=None) -> Context:
     return Context(Path(ws.data_root).resolve(), Path(ws.warehouse), cfg)
 
 
-def run_and_report(ws, log=print, client=None) -> dict:
+def run_and_report(ws, log=print, client=None, run_id: str | None = None) -> dict:
     """One pass as the Airflow task runs it: ask the service for the clock and the ledger, evaluate,
     report. Raises (the task fails and is retried) when the service cannot be reached."""
     from .. import clock as CK
@@ -319,7 +335,9 @@ def run_and_report(ws, log=print, client=None) -> dict:
     from . import config as C
     from .manifest import load_manifests
     client = client or Client.for_workspace(ws)
-    plan = client.get("/internal/detect/plan")
+    from .. import readiness as R
+    import urllib.parse
+    plan = client.get("/internal/detect/plan" + (f"/{urllib.parse.quote(run_id, safe='')}" if run_id else ""))
     ck = CK.from_doc(plan["clock"])
     cfg = C.load_config(workspace=ws)
     manifests = load_manifests(ws.contracts, cfg)
@@ -327,7 +345,8 @@ def run_and_report(ws, log=print, client=None) -> dict:
         log("detection: no contracts in this workspace yet; nothing to evaluate")
         return {"units": 0}
     result = run_pass(manifests, context_for(ws, cfg), plan.get("ledger"), ck.now(), ck.replay,
-                      ws.restricted_files, log=log)
+                      ws.restricted_files, log=log, gate=R.Gate.for_workspace(ws, cfg))
+    result["run_id"] = run_id
     for u in result["units"]:
         for f in u["findings"]:
             log(f"  [{f['severity']}] {u['source_id']} {u['period']} {f['check_id']}")

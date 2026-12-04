@@ -244,12 +244,13 @@ def test_heal_crash_does_not_kill_the_worker_and_is_retried_a_bounded_number_of_
 
 
 def test_detection_runs_on_its_interval(tmp_path, monkeypatch):
-    """The detection pass is scheduled by Airflow on the workspace's interval (default 5 minutes)."""
+    """The detection pass is scheduled by Airflow on the workspace's interval (default 15 minutes: the timed
+    pass is for what only the clock can tell; a file that becomes ready starts a pass at once)."""
     from pipeline_agent import workspace as W
     from pipeline_agent.service import detection_interval
     (tmp_path / "data").mkdir()
     ws = W.init(tmp_path / "ws", tmp_path / "data", name="x", timezone="UTC", git=False)
-    assert detection_interval(ws) == 5
+    assert detection_interval(ws) == 15
     ws.cfg["detection"] = {"interval_minutes": 2}
     assert detection_interval(ws) == 2
 

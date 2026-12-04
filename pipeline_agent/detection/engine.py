@@ -22,8 +22,26 @@ from .schedule import expected_files
 
 def profile_source(spec: SourceSpec, business_date: dt.date, ctx: Context) -> list:
     """Profile every file the calendar expects for this source and date."""
-    return [cached_profile(slot, spec, ctx.cfg(spec)["nulls"]["null_tokens"], ctx.cache)
-            for slot in expected_files(spec, business_date, ctx.data_root, cache=ctx.cache)]
+    out = []
+    for slot in expected_files(spec, business_date, ctx.data_root, cache=ctx.cache):
+        waiting = ctx.arriving.get(slot.rel.split("#", 1)[0]) if ctx.arriving else None
+        if waiting is not None:
+            out.append(not_ready_profile(slot, waiting))
+        else:
+            out.append(cached_profile(slot, spec, ctx.cfg(spec)["nulls"]["null_tokens"], ctx.cache))
+    return out
+
+
+def not_ready_profile(slot, waiting):
+    """A file that is not ready is not opened: its profile says only that, and why."""
+    from .readers import FileProfile
+    p = FileProfile(slot, status=waiting.state, detail=waiting.reason)
+    try:
+        st = slot.path.stat()
+        p.size, p.mtime = st.st_size, dt.datetime.fromtimestamp(st.st_mtime)
+    except OSError:
+        pass
+    return p
 
 
 def check_source(spec: SourceSpec, business_date: dt.date, ctx: Context,

@@ -190,6 +190,11 @@ class AirflowCLI:
         and jobs can never pause, trigger or delete a system DAG through this class)."""
         self._exec(["airflow", "dags", "unpause", DETECTION_DAG])
 
+    def trigger_detection(self, run_id: str) -> None:
+        """Ask Airflow to run the detection pass now (a file became ready). Airflow still schedules
+        and runs it; with max_active_runs=1 a run asked for while one is running waits its turn."""
+        self._exec(["airflow", "dags", "trigger", DETECTION_DAG, "--run-id", run_id], timeout=120)
+
     def delete(self, dag_id: str) -> None:
         """Remove the DAG's records (runs, task instances) from Airflow's database."""
         self._guard(dag_id)

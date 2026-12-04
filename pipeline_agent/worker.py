@@ -325,12 +325,14 @@ class Worker:
         """Re-evaluate the given source periods on the host, as they are now."""
         from . import clock as CK
         from .detection import config as C
+        from . import readiness as R
         from .detection import watch
         from .detection.manifest import load_manifests
         cfg = C.load_config(workspace=self.ws)
         ck = CK.load(self.ws.root)
         return watch.run_pass(load_manifests(self.ws.contracts, cfg), watch.context_for(self.ws, cfg), None,
-                              ck.now(), ck.replay, self.ws.restricted_files, only_units=units)
+                              ck.now(), ck.replay, self.ws.restricted_files, only_units=units,
+                              gate=R.Gate.for_workspace(self.ws, cfg))
 
     # ------------------------------------------------------------------ learn
     def _run_learn(self, job: dict) -> None:

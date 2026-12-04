@@ -128,7 +128,7 @@ def _enable_system_dag(ws, wait_s: float = 120) -> None:
             if info is not None:
                 if info.get("paused"):
                     af.schedule_detection()
-                print(f"detection: DAG {SYSTEM_DAG} is scheduled every {ws.detection.get('interval_minutes', 5):g} min")
+                print(f"detection: DAG {SYSTEM_DAG} is scheduled every {ws.detection.get('interval_minutes', 15):g} min")
                 return
         except afl.AirflowError as ex:
             last = str(ex)
@@ -198,9 +198,15 @@ def cmd_status(a) -> int:
         for j in q["open"]:
             print(f"  {j['status']:<8} {j['kind']:<11} {j['what']:<28} attempt {j['attempts']}  {j['job_id']}")
         det = st["detection"]
-        print(f"detection   every {det['interval_minutes']:g} min; last pass "
+        print(f"detection   when a file is ready{'' if det.get('trigger_on_ready', True) else ' (off)'} and every "
+              f"{det['interval_minutes']:g} min; last pass "
               + (f"{det['last_pass_at']} (as of {det['last_pass_as_of']}) {det['last_pass']}" if det["last_pass_at"]
                  else "none yet"))
+        for t in (det.get("triggered_runs") or [])[-1:]:
+            sec = t.get("seconds") or {}
+            print(f"  last run started by ready files: {t['run_id']}  {len(t['files'])} file(s)  "
+                  + (f"ready to recorded {sec['ready_to_recorded']} s" if sec.get("ready_to_recorded") is not None
+                     else (t.get("error") or "not reported yet")))
         inc = st["incidents"]
         print("incidents   " + (", ".join(f"{k}={v}" for k, v in sorted(inc["by_status"].items())) or "none")
               + f"   needs a human: {inc['needs_human']}   found at first evaluation: {inc['backlog']}")
@@ -211,6 +217,7 @@ def cmd_status(a) -> int:
     elif not svc:
         print("service     not running  (start everything with: pa up)")
         _offline_queue(ws)
+    _arriving(ws)
     print(f"clock       {CK.load(ws.root).describe()}")
     al = ws.alerts
     smtp = al.get("smtp") or {}
@@ -219,6 +226,25 @@ def cmd_status(a) -> int:
           + (f"  {smtp.get('host')}:{smtp.get('port')} -> {smtp.get('to')}  password: {password_source(ws)}"
              if backend == "smtp" else f"  outbox {ws.outbox}"))
     return 0
+
+
+def _arriving(ws) -> None:
+    """Files that are there but not ready to be read (pipeline_agent/readiness.py), judged now."""
+    from . import clock as CK
+    from . import readiness as R
+    from .detection import config as C
+    from .detection.manifest import load_manifests, sources_by_id
+    try:
+        cfg = C.load_config(workspace=ws)
+        specs = sources_by_id(load_manifests(ws.contracts, cfg))
+        waiting = R.assess_all(specs, R.Gate.for_workspace(ws, cfg, clock_now=CK.load(ws.root).now()),
+                               ws.restricted_files)
+    except Exception as ex:                                           # noqa: BLE001  (status never fails on this)
+        print(f"arriving    not judged ({type(ex).__name__}: {ex})")
+        return
+    print("arriving    " + (f"{len(waiting)} file(s) not ready to be read" if waiting else "no file is being written"))
+    for rel, (sid, r) in sorted(waiting.items())[:20]:
+        print(f"  {r.state:<10} {sid:<28} {rel}  ({r.reason})")
 
 
 def _offline_queue(ws) -> None:

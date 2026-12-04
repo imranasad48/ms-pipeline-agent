@@ -23,7 +23,7 @@ Seven tables, created on first use, written by the runtime only (pipelines never
   _pa_run_sources     one row per (pipeline_id, run_id, source_id): files, rows, bad_files
   _pa_run_files       one row per file read: source_id, file (data-root relative, '#table' for
                       sqlite), period (from the file name, null if undated), status (ok, empty,
-                      truncated, unreadable), rows, bytes
+                      truncated, unreadable; arriving or incomplete: not ready, left out), rows, bytes
   _pa_check_results   one row per validation check: check_id, check_type, passed (0/1),
                       rows_checked, failing_rows, sample_json (up to 5 offending rows), message,
                       description

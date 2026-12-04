@@ -60,7 +60,8 @@ POLICY_REASON = "policy: this check is not healed automatically"
 DEFAULT_NO_AGENT = ("freshness.", "stale.")
 # Checks that hold the loads of the pipelines reading the source while their incident is open: a
 # source period that is missing, incomplete or stale (the circuit breaker).
-DEFAULT_HOLD = ("freshness.missing_file", "freshness.empty_file", "freshness.truncated_file",
+DEFAULT_HOLD = ("freshness.missing_file", "freshness.incomplete_file", "freshness.empty_file",
+                "freshness.truncated_file",
                 "freshness.unreadable_file", "freshness.silence", "stale.")
 # an occurrence that was handled: changed evidence that still fails starts a new one
 HANDLED = (S.PROPOSAL_READY, S.ESCALATED, S.HEAL_FAILED, S.APPLIED, S.VERIFYING)

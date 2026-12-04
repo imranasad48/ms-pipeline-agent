@@ -164,6 +164,7 @@ def _grid(d: dict, links: Links, scope: HD.Scope) -> str:
             worst = min(sls, key=lambda x: HD.ARRIVAL_ORDER.index(x["state"]))["state"]
             n = {st: sum(x["state"] == st for x in sls) for st in HD.ARRIVAL_ORDER}
             parts = ", ".join(f"{v} {k}" for k, v in n.items() if v)
+            parts += "".join(f" ({x['note']})" for x in sls[:3] if x.get("note"))
             held = any(x["held"] for x in sls)
             period = sls[0]["period"]
             cells[key[day]] = {
@@ -195,7 +196,7 @@ def _hour_grid(src: dict, links: Links, scope: HD.Scope) -> str:
             if s["day"] == day:
                 cells[f"{s['hour']:02d}"] = {
                     "cls": STATE_CLASS[s["state"]], "text": "H" if s["held"] else "",
-                    "title": f"{s['rel']}: {s['state']}" + (f", arrived {fmt_ts(s['arrived'])}" if s["arrived"] else ""),
+                    "title": f"{s['rel']}: {s['state']}" + (f" ({s['note']})" if s.get("note") else "") + (f", arrived {fmt_ts(s['arrived'])}" if s["arrived"] else ""),
                     "href": links.health("files", source=src["source_id"], day=day.isoformat(), range=scope.range)}
         rows.append({"label": day.isoformat(), "cells": cells})
     return _card(f"{src['source_id']}: every hour", CH.cell_grid(
@@ -283,6 +284,22 @@ def _runs_cards(d: dict, links: Links, scope: HD.Scope) -> str:
                     anchor="held"))
 
 
+def _not_ready(d: dict, links: Links) -> str:
+    """Files that are there but not ready to be read yet: being written, or waiting for their signal."""
+    rows = d.get("not_ready") or []
+    if not rows:
+        return ""
+    tags = {"arriving": ("still arriving", "info"), "incomplete": ("incomplete", "critical")}
+    return _card("Not ready to be read", table(
+        ["file", "source", "state", "why", "last change"],
+        [[code(r["rel"]), a(links.health("ingestion", source=r["source_id"]), r["source_id"]) if r["source_id"] else "",
+          tag(*tags.get(r["state"], (r["state"], "muted"))), r["reason"], (r.get("since") or "").replace("T", " ")]
+         for r in rows[:50]])
+        + '<p class="chart-note">A file is read once it has stopped changing for its settle time (or its completion '
+          'signal is there) and is whole. Until then nothing reads it and nothing is raised; past its lateness '
+          'tolerance it is an incident.</p>', axis="wall clock")
+
+
 def render_ingestion(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str:
     d = HD.ingestion(paths, scope)
     t, n = d["totals"], len(d["sources"])
@@ -325,7 +342,7 @@ def render_ingestion(paths: Paths, scope: HD.Scope, links: Links, now=None) -> s
                      "late", "missing", "incomplete"], rows, num={6, 7, 8, 9},
                     empty="No source matches this filter.")
     one = d["sources"][0] if len(d["sources"]) == 1 else None
-    body = (_card("Arrival grid", _grid(d, links, scope), DATA_AXIS)
+    body = (_not_ready(d, links) + _card("Arrival grid", _grid(d, links, scope), DATA_AXIS)
             + (_hour_grid(one, links, scope) if one and one["cadence"] == "hourly" else "")
             + _card("Sources", sources + '<p class="chart-note">Arrival is the file’s time in the data root, which is what '
                     'the freshness check judges. Late: after its due time plus the tolerance. Still arriving: the period '
@@ -717,7 +734,8 @@ def render_files(paths: Paths, scope: HD.Scope, links: Links, q: dict, now=None)
                 s["source_id"], sl["period"], code(sl["rel"]), tag(sl["state"], STATE_TAG[sl["state"]]),
                 fmt_ts(sl["due"]) if sl["due"] else "", fmt_ts(sl["arrived"]) if sl["arrived"] else "",
                 fmt_bytes(sl["bytes"]), fmt_int(n),
-                Raw(" ".join(str(a(links.incidents(source=s["source_id"], period=sl["period"]), c)) for c in sl["why"]))
+                Raw(" ".join(str(a(links.incidents(source=s["source_id"], period=sl["period"]), c)) for c in sl["why"])
+                    + (f' <span class="muted">{e(sl["note"])}</span>' if sl.get("note") else ""))
                 + (Raw(" " + tag("held", "warn")) if sl["held"] else "")]))
     rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
     what = " ".join(x for x in (state, f"on {day}" if day else "", f"of {scope.source}" if scope.source else "") if x)

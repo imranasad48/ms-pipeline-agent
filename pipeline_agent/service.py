@@ -64,6 +64,13 @@ class Service:
             except Exception as ex:                                   # noqa: BLE001
                 self.alerts_note = f"disabled (could not initialise: {type(ex).__name__}: {ex})"
         self.poller = {"last_ok_at": None, "error": "not polled yet", "dags": {}}
+        from . import readiness as R
+        det = ws.detection
+        self.trigger_on_ready = bool(det.get("trigger_on_ready", True))
+        self.watcher = R.Watcher(ws, quiet_s=float(det.get("coalesce_seconds", 3)),
+                                 max_wait_s=float(det.get("max_wait_seconds", 30)), log=log)
+        self.triggers: list = []                     # the detection runs started because files became ready
+        self._trig_lock = threading.Lock()
         self._stop = threading.Event()
         self.srv = None
 
@@ -156,7 +163,11 @@ class Service:
                       "airflow_poller": {k: self.poller[k] for k in ("last_ok_at", "error")}},
             "queue": {"counts": s.queue_summary(), "open": waiting},
             "clock": self.clock().to_doc(),
-            "detection": {"interval_minutes": detection_interval(self.ws), "last_pass_at": s.meta("last_pass_at") or None,
+            "detection": {"interval_minutes": detection_interval(self.ws),
+                          "trigger_on_ready": self.trigger_on_ready,
+                          "arriving": {rel: {"source_id": sid, **r.to_doc()}
+                                       for rel, (sid, r) in sorted(self.watcher.arriving.items())},
+                          "triggered_runs": [latency(r) for r in self.triggers[-5:]], "last_pass_at": s.meta("last_pass_at") or None,
                           "last_pass_as_of": s.meta("last_pass_as_of") or None, "last_pass": stats},
             "incidents": {"by_status": by_status,
                           "needs_human": s.query("SELECT COUNT(*) n FROM incidents WHERE needs_human=1 "
@@ -165,6 +176,60 @@ class Service:
                                              "AND status<>'resolved'")[0]["n"]},
             "dags": self.poller["dags"],
         }
+
+    # ------------------------------------------------------------------ files becoming ready
+    def watch_files(self) -> dict | None:
+        """One look at the data root. When a batch of files has become ready, ask Airflow to run the
+        detection pass now; returns that run's record."""
+        batch = self.watcher.poll()
+        if not batch or not self.trigger_on_ready:
+            return None
+        return self.trigger_detection(batch, dict(getattr(self.watcher, "batch_ready_at", {})))
+
+    def trigger_detection(self, files: list, ready_at: dict | None = None) -> dict:
+        now = time.time()
+        run_id = "ready__" + dt.datetime.fromtimestamp(now).strftime("%Y%m%dT%H%M%S") + f"_{int(now * 1000) % 1000:03d}"
+        times = [t for t in (ready_at or {}).values() if t] or [now]
+        rec = {"run_id": run_id, "files": list(files), "first_ready_at": min(times), "ready_at": max(times),
+               "noticed_at": now, "accepted_at": None, "plan_at": None, "report_at": None, "summary": None,
+               "error": None}
+        with self._trig_lock:
+            self.triggers = (self.triggers + [rec])[-50:]
+        try:
+            self.airflow.trigger_detection(run_id)
+            rec["accepted_at"] = time.time()
+            self.log(f"detection: {len(files)} file(s) ready ({', '.join(files[:3])}{' ...' if len(files) > 3 else ''}); "
+                     f"Airflow run {run_id} requested")
+        except Exception as ex:                                       # noqa: BLE001  (the timed pass is the safety net)
+            rec["error"] = f"{type(ex).__name__}: {ex}"[:300]
+            self.log(f"detection: could not trigger a run for {len(files)} ready file(s) ({rec['error']}); "
+                     "the timed pass will pick them up")
+        self._save_triggers()
+        return rec
+
+    def note_run(self, run_id, key: str, **more) -> None:
+        """A triggered detection run asked for its plan, or reported: note when (for the latency)."""
+        if not run_id:
+            return
+        with self._trig_lock:
+            rec = next((r for r in self.triggers if r["run_id"] == run_id), None)
+            if rec is None:
+                return
+            rec[key] = time.time()
+            rec.update({k: v for k, v in more.items() if v is not None})
+        self._save_triggers()
+
+    def _save_triggers(self) -> None:
+        try:
+            path = self.ws.state / "internal" / "triggers.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with self._trig_lock:
+                text = json.dumps({"triggers": [latency(r) for r in self.triggers]}, indent=1)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(text)
+            os.replace(tmp, path)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------------ Airflow poller
     def poll_airflow(self) -> None:
@@ -229,6 +294,7 @@ class Service:
         if background:
             self.worker.start()
             self._every("airflow-poller", float(self.ws.airflow.get("poll_seconds", 30)), self.poll_airflow)
+            self._every("file-watcher", float(self.ws.detection.get("watch_seconds", 2)), self.watch_files)
             self._every("alerts", float(self.ws.alerts.get("scan_seconds") or 30), self.deliver_alerts, first=2.0)
         else:
             self.worker.recover()
@@ -247,12 +313,28 @@ class Service:
             pass
 
 
+def latency(rec: dict) -> dict:
+    """A triggered run's record with its times as text and the seconds each stage took:
+    watching (ready -> noticed and released from coalescing), triggering (the request to Airflow),
+    scheduling (Airflow: accepted -> the task asks for its plan), the pass (plan -> report applied)."""
+    def iso(t):
+        return dt.datetime.fromtimestamp(t).isoformat(timespec="milliseconds") if t else None
+
+    def gap(a, b):
+        return round(rec[b] - rec[a], 2) if rec.get(a) and rec.get(b) else None
+    out = {k: (iso(v) if k.endswith("_at") and isinstance(v, (int, float)) else v) for k, v in rec.items()}
+    out["seconds"] = {"watching": gap("ready_at", "noticed_at"), "triggering": gap("noticed_at", "accepted_at"),
+                      "airflow_scheduling": gap("accepted_at", "plan_at"), "pass": gap("plan_at", "report_at"),
+                      "ready_to_recorded": gap("ready_at", "report_at")}
+    return out
+
+
 def detection_interval(ws) -> float:
-    """Minutes between detection passes (workspace.yaml `detection: {interval_minutes: N}`, default 5)."""
+    """Minutes between detection passes (workspace.yaml `detection: {interval_minutes: N}`, default 15); files that become ready start a pass at once."""
     try:
-        return max(0.25, float((ws.cfg.get("detection") or {}).get("interval_minutes", 5)))
+        return max(0.25, float((ws.cfg.get("detection") or {}).get("interval_minutes", 15)))
     except (TypeError, ValueError):
-        return 5.0
+        return 15.0
 
 
 def run_service(ws, port: int | None = None, log=print) -> int:
@@ -263,7 +345,8 @@ def run_service(ws, port: int | None = None, log=print) -> int:
     log(f"worker:    {svc.worker.agent_jobs} agent job(s) at a time; queue {svc.store.queue_summary()}")
     log(f"alerts:    {svc.alerts_note}")
     log(f"clock:     {ck.describe()}")
-    log(f"detection: every {detection_interval(ws):g} min in Airflow (DAG detection_watch); "
+    log(f"detection: in Airflow (DAG detection_watch): when a file is ready"
+        f"{'' if svc.trigger_on_ready else ' (off)'} and every {detection_interval(ws):g} min; "
         f"data root {ws.data_root}  ->  warehouse {ws.warehouse}")
 
     def _term(*_):

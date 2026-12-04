@@ -20,6 +20,9 @@ class Context:
     # calibration): every expected file of the day asked about counts as due.
     as_of: dt.datetime | None = None
     replay: bool = False                        # as_of is a frozen replay time, not the wall clock
+    # Files that are not ready to be read (pipeline_agent/readiness.py): {rel: Readiness}. They are
+    # not profiled; freshness reports the ones whose tolerance has passed as incomplete.
+    arriving: dict = field(default_factory=dict)
 
     def cfg(self, spec) -> dict:
         """The config for one source: package defaults + workspace thresholds (global and this
