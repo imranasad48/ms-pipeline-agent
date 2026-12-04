@@ -26,8 +26,16 @@ class ContractError(ValueError):
         super().__init__(head + f"{len(self.errors)} contract error(s):\n  " + "\n  ".join(self.errors))
 
 
+def _plain(o):
+    """JSON form of what json cannot write. A set is written in sorted order: its own order differs
+    from one process to the next, and nothing that identifies a source may depend on that."""
+    if isinstance(o, (set, frozenset)):
+        return sorted(o, key=str)
+    return str(o)
+
+
 def _freeze(v):
-    return json.loads(json.dumps(v, sort_keys=True, default=str)) if v is not None else None
+    return json.loads(json.dumps(v, sort_keys=True, default=_plain)) if v is not None else None
 
 
 @dataclass(frozen=True)
@@ -84,7 +92,7 @@ class SourceSpec:
     def fingerprint(self) -> str:
         """Identity of the *checks* (the same source in two contracts -> the same value)."""
         blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k not in ("observed", "ready")},
-                          sort_keys=True, default=str)
+                          sort_keys=True, default=_plain)
         return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
 
