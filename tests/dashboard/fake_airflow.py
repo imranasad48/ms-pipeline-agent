@@ -127,7 +127,8 @@ class FakeAirflow:
             from pipeline_agent.runtime.context import RunLocations
             loc = RunLocations(data_root=Path(self.data_root), contracts=contract.parent,
                                warehouse=Path(self.warehouse), scratch=Path(self.warehouse).parent / "rt_scratch",
-                               restricted=self.restricted)
+                               restricted=self.restricted,
+                               holds=Path(self.repo_root) / "state" / "holds.json")
             import sys
             for m in (dag_id, f"{dag_id}.pipeline"):
                 sys.modules.pop(m, None)
@@ -138,8 +139,9 @@ class FakeAirflow:
                 sys.path[:] = path
                 for m in (dag_id, f"{dag_id}.pipeline"):
                     sys.modules.pop(m, None)
-            if res["errors"]:
-                raise RuntimeError("; ".join(f"{k}: {v}" for k, v in res["errors"].items()))
+            errs = {k: v for k, v in res["errors"].items() if k != "held"}      # held: the tasks are skipped
+            if errs:
+                raise RuntimeError("; ".join(f"{k}: {v}" for k, v in errs.items()))
             return
         path = Path(self.repo_root) / "pipelines" / dag_id / "pipeline.py"
         old = {k: os.environ.get(k) for k in ("DATA_ROOT", "WAREHOUSE_DB", "STAGING_DIR")}

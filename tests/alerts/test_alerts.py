@@ -82,12 +82,12 @@ def test_one_group_one_alert_however_many_incidents(toy, mk):
     """Several problems on the same source period in one pass are one group: one alert naming all."""
     a = mk()
     out = toy.detect(unit("toy_csv", findings=[finding(MISSING, "critical"), finding("freshness.late_file", "critical"),
-                                               finding("referential.orphan:x", "warn")]))
+                                               finding("stale.identical_to_previous", "warn")]))
     assert len(out.raised) == 3 and len(out.groups) == 1
     assert a.deliver_pending() == 1
     [m] = [_read(p) for p in _emls(mk.outbox)]
     assert " ".join(m["Subject"].split()) == "[pipeline-agent] PIPELINE BROKE: toy 3 checks (toy_csv 2026-08-14)"
-    assert all(c in m.get_payload() for c in (MISSING, "freshness.late_file", "referential.orphan:x"))
+    assert all(c in m.get_payload() for c in (MISSING, "freshness.late_file", "stale.identical_to_previous"))
 
 
 def test_b_ready_for_approval_email_has_diagnosis_proposal_and_link(toy, mk):

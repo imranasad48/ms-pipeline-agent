@@ -42,6 +42,19 @@ pa down                      # stops the service and Airflow (docker compose sto
   same source period in the same pass form one group: one heal job per group and pipeline, one
   alert per group and occurrence. After an approval the fix is verified (Airflow run, periods
   re-evaluated) before the incident is resolved; otherwise it is reopened and needs a human.
+* **How an incident ends.** Every warn or critical incident is first **triaged** without an
+  agent: the unpatched pipeline runs on the incident's data as delivered and read without the
+  deviation the finding describes; if every check passes and both builds of the table are the
+  same, the incident is closed as *no change needed* (informational, no proposal, no alert).
+  Schedule findings (`freshness.*`, `stale.*`) and failed runs never go to the agent: they are
+  escalated, and a source period that is missing, incomplete or stale **holds the loads** of the
+  pipelines reading it until the incident resolves or a person chooses "load anyway". Everything
+  else goes to the healing agent, which answers **FIX** (code or contract), **CONTAIN** (a
+  quarantine rule: the bad rows are set aside, the good rows load), **NO CHANGE** or
+  **ESCALATE**. FIX and CONTAIN are proposals a person approves; a proposal that changes nothing
+  is never ready for approval. `workspace.yaml` `autonomy:` sets the policy: `triage` (default
+  true), `no_agent_prefixes`, `hold_prefixes`, and optionally `auto_heal_prefixes` (an allowlist
+  of the checks that may go to the agent).
 * **One job queue, one worker.** generate, replace, heal, learn and verify jobs are rows in the
   same durable queue, run by the worker inside the service (agent jobs one at a time unless
   `limits.agent_jobs` says otherwise, each with a time limit). Jobs survive a restart: they are
@@ -68,8 +81,8 @@ Each `python -m pipeline_agent.<component>` still works.
 
 ```
 workspace.yaml     name, data_root, timezone, user, warehouse, airflow, dashboard, alerts, limits, restricted_files,
-                   detection.interval_minutes, autonomy.auto_heal_prefixes (which check ids may be healed
-                   automatically: workspace policy)
+                   detection.interval_minutes, autonomy (workspace policy: triage, no_agent_prefixes,
+                   hold_prefixes, auto_heal_prefixes; see "How an incident ends")
 clock.yaml         the workspace clock when it is not the wall clock (written by `pa clock`)
 thresholds.yaml    optional overrides of the generic detection thresholds (global or per source)
 pipelines/         <id>/pipeline.py + <id>_dag.py per pipeline (mounted into Airflow)

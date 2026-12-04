@@ -4,20 +4,29 @@ from __future__ import annotations
 READY = "READY_FOR_APPROVAL"
 FAILED = "FAILED_VALIDATION"
 ESCALATED = "ESCALATED"
+NO_CHANGE = "NO_CHANGE_NEEDED"          # nothing to change: proven by triage, or found by the agent
+POLICY = "ESCALATED_BY_POLICY"          # the workspace policy sends this check to a human, no agent ran
+FIX, CONTAIN, DECISIONS = "FIX", "CONTAIN", ("FIX", "CONTAIN", "NO_CHANGE", "ESCALATE")
 PASS, FAIL, SKIPPED = "pass", "fail", "skipped"
 
 
 def select_targets(before: dict, incident_key) -> list:
     """Which checks must turn green for the incident(s) to count as resolved.
 
-    The pipeline-level checks that *failed* at baseline (step:/validate:). If the
-    pipeline itself was fine (e.g. a null spike it tolerates), fall back to the
-    detection check(s) that raised the incident(s): one key, or a list of keys.
+    The pipeline-level checks that *failed* at baseline (step:/validate:/contain:). If the
+    pipeline itself was fine, the incident's own finding is the target: re-evaluated on the
+    destination table the pipeline builds (output:*) where its row rule can be evaluated there,
+    else the detection check(s) that raised the incident(s) on the source file.
     """
     failing = sorted(k for k, v in before.items()
-                     if v == FAIL and not k.startswith("detect:"))
+                     if v == FAIL and not k.startswith(("detect:", "output:")))
     if failing:
         return failing
+    # nothing was failing: the incident's own finding is the target, judged on what the pipeline
+    # PRODUCES (output:<source>:<check>, healing/triage.py output_status) where it can be
+    outputs = sorted(k for k, v in before.items() if k.startswith("output:") and v == FAIL)
+    if outputs:
+        return outputs
     keys = [incident_key] if isinstance(incident_key, str) or incident_key is None else list(incident_key)
     return [k for k in keys if k and k in before]
 
@@ -88,7 +97,7 @@ def table_rows(before: dict, after: dict, target_keys: list, scope_artifacts=(),
         elif a == FAIL and b in (SKIPPED, "-"):
             note = "UNMASKED FAILURE"
         elif k.startswith("detect:") and b == a == FAIL:
-            note = "source file still dirty (expected: code-only fix)"
+            note = "source file still dirty (expected: the file itself is not changed)"
         elif b == FAIL and a == PASS and not note:
             note = "fixed"
         rows.append((k, b, a, note))

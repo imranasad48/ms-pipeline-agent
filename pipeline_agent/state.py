@@ -42,7 +42,7 @@ APPLIED, VERIFYING, RESOLVED = "applied", "verifying", "resolved"
 STATES = (OPEN, HEAL_QUEUED, HEALING, PROPOSAL_READY, ESCALATED, HEAL_FAILED, APPLIED, VERIFYING, RESOLVED)
 ACTIVE = tuple(s for s in STATES if s != RESOLVED)
 # how an incident was resolved
-GONE, FIXED = "condition_gone", "fix_verified"
+GONE, FIXED, NO_CHANGE = "condition_gone", "fix_verified", "no_change_needed"
 
 # ---- job states --------------------------------------------------------------------------------
 QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, INTERRUPTED = (
@@ -263,6 +263,15 @@ class Store:
                 con.execute("INSERT INTO events (at, incident_id, occurrence, from_status, to_status, reason) "
                             "VALUES (?,?,?,?,?,?)", (at, iid, occ, cur["status"], to, reason))
             return self.incident(iid)
+
+    def note(self, iid: str, reason: str) -> None:
+        """An entry in the incident's audit trail that is not a state change."""
+        with self.tx() as con:
+            cur = self.incident(iid)
+            if cur is None:
+                raise KeyError(iid)
+            con.execute("INSERT INTO events (at, incident_id, occurrence, from_status, to_status, reason) "
+                        "VALUES (?,?,?,?,?,?)", (now_iso(), iid, cur["occurrence"], cur["status"], cur["status"], reason))
 
     def update_incident(self, iid: str, **fields) -> None:
         if not fields:

@@ -140,7 +140,7 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
     L.append("")
     L += R.markdown(redefined or {})          # first: a reader must see it before anything else
     L += ["## Diagnosis", "", diagnosis.strip() or "_no diagnosis written_", ""]
-    if verdict != "ESCALATED":
+    if verdict not in ("ESCALATED", "NO_CHANGE_NEEDED"):
         L += ["## Proposed change", "", "```diff", diff.rstrip() or "(no changes)", "```", ""]
     if validation and "rows" in validation:
         v = validation
@@ -157,6 +157,16 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
         if v.get("redefined_targets"):
             L += ["**Not counted as evidence** (this proposal redefined them): "
                   + ", ".join(v["redefined_targets"]), ""]
+        for name, p in ((v.get("proofs") or {}).get("optional") or {}).items():
+            L += [f"**Optional column `{name}`**: {p['why']}.", ""]
+        cp = (v.get("proofs") or {}).get("containment")
+        if cp:
+            n = sum(len(x) for d in (cp.get("expected") or {}).values() for x in d.values())
+            L += ["### Containment proof", "",
+                  f"- Rows the findings select in the incident's files: **{n}**",
+                  f"- Rows the patched run set aside: **{sum(len(x) for d in (cp.get('quarantined') or {}).values() for x in d.values())}**"
+                  f" ({'exactly those rows' if cp.get('exact') else 'NOT the same rows'})",
+                  f"- Rest of the table: {cp['why']}", ""]
         L += ["_Scope note: the case runs on one source period's files with other incidents' "
               "files removed. Checks that also fail on a control run without this incident's "
               "files are marked 'scope artifact' and do not block approval._", ""]
@@ -166,6 +176,9 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
         L.append(f"Approve:  `pa heal apply {case.proposal_id}`"
                  + (f" `--confirm-redefined {','.join(need)}`" if need else ""))
         L.append(f"Decline:  `pa heal reject {case.proposal_id} --reason \"...\"`")
+    elif verdict == "NO_CHANGE_NEEDED":
+        L.append("No change proposed and none needed: the incident is closed as \"no change needed\". "
+                 "Nothing to approve.")
     elif verdict == "ESCALATED":
         L.append("No patch proposed. Needs a human decision (see diagnosis). "
                  f"Close with: `pa heal reject {case.proposal_id} --reason \"...\"`")

@@ -5,6 +5,7 @@ POST /approve  proposal_id, confirm=apply [, confirm_check=<name> ...] -> healin
                (== `pa heal apply`); refused while a pipeline-generation job is active. A proposal that
                redefines checks is applied only if every redefined check is named in confirm_check
                (the second confirmation). The incidents become `applied` and a verify job is queued.
+POST /load-anyway  incident_id, confirm=load -> release the hold an open incident puts on a load
 POST /reject   proposal_id, reason        -> healing.proposals.reject_proposal  (== `pa heal reject`)
 Both redirect (303) back to /?msg=... so the result shows as a flash message. An approve
 without confirm=apply (i.e. not sent from the "Confirm apply to production" step) is refused.
@@ -32,7 +33,7 @@ import http.server
 import re
 import urllib.parse
 
-from pipeline_agent.healing.proposals import apply_proposal, reject_proposal
+from pipeline_agent.healing.proposals import apply_proposal, decision_record, reject_proposal
 from pipeline_agent.healing.settings import Settings
 
 from .airflow import StatusCache
@@ -174,6 +175,21 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                          keep_blank_values=True)
             if jobs is not None and (self.path == "/generate" or _JOB.match(self.path) or _ORCH.match(self.path)):
                 return self._gen_post(form)
+            if self.path == "/load-anyway":
+                iid = (form.get("incident_id") or [""])[0].strip()
+                if (form.get("confirm") or [""])[0] != "load":
+                    return self._redirect("Load anyway needs its confirmation ticked. Nothing changed.", True)
+                try:
+                    if service is not None:
+                        out = service.load_anyway(iid, channel="dashboard")
+                    elif lifecycle is not None:
+                        out = {"pipeline_id": lifecycle.load_anyway(iid, decision_record("dashboard", settings.actor))["pipeline_id"]}
+                    else:
+                        return self._redirect("No life cycle in this process: use `pa heal load-anyway`.", True)
+                    return self._redirect(f"Hold released: the next run of {out['pipeline_id']} loads. "
+                                          f"Incident {iid} stays open; the decision is recorded.")
+                except (SystemExit, KeyError, ValueError) as ex:
+                    return self._redirect(f"Refused: {ex}", True)
             if self.path not in ("/approve", "/reject"):
                 return self._send(404, b"not found", "text/plain")
             pid = (form.get("proposal_id") or [""])[0].strip()

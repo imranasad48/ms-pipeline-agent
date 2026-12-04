@@ -1,0 +1,309 @@
+"""Deterministic triage and the deterministic proofs of healing validation. No LLM.
+
+TRIAGE ("no change needed"). Before any agent runs, the incident's findings are tested against
+what the pipeline actually produces:
+
+    run A   the unpatched pipeline on the incident's data (the heal's baseline run)
+    run B   the same pipeline on the same files, read WITHOUT the deviations the findings describe
+
+Run B needs no clean copy: every finding that describes a deviation carries a row rule
+(contracts/rowrules.py), and the rule has a counterfactual read: an extra column is left out, a
+re-ordered file is read in time order, a repeated key is read once, a misfiled record is read in
+the file of its own period, a file laid out differently or delivered at another time is read as it
+is, and a flagged cell (null, orphan, out of range) takes the value of the same column in the
+nearest record that is not flagged. The runner applies the rules between reading and everything
+else (runtime/rewrite.py).
+
+The incident needs no change when, and only when:
+  1. every finding of the group has such a counterfactual,
+  2. run A passes every phase and every check,
+  3. run B passes every phase and every check, and
+  4. the destination table of A equals that of B, row for row (as multisets; the load-time
+     column is left out).
+Then the deviation exists in the file and does not reach the destination. Any other result, also
+"cannot tell", is "not triaged": the incident goes on to the agent or to a human. A finding about
+rows that are absent, frozen, unparseable or of unknown true content has no counterfactual and
+is never triaged away; nor is a run that fails.
+
+The same building blocks give healing validation its proofs:
+  * `output_status`: a finding's row rule evaluated on a destination table (is the damage in what
+    the pipeline produced?);
+  * `containment_proof`: a CONTAIN proposal sets aside exactly the rows the findings select, and
+    the rest of the table is what the unpatched pipeline builds without those rows;
+  * `optional_proof`: a column marked optional reaches no destination column and no check.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections import Counter
+from pathlib import Path
+
+from ..contracts import rowrules as RR
+from .verdict import FAIL, PASS
+
+COUNTERFACTUAL = ("layout", "arrival", "extra_column", "order", "repeat", "misfiled", "null", "orphan",
+                  "out_of_range")
+NO_CHANGE = "NO_CHANGE_NEEDED"
+
+
+def rule_of(incident: dict) -> dict | None:
+    try:
+        rule = json.loads(incident.get("observed_json") or "{}").get("row_rule")
+    except ValueError:
+        return None
+    return rule if isinstance(rule, dict) and rule.get("rule") else None
+
+
+def files_of(incident: dict) -> list:
+    return [f.split("#", 1)[0] for f in json.loads(incident.get("affected_files_json") or "[]")]
+
+
+def triageable(incidents: list) -> bool:
+    """Condition 1: every finding carries a rule with a counterfactual read."""
+    return bool(incidents) and all((rule_of(i) or {}).get("rule") in COUNTERFACTUAL for i in incidents)
+
+
+def plan(incidents: list) -> list:
+    """The rewrite plan of run B (runtime/rewrite.py)."""
+    return [{"op": "counterfactual", "source": i["source_id"], "files": files_of(i), "rule": rule_of(i)}
+            for i in incidents]
+
+
+# ------------------------------------------------------------------ tables
+def table_rows(db: Path, table: str, ignore=()) -> tuple[list, list] | None:
+    """(columns, rows) of a destination table, the ignored columns left out; None if it is absent."""
+    if not Path(db).exists():
+        return None
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
+        if not cols:
+            return None
+        keep = [c for c in cols if c not in ignore]
+        sel = ", ".join(f'"{c}"' for c in keep)
+        return keep, con.execute(f'SELECT {sel} FROM "{table}"').fetchall()
+    finally:
+        con.close()
+
+
+def compare(db_a: Path, db_b: Path, table: str, ignore=()) -> dict:
+    """Are two builds of the destination the same rows (as multisets)?"""
+    a, b = table_rows(db_a, table, ignore), table_rows(db_b, table, ignore)
+    if a is None or b is None:
+        return {"equal": False, "why": "a destination table is missing"}
+    if a[0] != b[0]:
+        return {"equal": False, "why": f"columns differ: {a[0]} vs {b[0]}"}
+    ca, cb = Counter(map(repr, a[1])), Counter(map(repr, b[1]))
+    only_a, only_b = sum((ca - cb).values()), sum((cb - ca).values())
+    return {"equal": not only_a and not only_b, "rows_a": len(a[1]), "rows_b": len(b[1]),
+            "only_in_a": only_a, "only_in_b": only_b}
+
+
+def all_pass(results: dict) -> bool:
+    return bool(results) and all(v == PASS for v in results.values())
+
+
+def destination(contract_path: Path) -> tuple[str, tuple]:
+    import yaml
+    d = yaml.safe_load(Path(contract_path).read_text())["destination"]
+    return d["table"], tuple(c for c in [d.get("load_time_column")] if c)
+
+
+# ------------------------------------------------------------------ triage
+def triage(settings, case, baseline: dict, run_pipeline) -> dict:
+    """The triage record of one case (written to the case and to the triage folder)."""
+    incs = case.targets or [case.incident]
+    rec = {"outcome": "not_triaged", "incident_ids": [i["incident_id"] for i in incs],
+           "findings": [{"incident_id": i["incident_id"], "check_id": i["check_id"], "rule": rule_of(i),
+                         "files": files_of(i)} for i in incs]}
+    if not triageable(incs):
+        missing = [i["check_id"] for i in incs if (rule_of(i) or {}).get("rule") not in COUNTERFACTUAL]
+        return {**rec, "why": "no counterfactual read exists for: " + ", ".join(missing)}
+    if not all_pass(baseline["pipeline"]):
+        bad = sorted(k for k, v in baseline["pipeline"].items() if v != PASS)
+        return {**rec, "why": "the unpatched pipeline does not pass on the incident's data: " + ", ".join(bad[:6])}
+    plan_path = case.work / "triage_plan.json"
+    plan_path.write_text(json.dumps(plan(incs), indent=1, default=str))
+    res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
+                       "counterfactual", rewrite=plan_path)
+    rec["counterfactual_run"] = res["results"]
+    if not all_pass(res["results"]):
+        return {**rec, "why": "the counterfactual run does not pass: "
+                + "; ".join(f"{k}: {v}" for k, v in list((res.get("errors") or {}).items())[:3])}
+    table, ignore = destination(case.originals / case.contract_rel)
+    cmp_ = compare(case.work / "baseline_warehouse.db", case.work / "counterfactual_warehouse.db", table, ignore)
+    rec["comparison"] = {"table": table, "ignored_columns": list(ignore), **cmp_}
+    if not cmp_["equal"]:
+        return {**rec, "why": "the destination differs from what the pipeline builds without the deviation: "
+                              "the damage reaches the table"}
+    return {**rec, "outcome": "no_change", "checks_passed": len(baseline["pipeline"]),
+            "why": f"the unpatched pipeline passes all {len(baseline['pipeline'])} phases and checks and builds the "
+                   f"same {cmp_['rows_a']} row(s) of {table} with and without the deviation: it does not reach "
+                   "the destination"}
+
+
+# ------------------------------------------------------------------ a finding on the destination
+def output_status(incident: dict, db: Path, table: str, tokens=()) -> str | None:
+    """A finding's row rule evaluated on a destination table: FAIL when it selects a row, PASS when
+    it selects none, None when the rule cannot be evaluated there (no rule, or its columns are not
+    in the table). An orphan rule looks for its values in every column; the others need the
+    columns they name."""
+    rule = rule_of(incident)
+    got = table_rows(db, table)
+    if rule is None or got is None or rule["rule"] not in RR.ROW_RULES:
+        return None
+    cols, rows = got
+    if rule["rule"] == "orphan":
+        if rule.get("values") is None:
+            return None
+        listed = {RR._key(v) for v in rule["values"]}
+        return FAIL if any(v is not None and RR._key(v) in listed for r in rows for v in r) else PASS
+    need = {"out_of_range": [rule.get("column")], "null": [rule.get("column")],
+            "frozen_run": [*(rule.get("columns") or []), rule.get("entity_column"), rule.get("time_column")],
+            "repeat": rule.get("key") or []}[rule["rule"]]
+    if rule["rule"] == "repeat" and need == ["*"]:
+        return None
+    if any(c not in cols for c in need):
+        return None
+    records = [dict(zip(cols, r)) for r in rows]
+    return FAIL if RR.select(rule, records, tokens) else PASS
+
+
+# ------------------------------------------------------------------ containment
+def expected_rows(settings, case) -> tuple[dict, list]:
+    """{file: [record index or line number, ...]} the findings select in the case's files, read by
+    the shared reader, and the checks that select nothing (they cannot be contained)."""
+    from pipeline_agent.detection.manifest import load_manifest
+    from pipeline_agent.detection.readers import profile_file
+    from pipeline_agent.detection.schedule import _slot
+    cfg = settings.detection_config()
+    tokens = tuple(cfg["nulls"]["null_tokens"])
+    specs = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
+    out: dict = {}
+    unselectable = []
+    for inc in case.targets or [case.incident]:
+        rule, spec = rule_of(inc), specs.get(inc["source_id"])
+        if rule is None or spec is None or rule["rule"] not in (*RR.ROW_RULES, "unparseable"):
+            unselectable.append(inc["check_id"])
+            continue
+        for rel in files_of(inc):
+            path = case.scoped_root / rel
+            if not path.exists():
+                continue
+            prof = profile_file(_slot(spec, case.scoped_root, rel, None, None), spec, tokens)
+            if rule["rule"] == "unparseable":
+                picked = list(prof.corrupt_lines)
+            else:
+                picked = sorted(RR.select(rule, prof.records, tokens))
+            if picked:
+                out.setdefault(prof.rel, {}).setdefault(rule["rule"] == "unparseable", set()).update(picked)
+    return ({rel: {"lines" if k else "rows": sorted(v) for k, v in d.items()} for rel, d in out.items()},
+            unselectable)
+
+
+def quarantined(db: Path, pid: str) -> dict:
+    """{file: {"rows": [...], "lines": [...]}} the patched run set aside."""
+    out: dict = {}
+    if not Path(db).exists():
+        return out
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_quarantine'").fetchone():
+            return out
+        for rel, rule, row in con.execute("SELECT source_file, rule, row FROM _pa_quarantine WHERE pipeline_id=?", (pid,)):
+            out.setdefault(rel, {}).setdefault("lines" if rule == "unparseable" else "rows", []).append(row)
+    finally:
+        con.close()
+    return {rel: {k: sorted(v) for k, v in d.items()} for rel, d in out.items()}
+
+
+def containment_proof(settings, case, run_pipeline) -> dict:
+    """A CONTAIN proposal is proven when (a) the rows the patched run set aside are exactly the rows
+    the findings select, and (b) the patched table equals what the UNPATCHED pipeline builds from
+    the same files without those rows (so the good rows load and nothing else changed)."""
+    want, unselectable = expected_rows(settings, case)
+    got = quarantined(case.work / "patched_warehouse.db", case.pipeline_id)
+    rec = {"expected": want, "quarantined": got, "exact": bool(want) and want == got,
+           "unselectable": unselectable}
+    if not want:
+        return {**rec, "ok": False, "why": "the findings select no rows: there is nothing to contain"}
+    if want != got:
+        return {**rec, "ok": False, "why": "the rows set aside are not exactly the rows the findings select"}
+    by_source: dict = {}
+    for inc in case.targets or [case.incident]:
+        for rel in files_of(inc):
+            by_source.setdefault(inc["source_id"], set()).add(rel)
+    ops = []
+    for sid, rels in by_source.items():
+        rows = {rel: want[rel].get("rows", []) for rel in want if rel.split("#", 1)[0] in rels}
+        ops.append({"op": "drop_rows", "source": sid, "rows": rows,
+                    "lines": any(want[rel].get("lines") for rel in rows)})
+    plan_path = case.work / "contain_plan.json"
+    plan_path.write_text(json.dumps(ops, indent=1))
+    res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
+                       "without_rows", rewrite=plan_path)
+    rec["without_rows_run"] = res["results"]
+    if not all_pass(res["results"]):
+        return {**rec, "ok": False, "why": "the unpatched pipeline does not pass even without the selected rows: "
+                                           "containing them does not make the load good"}
+    table, ignore = destination(case.originals / case.contract_rel)
+    cmp_ = compare(case.work / "patched_warehouse.db", case.work / "without_rows_warehouse.db", table, ignore)
+    rec["comparison"] = {"table": table, **cmp_}
+    return {**rec, "ok": cmp_["equal"],
+            "why": ("exactly the selected rows are set aside and the rest of the table is unchanged" if cmp_["equal"]
+                    else "the patched table is not the unpatched table minus the selected rows")}
+
+
+# ------------------------------------------------------------------ optional columns
+def added_optional(case) -> list:
+    """[(source id, column)] the staged contract marks optional and the live one does not."""
+    import yaml
+    old = yaml.safe_load((case.originals / case.contract_rel).read_text()).get("optional_columns") or {}
+    staged = case.staging / case.contract_rel
+    if not staged.exists():
+        return []
+    try:
+        new = (yaml.safe_load(staged.read_text()) or {}).get("optional_columns") or {}
+    except yaml.YAMLError:
+        return []
+    if not isinstance(new, dict):
+        return []
+    return sorted((s, c) for s, cols in new.items() for c in (cols if isinstance(cols, list) else [])
+                  if c not in (old.get(s) or []))
+
+
+PROBE = {"string": "optional-column-probe", "int64": 1, "float64": 1.5, "bool": True,
+         "date": "2000-01-01", "datetime": "2000-01-01T00:00:00"}
+
+
+def optional_proof(settings, case, run_pipeline) -> dict:
+    """A column may be marked optional only if nothing uses it. The patched pipeline is run twice on
+    the case data: with the column removed from EVERY file of its source, and with the column
+    present in every record holding a probe value of its declared type. If both runs pass every
+    check and build the same table, no destination column and no check depends on the column."""
+    import yaml
+    out = {}
+    raw = yaml.safe_load((case.staging / case.contract_rel).read_text())
+    table, ignore = destination(case.staging / case.contract_rel)
+    schemas = {s["id"]: s.get("expected_schema") or {} for s in raw["sources"]}
+    for sid, col in added_optional(case):
+        runs = {}
+        for name, op in (("absent", {"op": "drop_column", "source": sid, "column": col}),
+                         ("present", {"op": "fill_column", "source": sid, "column": col,
+                                      "value": PROBE.get(schemas.get(sid, {}).get(col), "optional-column-probe")})):
+            plan_path = case.work / f"optional_{name}.json"
+            plan_path.write_text(json.dumps([op]))
+            runs[name] = run_pipeline(settings, case.staging, case.pipeline_id, case.steps, case.scoped_root,
+                                      case.work, f"optional_{name}", rewrite=plan_path)
+        if not all(all_pass(r["results"]) for r in runs.values()):
+            bad = sorted(k for r in runs.values() for k, v in r["results"].items() if v != PASS)
+            out[f"{sid}.{col}"] = {"ok": False, "why": "a check or phase depends on the column: " + ", ".join(bad[:4])}
+            continue
+        cmp_ = compare(case.work / "optional_absent_warehouse.db", case.work / "optional_present_warehouse.db",
+                       table, ignore)
+        out[f"{sid}.{col}"] = {"ok": cmp_["equal"], **cmp_,
+                               "why": "no destination column and no check uses it (the table is the same with "
+                                      "the column absent and with it filled)" if cmp_["equal"]
+                               else "the destination changes with the column's values: it is used"}
+    return out

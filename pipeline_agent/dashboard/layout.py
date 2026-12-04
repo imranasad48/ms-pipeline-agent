@@ -209,7 +209,7 @@ def fmt_int(n) -> str:
 
 
 STATUS_CLASS = {"APPLIED": "ok", "READY_FOR_APPROVAL": "warn", "ESCALATED": "info", "REJECTED": "muted",
-                "FAILED": "critical", "FAILED_VALIDATION": "critical",
+                "FAILED": "critical", "FAILED_VALIDATION": "critical", "NO_CHANGE_NEEDED": "ok", "held": "warn",
                 "critical": "critical", "warn": "warn", "info": "info",
                 "open": "warn", "resolved": "ok", "closed": "muted",
                 "heal_queued": "info", "healing": "info", "proposal_ready": "warn", "escalated": "critical",

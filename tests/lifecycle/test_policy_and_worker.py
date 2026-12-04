@@ -68,6 +68,7 @@ def test_eligibility_rules():
 
 def test_only_eligible_incidents_get_a_heal_job_others_are_escalated(toy):
     _fresh(toy)
+    toy.life.policy.prefixes = PFX            # a workspace's own allowlist (autonomy.auto_heal_prefixes)
     out = toy.detect(
         unit("toy_csv", "2026-07-01", findings=[finding("freshness.late_file")]),            # older, not allowlisted
         unit("toy_csv", findings=[finding(RENAMED), finding("referential.orphan:x")]),
@@ -81,6 +82,61 @@ def test_only_eligible_incidents_get_a_heal_job_others_are_escalated(toy):
     for check in ("freshness.late_file", "referential.orphan:x"):
         assert (by_check[check]["status"], by_check[check]["needs_human"]) == ("escalated", 1)
     assert toy.store.lease(S.AGENT_KINDS)["job_id"] == jobs[0]["job_id"]                     # oldest first
+
+
+def test_by_default_everything_but_schedule_checks_goes_to_the_agent(toy):
+    """The default policy: schedule-based findings (and failed runs) are escalated without an agent;
+    every other warn or critical incident gets a heal job (triage first, then the agent)."""
+    _fresh(toy)
+    out = toy.detect(
+        unit("toy_csv", "2026-07-01", findings=[finding("freshness.late_file"), finding("stale.identical_to_previous")]),
+        unit("toy_csv", findings=[finding(RENAMED), finding("referential.orphan:x"), finding("series.flatline:v"),
+                                  finding("schema.new_column:z", "info")]),
+        unit("toyb_csv", findings=[finding("ordering.out_of_window:t", files=TOYB)]))
+    jobs = toy.store.jobs(kind="heal")
+    assert len(jobs) == len(out.heal_jobs) == 2 and all(j["payload"]["agent"] for j in jobs)
+    by_check = {i["check_id"]: i for i in toy.store.incidents("status<>'resolved'")}
+    healed = {i for j in jobs for i in j["payload"]["incident_ids"]}
+    assert healed == {by_check[c]["incident_id"] for c in (RENAMED, "referential.orphan:x", "series.flatline:v",
+                                                           "ordering.out_of_window:t")}
+    for check in ("freshness.late_file", "stale.identical_to_previous"):
+        assert (by_check[check]["status"], by_check[check]["needs_human"]) == ("escalated", 1)
+    assert by_check["schema.new_column:z"]["status"] == "open"          # info: recorded, nothing else
+
+
+def test_a_schedule_finding_that_can_be_triaged_gets_a_triage_job_without_an_agent(toy):
+    _fresh(toy)
+    out = toy.detect(unit("toy_csv", findings=[finding("freshness.late_file", observed={"row_rule": {"rule": "arrival"}})]))
+    [job] = toy.store.jobs(kind="heal")
+    assert out.heal_jobs == [job["job_id"]] and job["payload"]["agent"] is False
+    [inc] = toy.store.incidents("status<>'resolved'")
+    assert inc["status"] == "heal_queued" and "triage job" in inc["reason"]
+    leased = toy.store.lease(S.AGENT_KINDS)
+    toy.life.heal_started(leased)
+    toy.life.heal_finished(leased, None, "ESCALATED_BY_POLICY")       # triage could not show "no change"
+    inc = toy.store.incident(inc["incident_id"])
+    assert (inc["status"], inc["needs_human"]) == ("escalated", 1) and inc["reason"].startswith("policy:")
+    assert toy.store.alert_intents() == []                             # a warn escalated by policy: no alert
+
+
+def test_no_change_needed_closes_the_incident_quietly_and_a_new_occurrence_is_triaged_again(toy):
+    _fresh(toy)
+    f = finding("schema.column_order", observed={"row_rule": {"rule": "layout"}})
+    toy.detect(unit("toy_csv", findings=[f]))
+    job = toy.store.lease(S.AGENT_KINDS)
+    toy.life.heal_started(job)
+    toy.life.heal_finished(job, None, "NO_CHANGE_NEEDED")
+    [inc] = toy.store.incidents()
+    assert (inc["status"], inc["resolution"], inc["severity"], inc["needs_human"]) == (
+        "resolved", "no_change_needed", "info", 0)
+    assert inc["proposal_id"] is None and "no change needed" in inc["reason"]
+    assert toy.store.alert_intents() == []                             # no alert
+    out = toy.detect(unit("toy_csv", findings=[f]))                    # the same evidence: nothing happens
+    assert out.raised == [] and toy.store.jobs(status=S.QUEUED, kind="heal") == []
+    out = toy.detect(unit("toy_csv", findings=[f], sha="v2"))          # the file changed and still deviates
+    inc = toy.store.incident(inc["incident_id"])
+    assert out.raised == [inc["incident_id"]] and inc["occurrence"] == 2 and inc["status"] == "heal_queued"
+    assert inc["severity"] == "warn" and len(toy.store.jobs(status=S.QUEUED, kind="heal")) == 1
 
 
 def test_a_heal_job_is_scoped_to_its_source_period(toy):

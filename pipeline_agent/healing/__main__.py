@@ -50,7 +50,10 @@ def main(argv=None) -> int:
     p.add_argument("--incidents", required=True, help="comma-separated incident ids (one pipeline, one period)")
     p.add_argument("--result", type=Path, required=True)
     p.add_argument("--marker", type=Path, help="written with the proposal id as soon as the case exists")
+    p.add_argument("--no-agent", action="store_true", help="triage only (policy keeps these checks from the agent)")
     p = sub.add_parser("reject"); p.add_argument("proposal_id"); p.add_argument("--reason", required=True)
+    p = sub.add_parser("load-anyway", help="release the hold an open incident puts on its pipeline's load")
+    p.add_argument("incident_id")
     a = ap.parse_args(argv)
 
     s = Settings.active(a.workspace)
@@ -62,9 +65,11 @@ def main(argv=None) -> int:
         import json
         from .heal import run_heal
         ids = [i for i in a.incidents.split(",") if i]
-        case, verdict = run_heal(s, ids, on_case=(lambda c: a.marker.write_text(c.proposal_id)) if a.marker else None)
+        case, verdict = run_heal(s, ids, on_case=(lambda c: a.marker.write_text(c.proposal_id)) if a.marker else None,
+                                 agent=not a.no_agent)
         tmp = a.result.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"proposal_id": case.proposal_id, "verdict": verdict}))
+        tmp.write_text(json.dumps({"proposal_id": case.proposal_id if case.root.exists() else None,
+                                   "verdict": verdict}))
         tmp.replace(a.result)
         return 0
     if a.cmd == "heal":
@@ -72,7 +77,7 @@ def main(argv=None) -> int:
         from .heal import run_heal
         case, verdict = run_heal(s, a.incident_id)
         s.lifecycle().manual_result([a.incident_id], case.proposal_id, verdict)
-        return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED") else 1
+        return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED", "NO_CHANGE_NEEDED") else 1
     if a.cmd == "heal-next":
         from .incidents import explain_pick, pick_next_incident
         print(explain_pick(s))
@@ -83,7 +88,7 @@ def main(argv=None) -> int:
         from .heal import run_heal
         case, verdict = run_heal(s, pick["incident_id"])
         s.lifecycle().manual_result([pick["incident_id"]], case.proposal_id, verdict)
-        return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED") else 1
+        return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED", "NO_CHANGE_NEEDED") else 1
     if a.cmd == "baseline":
         return baseline(s, a.pipelines, a.json)
     if a.cmd == "list":
@@ -107,6 +112,17 @@ def main(argv=None) -> int:
         print(f"applied {a.proposal_id}: " + ", ".join(files))
         print("incident -> applied; verification is queued (Airflow run, periods re-evaluated)"
               + ("" if via is not None else "; it runs when the service is up (`pa up`)"))
+    elif a.cmd == "load-anyway":
+        via = _service(a)
+        if via is not None:
+            via.post("/internal/incidents/load-anyway", {"incident_id": a.incident_id})
+        else:
+            from .proposals import decision_record
+            try:
+                s.lifecycle().load_anyway(a.incident_id, decision_record("cli", s.actor))
+            except (KeyError, ValueError) as ex:
+                raise SystemExit(f"{ex}") from None
+        print(f"{a.incident_id}: the hold is released; the next run of its pipeline loads. The incident stays open.")
     elif a.cmd == "reject":
         via = _service(a)
         if via is not None:

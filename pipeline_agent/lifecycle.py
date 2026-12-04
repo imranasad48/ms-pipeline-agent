@@ -5,8 +5,12 @@ state (pipeline_agent/state.py).
 States and transitions
 
     (raised) ----------------------------> open
-    open            -> heal_queued         a heal job was queued for its group (workspace policy allows the check)
-    open            -> escalated           policy: this check is never healed automatically (needs a human)
+    open            -> heal_queued         a heal job was queued for its group: triage first, then the agent
+                                           unless workspace policy keeps this check from the agent
+    open            -> escalated           policy: this check never goes to the agent and cannot be triaged
+    healing         -> resolved            triage (or the agent) found that nothing needs to change
+                                           (resolution no_change_needed, severity info, no alert)
+    healing         -> escalated           policy: triaged without result, and the check never goes to the agent
     heal_queued     -> healing             the worker started the job
     healing         -> proposal_ready      the heal ended READY_FOR_APPROVAL
     healing         -> escalated           the agent decided a human must look (needs a human)
@@ -21,6 +25,10 @@ States and transitions
     resolved        -> open                the condition returned: occurrence + 1 ("reopened")
     needs human / escalated / heal_failed / proposal_ready / applied
                     -> open                the evidence changed and the check still fails: occurrence + 1
+
+Circuit breaker: an open incident that says a source period is missing, incomplete or stale holds
+the loads of the pipelines reading that source (`held`, written to state/holds.json for the runtime)
+until it resolves or a person chooses "load anyway".
 
 An occurrence is healed and alerted at most once. An incident whose evidence fingerprint is
 unchanged is never healed again, whatever happened to its proposal.
@@ -44,6 +52,15 @@ DEFAULT_PREFIXES = ("schema.", "value_range.", "duplicates.", "volume.", "nulls.
 NEVER_HEALED_PREFIX = "run_health."          # about the warehouse and Airflow, not the data: no patch heals it
 BROKE, STAGED, HUMAN = "PIPELINE BROKE", "FIX STAGED", "NEEDS A HUMAN"
 READY_VERDICT, ESCALATED_VERDICT = "READY_FOR_APPROVAL", "ESCALATED"
+NO_CHANGE_VERDICT, POLICY_VERDICT = "NO_CHANGE_NEEDED", "ESCALATED_BY_POLICY"
+POLICY_REASON = "policy: this check is not healed automatically"
+# Checks that never go to the agent: they are about the schedule (a file that is absent, late or a
+# re-send), not about content a patch or a quarantine rule could handle.
+DEFAULT_NO_AGENT = ("freshness.", "stale.")
+# Checks that hold the loads of the pipelines reading the source while their incident is open: a
+# source period that is missing, incomplete or stale (the circuit breaker).
+DEFAULT_HOLD = ("freshness.missing_file", "freshness.empty_file", "freshness.truncated_file",
+                "freshness.unreadable_file", "freshness.silence", "stale.")
 # an occurrence that was handled: changed evidence that still fails starts a new one
 HANDLED = (S.PROPOSAL_READY, S.ESCALATED, S.HEAL_FAILED, S.APPLIED, S.VERIFYING)
 
@@ -63,27 +80,70 @@ def auto_heal_prefixes(ws=None) -> tuple:
     return tuple(own)
 
 
+def _prefix_list(ws, key: str, default: tuple) -> tuple:
+    own = (((ws.cfg if ws is not None else {}) or {}).get("autonomy") or {}).get(key)
+    if own is None:
+        return default
+    if not isinstance(own, list) or not all(isinstance(p, str) and p for p in own):
+        raise ValueError(f"workspace.yaml autonomy.{key} must be a list of check-id prefixes")
+    return tuple(own)
+
+
 def is_eligible(inc: dict, prefixes) -> bool:
-    """May this incident be healed automatically: open, warn or critical, its check on the
-    allowlist, never run_health.*, not waiting for a human and not backlog."""
+    """May this incident be handled automatically at all: open, warn or critical, never
+    run_health.*, not waiting for a human and not backlog; with ``prefixes`` (a workspace's own
+    allowlist), its check on that list."""
     cid = inc["check_id"]
     return (inc["status"] == S.OPEN and inc["severity"] in ("warn", "critical")
-            and not cid.startswith(NEVER_HEALED_PREFIX) and cid.startswith(tuple(prefixes))
+            and not cid.startswith(NEVER_HEALED_PREFIX)
+            and (prefixes is None or cid.startswith(tuple(prefixes)))
             and not inc.get("needs_human") and not inc.get("backlog"))
+
+
+def can_triage(incs: list) -> bool:
+    """Does every finding carry a row rule with a counterfactual read (healing/triage.py)?"""
+    from .healing.triage import triageable
+    return triageable(incs)
 
 
 @dataclass
 class Policy:
-    prefixes: tuple = DEFAULT_PREFIXES
+    """What happens to a warn or critical incident (workspace.yaml ``autonomy:``).
+
+      triage            true (default): deterministic triage first, for every incident whose
+                        finding can be triaged; "no change needed" ends it without an agent
+      no_agent_prefixes checks that never go to the agent (default: the schedule-based ones,
+                        freshness.* and stale.*; run_health.* never does): after triage they
+                        are escalated to a human
+      hold_prefixes     checks that hold the loads of the pipelines reading the source while
+                        their incident is open (default: a period that is missing, empty,
+                        truncated, unreadable, silent or a stale re-send); [] switches it off
+      auto_heal_prefixes  optional allowlist: when set, only these checks go to the agent
+      Everything else goes to the agent, which answers FIX, CONTAIN, NO_CHANGE or ESCALATE.
+    """
+    prefixes: tuple | None = None
     heal_max_attempts: int = 2
     heal_timeout_s: float = 30 * 60
     verify_timeout_s: float = 30 * 60
+    no_agent: tuple = DEFAULT_NO_AGENT
+    hold: tuple = DEFAULT_HOLD
+    triage: bool = True
+
+    def to_agent(self, inc: dict) -> bool:
+        return is_eligible(inc, self.prefixes) and not inc["check_id"].startswith(tuple(self.no_agent))
+
+    def holds(self, check_id: str) -> bool:
+        return bool(self.hold) and check_id.startswith(tuple(self.hold))
 
     @classmethod
     def from_workspace(cls, ws) -> "Policy":
         lim = ws.limits
-        return cls(auto_heal_prefixes(ws), int(lim.get("heal_max_attempts", 2)),
-                   float(lim.get("heal_time_limit_min", 30)) * 60, float(lim.get("verify_time_limit_min", 30)) * 60)
+        own = ((ws.cfg or {}).get("autonomy") or {})
+        return cls(auto_heal_prefixes(ws) if own.get("auto_heal_prefixes") is not None else None,
+                   int(lim.get("heal_max_attempts", 2)),
+                   float(lim.get("heal_time_limit_min", 30)) * 60, float(lim.get("verify_time_limit_min", 30)) * 60,
+                   _prefix_list(ws, "no_agent_prefixes", DEFAULT_NO_AGENT),
+                   _prefix_list(ws, "hold_prefixes", DEFAULT_HOLD), bool(own.get("triage", True)))
 
 
 def source_pipelines(contracts_dir) -> dict:
@@ -103,6 +163,19 @@ def source_pipelines(contracts_dir) -> dict:
     return out
 
 
+def optional_columns(contracts_dir) -> dict:
+    """{pipeline id: {source id: [columns the contract marks optional]}} from the contracts as written."""
+    out: dict = {}
+    for p in sorted(Path(contracts_dir).glob("*.yaml")):
+        try:
+            raw = yaml.safe_load(p.read_text()) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(raw.get("optional_columns"), dict):
+            out[str(raw.get("pipeline_id") or p.stem)] = {k: list(v or []) for k, v in raw["optional_columns"].items()}
+    return out
+
+
 @dataclass
 class PassSummary:
     raised: list = field(default_factory=list)          # incident ids raised or re-raised (new occurrence)
@@ -119,8 +192,10 @@ class PassSummary:
 
 class Lifecycle:
     def __init__(self, store: S.Store, contracts_dir, policy: Policy | None = None, healing_settings=None,
-                 log=lambda *_: None):
+                 log=lambda *_: None, holds_path=None):
         self.store, self.contracts_dir = store, Path(contracts_dir)
+        # the held loads the runtime reads (runtime/holds.py): next to the state store
+        self.holds_path = Path(holds_path) if holds_path else Path(store.path).parent / "holds.json"
         self.policy = policy or Policy()
         self.settings = healing_settings          # healing.settings.Settings: to supersede proposals
         self.log = log
@@ -130,6 +205,8 @@ class Lifecycle:
         """Apply one detection pass result (detection/watch.py: run_pass) in one transaction."""
         out = PassSummary()
         pipes_of = source_pipelines(self.contracts_dir)
+        optional = optional_columns(self.contracts_dir)
+        from .detection.manifest import accepts
         with self.store.tx() as con:
             seen = self.store.sources_seen()
             raised_by_unit: dict = {}
@@ -141,7 +218,8 @@ class Lifecycle:
                     ev = {r: (u.get("evidence") or {}).get(r) for r in f.get("files") or []}
                     findings.append({**f, "fingerprint": S.evidence_fingerprint(ev, None if ev else u.get("extra"))})
                 for pid in pipes_of.get(src, []):
-                    r, gone = self._reconcile(pid, src, period, findings, backlog, u.get("cause", "data"),
+                    mine = [f for f in findings if not accepts(optional.get(pid, {}), src, f["check_id"])]
+                    r, gone = self._reconcile(pid, src, period, mine, backlog, u.get("cause", "data"),
                                               verifying or set())
                     raised_by_unit.setdefault((src, period), []).extend(r)
                     out.resolved += gone
@@ -167,7 +245,66 @@ class Lifecycle:
                 self.store.set_meta("last_pass_stats", json.dumps(result.get("stats") or {}))
             self._after_raise(raised_by_unit, out)
             self._after_resolved(out.resolved)
+        self.publish_holds()
         return out
+
+    # ================================================================== the circuit breaker
+    def held(self) -> dict:
+        """{pipeline id: [hold, ...]}: an incident that is still open, is not backlog, whose check
+        the policy holds on (a source period missing, incomplete or stale), and for which nobody
+        chose "load anyway", holds the load of its pipeline."""
+        out: dict = {}
+        if not self.policy.hold:
+            return out
+        for inc in self.store.incidents("status<>? AND backlog=0 AND severity<>'info'", (S.RESOLVED,)):
+            if not self.policy.holds(inc["check_id"]) or self.released(inc):
+                continue
+            out.setdefault(inc["pipeline_id"], []).append(
+                {"incident_id": inc["incident_id"], "source_id": inc["source_id"], "period": inc["period"],
+                 "check_id": inc["check_id"], "since": inc["detected_at"]})
+        return out
+
+    def released(self, inc: dict) -> bool:
+        return self.store.meta(f"load_anyway:{inc['incident_id']}:{inc['occurrence']}") != ""
+
+    def publish_holds(self) -> dict:
+        """Write the held loads where the runtime reads them, and note on each incident when its
+        hold starts."""
+        from .runtime import holds as H
+        now = self.held()
+        before = H.read(self.holds_path)
+        if now != before or not self.holds_path.exists():
+            try:
+                H.write(self.holds_path, now, S.now_iso())
+            except OSError as ex:
+                self.log(f"lifecycle: could not write {self.holds_path}: {ex}")
+                return now
+            was = {h["incident_id"] for hs in before.values() for h in hs}
+            for pid, hs in now.items():
+                for h in hs:
+                    if h["incident_id"] not in was:
+                        self.store.note(h["incident_id"], f"the load of {pid} is held until this incident "
+                                                          "resolves or a person chooses \"load anyway\"")
+        return now
+
+    def load_anyway(self, incident_id: str, decided: dict | None = None) -> dict:
+        """A person chooses to load although the incident is open: the hold of this occurrence
+        ends (recorded like any decision); the incident itself stays as it is."""
+        inc = self.store.incident(incident_id)
+        if inc is None:
+            raise KeyError(incident_id)
+        if inc["status"] == S.RESOLVED or not self.policy.holds(inc["check_id"]):
+            raise ValueError(f"{incident_id} does not hold a load")
+        if self.released(inc):
+            raise ValueError(f"the hold of {incident_id} was already released")
+        decided = decided or {}
+        with self.store.tx():
+            self.store.set_meta(f"load_anyway:{incident_id}:{inc['occurrence']}", json.dumps(decided, default=str))
+            self.store.note(incident_id, "load anyway: a person released the hold on "
+                            f"{inc['pipeline_id']} (by {decided.get('decided_by', 'unknown')} via "
+                            f"{decided.get('decided_via', 'unknown')})")
+        self.publish_holds()
+        return self.store.incident(incident_id)
 
     def apply_run_health(self, pipeline_id: str, findings: list, sources=()) -> PassSummary:
         """Run-health findings of one pipeline (the service's Airflow poller): a failed Airflow run,
@@ -215,8 +352,8 @@ class Lifecycle:
                 continue
             iid = cur["incident_id"]
             if cur["status"] == S.RESOLVED:
-                if cur["resolution"] == S.FIXED and cur["accepted_fingerprint"] == fp:
-                    continue                    # the same evidence a verified fix already absorbs
+                if cur["resolution"] in (S.FIXED, S.NO_CHANGE) and cur["accepted_fingerprint"] == fp:
+                    continue                    # the same evidence a verified fix (or a triage) already absorbs
                 self._new_occurrence(cur, fp, evidence, backlog, "reopened: the condition returned")
                 raised.append(iid)
             elif cur["fingerprint"] == fp:
@@ -273,24 +410,31 @@ class Lifecycle:
             queued = False
             for pid in sorted({i["pipeline_id"] for i in live}):
                 mine = [self.store.incident(i["incident_id"]) for i in live if i["pipeline_id"] == pid]
-                targets = [i for i in mine if is_eligible(i, self.policy.prefixes)]
-                if targets:
+                targets = [i for i in mine if self.policy.to_agent(i)]
+                # the rest never goes to the agent; what can be triaged is triaged first (no agent)
+                rest = [i for i in mine if i not in targets and is_eligible(i, None)]
+                triaged = rest if (self.policy.triage and rest and can_triage(rest)) else []
+                for batch, agent in ((targets, True), (triaged, False)):
+                    if not batch:
+                        continue
                     jid = self.store.enqueue(
                         "heal", {"group_id": gid, "occurrence": occ, "pipeline_id": pid, "source_id": src,
-                                 "period": period, "incident_ids": [i["incident_id"] for i in targets],
-                                 "occurrences": {i["incident_id"]: i["occurrence"] for i in targets}},
-                        dedupe_key=f"heal:{gid}:{occ}:{pid}", max_attempts=self.policy.heal_max_attempts,
-                        timeout_s=self.policy.heal_timeout_s)
+                                 "period": period, "incident_ids": [i["incident_id"] for i in batch],
+                                 "occurrences": {i["incident_id"]: i["occurrence"] for i in batch},
+                                 "agent": agent},
+                        dedupe_key=f"heal:{gid}:{occ}:{pid}" + ("" if agent else ":triage"),
+                        max_attempts=self.policy.heal_max_attempts, timeout_s=self.policy.heal_timeout_s)
                     if jid:
-                        queued = True
+                        queued = queued or agent
                         out.heal_jobs.append(jid)
-                        for i in targets:
-                            self.store.transition(i["incident_id"], S.HEAL_QUEUED, f"heal job {jid} queued")
-                healed = {i["incident_id"] for i in targets}
+                        for i in batch:
+                            self.store.transition(i["incident_id"], S.HEAL_QUEUED,
+                                                  f"heal job {jid} queued" if agent else
+                                                  f"triage job {jid} queued (no agent: policy)")
+                healed = {i["incident_id"] for i in targets + triaged}
                 for i in mine:
                     if i["incident_id"] not in healed and i["severity"] in ("warn", "critical"):
-                        self.store.transition(i["incident_id"], S.ESCALATED,
-                                              "policy: this check is not healed automatically", needs_human=1)
+                        self.store.transition(i["incident_id"], S.ESCALATED, POLICY_REASON, needs_human=1)
             if not queued and any(i["severity"] == "critical" for i in live):
                 if self._alert(gid, occ, "raised", BROKE):
                     out.alerts.append((gid, occ, BROKE))
@@ -337,7 +481,16 @@ class Lifecycle:
         if not results:
             return                                  # everything resolved itself: nothing to tell
         verdicts = [(j["result"] or {}).get("verdict") or "FAILED" for j in results]
-        trigger = STAGED if all(v == READY_VERDICT for v in verdicts) else HUMAN
+        told = [v for v in verdicts if v not in (NO_CHANGE_VERDICT, POLICY_VERDICT)]
+        if not told:
+            # nothing to tell about a "no change needed"; a policy escalation alerts like one made
+            # without a job: only when the pipeline is broken (a critical incident)
+            if POLICY_VERDICT in verdicts and any(
+                    i["severity"] == "critical" and i["status"] == S.ESCALATED
+                    for i in self.store.group_incidents(gid, occ)):
+                self._alert(gid, occ, "raised", BROKE)
+            return
+        trigger = STAGED if all(v == READY_VERDICT for v in told) else HUMAN
         self._alert(gid, occ, "healed", trigger,
                     heals=[{"pipeline_id": j["payload"].get("pipeline_id"), "verdict": v,
                             "proposal_id": (j["result"] or {}).get("proposal_id"), "error": j.get("error") or ""}
@@ -371,10 +524,25 @@ class Lifecycle:
         }.get(verdict, (S.HEAL_FAILED, 1, f"the heal did not produce an approvable fix ({verdict})"))
         with self.store.tx():
             for inc in self._targets(job, (S.HEALING, S.HEAL_QUEUED)):
-                self.store.transition(inc["incident_id"], to, f"{why} ({proposal_id or 'no proposal'})",
-                                      needs_human=human, proposal_id=proposal_id)
+                if verdict == NO_CHANGE_VERDICT:
+                    self._no_change(inc, proposal_id)
+                elif verdict == POLICY_VERDICT:
+                    self.store.transition(inc["incident_id"], S.ESCALATED, POLICY_REASON
+                                          + " (triage could not show that nothing needs to change)", needs_human=1)
+                else:
+                    self.store.transition(inc["incident_id"], to, f"{why} ({proposal_id or 'no proposal'})",
+                                          needs_human=human, proposal_id=proposal_id)
             self.store.finish_job(job["job_id"], S.SUCCEEDED, {"proposal_id": proposal_id, "verdict": verdict})
             self._group_outcome(job["payload"]["group_id"], job["payload"]["occurrence"])
+
+    def _no_change(self, inc: dict, proposal_id: str | None) -> None:
+        """Close an incident as "no change needed": resolved, informational, no alert. The same
+        evidence never reopens it; changed evidence is a new occurrence and is triaged again."""
+        how = ("the agent found nothing to change and the unpatched pipeline passes every check"
+               if proposal_id else "triage: the unpatched pipeline builds the same table with and without the deviation")
+        self.store.transition(inc["incident_id"], S.RESOLVED, f"no change needed ({how})", severity="info",
+                              resolution=S.NO_CHANGE, accepted_fingerprint=inc["fingerprint"], needs_human=0,
+                              proposal_id=proposal_id)
 
     def manual_result(self, incident_ids: list, proposal_id: str | None, verdict: str) -> None:
         """A heal a person ran by hand (`pa heal heal`): the same transitions, no queue, no alert."""
@@ -383,7 +551,9 @@ class Lifecycle:
         with self.store.tx():
             for iid in incident_ids:
                 inc = self.store.incident(iid)
-                if inc and inc["status"] != S.RESOLVED:
+                if inc and inc["status"] != S.RESOLVED and verdict == NO_CHANGE_VERDICT:
+                    self._no_change(inc, proposal_id)
+                elif inc and inc["status"] != S.RESOLVED:
                     self.store.transition(iid, to, f"healed by hand: {verdict} ({proposal_id})",
                                           needs_human=human, proposal_id=proposal_id, backlog=0)
 

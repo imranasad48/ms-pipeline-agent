@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .data import (INCIDENT_FILTERS, RESOLVED, SEVERITIES, unresolved, Paths, assemble, filter_incidents, load_incidents,
+from .data import (load_holds, load_triage, INCIDENT_FILTERS, RESOLVED, SEVERITIES, unresolved, Paths, assemble, filter_incidents, load_incidents,
                    load_check_status, load_pipelines, parse_incident_filters, summarize_audit)
 from .governance import (assemble_governance, audit_stats, audit_table, load_contracts, provenance_html,
                          render_governance)
@@ -127,7 +127,9 @@ def run_card(run: dict | None) -> str:
           f'<dt>rows read</dt><dd>{fmt_int(run.get("rows_read"))}</dd>'
           f'<dt>rows built</dt><dd>{fmt_int(run.get("rows_built"))}</dd>'
           f'<dt>rows written</dt><dd>{fmt_int(run.get("rows_written"))}</dd>'
-          f'<dt>checks</dt><dd>{fmt_int(run.get("checks_total"))} declared, '
+          f'<dt>rows set aside</dt><dd>{fmt_int(sum(o["rows"] or 0 for o in run.get("quarantine") or []))} '
+          f'by {len(run.get("quarantine") or [])} quarantine rule(s)</dd>'
+          f'<dt>checks</dt><dd>{fmt_int(run.get("checks_total"))} recorded, '
           f'{fmt_int(run.get("checks_failed"))} failed</dd>'
           + (f'<dt>error</dt><dd class="warn">{e(run["error"])}</dd>' if run.get("error") else "")
           + "</dl>")
@@ -140,6 +142,80 @@ def run_card(run: dict | None) -> str:
                     for c in run.get("checks") or []], {3, 4},
                    empty="No checks recorded (the run stopped before validation).")
     return h + kv + "<h3>Sources read</h3>" + srcs + "<h3>Validation checks</h3>" + checks + "</section>"
+
+
+def holds_card(holds: dict, links: Links, live: bool, only: str | None = None) -> str:
+    """The circuit breaker: which loads are held, by which incident, and the "load anyway" decision."""
+    rows = []
+    for pid, hs in sorted(holds.items()):
+        if only and pid != only:
+            continue
+        for h in hs:
+            form = (f'<form method="post" action="/load-anyway" class="inline">'
+                    f'<input type="hidden" name="incident_id" value="{e(h["incident_id"])}">'
+                    '<label><input type="checkbox" name="confirm" value="load"> I know the period is '
+                    'missing, incomplete or stale</label> '
+                    '<button class="approve" type="submit">Load anyway</button></form>') if live else (
+                f'<code>pa heal load-anyway {e(h["incident_id"])}</code>')
+            rows.append([a(links.pipeline(pid), pid), h.get("source_id", ""), h.get("period", ""),
+                         code(h.get("check_id", "")), code(h.get("incident_id", "")), Raw(form)])
+    if not rows:
+        return ""
+    return ('<section class="card notice warn"><h2>Held loads</h2>'
+            '<p>A source period is missing, incomplete or stale. The loads below are held: each run is recorded '
+            'as <b>held</b>, reads nothing, and the table keeps its last good state. A hold ends when its incident '
+            'resolves (the file arrives) or when a person chooses to load anyway; that choice is recorded.</p>'
+            + table(["pipeline", "source", "period", "check", "incident", "decision"], rows) + "</section>")
+
+
+def quarantine_card(warehouse: Path, pid: str, run: dict | None) -> str:
+    """Rows set aside by the contract's quarantine rules: per rule for the latest run, then the rows."""
+    from ..runtime import metadata as M
+    per_rule = (run or {}).get("quarantine") or []
+    try:
+        rows = M.quarantine_rows(warehouse, pid, limit=50)
+    except Exception:                                   # noqa: BLE001
+        rows = []
+    if not per_rule and not rows:
+        return ""
+    h = ('<section class="card"><h2>Quarantine</h2><p class="muted">Rows a contract rule set aside instead of '
+         'blocking the load: they are not in the table; the reason and the original values are kept in '
+         '<code>_pa_quarantine</code>. A rule that would set aside more than its bound of one file stops the run.</p>')
+    rules = table(["rule", "kind", "source", "rows set aside", "files", "largest share of a file", "bound", ""],
+                  [[code(o["rule_id"]), o.get("rule") or "", code(o.get("source_id") or ""), fmt_int(o["rows"]),
+                    fmt_int(o["files"]), f'{(o.get("worst_fraction") or 0):.1%}',
+                    "none (blocks)" if o.get("max_fraction") is None else f'{o["max_fraction"]:.1%}',
+                    tag("within bound" if o.get("within_bound") else "over bound: run stopped",
+                        "ok" if o.get("within_bound") else "critical")] for o in per_rule], {3, 4},
+                  empty="No rule set anything aside in the latest run.")
+    listed = table(["rule", "file", "period", "row", "reason", "original values"],
+                   [[code(r["rule_id"]), r["source_file"], r.get("period") or "", fmt_int(r["row"]), r["reason"],
+                     code(str(r["original"])[:300])] for r in rows], {3},
+                   empty="No rows are set aside right now.")
+    return (h + "<h3>Latest run, per rule</h3>" + rules
+            + f"<h3>Rows set aside now{' (first 50)' if len(rows) == 50 else ''}</h3>" + listed + "</section>")
+
+
+def triage_card(records: list[dict]) -> str:
+    """The evidence of the deterministic triage, newest first."""
+    if not records:
+        return ""
+    rows = []
+    for r in records:
+        cmp_ = r.get("comparison") or {}
+        proof = (f'{fmt_int(cmp_.get("rows_a"))} = {fmt_int(cmp_.get("rows_b"))} rows of '
+                 f'{cmp_.get("table", "")}, identical' if cmp_.get("equal") else
+                 (f'{fmt_int(cmp_.get("only_in_a"))} row(s) differ' if cmp_ else ""))
+        rows.append([r.get("period", ""), code(r.get("incident_id", "")), r.get("pipeline_id", ""),
+                     Raw("<br>".join(e(f.get("check_id", "")) for f in r.get("findings") or [])),
+                     tag("no change needed", "ok") if r.get("outcome") == "no_change" else tag("not triaged", "muted"),
+                     r.get("why", ""), proof, Raw(f'<span class="nowrap">{e(fmt_ts(r.get("at")))}</span>')])
+    return ('<section class="card"><h2>Triage</h2><p class="muted">Before any agent runs, the unpatched pipeline is '
+            'run on the incident\'s data twice: as delivered, and read without the deviation the finding describes. '
+            'If every check passes and both runs build the same table, the incident is closed as '
+            '<b>no change needed</b> (informational, no proposal, no alert).</p>'
+            + table(["period", "incident", "pipeline", "checks", "outcome", "why", "tables compared", "at"], rows)
+            + "</section>")
 
 
 def manage_card(pid: str, live: bool, generating: dict | None, has_dag: bool, prompt: str = "") -> str:
@@ -221,7 +297,7 @@ def checks_card(status: dict | None) -> str:
 def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, now=None,
                     live: bool = False, airflow: dict | None = None, generating: dict | None = None,
                     has_dag: bool = True, check_status: dict | None = None, run: dict | None = None,
-                    prompt: str = "") -> str | None:
+                    prompt: str = "", holds: dict | None = None, warehouse: Path | None = None) -> str | None:
     """Per-pipeline page, or None when `pid` is not a manifest."""
     p = next((x for x in d["pipelines"] if x["pipeline_id"] == pid), None)
     if p is None:
@@ -260,7 +336,8 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
     brief = str(p["brief"] or "").split("\n\n")[0]
     body = (heading(pid, e(brief) if brief else "")
             + f'<div class="grid two">{contract}{load}</div>'
-            + run_card(run) + airflow_card(pid, airflow, live, generating, has_dag) + prov + incidents
+            + holds_card(holds or {}, links, live, only=pid)
+            + run_card(run) + (quarantine_card(warehouse, pid, run) if warehouse else "") + airflow_card(pid, airflow, live, generating, has_dag) + prov + incidents
             + checks_card(check_status) + history + manage_card(pid, live, generating, has_dag, prompt))
     return page(pid, "pipelines", body, links, now)
 
@@ -305,7 +382,8 @@ def _active_filters(filters: dict, links: Links) -> str:
             f'<a href="{e(links.incidents())}">clear</a></div>')
 
 
-def render_incidents(df: pd.DataFrame, filters: dict, pipelines: list[str], now=None, live: bool = False) -> str:
+def render_incidents(df: pd.DataFrame, filters: dict, pipelines: list[str], now=None, live: bool = False,
+                     holds: dict | None = None, triage: list | None = None) -> str:
     links = Links(live, set(pipelines))
     op_all = _open(df)
     op = filter_incidents(op_all, filters)
@@ -322,6 +400,7 @@ def render_incidents(df: pd.DataFrame, filters: dict, pipelines: list[str], now=
     sev_counts = {s: int((op["severity"] == s).sum()) if len(op) else 0 for s in SEVERITIES}
     shown = op.head(MAX_INCIDENT_ROWS).to_dict("records")
     body = [heading("Incidents", f"{len(op_all)} open of {len(df)} recorded."),
+            holds_card(holds or {}, links, live),
             '<section class="card">', _filter_form(op_all, filters, pipelines, links),
             _active_filters(filters, links),
             "".join(f'<p class="warn">{e(x)}</p>' for x in problems), "</section>",
@@ -339,7 +418,7 @@ def render_incidents(df: pd.DataFrame, filters: dict, pipelines: list[str], now=
             table(["period", "state", "pipeline", "check", "why", "id"],
                   [[r["period"], state_tag(r), a(links.pipeline(r["pipeline_id"]), r["pipeline_id"]),
                     code(r["check_id"]), r.get("reason", ""), code(r["incident_id"])] for r in closed.to_dict("records")],
-                  empty="Nothing resolved for this filter."), "</section>"]
+                  empty="Nothing resolved for this filter."), "</section>", triage_card(triage or [])]
     return page("Incidents", "incidents", "".join(body), links, now)
 
 
@@ -385,7 +464,8 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         return 200, render_governance(assemble_governance(paths), now, live, open_pid=_q(query, "open"))
     if path == "/incidents":
         pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
-        return 200, render_incidents(load_incidents(paths.incidents), parse_incident_filters(query), pipes, now, live)
+        return 200, render_incidents(load_incidents(paths.incidents), parse_incident_filters(query), pipes, now, live,
+                                     load_holds(paths), load_triage(paths))
     d = assemble(paths)
     pipes = [p["pipeline_id"] for p in d["pipelines"]]
     if path == "/proposals":
@@ -398,7 +478,7 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         prompt = ((d.get("provenance") or {}).get(pid) or {}).get("prompt") or ""
         html = render_pipeline(pid, d, load_contracts(paths.manifests), load_incidents(paths.incidents), now, live,
                                airflow, generating, has_dag, load_check_status(paths, pid),
-                               latest_run(paths.warehouse, pid), prompt)
+                               latest_run(paths.warehouse, pid), prompt, load_holds(paths), paths.warehouse)
         if html is not None:
             return 200, html
         return 404, not_found(f"No pipeline “{pid}”. Known pipelines: {', '.join(pipes) or 'none'}.",

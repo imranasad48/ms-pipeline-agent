@@ -29,7 +29,7 @@ def is_runtime_root(pipeline_root: Path, pid: str) -> bool:
 
 
 def runner_argv(settings: Settings, pipeline_root: Path, pid: str, steps: list,
-                data_root: Path, work: Path, tag: str, out: Path) -> list:
+                data_root: Path, work: Path, tag: str, out: Path, rewrite: Path | None = None) -> list:
     """The exact command used by baseline, validation AND the agent's self-test. A runtime
     pipeline runs through the runtime's runner (every declared check reported on its own)."""
     if is_runtime_root(pipeline_root, pid):
@@ -38,6 +38,8 @@ def runner_argv(settings: Settings, pipeline_root: Path, pid: str, steps: list,
                 "--contracts", str(Path(pipeline_root) / "contracts"), "--data-root", str(data_root),
                 "--warehouse", str(work / f"{tag}_warehouse.db"), "--scratch", str(work / f"{tag}_stage"),
                 "--out", str(out)]
+        if rewrite:                                 # a counterfactual read (runtime/rewrite.py)
+            argv += ["--rewrite", str(rewrite)]
         for r in settings.restricted_files:
             argv += ["--restricted", r]
         return argv
@@ -48,7 +50,7 @@ def runner_argv(settings: Settings, pipeline_root: Path, pid: str, steps: list,
 
 
 def run_pipeline(settings: Settings, pipeline_root: Path, pid: str, steps: list,
-                 data_root: Path, work: Path, tag: str) -> dict:
+                 data_root: Path, work: Path, tag: str, rewrite: Path | None = None) -> dict:
     """Run the pipeline in a subprocess into a throw-away warehouse."""
     work.mkdir(parents=True, exist_ok=True)
     out = work / f"{tag}_result.json"
@@ -57,7 +59,7 @@ def run_pipeline(settings: Settings, pipeline_root: Path, pid: str, steps: list,
         stale.unlink(missing_ok=True)
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
            "PYTHONPATH": str(REPO) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
-    proc = subprocess.run(runner_argv(settings, pipeline_root, pid, steps, data_root, work, tag, out),
+    proc = subprocess.run(runner_argv(settings, pipeline_root, pid, steps, data_root, work, tag, out, rewrite),
                           capture_output=True, text=True, env=env, timeout=900)
     if not out.exists():
         return {"results": {f"step:{s}": FAIL for s in steps},

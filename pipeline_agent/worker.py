@@ -210,6 +210,8 @@ class Worker:
         argv = [self.settings.python or sys.executable, "-m", "pipeline_agent.healing",
                 "--workspace", str(self.ws.root), "run-job", "--incidents", ",".join(incident_ids),
                 "--result", str(result), "--marker", str(marker)]
+        if job["payload"].get("agent") is False:      # policy: triage only, this check never goes to the agent
+            argv.append("--no-agent")
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
                "PA_WORKSPACE": str(self.ws.root),
                "PYTHONPATH": str(PKG.parent) + (os.pathsep + os.environ["PYTHONPATH"]

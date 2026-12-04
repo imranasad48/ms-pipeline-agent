@@ -107,6 +107,16 @@ class Service:
         self.log(f"proposal {proposal_id} rejected via {channel}")
         return {"archived": str(dest)}
 
+    def load_anyway(self, incident_id: str, channel: str = "dashboard") -> dict:
+        """A person releases the hold an open incident puts on its pipeline's load."""
+        from .healing.proposals import decision_record
+        try:
+            inc = self.life.load_anyway(incident_id, decision_record(channel, self.settings.actor))
+        except (KeyError, ValueError) as ex:
+            raise SystemExit(str(ex) if isinstance(ex, ValueError) else f"unknown incident {incident_id}") from None
+        self.log(f"incident {incident_id}: load anyway chosen via {channel}; {inc['pipeline_id']} is no longer held")
+        return {"incident_id": incident_id, "pipeline_id": inc["pipeline_id"], "held": self.life.held()}
+
     def submit_pipeline_job(self, body: dict) -> dict:
         from .dashboard.jobs import Refused
         action, pid = str(body.get("action") or ""), str(body.get("pipeline_id") or "")

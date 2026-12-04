@@ -121,7 +121,8 @@ def state_label(r: dict) -> str:
     """The life-cycle state as shown: the state, plus who has to act."""
     s = str(r.get("status") or "")
     if s == RESOLVED:
-        return {"condition_gone": "resolved (condition gone)", "fix_verified": "resolved (fix verified)"}.get(
+        return {"condition_gone": "resolved (condition gone)", "fix_verified": "resolved (fix verified)",
+                "no_change_needed": "resolved (no change needed)"}.get(
             r.get("resolution") or "", s)
     if int(r.get("needs_human") or 0):
         return s + " (needs a human)"
@@ -189,6 +190,24 @@ def filter_incidents(df: pd.DataFrame, filters: dict) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- proposals
+def load_holds(paths: Paths) -> dict:
+    """{pipeline id: [hold, ...]}: the loads held right now (runtime/holds.py)."""
+    from ..runtime import holds as H
+    return H.read(Path(paths.incidents).parent / "holds.json")
+
+
+def load_triage(paths: Paths, limit: int = 20) -> list[dict]:
+    """The latest triage records (healing/triage.py), newest first: the evidence behind every
+    "no change needed", and why the others went on to the agent or a human."""
+    d = Path(paths.proposals).parent / "_triage"
+    out = []
+    for p in sorted(d.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:limit] if d.is_dir() else []:
+        rec = _read_json(p)
+        if rec:
+            out.append(rec)
+    return out
+
+
 def load_proposals(index_path: Path) -> list[dict]:
     """Healing proposals from healing/proposals/index.json, newest first."""
     p = Path(index_path)

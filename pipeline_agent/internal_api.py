@@ -9,6 +9,7 @@ the Airflow container, and host commands run while the service is up, talk to it
     POST /internal/pipelines/submit    {action: generate|replace|remove|orchestrate, pipeline_id, sources, prompt}
     POST /internal/proposals/apply     {proposal_id, confirm_redefined: [...], force_drift}
     POST /internal/proposals/reject    {proposal_id, reason}
+    POST /internal/incidents/load-anyway  {incident_id}: release the hold this incident puts on a load
 
 Local only: the server listens on 127.0.0.1, and every call must carry the token generated into
 <workspace>/state/internal/api.json (mode 0600), which the compose file mounts read-only into the
@@ -118,6 +119,8 @@ class Api:
             if (method, path) == ("POST", "/internal/proposals/reject"):
                 return 200, svc.reject_proposal(str((body or {}).get("proposal_id") or ""),
                                                 str((body or {}).get("reason") or ""), channel="cli")
+            if (method, path) == ("POST", "/internal/incidents/load-anyway"):
+                return 200, svc.load_anyway(str((body or {}).get("incident_id") or ""), channel="cli")
         except SystemExit as ex:                       # healing signals refusals this way
             return 409, {"refused": [str(ex)]}
         except Exception as ex:                        # noqa: BLE001

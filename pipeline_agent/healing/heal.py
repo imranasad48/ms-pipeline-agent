@@ -14,8 +14,9 @@ from . import redefined as R
 from .proposals import (manifest_policy, render_proposal, unified_diff, update_index,
                         changed_files)
 from .settings import Settings
-from .verdict import (ESCALATED, FAILED, FAIL, PASS, READY, decide, merge_detection,
-                      select_targets, table_rows)
+from . import triage as T
+from .verdict import (CONTAIN, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
+                      decide, merge_detection, select_targets, table_rows)
 
 
 def _flat(res: dict) -> dict:
@@ -145,7 +146,7 @@ def run_baseline(settings: Settings, case: Case) -> dict:
     baseline = {"pipeline": res["results"], "errors": res["errors"],
                 "checks": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
                                                   "message", "sample_json")} for c in res.get("checks") or []],
-                "detection_failing": sorted(det),
+                "detection_failing": sorted(det), "output": output_checks(settings, case, "baseline"),
                 "control": ctl["results"], "control_mode": control_mode,
                 "scope_artifacts": sorted(k for k, v in ctl["results"].items() if v == FAIL)}
     (case.root / "baseline.json").write_text(json.dumps(baseline, indent=1))
@@ -153,8 +154,35 @@ def run_baseline(settings: Settings, case: Case) -> dict:
     return baseline
 
 
-def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
-    """Step 4: same checks on the staged (patched) copy; decide the verdict."""
+def output_checks(settings: Settings, case: Case, tag: str) -> dict:
+    """{output:<source>:<check>: pass|fail}: each target finding re-evaluated on the destination
+    table of run `tag` (only where its row rule can be evaluated on that table)."""
+    if not case.runtime:
+        return {}
+    try:
+        table, _ = T.destination(case.originals / case.contract_rel)
+    except (OSError, KeyError, TypeError):
+        return {}
+    tokens = tuple(settings.detection_config()["nulls"]["null_tokens"])
+    out = {}
+    for t in case.targets or [case.incident]:
+        st = T.output_status(t, case.work / f"{tag}_warehouse.db", table, tokens)
+        if st is not None:
+            out[f"output:{t['source_id']}:{t['check_id']}"] = st
+    return out
+
+
+def contract_only(settings: Settings, case: Case) -> bool:
+    return all(r == case.contract_rel for r in changed_files(settings, case.root))
+
+
+def run_validation(settings: Settings, case: Case, baseline: dict, decision: str = "FIX") -> dict:
+    """Step 4: same checks on the staged (patched) copy; decide the verdict.
+
+    The targets are the checks failing at baseline; when nothing was failing, the incident's own
+    finding re-evaluated on the destination the PATCHED pipeline builds (output:*). A CONTAIN
+    proposal must also prove that exactly the failing rows are set aside and nothing else changed
+    (contain:*), and a contract that marks a column optional that nothing uses it (optional:*)."""
     res = run_pipeline(settings, case.staging, case.pipeline_id, case.steps,
                        case.scoped_root, case.work, "patched")
     mrel = case.contract_rel
@@ -163,6 +191,33 @@ def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
         case.day)
     db, da = merge_detection(baseline["pipeline"], after_failing, set(baseline["detection_failing"]))
     before, after = {**baseline["pipeline"], **db}, {**res["results"], **da}
+    ob = dict(baseline.get("output") or {})
+    oa = output_checks(settings, case, "patched") if res["results"].get("step:load") == PASS else {}
+    for k, v in ob.items():
+        if v == FAIL:
+            before[k], after[k] = FAIL, oa.get(k, FAIL)
+            if after[k] == PASS and f"detect:{k[len('output:'):]}" in after:
+                # the damage is in the source file and no longer in what the pipeline produces
+                before.pop(f"detect:{k[len('output:'):]}"), after.pop(f"detect:{k[len('output:'):]}")
+    proofs = {}
+    if decision == CONTAIN and case.runtime:
+        key = "contain:exactly_the_failing_rows"
+        if res["results"].get("step:load") != PASS:
+            before[key], after[key] = FAIL, SKIPPED
+        elif not contract_only(settings, case):
+            before[key], after[key] = FAIL, FAIL
+            proofs["containment"] = {"ok": False, "why": "a CONTAIN proposal changes the contract only"}
+        else:
+            proofs["containment"] = T.containment_proof(settings, case, run_pipeline)
+            before[key], after[key] = FAIL, PASS if proofs["containment"]["ok"] else FAIL
+            if proofs["containment"]["ok"]:
+                # the contained rows stay in the source file: the finding on the file is expected
+                for k in case.detection_keys:
+                    before.pop(k, None), after.pop(k, None)
+    if case.runtime and T.added_optional(case) and res["results"].get("step:load") == PASS:
+        proofs["optional"] = T.optional_proof(settings, case, run_pipeline)
+        for name, p in proofs["optional"].items():
+            before[f"optional:{name}:unused"], after[f"optional:{name}:unused"] = PASS, PASS if p["ok"] else FAIL
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status
@@ -170,6 +225,9 @@ def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
     red = redefined_by(case)
     non_evidence = R.non_evidence(red, set(before) | set(after))
     targets = select_targets(before, case.detection_keys)
+    if decision == CONTAIN and "contain:exactly_the_failing_rows" in before and (
+            "contain:exactly_the_failing_rows" not in targets):
+        targets = sorted(targets + ["contain:exactly_the_failing_rows"])
     d = decide(before, after, targets, baseline.get("scope_artifacts", []),
                excuse_targets=baseline.get("control_mode") in ("emptied_source", "reduced_source"),
                non_evidence=non_evidence)
@@ -178,6 +236,7 @@ def run_validation(settings: Settings, case: Case, baseline: dict) -> dict:
         d["regressions"] = sorted(d["regressions"] + ["policy:manifest_versioned"])
     out = {**d, "rows": table_rows(before, after, d["target_keys"], baseline.get("scope_artifacts", []), non_evidence),
            "before": before, "after": after, "redefined": red, "non_evidence": sorted(non_evidence),
+           "proofs": proofs,
            "checks_after": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
                                                    "message")} for c in res.get("checks") or []],
            "errors_after": res["errors"], "errors_before": baseline["errors"]}
@@ -191,19 +250,57 @@ def redefined_by(case: Case) -> dict:
                        [r for r in case.live_files if r.endswith(".py")])
 
 
-def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None) -> tuple[Case, str]:
+def triage_dir(settings: Settings):
+    """Triage evidence is a record like a proposal's: kept with the tracked proposal records."""
+    return (settings.records_dir or settings.proposals_dir) / "_triage"
+
+
+def record_triage(settings: Settings, case: Case, rec: dict) -> None:
+    """The triage evidence, one file per incident (the dashboard shows it on the incident)."""
+    import datetime as dt
+    d = triage_dir(settings)
+    d.mkdir(parents=True, exist_ok=True)
+    for t in case.targets or [case.incident]:
+        (d / f"{t['incident_id']}.json").write_text(json.dumps(
+            {**rec, "incident_id": t["incident_id"], "occurrence": t.get("occurrence"),
+             "pipeline_id": case.pipeline_id, "period": t["period"], "day": case.day.isoformat(),
+             "at": dt.datetime.now().isoformat(timespec="seconds")}, indent=1, default=str))
+
+
+def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True) -> tuple[Case, str]:
     """Run the whole flow for one incident, or for every incident of one group and pipeline (a list
     of ids: all of them are the heal's targets). `agent_fn(settings, case)` is injectable (tests use
-    a fake); `on_case(case)` is called as soon as the proposal folder exists."""
+    a fake); `on_case(case)` is called as soon as the proposal folder exists.
+
+    Triage comes first (healing/triage.py): when the unpatched pipeline provably builds the same
+    table with and without the deviation, the result is NO_CHANGE_NEEDED and no agent runs and no
+    proposal is kept. ``agent=False`` (workspace policy: this check goes to a human) stops after
+    triage with ESCALATED_BY_POLICY."""
     case = assemble_case(settings, incident_id)
     incident_id = case.incident["incident_id"]
     if on_case:
         on_case(case)
     print(f"[1/5] case assembled: {case.proposal_id}  ({case.pipeline_id}, "
           f"{', '.join(t['check_id'] for t in case.targets)})")
+    can_triage = case.runtime and T.triageable(case.targets or [case.incident])
+    if not agent and not can_triage:
+        record_triage(settings, case, {"outcome": "not_triaged", "why": "no counterfactual read exists"})
+        shutil.rmtree(case.root, ignore_errors=True)
+        print(f"[5/5] verdict: {POLICY} (no triage possible, no agent by policy)")
+        return case, POLICY
     baseline = run_baseline(settings, case)
     failing = [k for k, v in baseline["pipeline"].items() if v == FAIL]
     print(f"[2/5] baseline: failing={failing}  errors={baseline['errors']}")
+    if case.runtime:
+        rec = T.triage(settings, case, baseline, run_pipeline)
+        record_triage(settings, case, rec)
+        print(f"[triage] {rec['outcome']}: {rec['why']}")
+        (case.staging / "case" / "triage.json").write_text(json.dumps(rec, indent=1, default=str))
+        if rec["outcome"] == "no_change" or not agent:
+            verdict = NO_CHANGE if rec["outcome"] == "no_change" else POLICY
+            shutil.rmtree(case.root, ignore_errors=True)        # no agent, no proposal
+            print(f"[5/5] verdict: {verdict}")
+            return case, verdict
 
     before_snap = _live_snapshot(settings, case)
     agent_fn = agent_fn or (lambda s, c: anyio.run(agent_mod.run_agent, s, c))
@@ -223,6 +320,9 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None) -> tu
     elif not session.get("ok") or decision is None:
         verdict = FAILED
         notes.append(f"Agent session produced no decision ({session.get('error') or 'no decision.json'}).")
+    elif decision.get("decision") not in DECISIONS:
+        verdict = FAILED
+        notes.append(f"Unknown decision {decision.get('decision')!r} (one of {', '.join(DECISIONS)}).")
     elif decision["decision"] == "ESCALATE":
         verdict = ESCALATED
         if changed_files(settings, case.root):
@@ -230,13 +330,28 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None) -> tu
             notes.append("Agent chose ESCALATE but also modified staged files.")
         (case.root / "validation.json").write_text(json.dumps({"skipped": "escalated"}))
         print("[4/5] validation skipped (ESCALATED)")
+    elif decision["decision"] == "NO_CHANGE":
+        # a valid, recorded outcome, never a staged fix: it needs an unpatched pipeline that passes
+        (case.root / "validation.json").write_text(json.dumps({"skipped": "no change proposed"}))
+        if changed_files(settings, case.root):
+            verdict = FAILED
+            notes.append("Agent chose NO_CHANGE but also modified staged files.")
+        elif not T.all_pass(baseline["pipeline"]):
+            verdict = FAILED
+            notes.append("Agent chose NO_CHANGE but the unpatched pipeline does not pass on the incident's data: "
+                         + ", ".join(sorted(k for k, v in baseline["pipeline"].items() if v != PASS)[:6]))
+        else:
+            verdict = NO_CHANGE
+            notes.append("The agent found nothing to change: the unpatched pipeline passes every phase and "
+                         "check on the incident's data. Its reasoning is the diagnosis below.")
+        print(f"[4/5] no change proposed ({verdict})")
     else:
         print("[4/5] validating patched pipeline ...")
-        validation = run_validation(settings, case, baseline)
+        validation = run_validation(settings, case, baseline, decision["decision"])
         verdict = validation["verdict"]
-        if not diff.strip():
+        if not diff.strip():                    # an empty diff is never ready for approval
             verdict = FAILED
-            notes.append("Agent said FIX but staged files are identical to live.")
+            notes.append(f"Agent said {decision['decision']} but staged files are identical to live.")
     red = (validation or {}).get("redefined") or (redefined_by(case) if diff.strip() else {})
     proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes, red)
     (case.root / "proposal.md").write_text(proposal)
