@@ -27,7 +27,7 @@ States and transitions
                     -> open                the evidence changed and the check still fails: occurrence + 1
 
 Circuit breaker: an open incident that says a source period is missing, incomplete or stale holds
-the loads of the pipelines reading that source (`held`, written to state/holds.json for the runtime)
+the loads of the pipelines reading that source (`held`, written to state/internal/holds.json for the runtime)
 until it resolves or a person chooses "load anyway".
 
 An occurrence is healed and alerted at most once. An incident whose evidence fingerprint is
@@ -47,6 +47,7 @@ from pathlib import Path
 import yaml
 
 from . import state as S
+from .runtime import holds as H
 
 DEFAULT_PREFIXES = ("schema.", "value_range.", "duplicates.", "volume.", "nulls.")
 NEVER_HEALED_PREFIX = "run_health."          # about the warehouse and Airflow, not the data: no patch heals it
@@ -194,8 +195,8 @@ class Lifecycle:
     def __init__(self, store: S.Store, contracts_dir, policy: Policy | None = None, healing_settings=None,
                  log=lambda *_: None, holds_path=None):
         self.store, self.contracts_dir = store, Path(contracts_dir)
-        # the held loads the runtime reads (runtime/holds.py): next to the state store
-        self.holds_path = Path(holds_path) if holds_path else Path(store.path).parent / "holds.json"
+        # the held loads the runtime reads (runtime/holds.py): in the state folder Airflow mounts
+        self.holds_path = Path(holds_path) if holds_path else H.path(Path(store.path).parent)
         self.policy = policy or Policy()
         self.settings = healing_settings          # healing.settings.Settings: to supersede proposals
         self.log = log
@@ -270,7 +271,6 @@ class Lifecycle:
     def publish_holds(self) -> dict:
         """Write the held loads where the runtime reads them, and note on each incident when its
         hold starts."""
-        from .runtime import holds as H
         now = self.held()
         before = H.read(self.holds_path)
         if now != before or not self.holds_path.exists():

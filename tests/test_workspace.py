@@ -148,6 +148,14 @@ def test_compose_file_mounts_the_workspace_and_sets_data_and_warehouse_env(ws):
     assert mounts["/opt/pa/workspace/state/runtime"]["source"] == str(ws.state / "runtime")
     assert mounts["/opt/pa/workspace/state/runtime"].get("read_only") is not True
     assert mounts["/opt/pa/workspace/state/internal"]["source"] == str(ws.state / "internal")
+    # every file a run inside Airflow reads from the state folder lies in a folder it is given:
+    # the held loads are published where the container can see them
+    from pipeline_agent.lifecycle import Lifecycle
+    from pipeline_agent.runtime import context as RC
+    from pipeline_agent.state import Store
+    held = RC.from_workspace(ws).holds
+    assert str(held.parent) == mounts["/opt/pa/workspace/state/internal"]["source"]
+    assert Lifecycle(Store(ws.incidents_db), ws.contracts).holds_path == held
     assert mounts["/opt/pa/workspace/state/internal"]["read_only"] is True
     assert env["PA_IN_CONTAINER"] == "1" and "host.docker.internal:host-gateway" in common["extra_hosts"]
     assert doc["name"] == "pa-acme" and doc["services"]["airflow-webserver"]["ports"] == ["8080:8080"]

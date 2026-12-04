@@ -63,7 +63,7 @@ def from_workspace(ws=None) -> RunLocations:
     ws.apply_timezone()
     return RunLocations(data_root=ws.data_root, contracts=ws.contracts, warehouse=ws.warehouse,
                         scratch=ws.state / "runtime", restricted=ws.restricted_files,
-                        holds=ws.state / "holds.json")
+                        holds=ws.state / "internal" / "holds.json")
 
 
 def resolve(explicit: RunLocations | None = None) -> RunLocations:

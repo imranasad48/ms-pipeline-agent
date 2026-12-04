@@ -128,7 +128,7 @@ class FakeAirflow:
             loc = RunLocations(data_root=Path(self.data_root), contracts=contract.parent,
                                warehouse=Path(self.warehouse), scratch=Path(self.warehouse).parent / "rt_scratch",
                                restricted=self.restricted,
-                               holds=Path(self.repo_root) / "state" / "holds.json")
+                               holds=Path(self.repo_root) / "state" / "internal" / "holds.json")
             import sys
             for m in (dag_id, f"{dag_id}.pipeline"):
                 sys.modules.pop(m, None)

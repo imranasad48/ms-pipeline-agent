@@ -162,7 +162,8 @@ aside" are computed by the same function.
 
 The incident life cycle holds the load of a pipeline while an open incident says a period of one
 of its sources is missing, incomplete or stale (workspace policy, `autonomy.hold_prefixes`). The
-runtime reads the held pipelines from `<workspace>/state/holds.json` at the start of the extract
+runtime reads the held pipelines from `<workspace>/state/internal/holds.json` (the folder the Airflow
+containers mount read-only) at the start of the extract
 phase. A held run reads nothing and writes nothing: its `_pa_runs` row has status `held` and the
 reason in `error`, its Airflow tasks are skipped, and the destination keeps its last good state.
 The hold ends when the incident resolves or a person chooses "load anyway" (dashboard, or

@@ -560,7 +560,7 @@ def judge(ctx: Ctx, t: str) -> dict:
             out["apply"] = {"ok": False, "error": str(e)[:1500]}
 
     # fact 2: what production leaves in the warehouse (the workspace as it now is, holds honoured)
-    holds = ws_root / "state" / "holds.json"
+    holds = ws_root / "state" / "internal" / "holds.json"
     r_op, t_op, out["as_operated"] = on_case("operated", ws_root, holds=holds)
     out["as_operated"]["held"] = out["as_operated"]["status"] == "held"
     out["as_operated"]["loaded"] = loaded(r_op)
@@ -759,8 +759,8 @@ def collect(ctx: Ctx, types: list) -> None:
             (dest / "diff.patch").write_text(p.stdout.replace(str(pdir) + "/", ""))
         for f in sorted((state / "proposals" / "_triage").glob("*.json")) if (state / "proposals" / "_triage").is_dir() else []:
             shutil.copy2(f, dest / f"triage_{f.name}")
-        if (state / "holds.json").exists():
-            shutil.copy2(state / "holds.json", dest / "holds.json")
+        if (state / "internal" / "holds.json").exists():
+            shutil.copy2(state / "internal" / "holds.json", dest / "holds.json")
 
 
 def agent_runs(ctx: Ctx) -> int:

@@ -301,14 +301,14 @@ def test_a_missing_period_holds_the_load_until_the_file_arrives(system):
     s = system
     s.af.trigger("trips", "first")
     good = _trips(s, "SELECT COUNT(*), MAX(ingested_at) FROM trips")[0]
-    assert H.read(s.ws.state / "holds.json") == {}              # a complete period: nothing is held
+    assert H.read(H.path(s.ws.state)) == {}              # a complete period: nothing is held
     CK.set_time(s.ws.root, dt.datetime.combine(TEST_DAY, dt.time(12)))
     s.rides().unlink()
     CK.advance(s.ws.root, CK.parse_duration("1d"))
     assert s.detect()["raised"] == 1
     inc = s.inc("freshness.missing_file")
     assert inc["status"] == "escalated" and s.work() == 0       # no agent for a schedule finding
-    held = H.read(s.ws.state / "holds.json")
+    held = H.read(H.path(s.ws.state))
     assert list(held) == ["trips"] and held["trips"][0]["incident_id"] == inc["incident_id"]
     assert any("the load of trips is held" in e["reason"] for e in s.store.events(inc["incident_id"]))
     s.af.trigger("trips", "while_held")                         # the scheduled run: held, nothing is written
@@ -317,7 +317,7 @@ def test_a_missing_period_holds_the_load_until_the_file_arrives(system):
     assert run[0] == "held" and "freshness.missing_file" in run[1] and inc["incident_id"] in run[1]
     s.world.write_rides(TEST_DAY)                               # the file arrives
     assert s.detect()["resolved"] == 1
-    assert H.read(s.ws.state / "holds.json") == {}              # released with the incident
+    assert H.read(H.path(s.ws.state)) == {}              # released with the incident
     s.af.trigger("trips", "after")
     after = _trips(s, "SELECT COUNT(*), MAX(ingested_at) FROM trips")[0]
     last = _trips(s, "SELECT status, rows_written FROM _pa_runs ORDER BY rowid DESC LIMIT 1")[0]
@@ -334,9 +334,9 @@ def test_load_anyway_is_a_recorded_decision_that_releases_the_hold_and_leaves_th
     CK.advance(s.ws.root, CK.parse_duration("1d"))
     s.detect()
     inc = s.inc("freshness.missing_file")
-    assert "trips" in H.read(s.ws.state / "holds.json")
+    assert "trips" in H.read(H.path(s.ws.state))
     out = s.client.post("/internal/incidents/load-anyway", {"incident_id": inc["incident_id"]})
-    assert out["held"] == {} and H.read(s.ws.state / "holds.json") == {}
+    assert out["held"] == {} and H.read(H.path(s.ws.state)) == {}
     ev = [e["reason"] for e in s.store.events(inc["incident_id"])]
     assert any(r.startswith("load anyway: a person released the hold on trips (by ") and "via cli" in r for r in ev)
     assert s.inc("freshness.missing_file")["status"] == "escalated"       # the incident itself is unchanged
@@ -344,7 +344,7 @@ def test_load_anyway_is_a_recorded_decision_that_releases_the_hold_and_leaves_th
     assert _trips(s)[0][0] == good - n_day                      # loaded without the missing day, knowingly
     with pytest.raises(Exception, match="already released"):
         s.client.post("/internal/incidents/load-anyway", {"incident_id": inc["incident_id"]})
-    assert s.detect()["raised"] == 0 and H.read(s.ws.state / "holds.json") == {}   # the release holds for this occurrence
+    assert s.detect()["raised"] == 0 and H.read(H.path(s.ws.state)) == {}   # the release holds for this occurrence
 
 
 # ------------------------------------------------------------------ what a person sees
@@ -394,7 +394,7 @@ def test_the_dashboard_shows_triage_evidence_held_loads_and_quarantined_rows(sys
                                      data=urllib.parse.urlencode(form).encode())
         with urllib.request.urlopen(req) as r:
             return urllib.parse.unquote_plus(r.geturl())
-    assert "needs its confirmation" in post(incident_id=inc["incident_id"]) and "trips" in H.read(s.ws.state / "holds.json")
+    assert "needs its confirmation" in post(incident_id=inc["incident_id"]) and "trips" in H.read(H.path(s.ws.state))
     assert "Hold released" in post(incident_id=inc["incident_id"], confirm="load")
-    assert H.read(s.ws.state / "holds.json") == {} and "Held loads" not in route(paths, "/incidents")[1]
+    assert H.read(H.path(s.ws.state)) == {} and "Held loads" not in route(paths, "/incidents")[1]
     assert any("via dashboard" in e["reason"] for e in s.store.events(inc["incident_id"]))

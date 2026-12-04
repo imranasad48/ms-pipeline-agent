@@ -193,7 +193,7 @@ def filter_incidents(df: pd.DataFrame, filters: dict) -> pd.DataFrame:
 def load_holds(paths: Paths) -> dict:
     """{pipeline id: [hold, ...]}: the loads held right now (runtime/holds.py)."""
     from ..runtime import holds as H
-    return H.read(Path(paths.incidents).parent / "holds.json")
+    return H.read(H.path(Path(paths.incidents).parent))
 
 
 def load_triage(paths: Paths, limit: int = 20) -> list[dict]:

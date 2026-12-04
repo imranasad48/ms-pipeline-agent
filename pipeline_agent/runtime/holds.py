@@ -1,7 +1,8 @@
 """Held loads: the runtime's side of the circuit breaker.
 
 The incident life cycle (pipeline_agent/lifecycle.py) decides which pipelines are held and writes
-them to ``<workspace>/state/holds.json``; the runtime only reads that file. A pipeline is held while
+them to ``<workspace>/state/internal/holds.json`` (the folder Airflow is given read-only); the runtime
+only reads that file. A pipeline is held while
 an incident that is still open says a period of one of its sources is missing, incomplete or stale:
 loading then would replace a good table with one built from a hole. A held run reads nothing and
 writes nothing: it is recorded in ``_pa_runs`` with status ``held`` and the reason, and the
@@ -17,6 +18,12 @@ import json
 import os
 import tempfile
 from pathlib import Path
+
+
+def path(state_dir) -> Path:
+    """Where the held loads of a workspace are published: in the state folder the Airflow
+    containers mount read-only, so a run inside Airflow sees the same holds as the service."""
+    return Path(state_dir) / "internal" / "holds.json"
 
 
 class Held(RuntimeError):
