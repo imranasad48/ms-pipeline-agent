@@ -61,6 +61,8 @@ class SourceSpec:
     ordering: dict | None = field(default=None, hash=False)        # {time_column, within_period, sorted}
     series: dict | None = field(default=None, hash=False)          # {entity_column, time_column, value_columns}
     observed: dict = field(default_factory=dict, hash=False)       # build-time note; not read by checks
+    # when a file is ready to be read (pipeline_agent/readiness.py); not part of the checks' identity
+    ready: dict = field(default_factory=dict, hash=False)
 
     @property
     def table(self) -> str | None:
@@ -81,7 +83,7 @@ class SourceSpec:
     @property
     def fingerprint(self) -> str:
         """Identity of the *checks* (the same source in two contracts -> the same value)."""
-        blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k != "observed"},
+        blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k not in ("observed", "ready")},
                           sort_keys=True, default=str)
         return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
@@ -142,6 +144,7 @@ def compile_source(s: dict) -> SourceSpec:
         ordering=dict(s["ordering"]) if s.get("ordering") else None,
         series=dict(s["series"]) if s.get("series") else None,
         observed=dict(s.get("observed") or {}),
+        ready=dict(s.get("ready") or {}),
     )
 
 

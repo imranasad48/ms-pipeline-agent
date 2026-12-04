@@ -30,7 +30,11 @@ QUARANTINE_KEYS = {"id", "source", "rule", "column", "columns", "min", "max", "m
 TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
-               "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed"}
+               "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed", "ready"}
+READY_KEYS = {"settle_seconds", "signal", "marker", "checksum", "change"}
+READY_SIGNALS = ("marker", "checksum", "record_count")
+CHANGE_KEYS = {"kind", "column"}
+CHANGE_KINDS = ("file", "row_count", "last_value")
 SOURCE_REQUIRED = {"id", "format", "path_pattern", "schedule", "expected_schema"}
 READER_KEYS = {
     "csv": {"delimiter", "encoding", "header", "quotechar"},
@@ -312,6 +316,48 @@ def _source(e: _Errors, where: str, s) -> None:
                                         "(hourly, daily or weekly)")
     if "observed" in s:
         e.keys(f"{where}.observed", s["observed"], OBSERVED_KEYS)
+    if "ready" in s:
+        _ready(e, f"{where}.ready", s["ready"], s, schema if isinstance(schema, dict) else {})
+
+
+def _ready(e: _Errors, where: str, r, s: dict, schema: dict) -> None:
+    """When a file of the source is ready to be read (pipeline_agent/readiness.py)."""
+    if not e.keys(where, r, READY_KEYS):
+        return
+    fmt, rd = s.get("format"), s.get("reader") if isinstance(s.get("reader"), dict) else {}
+    if "settle_seconds" in r and (not _is_num(r["settle_seconds"]) or r["settle_seconds"] < 0):
+        e.at(f"{where}.settle_seconds", "must be a number >= 0")
+    sig = r.get("signal")
+    if "signal" in r and sig not in READY_SIGNALS:
+        e.at(f"{where}.signal", f"must be one of {', '.join(READY_SIGNALS)}, not {sig!r}")
+    if sig is not None and "settle_seconds" in r:
+        e.at(f"{where}.settle_seconds", "a completion signal decides instead of the settle time: declare one of them")
+    for key in ("marker", "checksum"):
+        if key not in r:
+            continue
+        v = r[key]
+        if sig != key:
+            e.at(f"{where}.{key}", f"only with signal: {key}")
+        elif (not isinstance(v, str) or "/" in v or "\\" in v or ("{file}" not in v and "{stem}" not in v)
+              or v in ("{file}",)):
+            e.at(f"{where}.{key}", "must be a file name beside the data file that contains {file} or {stem} "
+                                   "and differs from the data file's own name")
+    if sig == "record_count" and (fmt != "json" or not rd.get("record_count_path")):
+        e.at(f"{where}.signal", "record_count needs format: json and reader.record_count_path")
+    if "change" in r:
+        c = r["change"]
+        if e.keys(f"{where}.change", c, CHANGE_KEYS, {"kind"}):
+            kind = c.get("kind")
+            if kind not in CHANGE_KINDS:
+                e.at(f"{where}.change.kind", f"must be one of {', '.join(CHANGE_KINDS)}, not {kind!r}")
+            elif kind != "file" and (fmt != "sqlite" or not rd.get("table")):
+                e.at(f"{where}.change.kind", f"{kind} is for a table source (format: sqlite with reader.table)")
+            if kind == "last_value" and c.get("column") not in schema:
+                e.at(f"{where}.change.column", f"column {c.get('column')!r} is not in expected_schema")
+            if kind != "last_value" and "column" in c:
+                e.at(f"{where}.change.column", "only with kind: last_value")
+            if sig is not None and kind in ("row_count", "last_value"):
+                e.at(f"{where}.change", "a table source is watched through its change signal: no completion signal")
 
 
 def _ref_side(e: _Errors, where: str, side) -> None:

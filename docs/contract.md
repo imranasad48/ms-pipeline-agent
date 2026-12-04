@@ -143,6 +143,7 @@ same table. If a destination column or a check depends on it, the incident is es
 | `closed_sets` | no | columns whose values must come from the set learned from the history (closed value sets) |
 | `ordering` | no | `{time_column, within_period, sorted}`. `within_period`: every timestamp falls inside the file's period (or the JSON document's declared window). `sorted`: the timestamps are non-decreasing |
 | `series` | no | `{entity_column, time_column, value_columns}`: one row per entity per reading. Enables the series checks: cadence gaps (an entity silent for `gap_multiple` × its learned interval, or an always-on entity missing) and flatlines (a value column constant for `flatline_min_run` readings) |
+| `ready` | no | when a file of the source is [ready](#ready) to be read: a settle time, a completion signal, or a table's change signal |
 | `observed` | no | build-time notes from generation (`files, total_rows, null_rates, rows_per_file, key_candidates, layout`). Shown to people, **never read by checks** |
 
 ### Reader options
@@ -168,6 +169,41 @@ same table. If a destination column or a check depends on it, the incident is es
 
 A `sqlite` source is read in place and must be `static`. A schedule that is missing, incomplete or
 inconsistent with its pattern's tokens is a validation error. Nothing is guessed from folder names.
+
+## Ready
+
+A file is read (by detection and by the pipeline) only when it is **ready**: it has stopped changing
+and it is whole (`pipeline_agent/readiness.py`). The optional `ready` block of a source says how
+that is known for this source; without it the workspace's settle time applies
+(`workspace.yaml: detection.settle_seconds`, default 10).
+
+```yaml
+ready: {settle_seconds: 120}                       # a spreadsheet a person saves, an export appended in chunks
+ready: {signal: marker, marker: "{file}.done"}     # the writer drops a marker beside the file when it is done
+ready: {signal: checksum, checksum: "{file}.sha256"}
+ready: {signal: record_count}                      # JSON with reader.record_count_path
+ready: {change: {kind: last_value, column: updated_at}}   # a table: watched through this value
+```
+
+| field | meaning |
+|---|---|
+| `settle_seconds` | the file's size, modification time and content must be unchanged for this long (wall clock) |
+| `signal` | a completion signal decides **instead of** the settle time: `marker` (the marker file exists), `checksum` (the checksum file holds the file's md5, sha1 or sha256), `record_count` (the count at `reader.record_count_path` equals the records in the document) |
+| `marker`, `checksum` | the signal file's name, beside the data file: `{file}` is the data file's name, `{stem}` its name without the extension. Defaults `{file}.done`, `{file}.sha256` |
+| `change` | a table source (`format: sqlite` with `reader.table`): what counts as a change. `kind: file` (default: the file's own change), `row_count`, or `last_value` with `column` (the largest value of that column). A write that leaves the value alone is not a change |
+
+Whole means, per format: delimited text whose final record is complete; line-delimited JSON whose
+last line parses; a JSON document that parses and holds its declared record count; a spreadsheet
+whose archive and declared sheet open; a database file that opens with no write in progress. This
+is judged by the same reader the checks and the pipeline use.
+
+A file that is not ready is *arriving*: no check runs on it, no run reads it, nothing is raised. If
+it is still not ready when `lateness_tolerance_hours` has passed on the workspace clock (a file
+with no due time: that long after its last change), it is an incident that holds the load:
+`freshness.incomplete_file` when it never settled or its signal never came, and the reader's
+`freshness.truncated_file` / `unreadable_file` / `empty_file` when it settled but is not whole. The
+incident resolves by itself when the file becomes ready. `ready` is not part of the identity of a
+shared source's checks.
 
 ## Path patterns and periods
 
