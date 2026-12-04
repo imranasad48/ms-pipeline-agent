@@ -231,3 +231,21 @@ def test_reject_archives_with_reason(toy):
     row = list_proposals(toy.settings)[0]
     assert row["status"] == "REJECTED" and row["reject_reason"] == "not now"
     assert "amt" not in (toy.repo / "dags/toy/pipeline.py").read_text()
+
+
+def test_a_check_a_containment_rule_replaces_is_resolved_only_by_an_exact_containment():
+    from pipeline_agent.healing.verdict import carry_contained, decide
+    before = {"step:validate": "fail", "validate:unparseable_lines:telemetry": "fail",
+              "contain:exactly_the_failing_rows": "fail", "validate:other": "pass"}
+    patched = {"step:validate": "pass", "validate:quarantine_bound:bad_lines": "pass", "validate:other": "pass"}
+    targets = ["contain:exactly_the_failing_rows", "step:validate", "validate:unparseable_lines:telemetry"]
+    after = {**patched, "contain:exactly_the_failing_rows": "pass"}
+    carry_contained(before, after, "validate:unparseable_lines:", True)
+    assert decide(before, after, targets)["verdict"] == "READY_FOR_APPROVAL"
+    after = {**patched, "contain:exactly_the_failing_rows": "fail"}          # other lines were set aside
+    carry_contained(before, after, "validate:unparseable_lines:", False)
+    d = decide(before, after, targets)
+    assert d["verdict"] == "FAILED_VALIDATION" and "validate:unparseable_lines:telemetry" in d["unresolved_targets"]
+    after = {"step:validate": "pass", "validate:other": "pass"}              # a check that vanished for no reason
+    carry_contained(before, after, "validate:quarantine_bound:", True)       # is never carried
+    assert "validate:unparseable_lines:telemetry" in decide(before, after, targets)["unresolved_targets"]

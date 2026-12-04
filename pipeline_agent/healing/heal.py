@@ -15,7 +15,8 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
                         changed_files)
 from .settings import Settings
 from . import triage as T
-from .verdict import (CONTAIN, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
+from ..runtime import quarantine as Q
+from .verdict import (CONTAIN, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
                       decide, merge_detection, select_targets, table_rows)
 
 
@@ -210,6 +211,7 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
         else:
             proofs["containment"] = T.containment_proof(settings, case, run_pipeline)
             before[key], after[key] = FAIL, PASS if proofs["containment"]["ok"] else FAIL
+            carry_contained(before, after, f"validate:{Q.BLOCK}:", proofs["containment"]["ok"])
             if proofs["containment"]["ok"]:
                 # the contained rows stay in the source file: the finding on the file is expected
                 for k in case.detection_keys:

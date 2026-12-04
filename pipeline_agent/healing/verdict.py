@@ -74,6 +74,16 @@ def decide(before: dict, after: dict, target_keys: list, scope_artifacts=(),
             "scope_artifacts": sorted(k for k in artifacts if after.get(k) == FAIL)}
 
 
+def carry_contained(before: dict, after: dict, prefix: str, exact: bool) -> None:
+    """A check that exists only while something is uncontained (``prefix``: the runtime reports it
+    when lines cannot be parsed and no quarantine rule contains them) is no longer reported once a
+    rule contains them. Such a check failing at baseline and absent after the patch passes when
+    the containment proof is exact, and fails otherwise; ``after`` is changed in place."""
+    for k, v in before.items():
+        if k.startswith(prefix) and v == FAIL and k not in after:
+            after[k] = PASS if exact else FAIL
+
+
 def merge_detection(before: dict, after_failing: set, before_failing: set) -> tuple[dict, dict]:
     """Fold detection findings into before/after dicts (firing = fail, silent = pass)."""
     universe = before_failing | after_failing
