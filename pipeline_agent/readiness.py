@@ -401,6 +401,8 @@ class Watcher:
                         sha = _quiet_digest(path)                     # an arriving file: its content is watched too
                         changed, obs["sha"] = (old["sha"] is not None and sha != old["sha"]), sha
                         when = now
+                    if value is None and (st.st_size != old["size"] or st.st_mtime_ns != old["mtime_ns"]):
+                        obs["sha"] = None                             # a digest belongs to one size and time
                     obs.update(size=st.st_size, mtime_ns=st.st_mtime_ns, value=value)
                     if changed:
                         obs["changed_at"], obs["dirty"] = when, True
@@ -420,11 +422,14 @@ class Watcher:
                 obs["dirty"] = True                                   # e.g. its completion signal was withdrawn
             if r.ready and obs.get("dirty"):                          # new or changed, and now ready to be read
                 became.append(rel)
-                self.pending[rel] = r.ready_at or now
+                # ready since it settled, or since whatever else it waited for (its signal, its
+                # last record, its tolerance) was last seen missing
+                self.pending[rel] = max(r.ready_at or 0.0, obs.get("waited_until") or 0.0) or now
                 obs["dirty"] = False
             if not r.ready:
                 arriving[rel] = (sid, r)
                 self.pending.pop(rel, None)
+                obs["waited_until"] = now
             obs["state"] = r.state
         self.arriving = arriving
         self._publish(now)
