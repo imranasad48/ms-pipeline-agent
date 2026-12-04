@@ -11,6 +11,9 @@
     pa pipelines generate --id ID --sources KEY ... --prompt TEXT   generation job (staged, validated, installed, run)
     pa pipelines replace ID [--prompt TEXT] [--sources KEY ...]     the same; the old version serves until it passed
     pa pipelines remove ID --yes                                    DAG, files, table; recorded in the history
+    pa pipelines load-mode ID incremental|full   switch to incremental only if the independence test passes
+    pa pipelines load-mode --all                 the independence test of every pipeline (changes nothing)
+    pa pipelines backfill ID [--periods P ...]   reprocess periods (default: all) in the pipeline's next run, now
     pa contracts validate [--all | ID]       contracts against the schema and the data; exit 1 on errors
     pa learn [--source ID ...]               learn every value detection needs from the data history
     pa profile SOURCE ... [--json] | --list  a deterministic profile of sources (catalog keys or source ids)
@@ -207,6 +210,12 @@ def cmd_status(a) -> int:
             print(f"  last run started by ready files: {t['run_id']}  {len(t['files'])} file(s)  "
                   + (f"ready to recorded {sec['ready_to_recorded']} s" if sec.get("ready_to_recorded") is not None
                      else (t.get("error") or "not reported yet")))
+        if "loads_on_arrival" in det:
+            started = [x for x in det.get("loads_started") or [] if x.get("run_id")]
+            print("loads       " + ("when a pipeline's files have arrived and passed detection" if det["loads_on_arrival"]
+                                    else "on each pipeline's schedule only (loads.on_arrival: false)")
+                  + (f"; last started: {started[-1]['pipeline_id']} ({started[-1]['run_id']}, via {started[-1].get('via')})"
+                     if started else ""))
         inc = st["incidents"]
         print("incidents   " + (", ".join(f"{k}={v}" for k, v in sorted(inc["by_status"].items())) or "none")
               + f"   needs a human: {inc['needs_human']}   found at first evaluation: {inc['backlog']}")
@@ -383,6 +392,74 @@ def _relearn(ws, pid: str) -> None:
         det.main(argv)
 
 
+def _load_mode(ws, a, ids) -> int:
+    from . import loadmode as LM
+    quiet = lambda t: None                                   # noqa: E731
+    if a.all or not a.ids:
+        print(f"{'pipeline':<28} {'mode now':<13} independence test")
+        for pid in ids:
+            now = _contract_mode(ws, pid)
+            try:
+                res = LM.prove(ws, pid, quiet)
+                verdict = ("passes: " if res["ok"] else "fails: ") + res["message"]
+            except Exception as ex:                          # noqa: BLE001
+                verdict = f"could not be run: {type(ex).__name__}: {ex}"
+            print(f"{pid:<28} {now:<13} {verdict[:400]}")
+        return 0
+    if len(a.ids) != 2 or a.ids[0] not in ids or a.ids[1] not in LM.MODES:
+        print("usage: pa pipelines load-mode ID incremental|full   (or --all to test every pipeline)")
+        return 2
+    pid, mode = a.ids
+    try:
+        res = LM.switch(ws, pid, mode, print)
+    except Exception as ex:                                  # noqa: BLE001
+        print(f"{pid}: {type(ex).__name__}: {ex}")
+        return 1
+    if not res["ok"]:
+        print(f"{pid}: REFUSED, stays on full rebuild. {res['message']}")
+        if res["periods"]:
+            print(f"  periods that differ: {', '.join(res['periods'])}")
+        return 1
+    print(f"{pid}: load mode {res['mode']}" + ("" if res["changed"] else " (unchanged)") + f". {res['message']}")
+    if res["changed"]:
+        print("  the next run rebuilds the table in full" + (
+            ", period by period, and proves independence again on the data it reads" if res["mode"] == "incremental" else ""))
+    return 0
+
+
+def _contract_mode(ws, pid) -> str:
+    import yaml
+    try:
+        raw = yaml.safe_load((ws.contracts / f"{pid}.yaml").read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return "?"
+    return (raw.get("destination") or {}).get("mode", "full_refresh")
+
+
+def _backfill(ws, a, ids) -> int:
+    from .dashboard import airflow as afl
+    from .runtime import incremental as INC
+    if len(a.ids) != 1 or a.ids[0] not in ids:
+        print("usage: pa pipelines backfill ID [--periods P ...]")
+        return 2
+    pid = a.ids[0]
+    doc = INC.write_request(ws.state / "internal" / "backfill", pid, a.periods or None, by="pa pipelines backfill")
+    what = f"period(s) {', '.join(a.periods)}" if a.periods else "every period (a full rebuild)"
+    print(f"{pid}: backfill of {what} requested ({doc['id']}); the pipeline's next run does it")
+    af = afl.AirflowCLI.for_workspace(ws)
+    ok, msg = af.is_available()
+    if not ok:
+        print(f"  Airflow is not running, so no run was started now. {msg}")
+        return 0
+    try:
+        af.trigger(pid, f"backfill__{doc['id']}")
+        print(f"  run backfill__{doc['id']} started in Airflow")
+    except afl.AirflowError as ex:
+        print(f"  no run could be started now: {ex}")
+        return 1
+    return 0
+
+
 def cmd_pipelines(a) -> int:
     from .dashboard import airflow as afl
     ws = _ws(a)
@@ -394,6 +471,10 @@ def cmd_pipelines(a) -> int:
             print(f"{pid:<28} -> {_destination(ws, pid) or '?':<26} rows={_rows(ws, _destination(ws, pid))}")
         print(f"{len(ids)} pipeline(s) in {ws.pipelines}")
         return 0
+    if a.action == "load-mode":
+        return _load_mode(ws, a, ids)
+    if a.action == "backfill":
+        return _backfill(ws, a, ids)
     targets = ids if a.all else a.ids
     unknown = [p for p in targets if p not in ids]
     if unknown or not targets:
@@ -571,7 +652,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("value", nargs="?", help="set: a time (2026-11-28T23:59); advance: a duration (30m, 6h, 1d)")
     p.set_defaults(fn=cmd_clock)
     p = sub.add_parser("pipelines", help="list / enable / generate / replace / remove workspace pipelines")
-    p.add_argument("action", choices=["list", "enable", "generate", "replace", "remove"])
+    p.add_argument("action", choices=["list", "enable", "generate", "replace", "remove", "load-mode", "backfill"])
+    p.add_argument("--periods", nargs="+", help="backfill: the periods to reprocess (as file names state them)")
     p.add_argument("ids", nargs="*")
     p.add_argument("--id", help="pipeline id (generate)")
     p.add_argument("--sources", nargs="+", help="catalog keys (see `pa profile --list`)")

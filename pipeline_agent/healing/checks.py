@@ -40,6 +40,8 @@ def runner_argv(settings: Settings, pipeline_root: Path, pid: str, steps: list,
                 "--out", str(out)]
         if rewrite:                                 # a counterfactual read (runtime/rewrite.py)
             argv += ["--rewrite", str(rewrite)]
+        if getattr(settings, "parse_cache", None):  # unchanged files are not parsed again by every test run
+            argv += ["--cache", str(settings.parse_cache)]
         for r in settings.restricted_files:
             argv += ["--restricted", r]
         return argv

@@ -39,6 +39,9 @@ class Settings:
     learned: Path | None = None           # learned values folder
     airflow_snapshot: Path | None = None
     restricted_files: tuple = ()          # glob patterns no component may read (workspace.yaml)
+    # parsed source files kept between healing's test runs (runtime/cache.py). Its own folder: test
+    # runs execute proposed code, so nothing they write is ever read by a real pipeline run
+    parse_cache: Path | None = None
     actor: str | None = None
 
     @classmethod
@@ -48,7 +51,8 @@ class Settings:
                   pipelines_dir=ws.pipelines, contracts_dir=ws.contracts, records_dir=ws.proposals,
                   thresholds=ws.thresholds, learned=ws.learned,
                   airflow_snapshot=ws.airflow_snapshot,
-                  restricted_files=ws.restricted_files, actor=ws.user)
+                  restricted_files=ws.restricted_files, actor=ws.user,
+                  parse_cache=ws.state / "test_run_cache")
         kw.update(over)
         return cls(**kw)
 

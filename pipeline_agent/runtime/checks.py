@@ -198,13 +198,19 @@ def run_check(check: dict, table: pd.DataFrame, ctx) -> CheckResult:
     return _fail(check, table, f"unknown check type {typ!r}")
 
 
-def run_all(checks: list, table: pd.DataFrame, ctx) -> list:
+def run_all(checks: list, table: pd.DataFrame, ctx, whole=None, whole_types=()) -> list:
+    """Every check against ``table``. In an incremental run ``table`` holds the processed periods
+    and ``whole()`` returns the table as it will be after the load: checks of ``whole_types`` run
+    on that (runtime/incremental.py says which and why)."""
     out = []
     for c in checks:
+        on = table
         try:
-            out.append(run_check(c, table, ctx))
+            if whole is not None and c.get("type") in whole_types:
+                on = whole()
+            out.append(run_check(c, on, ctx))
         except Exception as e:                       # a broken check fails; the rest still run
-            out.append(_fail(c, table, f"check raised {type(e).__name__}: {e}"))
+            out.append(_fail(c, on, f"check raised {type(e).__name__}: {e}"))
     return out
 
 

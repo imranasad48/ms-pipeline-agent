@@ -20,10 +20,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 PHASES = ("extract", "transform", "validate", "load")
-LOAD_MODES = ("full_refresh",)
+LOAD_MODES = ("full_refresh", "incremental")
 ENV = {"data_root": "PA_RT_DATA_ROOT", "contracts": "PA_RT_CONTRACTS", "warehouse": "PA_RT_WAREHOUSE",
        "scratch": "PA_RT_SCRATCH", "restricted": "PA_RT_RESTRICTED"}
-OPTIONAL_ENV = {"holds": "PA_RT_HOLDS", "rewrite": "PA_RT_REWRITE", "workspace": "PA_RT_WORKSPACE"}
+OPTIONAL_ENV = {"holds": "PA_RT_HOLDS", "rewrite": "PA_RT_REWRITE", "workspace": "PA_RT_WORKSPACE",
+                "cache": "PA_RT_CACHE", "requests": "PA_RT_REQUESTS"}
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,8 @@ class RunLocations:
     holds: Path | None = None       # the held loads (runtime/holds.py); None: nothing is ever held
     rewrite: Path | None = None     # a counterfactual plan for a test run (runtime/rewrite.py)
     workspace: Path | None = None   # the workspace whose readiness rule applies (pipeline_agent/readiness.py)
+    cache: Path | None = None       # parsed files and built periods kept between runs (runtime/cache.py)
+    requests: Path | None = None    # reprocessing asked for by a person (runtime/incremental.py)
 
     def env(self) -> dict:
         """The runner environment that resolves to these locations in a child process."""
@@ -64,7 +67,13 @@ def from_workspace(ws=None) -> RunLocations:
     ws.apply_timezone()
     return RunLocations(data_root=ws.data_root, contracts=ws.contracts, warehouse=ws.warehouse,
                         scratch=ws.state / "runtime", restricted=ws.restricted_files,
-                        holds=ws.state / "internal" / "holds.json", workspace=ws.root)
+                        holds=ws.state / "internal" / "holds.json", workspace=ws.root,
+                        cache=cache_dir(ws), requests=ws.state / "internal" / "backfill")
+
+
+def cache_dir(ws) -> Path:
+    """Where a workspace keeps parsed files between runs (any run on its data may share it)."""
+    return ws.state / "runtime_cache"
 
 
 def resolve(explicit: RunLocations | None = None) -> RunLocations:

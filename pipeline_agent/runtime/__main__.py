@@ -2,7 +2,7 @@
 
     python -m pipeline_agent.runtime run --pipelines DIR --pid ID --contracts DIR --data-root DIR
                                          --warehouse DB --scratch DIR [--restricted GLOB ...]
-                                         [--holds FILE] [--rewrite PLAN]
+                                         [--holds FILE] [--rewrite PLAN] [--cache DIR]
                                          [--run-id ID] [--out results.json]
 
 The same code path as an Airflow run (extract, transform, validate, load through the Pipeline
@@ -80,13 +80,15 @@ def main(argv=None) -> int:
     p.add_argument("--restricted", action="append", default=[])
     p.add_argument("--holds", type=Path, help="a holds file (runtime/holds.py); default: nothing is held")
     p.add_argument("--rewrite", type=Path, help="a counterfactual plan (runtime/rewrite.py)")
+    p.add_argument("--cache", type=Path, help="keep parsed source files here between runs (runtime/cache.py)")
     p.add_argument("--run-id")
     p.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
     loc = RunLocations(a.data_root.resolve(), a.contracts.resolve(), a.warehouse.resolve(),
                        a.scratch.resolve(), tuple(a.restricted),
                        holds=a.holds.resolve() if a.holds else None,
-                       rewrite=a.rewrite.resolve() if a.rewrite else None)
+                       rewrite=a.rewrite.resolve() if a.rewrite else None,
+                       cache=a.cache.resolve() if a.cache else None)
     res = run(a.pipelines, a.pid, loc, a.run_id, log=lambda t: print(t, flush=True))
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)

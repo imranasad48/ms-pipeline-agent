@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +40,7 @@ from ..contracts import periods as P
 
 SOURCE_FILE, PERIOD = "_source_file", "_period"
 NOT_READY = ("arriving", "incomplete")         # a file left out because it is not ready to be read
+REMOVED = "removed"                            # loaded earlier, gone from the data root now (incremental)
 PANDAS_DTYPE = {"string": "string", "int64": "Int64", "float64": "Float64", "bool": "boolean",
                 "date": "string", "datetime": "string"}
 
@@ -61,6 +63,9 @@ class FileRead:
     corrupt: list = field(default_factory=list, repr=False)       # [(line number, raw text)] the reader could not parse
     quarantined: list = field(default_factory=list, repr=False)   # rows set aside (runtime/quarantine.py)
     rows_as_read: int = 0          # records and unparseable lines before any row was set aside
+    digest: str = ""               # sha1 of the file's bytes (empty when it was not read)
+    deferred: bool = False         # listed but not loaded: unchanged since the last load (incremental)
+    ready_at: str | None = None    # UTC time from which the file was ready to be read, as far as known
 
 
 def null_tokens() -> tuple:
@@ -90,36 +95,110 @@ def list_files(spec, data_root: Path, restricted=()) -> list:
     return [(rel, None)]
 
 
-def read_source(spec, data_root: Path, restricted=(), tokens=None, gate=None) -> list[FileRead]:
-    """Every file of one compiled source (detection.manifest.SourceSpec), parsed by the shared reader.
-    With a ``gate`` (pipeline_agent/readiness.py), a file that is not ready is not opened: it is
-    listed with status ``arriving`` (or ``incomplete``, past its tolerance) and no read sees it."""
+def parse_file(spec, data_root: Path, rel: str, label, tokens, cache=None, digest: str | None = None) -> FileRead:
+    """One file through the shared reader, or from the parse cache (runtime/cache.py) when a file
+    with the same bytes was parsed with the same reader settings before."""
     from ..detection.readers import profile_file
     from ..detection.schedule import _slot
-    tokens = null_tokens() if tokens is None else tokens
-    out = []
-    waiting = {}
+    from . import cache as PC
+    path = Path(data_root) / rel
+    shown = rel + (f"#{spec.table}" if spec.table else "")
+    skey = None
+    if digest is None:
+        try:
+            digest = PC.file_digest(path)
+        except OSError:
+            digest = ""
+    if cache is not None and digest:
+        skey = PC.settings_key(spec, tokens)
+        hit = cache.get(skey, digest)
+        if hit is not None:
+            return FileRead(shown, label, hit["status"], hit["detail"], hit["rows"], hit["size"],
+                            hit["columns"], hit["records"], corrupt=hit["corrupt"],
+                            rows_as_read=hit["rows_as_read"], digest=digest)
+    prof = profile_file(_slot(spec, Path(data_root), rel, None, None), spec, tokens)
+    f = FileRead(prof.rel, label, prof.status, prof.detail, prof.row_count, prof.size,
+                 list(prof.columns), list(prof.records),
+                 corrupt=_raw_lines(path, prof.corrupt_lines, spec),
+                 rows_as_read=prof.row_count + len(prof.corrupt_lines), digest=digest)
+    if skey is not None and prof.status != "missing":
+        try:
+            same = PC.file_digest(path) == digest          # not a file that changed while it was parsed
+        except OSError:
+            same = False
+        if same:
+            cache.put(skey, digest, {"status": f.status, "detail": f.detail, "rows": f.rows, "size": f.size,
+                                     "columns": f.columns, "records": f.records, "corrupt": f.corrupt,
+                                     "rows_as_read": f.rows_as_read})
+    return f
+
+
+def assess(spec, data_root: Path, restricted, gate) -> dict:
+    """rel -> Readiness of the files of the source (nothing without a gate)."""
+    out = {}
     if gate is not None:
         from .. import readiness as R
         for rel, per in R.source_files(spec, data_root, restricted):
             r = gate.assess(spec, rel, R.available_at(spec, rel, per, data_root))
-            if r is not None and not r.ready:
-                waiting[rel] = r
-    for rel, label in list_files(spec, data_root, restricted):
-        if rel in waiting:
-            try:
-                size = (Path(data_root) / rel).stat().st_size
-            except OSError:
-                size = 0
-            out.append(FileRead(rel + (f"#{spec.table}" if spec.table else ""), label, waiting[rel].state,
-                                waiting[rel].reason, size=size))
-            continue
-        prof = profile_file(_slot(spec, Path(data_root), rel, None, None), spec, tokens)
-        out.append(FileRead(prof.rel, label, prof.status, prof.detail, prof.row_count, prof.size,
-                            list(prof.columns), list(prof.records),
-                            corrupt=_raw_lines(Path(data_root) / rel, prof.corrupt_lines, spec),
-                            rows_as_read=prof.row_count + len(prof.corrupt_lines)))
+            if r is not None:
+                out[rel] = r
     return out
+
+
+def not_ready(spec, data_root: Path, restricted, gate) -> dict:
+    """rel -> Readiness of the files of the source that are not ready to be read."""
+    return {rel: r for rel, r in assess(spec, data_root, restricted, gate).items() if not r.ready}
+
+
+def _utc(ts: float) -> str:
+    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
+def list_source(spec, data_root: Path, restricted=(), gate=None) -> list[FileRead]:
+    """Every file of the source, listed and fingerprinted but not parsed: a file that is not ready
+    with its state, every other one as a stub (``deferred``) carrying its content digest and the
+    time it was ready (the readiness rule's, else the file's last change)."""
+    from . import cache as PC
+    seen = assess(spec, data_root, restricted, gate)
+    out = []
+    for rel, label in list_files(spec, data_root, restricted):
+        r = seen.get(rel)
+        if r is not None and not r.ready:
+            out.append(waiting_file(spec, data_root, rel, label, r))
+            continue
+        path = Path(data_root) / rel
+        try:
+            st = path.stat()
+            digest, size, at = PC.file_digest(path), st.st_size, st.st_mtime
+        except OSError:
+            digest, size, at = "", 0, None
+        if r is not None and (r.ready_at or r.since):
+            at = max(at or 0.0, r.ready_at or r.since)
+        if at:
+            at = min(at, time.time())                       # a stamped time later than now says nothing
+        out.append(FileRead(rel + (f"#{spec.table}" if spec.table else ""), label, "ok", size=size,
+                            digest=digest, deferred=True, ready_at=_utc(at) if at else None))
+    return out
+
+
+def waiting_file(spec, data_root: Path, rel: str, label, r) -> FileRead:
+    try:
+        size = (Path(data_root) / rel).stat().st_size
+    except OSError:
+        size = 0
+    return FileRead(rel + (f"#{spec.table}" if spec.table else ""), label, r.state, r.reason, size=size)
+
+
+def read_source(spec, data_root: Path, restricted=(), tokens=None, gate=None, cache=None) -> list[FileRead]:
+    """Every file of one compiled source (detection.manifest.SourceSpec), parsed by the shared reader.
+    With a ``gate`` (pipeline_agent/readiness.py), a file that is not ready is not opened: it is
+    listed with status ``arriving`` (or ``incomplete``, past its tolerance) and no read sees it.
+    With a ``cache`` (runtime/cache.py) a file whose bytes were parsed before is not parsed again."""
+    tokens = null_tokens() if tokens is None else tokens
+    waiting = not_ready(spec, data_root, restricted, gate)
+    return [waiting_file(spec, data_root, rel, label, waiting[rel]) if rel in waiting
+            else parse_file(spec, data_root, rel, label, tokens, cache)
+            for rel, label in list_files(spec, data_root, restricted)]
 
 
 def _raw_lines(path: Path, numbers: list, spec) -> list:
@@ -170,7 +249,10 @@ class Sources:
     """What the transform sees: the sources of its contract, read once by the extract phase."""
 
     def __init__(self, specs: dict, files: dict, tokens=(), as_read: dict | None = None,
-                 optional: dict | None = None):
+                 optional: dict | None = None, loader=None):
+        # loader(source_id): loads, in place, the files of a source an incremental run left alone
+        # (runtime/incremental.py); only the validate phase reads a source whole
+        self._loader = loader
         self._optional = {k: set(v) for k, v in (optional or {}).items()}   # source_id -> optional columns
         self._specs = specs            # source_id -> SourceSpec
         self._files = files            # source_id -> [FileRead]
@@ -217,9 +299,11 @@ class Sources:
         if unknown:
             raise SourceError(f"{source_id}: aliases name undeclared column(s) {unknown}")
         rows, extra = [], []
+        if self._loader is not None and any(f.deferred for f in self._files.get(source_id, [])):
+            self._loader(source_id)
         for f in self._files.get(source_id, []):
-            if f.status in NOT_READY:
-                continue                        # not ready: left out of every read, recorded by the run
+            if f.status in NOT_READY or f.status == REMOVED:
+                continue                        # not ready, or gone: left out of every read, recorded by the run
             if f.status not in ("ok", "empty"):
                 if skip_unreadable:
                     continue

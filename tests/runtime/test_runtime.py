@@ -70,7 +70,7 @@ def test_runtime_contract_errors_are_specific():
     raw["validation_checks"].append({"id": "ride_ref_unique", "type": "unique", "params": {"columns": ["x"]}})
     raw["steps"] = [{"id": "x", "file": "f", "function": "x", "description": "d"}]
     raw["orchestration"]["schedule"] = "every day"
-    raw["destination"]["mode"] = "incremental"
+    raw["destination"]["mode"] = "append"               # not a load mode (incremental is one now)
     errs = "\n".join(validate_contract(raw))
     for needle in ("unknown check type 'row_cnt'", "unknown parameter 'extra'", "columns: must be a non-empty list",
                    "duplicate check id 'ride_ref_unique'", "a runtime contract has no steps",
