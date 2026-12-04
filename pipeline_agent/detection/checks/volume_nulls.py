@@ -89,5 +89,6 @@ def check_volume_nulls(spec: SourceSpec, profiles: list[FileProfile],
             spec.source_id, f"nulls.spike:{col}", "volume_nulls",
             resolve_severity(cfg, "nulls.spike", col in spec.key_columns),
             {"baseline_null_rate": base, "max_null_rate": round(thr, 4)},
-            {"files_affected": len(per_file), "per_file": per_file}, list(per_file)))
+            {"files_affected": len(per_file), "per_file": per_file,
+             "row_rule": {"rule": "null", "column": col}}, list(per_file)))
     return findings

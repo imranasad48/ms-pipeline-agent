@@ -84,5 +84,7 @@ def check_series(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) ->
     for col, per_file in sorted(flats.items()):
         out.append(emit(ctx, spec, "series", f"series.flatline:{col}", "series.flatline", False,
                         {"min_run_flagged": min_run, "column": col},
-                        {f: {"entities": d} for f, d in per_file.items()}))
+                        {f: {"entities": d} for f, d in per_file.items()},
+                        rule={"rule": "frozen_run", "columns": [col], "entity_column": ent_col,
+                              "time_column": time_col, "min_run": min_run}))
     return out

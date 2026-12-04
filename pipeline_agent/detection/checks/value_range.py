@@ -110,6 +110,16 @@ def check_value_range(spec: SourceSpec, profiles: list[FileProfile], ctx: Contex
             out["max_exclusive"] = True
         return out
 
+    def row_rule(col):
+        lo, lo_x, hi, hi_x, _, _ = bounds[col]
+        rule = {"rule": "out_of_range", "column": col}
+        if lo is not None:
+            rule["min_exclusive" if lo_x else "min"] = lo
+        if hi is not None:
+            rule["max_exclusive" if hi_x else "max"] = hi
+        return rule
+
     return [emit(ctx, spec, "value_range", f"value_range.out_of_bounds:{col}",
-                 "value_range.out_of_bounds", col in spec.key_columns, expected(col), per_file)
+                 "value_range.out_of_bounds", col in spec.key_columns, expected(col), per_file,
+                 rule=row_rule(col))
             for col, per_file in sorted(hits.items())]

@@ -43,6 +43,20 @@ def pair_renames(spec: SourceSpec, prof: FileProfile, missing: list, new: list,
     return pairs
 
 
+LAYOUT_KINDS = ("schema.column_order", "schema.header_row_shift", "schema.sheet_renamed")
+
+
+def _row_rule(check_id: str, kind: str) -> dict | None:
+    """The row rule (contracts/rowrules.py) of a schema finding, where one describes it."""
+    if kind == "schema.corrupt_line":
+        return {"rule": "unparseable"}
+    if kind == "schema.new_column":
+        return {"rule": "extra_column", "column": check_id.split(":", 1)[1]}
+    if kind in LAYOUT_KINDS:
+        return {"rule": "layout"}
+    return None
+
+
 def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) -> list[Finding]:
     """Compare each readable file's header/types to the manifest's expected_schema."""
     cfg = ctx.cfg(spec)
@@ -61,7 +75,7 @@ def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) ->
         if p.corrupt_lines:
             hit("schema.corrupt_line", "schema.corrupt_line", False, p.rel,
                 {"corrupt_lines": len(p.corrupt_lines), "of": p.row_count + len(p.corrupt_lines),
-                 "first_line_numbers": p.corrupt_lines[:10]}, {"corrupt_lines": 0})
+                 "first_line_numbers": p.corrupt_lines[:10], "line_numbers": list(p.corrupt_lines)}, {"corrupt_lines": 0})
         if spec.format == "xlsx":
             if spec.sheet and spec.sheet not in p.sheet_names:
                 hit("schema.sheet_renamed", "schema.sheet_renamed", False, p.rel,
@@ -111,5 +125,6 @@ def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) ->
         findings.append(Finding(
             spec.source_id, check_id, "schema", resolve_severity(cfg, kind, is_key),
             {"column_contract": expected},
-            {"files_affected": len(per_file), "per_file": per_file}, list(per_file)))
+            {"files_affected": len(per_file), "per_file": per_file,
+             **({"row_rule": rule} if (rule := _row_rule(check_id, kind)) else {})}, list(per_file)))
     return findings

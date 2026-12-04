@@ -55,7 +55,8 @@ def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context)
             {"files_expected": len(profiles),
              **({"late_tolerance_hours": tol_h}
                 if kind.endswith("late_file") else {})},
-            {"files_affected": len(per_file), "per_file": per_file}, list(per_file)))
+            {"files_affected": len(per_file), "per_file": per_file,
+             **({"row_rule": {"rule": "arrival"}} if kind.endswith("late_file") else {})}, list(per_file)))
     return findings
 
 

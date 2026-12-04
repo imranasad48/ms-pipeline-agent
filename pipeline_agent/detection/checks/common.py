@@ -10,12 +10,16 @@ from .context import Context
 
 
 def emit(ctx: Context, spec: SourceSpec, family: str, check_id: str, kind: str,
-         is_key: bool, expected: dict, per_file: dict) -> Finding:
-    """Build a Finding for one check on one source, listing every affected file."""
+         is_key: bool, expected: dict, per_file: dict, rule: dict | None = None) -> Finding:
+    """Build a Finding for one check on one source, listing every affected file. ``rule``: the row
+    rule (contracts/rowrules.py) that says deterministically which rows or which deviation the
+    finding points at; it travels with the evidence as ``observed.row_rule``."""
     ctx.stats.fire(check_id)
+    observed = {"files_affected": len(per_file), "per_file": per_file}
+    if rule:
+        observed["row_rule"] = rule
     return Finding(spec.source_id, check_id, family,
-                   resolve_severity(ctx.config, kind, is_key), expected,
-                   {"files_affected": len(per_file), "per_file": per_file}, list(per_file))
+                   resolve_severity(ctx.config, kind, is_key), expected, observed, list(per_file))
 
 
 def parse_ts(value) -> dt.datetime | None:

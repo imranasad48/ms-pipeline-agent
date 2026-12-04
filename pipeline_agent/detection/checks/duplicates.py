@@ -52,5 +52,6 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
                 key != ("*",) and any(c in spec.key_columns for c in key),
                 {"max_duplicate_keys": tolerance},
                 {r: {"duplicate_keys": n, "extra_copies": c, "examples": examples}
-                 for r, c in sorted(files.items())}))
+                 for r, c in sorted(files.items())},
+                rule={"rule": "repeat", "key": list(key)}))
     return findings

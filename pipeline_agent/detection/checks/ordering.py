@@ -50,9 +50,10 @@ def check_ordering(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) 
         out.append(emit(ctx, spec, "out_of_order", f"ordering.out_of_window:{col}",
                         "ordering.out_of_window", False,
                         {"within": "declared file window", "slack_minutes": cfg["window_slack_minutes"]},
-                        outside))
+                        outside, rule={"rule": "misfiled", "column": col}))
     if descending:
         out.append(emit(ctx, spec, "out_of_order", f"ordering.non_monotonic:{col}",
                         "ordering.non_monotonic", False,
-                        {"max_descents_per_file": cfg["max_descents"]}, descending))
+                        {"max_descents_per_file": cfg["max_descents"]}, descending,
+                        rule={"rule": "order", "column": col}))
     return out

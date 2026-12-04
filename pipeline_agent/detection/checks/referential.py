@@ -87,6 +87,15 @@ def check_referential(manifests, business_date: dt.date, ctx: Context, profiles_
     return out
 
 
+def orphan_rule(col: str, values: set) -> dict | None:
+    """The row rule of an orphan finding: the rows whose `col` holds one of the orphan values. A
+    finding with more distinct orphan values than a rule may list carries no rule."""
+    from ...contracts.rowrules import VALUES_CAP
+    if len(values) > VALUES_CAP:
+        return None
+    return {"rule": "orphan", "column": col, "values": sorted(values, key=str)}
+
+
 def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> None:
     cfg = ctx.cfg(child)["referential"]
     ccol = ref.child[1]
@@ -95,6 +104,7 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
         return
     parent_keys = None
     orphans = {}
+    values: set = set()
     for p in profiles:
         ctx.stats.evaluate("referential.orphan")
         vals = [r.get(ccol) for r in p.records if r.get(ccol) not in (None, "")]
@@ -115,12 +125,13 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
         if bad and len(bad) / len(vals) > cfg["max_orphan_rate"]:
             orphans[p.rel] = {"orphans": len(bad), "of": len(vals),
                               "examples": sorted(set(map(str, bad)))[:3]}
+            values |= set(bad)
     if orphans:
         out[child.fingerprint].append(emit(
             ctx, child, "referential", f"referential.orphan:{ccol}->{ref.label}",
             "referential.orphan", ccol in child.key_columns,
             {"child_keys_subset_of": ref.label, "parent_required_days": cfg["required_days"]},
-            orphans))
+            orphans, rule=orphan_rule(ccol, values)))
 
 
 def _check_closed_sets(specs: dict, ctx: Context, profiles_of, out) -> None:
@@ -132,6 +143,7 @@ def _check_closed_sets(specs: dict, ctx: Context, profiles_of, out) -> None:
                 continue
             domain = set(entry["values"])
             orphans = {}
+            values: set = set()
             for p in profiles_of(spec):
                 if not p.readable or not p.records:
                     continue
@@ -141,8 +153,10 @@ def _check_closed_sets(specs: dict, ctx: Context, profiles_of, out) -> None:
                 if bad:
                     orphans[p.rel] = {"orphans": len(bad), "of": len(vals),
                                       "examples": sorted(set(map(str, bad)))[:3]}
+                    values |= set(bad)
             if orphans:
                 out[spec.fingerprint].append(emit(
                     ctx, spec, "referential", f"referential.unknown_value:{col}",
                     "referential.orphan", col in spec.key_columns,
-                    {"values_subset_of": "the closed set learned from the history"}, orphans))
+                    {"values_subset_of": "the closed set learned from the history"}, orphans,
+                    rule=orphan_rule(col, values)))
