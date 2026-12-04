@@ -128,4 +128,12 @@ bin/pa            launcher
 folder is only ever copied. `pa evaluation score --mapped-sources-only` limits precision to the sources
 the generator injects into.
 
+`pa evaluation healing --types all` is the healing evaluation: one case per failure type (the first
+injection detection raised an incident on) goes through the production path in a scratch workspace
+(detection pass, triage, the worker's heal job, held loads) and the end state is judged against the
+tables the unpatched pipeline builds from clean data. The expected outcome per type is
+`types.<type>.expected` in `mapping.yaml`; the result is `results/healing_eval/table.md` with the
+evidence of every case beside it (`pipeline_agent/evaluation/healing_eval.py` states the rules).
+`--stage prepare|heal|judge|report` runs one step, `--max-agent-runs N` caps the agent runs.
+
 Requirements: Python 3.11+ (`requirements.txt` pins the tested environment), Docker for Airflow.

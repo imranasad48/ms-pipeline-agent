@@ -229,8 +229,7 @@ def swap_files(ctx: Ctx, c: dict) -> list:
     if glob:
         return sorted(str(p.relative_to(sdata)) for p in sdata.glob(glob))
     if "/" not in tgt:
-        from ..contracts import paths as P
-        return [P.relative(_spec(ctx, c["source_id"]).path_pattern)]
+        return [_spec(ctx, c["source_id"]).path_pattern.split("}/", 1)[-1]]
     if "*" in tgt:
         return sorted(str(p.relative_to(sdata)) for p in sdata.glob(tgt))
     return [tgt]
