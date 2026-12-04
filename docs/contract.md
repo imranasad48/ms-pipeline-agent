@@ -64,6 +64,64 @@ destination: {type: sqlite, table: rentals, path: "${WAREHOUSE_DB}", load_time_c
 | `steps` | no | `[{id, file, function, description}]`: the functions of a pipeline written before the runtime. Not allowed in a runtime contract |
 | `validation_checks` | runtime: yes | `[{id, type, description, params}]`: assertions about the **destination table**, run before the table is swapped in. They are never source checks. In a runtime contract each `type` is one of the [runtime check types](runtime.md#contract-additions-for-runtime-pipelines) with exactly its parameters. A `referential_integrity` entry is an error: write it under `references` |
 | `build` | no | `{test_db, attempts_used, status}` from the generation run |
+| `quarantine` | no (runtime contracts) | row rules that **contain** instead of block, per source ([Quarantine](#quarantine)). Absent by default: a new pipeline blocks |
+| `optional_columns` | no (runtime contracts) | `{source id: [column, ...]}`: columns of that source's `expected_schema` a file may lack ([Optional columns](#optional-columns)) |
+
+## Quarantine
+
+By default a bad row blocks the load: a validation check fails and the table keeps its last good
+state. A contract may instead declare that the rows a rule selects are **set aside**: they never
+reach the transform, the good rows load, and the rows set aside are kept in the warehouse table
+`_pa_quarantine` with the reason, source file, period and original values
+([docs/runtime.md](runtime.md#quarantine)).
+
+```yaml
+quarantine:
+  - id: temperature_impossible        # identifier, unique in the contract
+    source: readings                  # a source of this contract
+    rule: out_of_range                # out_of_range | null | orphan | frozen_run | unparseable
+    column: temp_c
+    min: -40                          # out_of_range: min, max, min_exclusive, max_exclusive (at least one)
+    max: 60
+    max_fraction: 0.02                # required: the largest share of ONE file's rows this rule may set aside
+    description: sensor glitches      # optional
+```
+
+| rule | parameters | selects |
+|---|---|---|
+| `out_of_range` | `column`, bounds | rows whose numeric value is outside the bounds |
+| `null` | `column` | rows where the column is null (or a null token) |
+| `orphan` | `column`, `parent: [{source, column}, ...]` (sources of this contract) | rows whose value is in none of the parent columns as read by the same run |
+| `frozen_run` | `columns`, `min_run` (the source needs `series`) | per entity in time order, `min_run` or more identical readings in a row: every reading of the run **after its first** (the first is the last value that was measured) |
+| `unparseable` | none (format `jsonl`) | lines the reader cannot parse, kept with their raw text |
+
+Rules:
+
+* `max_fraction` is part of what a person approves. When a rule would set aside a larger share of
+  any one file, the check `quarantine_bound:<rule id>` fails and the run stops: nothing loads and
+  nothing is set aside. A flood of bad rows is a broken file, not a few bad rows.
+* Lines a reader cannot parse are never skipped silently. Without an `unparseable` rule for the
+  source, the check `unparseable_lines:<source id>` fails the run.
+* A rule is added by a healing proposal of kind CONTAIN, which a person approves. Its validation
+  proves that exactly the rows the incident's findings select are set aside and that the rest of
+  the table is unchanged.
+* `quarantine` and `optional_columns` are declared per pipeline, at the top level: two pipelines
+  reading the same source may treat its rows differently, and the source declaration they share
+  stays identical.
+
+## Optional columns
+
+```yaml
+optional_columns:
+  shipments: [hub_code]
+```
+
+A column listed here stays in the source's `expected_schema` (type and all) but a file may lack
+it: the runtime reads it as null there, and detection does not raise `schema.missing_column` for
+this pipeline. Marking a column optional is a contract change a person approves; healing accepts
+it only when **nothing uses the column**: the pipeline is run with the column removed from every
+file and with the column filled in every record, and both runs must pass every check and build the
+same table. If a destination column or a check depends on it, the incident is escalated instead.
 
 ## Source
 

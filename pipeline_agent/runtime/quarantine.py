@@ -1,0 +1,153 @@
+"""The quarantine path: rows a contract's ``quarantine`` rules set aside instead of blocking the load.
+
+A contract may declare, per source, row rules that CONTAIN (docs/contract.md, "Quarantine"):
+
+    quarantine:
+      - {id: temperature_out_of_range, source: readings, rule: out_of_range, column: temp_c,
+         min: -40, max: 60, max_fraction: 0.05}
+
+The extract phase evaluates every rule on the records of each file as read (the shared row rules,
+contracts/rowrules.py), takes the selected rows out of what the transform sees and keeps them, with
+the reason, the source file, its period and the original values. Nothing a pipeline module does can
+reach a quarantined row, so a pipeline gains containment from its contract alone.
+
+  * No rule is declared by default: a newly generated pipeline blocks. A rule is added by a
+    proposal a human approves.
+  * Every rule states ``max_fraction``: the largest share of ONE file's rows it may set aside. The
+    validate phase reports one check per rule, ``quarantine_bound:<rule id>``, which fails (and
+    the run with it: the live table is left as it was) when any file exceeds it. A flood is
+    never quietly quarantined.
+  * Lines a line-based reader could not parse are never skipped silently. They are always counted
+    and kept with their raw text. Without an ``unparseable`` rule for their source the check
+    ``unparseable_lines:<source id>`` fails the run (block); with one they are contained within
+    its bound.
+  * The load phase writes the rows set aside to ``_pa_quarantine`` in the same warehouse (the
+    pipeline's previous quarantine rows are replaced: full refresh), and the extract phase records
+    the count per rule in ``_pa_run_quarantine``.
+"""
+from __future__ import annotations
+
+import json
+
+from ..contracts import rowrules as RR
+
+UNPARSEABLE = "unparseable"
+BOUND, BLOCK = "quarantine_bound", "unparseable_lines"
+
+
+def rules_of(raw: dict) -> list:
+    return [r for r in raw.get("quarantine") or [] if isinstance(r, dict)]
+
+
+def check_ids(raw: dict) -> list:
+    """The ids of the checks the validate phase adds for the declared rules."""
+    return [f"{BOUND}:{r['id']}" for r in rules_of(raw)]
+
+
+def _select_rule(r: dict, spec) -> dict:
+    """The contract rule as a row rule (contracts/rowrules.py)."""
+    kind = r["rule"]
+    if kind == "out_of_range":
+        return {"rule": kind, "column": r["column"], **{k: r[k] for k in RR.BOUND_KEYS if k in r}}
+    if kind in ("null", "orphan"):
+        return {"rule": kind, "column": r["column"]}
+    return {"rule": kind, "columns": list(r["columns"]), "min_run": r["min_run"],
+            "entity_column": spec.series["entity_column"], "time_column": spec.series["time_column"]}
+
+
+def _parent_keys(r: dict, files: dict) -> set:
+    keys = set()
+    for p in r["parent"]:
+        for f in files.get(p["source"], []):
+            keys |= {rec.get(p["column"]) for rec in f.records if rec.get(p["column"]) is not None}
+    return keys
+
+
+def apply(raw: dict, specs: dict, files: dict, tokens=()) -> None:
+    """Evaluate the contract's rules on the files as read (in place): selected rows leave
+    ``records`` and are kept in ``quarantined``; unparseable lines are kept there too. Every rule is
+    evaluated on the records as read, so one rule never changes what another selects."""
+    picked: dict = {}                               # id(file) -> {row index: (rule, reason)}
+    declared_unparseable = {r["source"]: r for r in rules_of(raw) if r["rule"] == UNPARSEABLE}
+    for r in rules_of(raw):
+        if r["rule"] == UNPARSEABLE:
+            continue
+        spec = specs[r["source"]]
+        rule = _select_rule(r, spec)
+        parents = _parent_keys(r, files) if r["rule"] == "orphan" else None
+        for f in files.get(r["source"], []):
+            if f.status != "ok" or not f.records:
+                continue
+            for i, why in RR.select(rule, f.records, tokens, parent_keys=parents).items():
+                picked.setdefault(id(f), {}).setdefault(i, (r, why))
+    for sid, fl in files.items():
+        for f in fl:
+            f.rows_as_read = len(f.records) + len(getattr(f, "corrupt", []) or [])
+            out = []
+            for line, text in getattr(f, "corrupt", []) or []:
+                r = declared_unparseable.get(sid)
+                out.append({"rule_id": r["id"] if r else f"{BLOCK}:{sid}", "rule": UNPARSEABLE,
+                            "reason": f"line {line} is not a parsable record", "source_id": sid,
+                            "source_file": f.rel, "period": f.period, "row": line, "original": text})
+            mine = picked.get(id(f), {})
+            for i in sorted(mine):
+                r, why = mine[i]
+                out.append({"rule_id": r["id"], "rule": r["rule"], "reason": why, "source_id": sid,
+                            "source_file": f.rel, "period": f.period, "row": i,
+                            "original": json.dumps(f.records[i], default=str, sort_keys=True)})
+            if mine:
+                f.records = [rec for i, rec in enumerate(f.records) if i not in mine]
+                f.rows = len(f.records)
+            f.quarantined = out
+
+
+def entries(files: dict) -> list:
+    return [q for fl in files.values() for f in fl for q in (getattr(f, "quarantined", None) or [])]
+
+
+def outcomes(raw: dict, files: dict) -> list:
+    """One record per declared rule, plus one per source with unparseable lines and no rule for
+    them: rows set aside, files touched, the worst share of one file, the bound, within it or not."""
+    out = []
+    declared = rules_of(raw)
+    by_rule: dict = {}
+    for fl in files.values():
+        for f in fl:
+            for q in getattr(f, "quarantined", None) or []:
+                by_rule.setdefault(q["rule_id"], {}).setdefault(f.rel, [0, getattr(f, "rows_as_read", f.rows)])[0] += 1
+    for r in declared:
+        per = by_rule.pop(r["id"], {})
+        worst = max((n / max(of, 1) for n, of in per.values()), default=0.0)
+        out.append({"rule_id": r["id"], "rule": r["rule"], "source_id": r["source"],
+                    "rows": sum(n for n, _ in per.values()), "files": len(per), "worst_fraction": round(worst, 6),
+                    "max_fraction": float(r["max_fraction"]), "within_bound": worst <= float(r["max_fraction"]),
+                    "worst_file": max(per, key=lambda k: per[k][0] / max(per[k][1], 1)) if per else None})
+    for rid, per in sorted(by_rule.items()):            # unparseable lines nobody declared a rule for
+        worst = max((n / max(of, 1) for n, of in per.values()), default=0.0)
+        out.append({"rule_id": rid, "rule": UNPARSEABLE, "source_id": rid.split(":", 1)[1],
+                    "rows": sum(n for n, _ in per.values()), "files": len(per), "worst_fraction": round(worst, 6),
+                    "max_fraction": None, "within_bound": False, "worst_file": sorted(per)[0]})
+    return out
+
+
+def check_results(raw: dict, files: dict) -> list:
+    """The validate phase's checks for the quarantine: the bound of every declared rule, and a
+    failing check per source whose unparseable lines no rule contains."""
+    from .checks import CheckResult
+    res = []
+    for o in outcomes(raw, files):
+        total = sum(getattr(f, "rows_as_read", f.rows) for f in files.get(o["source_id"], []))
+        if o["max_fraction"] is None:
+            res.append(CheckResult(o["rule_id"], BLOCK, False, total, o["rows"], [],
+                                   f"{o['rows']} line(s) of {o['source_id']} could not be parsed (first file: "
+                                   f"{o['worst_file']}); no quarantine rule contains unparseable lines of this "
+                                   "source, so the load is blocked",
+                                   "lines the reader cannot parse are never skipped silently"))
+            continue
+        ok = o["within_bound"]
+        res.append(CheckResult(
+            f"{BOUND}:{o['rule_id']}", BOUND, ok, total, 0 if ok else o["rows"], [],
+            "" if ok else (f"rule {o['rule_id']} would set aside {o['worst_fraction']:.1%} of the rows of "
+                           f"{o['worst_file']}, above its bound of {o['max_fraction']:.1%}: too many to contain"),
+            f"rule {o['rule_id']} ({o['rule']}) sets aside at most {o['max_fraction']:.1%} of one file's rows"))
+    return res

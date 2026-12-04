@@ -1,12 +1,13 @@
 """Run metadata in the warehouse: what every run read, built, checked and wrote.
 
-Four tables, created on first use, written by the runtime only (pipelines never touch them):
+Six tables, created on first use, written by the runtime only (pipelines never touch them):
 
   _pa_runs            one row per (pipeline_id, run_id)
       pipeline_id, run_id        the pipeline and the run (Airflow run id, or the runner's)
       contract_version           `version` of the contract the run used
       origin                     airflow | runner (a test run by a generation job or healing)
-      status                     running | succeeded | failed
+      status                     running | succeeded | failed | held (the load was held before
+                                 anything was read, runtime/holds.py; `error` says why)
       phase                      the phase running now, or the one that failed (extract,
                                  transform, validate, load); 'done' after a successful load
       started_at, finished_at    UTC ISO 8601 (finished_at null while running)
@@ -27,6 +28,14 @@ Four tables, created on first use, written by the runtime only (pipelines never 
                       rows_checked, failing_rows, sample_json (up to 5 offending rows), message,
                       description
 
+  _pa_run_quarantine  one row per (pipeline_id, run_id, quarantine rule): rule, source_id, rows set
+                      aside, files touched, worst_fraction (largest share of one file), max_fraction
+                      (the rule's bound; null for unparseable lines no rule contains), within_bound
+  _pa_quarantine      the rows currently set aside for each pipeline (replaced by every load):
+                      run_id, rule_id, rule, reason, source_id, source_file, period, row (record
+                      index in the file as read; the line number for an unparseable line), original
+                      (the record as JSON, or the raw line), quarantined_at
+
 Dashboards read "the latest run of a pipeline" as the _pa_runs row with the greatest started_at
 for that pipeline_id, and join the other three tables on (pipeline_id, run_id). Every write is a
 short transaction with a busy timeout, so concurrent pipelines can record at the same time.
@@ -38,7 +47,8 @@ import json
 import sqlite3
 from pathlib import Path
 
-TABLES = ("_pa_runs", "_pa_run_sources", "_pa_run_files", "_pa_check_results")
+TABLES = ("_pa_runs", "_pa_run_sources", "_pa_run_files", "_pa_check_results", "_pa_run_quarantine")
+QUARANTINE = "_pa_quarantine"
 DDL = """
 CREATE TABLE IF NOT EXISTS _pa_runs (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, contract_version INTEGER, origin TEXT,
@@ -57,6 +67,14 @@ CREATE TABLE IF NOT EXISTS _pa_check_results (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, check_id TEXT NOT NULL, check_type TEXT,
   passed INTEGER, rows_checked INTEGER, failing_rows INTEGER, sample_json TEXT, message TEXT,
   description TEXT, PRIMARY KEY (pipeline_id, run_id, check_id));
+CREATE TABLE IF NOT EXISTS _pa_run_quarantine (
+  pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, rule_id TEXT NOT NULL, rule TEXT, source_id TEXT,
+  rows INTEGER, files INTEGER, worst_fraction REAL, max_fraction REAL, within_bound INTEGER,
+  PRIMARY KEY (pipeline_id, run_id, rule_id));
+CREATE TABLE IF NOT EXISTS _pa_quarantine (
+  pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, rule_id TEXT NOT NULL, rule TEXT, reason TEXT,
+  source_id TEXT, source_file TEXT, period TEXT, row INTEGER, original TEXT, quarantined_at TEXT);
+CREATE INDEX IF NOT EXISTS _pa_quarantine_pipeline ON _pa_quarantine (pipeline_id);
 CREATE INDEX IF NOT EXISTS _pa_runs_latest ON _pa_runs (pipeline_id, started_at);
 """
 BUSY_MS = 60_000
@@ -140,6 +158,55 @@ def record_checks(db: Path, pid: str, run_id: str, results: list) -> None:
     _write(db, w)
 
 
+def record_quarantine(db: Path, pid: str, run_id: str, outcomes: list) -> None:
+    """Rows set aside per rule in this run (runtime/quarantine.py `outcomes`)."""
+    def w(con):
+        con.execute("DELETE FROM _pa_run_quarantine WHERE pipeline_id=? AND run_id=?", (pid, run_id))
+        con.executemany("INSERT INTO _pa_run_quarantine VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        [(pid, run_id, o["rule_id"], o["rule"], o["source_id"], o["rows"], o["files"],
+                          o["worst_fraction"], o["max_fraction"], int(o["within_bound"])) for o in outcomes])
+    _write(db, w)
+
+
+def replace_quarantine(db: Path, pid: str, run_id: str, entries: list) -> None:
+    """The pipeline's quarantine rows become those of the run that just loaded (full refresh)."""
+    at = utc_now()
+
+    def w(con):
+        con.execute("DELETE FROM _pa_quarantine WHERE pipeline_id=?", (pid,))
+        con.executemany("INSERT INTO _pa_quarantine VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        [(pid, run_id, q["rule_id"], q["rule"], q["reason"], q["source_id"], q["source_file"],
+                          q["period"], q["row"], q["original"], at) for q in entries])
+    _write(db, w)
+
+
+def run_status(db: Path, pid: str, run_id: str) -> str | None:
+    con = connect(db)
+    try:
+        ensure(con)
+        r = con.execute("SELECT status FROM _pa_runs WHERE pipeline_id=? AND run_id=?", (pid, run_id)).fetchone()
+        return r[0] if r else None
+    finally:
+        con.close()
+
+
+def quarantine_rows(db: Path, pid: str, limit: int | None = None) -> list:
+    """The rows currently set aside for a pipeline (what the dashboard shows)."""
+    db = Path(db)
+    if not db.exists():
+        return []
+    from .. import sqlite_read
+
+    def q(con):
+        con.row_factory = sqlite3.Row
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_quarantine'").fetchone():
+            return []
+        sql = ("SELECT run_id, rule_id, rule, reason, source_id, source_file, period, row, original, "
+               "quarantined_at FROM _pa_quarantine WHERE pipeline_id=? ORDER BY source_file, row")
+        return [dict(r) for r in con.execute(sql + (f" LIMIT {int(limit)}" if limit else ""), (pid,))]
+    return sqlite_read.read(db, q, timeout_s=10)
+
+
 # ------------------------------------------------------------------ reading (dashboards, jobs)
 def latest_run(db: Path, pid: str) -> dict | None:
     """The latest run of a pipeline with its sources, files and checks (None if never run)."""
@@ -168,5 +235,9 @@ def latest_run(db: Path, pid: str) -> dict | None:
         run["checks"] = [dict(r) for r in con.execute(
             "SELECT check_id, check_type, passed, rows_checked, failing_rows, sample_json, message, "
             "description FROM _pa_check_results WHERE pipeline_id=? AND run_id=? ORDER BY rowid", key)]
+        run["quarantine"] = [dict(r) for r in con.execute(
+            "SELECT rule_id, rule, source_id, rows, files, worst_fraction, max_fraction, within_bound FROM "
+            "_pa_run_quarantine WHERE pipeline_id=? AND run_id=? ORDER BY rule_id", key)] if (
+                "_pa_run_quarantine" in have) else []
         return run
     return sqlite_read.read(db, q, timeout_s=10)

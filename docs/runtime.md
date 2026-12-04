@@ -136,9 +136,48 @@ Checks that read a source (`equals_distinct_of`, `foreign_key`) read it as the t
 Checks are assertions about the destination table. Relationships between sources belong under
 `references` in the contract, where detection checks them on every file.
 
+## Quarantine
+
+Declared in the contract ([docs/contract.md](contract.md#quarantine)); carried out by the runtime
+alone, so a pipeline module needs no change to gain it.
+
+* **Extract** evaluates every rule on the records of each file as read and takes the selected rows
+  out of what the transform, the checks and every later read see. Each row set aside is kept with
+  `rule_id`, `rule`, `reason`, `source_id`, `source_file`, `period`, `row` (the record's index in
+  the file as read; the line number for an unparseable line) and `original` (the record as JSON,
+  or the raw line). Every rule is evaluated on the records as read: one rule never changes what
+  another selects.
+* **Validate** adds one check per rule, `quarantine_bound:<rule id>`: it fails when the rule set
+  aside more than `max_fraction` of any one file. Unparseable lines without a rule fail
+  `unparseable_lines:<source id>`. A failed run loads nothing and sets nothing aside.
+* **Load** replaces the pipeline's rows in `_pa_quarantine` with those of this run (full refresh:
+  when the file is corrected, its rows leave the quarantine).
+* `row_count` with `equals_rows_of` counts the rows the transform can see, so it still holds.
+
+The same row rules (`pipeline_agent/contracts/rowrules.py`) are what detection attaches to its
+findings (`observed.row_rule`), so "the rows the finding points at" and "the rows the runtime sets
+aside" are computed by the same function.
+
+## Held loads
+
+The incident life cycle holds the load of a pipeline while an open incident says a period of one
+of its sources is missing, incomplete or stale (workspace policy, `autonomy.hold_prefixes`). The
+runtime reads the held pipelines from `<workspace>/state/holds.json` at the start of the extract
+phase. A held run reads nothing and writes nothing: its `_pa_runs` row has status `held` and the
+reason in `error`, its Airflow tasks are skipped, and the destination keeps its last good state.
+The hold ends when the incident resolves or a person chooses "load anyway" (dashboard, or
+`pa heal load-anyway <incident id>`); the next run loads.
+
+## Test runs with a counterfactual read
+
+`python -m pipeline_agent.runtime run ... --rewrite plan.json` applies a plan to the files as read,
+before anything else (`runtime/rewrite.py`). Triage and healing validation use it to ask what the
+pipeline builds without a deviation (a finding's row rule undone, some rows removed, a column
+removed or filled). A scheduled run never has a plan.
+
 ## Run metadata
 
-Four tables in the warehouse, written only by the runtime (`runtime/metadata.py`). "The latest
+Six tables in the warehouse, written only by the runtime (`runtime/metadata.py`). "The latest
 run" of a pipeline is its `_pa_runs` row with the greatest `started_at`; the other tables join on
 `(pipeline_id, run_id)`.
 
@@ -149,7 +188,7 @@ run" of a pipeline is its `_pa_runs` row with the greatest `started_at`; the oth
 | `pipeline_id`, `run_id` | the pipeline; the Airflow run id (or the runner's `runner__...`) |
 | `contract_version` | the contract's `version` the run used |
 | `origin` | `airflow`, or `runner` (a test run of a generation job or healing, in a scratch warehouse) |
-| `status` | `running`, `succeeded`, `failed` |
+| `status` | `running`, `succeeded`, `failed`, `held` (the load was held before anything was read; `error` says why) |
 | `phase` | the phase running, or the one that failed; `done` after a successful load |
 | `started_at`, `finished_at` | UTC ISO 8601 |
 | `destination_table`, `load_mode` | the table built; `full_refresh` |
@@ -167,7 +206,14 @@ SQLite), `period` (from the file name; null when undated), `status` (`ok`, `empt
 **`_pa_check_results`**: `pipeline_id, run_id, check_id, check_type, passed` (0/1),
 `rows_checked, failing_rows, sample_json` (up to 5 offending rows), `message, description`.
 
-The dashboard's pipeline page shows the latest run from these tables.
+**`_pa_run_quarantine`**: one row per run and quarantine rule: `rule_id, rule, source_id, rows`
+(set aside), `files`, `worst_fraction` (largest share of one file), `max_fraction` (the bound; null
+for unparseable lines no rule contains), `within_bound` (0/1).
+
+**`_pa_quarantine`**: the rows set aside now, per pipeline: `pipeline_id, run_id, rule_id, rule,
+reason, source_id, source_file, period, row, original, quarantined_at`.
+
+The dashboard's pipeline page shows the latest run and the quarantine from these tables.
 
 ## Load modes
 

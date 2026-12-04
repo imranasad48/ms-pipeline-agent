@@ -106,6 +106,17 @@ class Manifest:
     path: Path | None = None
     references: tuple = ()          # Reference, as declared in this contract
     load_time_column: str | None = None   # destination column holding each row's load time
+    optional: dict = field(default_factory=dict)   # source_id -> columns this pipeline accepts as absent
+
+    def accepts(self, source_id: str, check_id: str) -> bool:
+        """True for a finding this pipeline's contract already allows: a column it marks optional
+        (``optional_columns``) being absent from a file."""
+        return accepts(self.optional, source_id, check_id)
+
+
+def accepts(optional: dict, source_id: str, check_id: str) -> bool:
+    kind, _, col = check_id.partition(":")
+    return kind == "schema.missing_column" and col in (optional.get(source_id) or ())
 
 
 def compile_source(s: dict) -> SourceSpec:
@@ -154,7 +165,8 @@ def build_manifest(raw: dict, path: Path | None = None) -> Manifest:
                  for r in raw.get("references") or [])
     return Manifest(raw["pipeline_id"], tuple(compile_source(s) for s in raw["sources"]),
                     dest["table"], dest["path"], Path(path) if path else None, refs,
-                    dest.get("load_time_column"))
+                    dest.get("load_time_column"),
+                    {k: tuple(v) for k, v in (raw.get("optional_columns") or {}).items()})
 
 
 def load_manifest(path: Path, cfg: dict | None = None) -> Manifest:

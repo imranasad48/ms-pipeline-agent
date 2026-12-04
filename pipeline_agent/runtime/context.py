@@ -23,6 +23,7 @@ PHASES = ("extract", "transform", "validate", "load")
 LOAD_MODES = ("full_refresh",)
 ENV = {"data_root": "PA_RT_DATA_ROOT", "contracts": "PA_RT_CONTRACTS", "warehouse": "PA_RT_WAREHOUSE",
        "scratch": "PA_RT_SCRATCH", "restricted": "PA_RT_RESTRICTED"}
+OPTIONAL_ENV = {"holds": "PA_RT_HOLDS", "rewrite": "PA_RT_REWRITE"}
 
 
 @dataclass(frozen=True)
@@ -32,12 +33,15 @@ class RunLocations:
     warehouse: Path
     scratch: Path
     restricted: tuple = field(default=())
+    holds: Path | None = None       # the held loads (runtime/holds.py); None: nothing is ever held
+    rewrite: Path | None = None     # a counterfactual plan for a test run (runtime/rewrite.py)
 
     def env(self) -> dict:
         """The runner environment that resolves to these locations in a child process."""
         return {ENV["data_root"]: str(self.data_root), ENV["contracts"]: str(self.contracts),
                 ENV["warehouse"]: str(self.warehouse), ENV["scratch"]: str(self.scratch),
-                ENV["restricted"]: "\n".join(self.restricted)}
+                ENV["restricted"]: "\n".join(self.restricted),
+                **{OPTIONAL_ENV[k]: str(getattr(self, k)) for k in OPTIONAL_ENV if getattr(self, k)}}
 
 
 def from_env() -> RunLocations | None:
@@ -49,7 +53,8 @@ def from_env() -> RunLocations | None:
     return RunLocations(
         data_root=Path(os.environ[ENV["data_root"]]), contracts=Path(os.environ[ENV["contracts"]]),
         warehouse=Path(os.environ[ENV["warehouse"]]), scratch=Path(os.environ[ENV["scratch"]]),
-        restricted=tuple(p for p in os.environ.get(ENV["restricted"], "").splitlines() if p.strip()))
+        restricted=tuple(p for p in os.environ.get(ENV["restricted"], "").splitlines() if p.strip()),
+        **{k: Path(os.environ[v]) for k, v in OPTIONAL_ENV.items() if os.environ.get(v)})
 
 
 def from_workspace(ws=None) -> RunLocations:
@@ -57,7 +62,8 @@ def from_workspace(ws=None) -> RunLocations:
     ws = ws or W.resolve()
     ws.apply_timezone()
     return RunLocations(data_root=ws.data_root, contracts=ws.contracts, warehouse=ws.warehouse,
-                        scratch=ws.state / "runtime", restricted=ws.restricted_files)
+                        scratch=ws.state / "runtime", restricted=ws.restricted_files,
+                        holds=ws.state / "holds.json")
 
 
 def resolve(explicit: RunLocations | None = None) -> RunLocations:

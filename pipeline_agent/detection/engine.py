@@ -69,7 +69,7 @@ def run_date(manifests: list[Manifest], business_date: dt.date, ctx: Context) ->
             findings += cache[spec.fingerprint]
         findings += check_run_health(m, business_date, ctx)
         incidents += [to_incident(f, m.pipeline_id, business_date, detected_at)
-                      for f in findings]
+                      for f in findings if not m.accepts(f.source_id, f.check_id)]
     incidents.sort(key=lambda i: (i.pipeline_id, i.source_id, i.check_family, i.check_id))
     return incidents
 

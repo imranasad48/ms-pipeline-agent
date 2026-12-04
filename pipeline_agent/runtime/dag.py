@@ -42,7 +42,12 @@ def run_task(pipeline_id: str, phase: str, **context):
     run_id = context.get("run_id") or (context.get("dag_run").run_id if context.get("dag_run") else None)
     if not run_id:
         raise RuntimeError("no Airflow run id in the task context")
-    pipeline_object(pipeline_id).run_phase(phase, run_id, origin="airflow")
+    from .holds import Held
+    try:
+        pipeline_object(pipeline_id).run_phase(phase, run_id, origin="airflow")
+    except Held as held:                       # a held load is not a failed run: the tasks are skipped
+        from airflow.exceptions import AirflowSkipException
+        raise AirflowSkipException(str(held)) from None
 
 
 def orchestration(pipeline_id: str, contracts=None) -> dict:

@@ -14,9 +14,13 @@ with its row count and status: that is what run metadata records as "rows read p
     the file, column and an example: a type change is something to heal, not to hide;
   * a file without a declared column fails the read too, unless ``aliases`` names the column's other
     spelling(s): ``aliases={"amount": ["amt"]}`` reads ``amt`` as ``amount`` where ``amount`` is absent;
+  * a column the contract lists under ``optional_columns`` for the source may be absent from a
+    file: its values are null there;
   * undeclared columns are kept as text (detection reports them as schema drift);
   * ``with_file=True`` adds ``_source_file`` (data-root-relative path) and ``_period`` (the period the
     file name states: YYYY-MM-DD, YYYY-MM-DDTHH or YYYY-Www; null for an undated source).
+Rows a contract ``quarantine`` rule set aside (runtime/quarantine.py) are not in the records: no
+read can see them.
 A file the reader cannot use (truncated, unreadable) fails the extract unless the pipeline reads
 that source with ``skip_unreadable=True`` (then it is skipped and recorded as such).
 """
@@ -51,6 +55,9 @@ class FileRead:
     size: int = 0
     columns: list = field(default_factory=list)
     records: list = field(default_factory=list, repr=False)
+    corrupt: list = field(default_factory=list, repr=False)       # [(line number, raw text)] the reader could not parse
+    quarantined: list = field(default_factory=list, repr=False)   # rows set aside (runtime/quarantine.py)
+    rows_as_read: int = 0          # records and unparseable lines before any row was set aside
 
 
 def null_tokens() -> tuple:
@@ -89,8 +96,21 @@ def read_source(spec, data_root: Path, restricted=(), tokens=None) -> list[FileR
     for rel, label in list_files(spec, data_root, restricted):
         prof = profile_file(_slot(spec, Path(data_root), rel, None, None), spec, tokens)
         out.append(FileRead(prof.rel, label, prof.status, prof.detail, prof.row_count, prof.size,
-                            list(prof.columns), list(prof.records)))
+                            list(prof.columns), list(prof.records),
+                            corrupt=_raw_lines(Path(data_root) / rel, prof.corrupt_lines, spec),
+                            rows_as_read=prof.row_count + len(prof.corrupt_lines)))
     return out
+
+
+def _raw_lines(path: Path, numbers: list, spec) -> list:
+    """[(line number, raw text)] of the lines the reader reported as unparseable."""
+    if not numbers:
+        return []
+    try:
+        lines = path.read_bytes().decode((spec.reader or {}).get("encoding") or "utf-8", errors="replace").split("\n")
+    except OSError:
+        return [(n, "") for n in numbers]
+    return [(n, lines[n - 1][:4000] if 0 < n <= len(lines) else "") for n in numbers]
 
 
 # ------------------------------------------------------------------ typing
@@ -129,7 +149,9 @@ def _convert(v, dtype: str):
 class Sources:
     """What the transform sees: the sources of its contract, read once by the extract phase."""
 
-    def __init__(self, specs: dict, files: dict, tokens=(), as_read: dict | None = None):
+    def __init__(self, specs: dict, files: dict, tokens=(), as_read: dict | None = None,
+                 optional: dict | None = None):
+        self._optional = {k: set(v) for k, v in (optional or {}).items()}   # source_id -> optional columns
         self._specs = specs            # source_id -> SourceSpec
         self._files = files            # source_id -> [FileRead]
         self._tokens = frozenset(tokens)
@@ -190,6 +212,8 @@ class Sources:
                 if col in cols:
                     continue
                 alt = next((a for a in aliases.get(col, []) if a in cols), None)
+                if alt is None and col in self._optional.get(source_id, ()):
+                    continue                    # declared optional: absent from this file, read as null
                 if alt is None:
                     raise SourceError(f"{source_id}: {f.rel} has no column {col!r} "
                                       f"(columns: {', '.join(map(str, f.columns))})")

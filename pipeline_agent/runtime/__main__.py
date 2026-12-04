@@ -2,6 +2,7 @@
 
     python -m pipeline_agent.runtime run --pipelines DIR --pid ID --contracts DIR --data-root DIR
                                          --warehouse DB --scratch DIR [--restricted GLOB ...]
+                                         [--holds FILE] [--rewrite PLAN]
                                          [--run-id ID] [--out results.json]
 
 The same code path as an Airflow run (extract, transform, validate, load through the Pipeline
@@ -14,7 +15,7 @@ for every test run, so the results they compare are the runtime's own structured
      "errors": {"step:<phase>": "<error>"}, "checks": [<CheckResult>...],
      "run": {rows_read, rows_built, rows_written, sources: [...], ...}}
 Every declared check appears under validate:, "skipped" when the run failed before validation.
-Exit code 0 when every phase passed, 1 otherwise.
+Exit code 0 when every phase passed, 3 when the load was held (step:extract "held"), 1 otherwise.
 """
 from __future__ import annotations
 
@@ -36,7 +37,9 @@ def run(pipelines: Path, pid: str, locations, run_id: str | None = None, log=pri
     try:
         from .pipeline import PHASES
         pipe = pipeline_object(pid)
-        declared = [c["id"] for c in pipe.contract(locations).get("validation_checks") or []]
+        from . import quarantine as Q
+        raw = pipe.contract(locations)
+        declared = [c["id"] for c in raw.get("validation_checks") or []] + Q.check_ids(raw)
         out = pipe.run(run_id, locations, origin="runner", log=log)
         results.update({f"step:{ph}": st for ph, st in out["phases"].items()})
         errors.update({f"step:{ph}": e for ph, e in out["errors"].items()})
@@ -49,7 +52,9 @@ def run(pipelines: Path, pid: str, locations, run_id: str | None = None, log=pri
         run_rec = None
     checks = (run_rec or {}).get("checks") or []
     by_id = {c["check_id"]: c for c in checks}
-    for cid in declared or list(by_id):
+    if out_held := (locals().get("out") or {}).get("held"):
+        errors["held"] = out_held
+    for cid in list(dict.fromkeys(declared + list(by_id))):
         c = by_id.get(cid)
         results[f"validate:{cid}"] = "skipped" if c is None else ("pass" if c["passed"] else "fail")
     summary = None
@@ -57,6 +62,7 @@ def run(pipelines: Path, pid: str, locations, run_id: str | None = None, log=pri
         summary = {k: run_rec.get(k) for k in ("status", "phase", "rows_read", "rows_built", "rows_written",
                                                 "checks_total", "checks_failed", "load_time", "error")}
         summary["sources"] = run_rec.get("sources")
+        summary["quarantine"] = run_rec.get("quarantine")
     return {"run_id": run_id, "results": results, "errors": errors, "checks": checks, "run": summary}
 
 
@@ -72,15 +78,22 @@ def main(argv=None) -> int:
     p.add_argument("--warehouse", type=Path, required=True)
     p.add_argument("--scratch", type=Path, required=True)
     p.add_argument("--restricted", action="append", default=[])
+    p.add_argument("--holds", type=Path, help="a holds file (runtime/holds.py); default: nothing is held")
+    p.add_argument("--rewrite", type=Path, help="a counterfactual plan (runtime/rewrite.py)")
     p.add_argument("--run-id")
     p.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
     loc = RunLocations(a.data_root.resolve(), a.contracts.resolve(), a.warehouse.resolve(),
-                       a.scratch.resolve(), tuple(a.restricted))
+                       a.scratch.resolve(), tuple(a.restricted),
+                       holds=a.holds.resolve() if a.holds else None,
+                       rewrite=a.rewrite.resolve() if a.rewrite else None)
     res = run(a.pipelines, a.pid, loc, a.run_id, log=lambda t: print(t, flush=True))
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_text(json.dumps(res, indent=1, default=str))
+    if res["errors"].get("held"):
+        print(f"[runner] {res['errors']['held']}", flush=True)
+        return 3
     bad = [k for k, v in res["results"].items() if k.startswith("step:") and v != "pass"]
     for k, e in res["errors"].items():
         print(f"[runner] {k} failed: {e}", flush=True)

@@ -17,12 +17,15 @@ A pipeline module (``pipelines/<id>/pipeline.py``) contains only the part that n
         return table[table.fare < 0]              # offending rows; empty = pass
 
 The runtime runs, in order (each an Airflow task, see runtime/dag.py):
-  extract    read every source of the contract through the shared readers (all files: full
-             refresh); record rows per source and per file
+  extract    stop here, recorded as held, if the pipeline's load is held (runtime/holds.py);
+             read every source of the contract through the shared readers (all files: full
+             refresh); set aside the rows the contract's quarantine rules select
+             (runtime/quarantine.py); record rows per source and per file
   transform  call the transform; add the destination's load-time column (UTC)
   validate   run EVERY declared check, print one line per check, record each result; fail the run
              if any check failed (the live table is left as it was)
-  load       swap the table in atomically (runtime/load.py) and record rows written
+  load       swap the table in atomically (runtime/load.py), record rows written and replace the
+             pipeline's quarantine rows
 Phases hand over through files in the run's scratch folder. Every phase records its progress in
 the warehouse's run metadata (runtime/metadata.py), including its failure.
 """
@@ -40,7 +43,9 @@ import pandas as pd
 
 from . import checks as CK
 from . import context as C
+from . import holds as H
 from . import metadata as M
+from . import quarantine as Q
 from .load import drop_build_table, replace_table
 from .sources import SourceError, Sources, null_tokens, read_source
 
@@ -59,6 +64,7 @@ class CheckContext:
     custom: dict = field(default_factory=dict)
 
     def rows_read(self, source_id: str) -> int:
+        """Rows of the source the transform can see (rows a quarantine rule set aside are not)."""
         if source_id not in self.files:
             raise SourceError(f"unknown source {source_id!r}")
         return sum(f.rows for f in self.files[source_id])
@@ -122,12 +128,23 @@ class Pipeline:
             M.start_run(loc.warehouse, self.id, run_id, contract_version=raw.get("version"),
                         origin=origin, table=table,
                         load_mode=raw["destination"].get("mode", "full_refresh"))
+            held = H.of(loc.holds, self.id)
+            if held:
+                why = H.reason(held)
+                M.update_run(loc.warehouse, self.id, run_id, status="held", phase="extract",
+                             finished_at=M.utc_now(), error=why[:2000])
+                log(f"[extract] {why}; nothing is read, {table} keeps its last good state")
+                raise H.Held(why)
+        elif (M.run_status(loc.warehouse, self.id, run_id) or "") == "held":
+            raise H.Held("the run is held")
         else:
             M.update_run(loc.warehouse, self.id, run_id, phase=phase)
         try:
             step = {"extract": self._extract, "transform": self._transform_phase,
                     "validate": self._validate, "load": self._load}[phase]
             return step(loc, raw, run_id, log)
+        except H.Held:
+            raise
         except Exception as e:
             M.update_run(loc.warehouse, self.id, run_id, status="failed", phase=phase,
                          finished_at=M.utc_now(), error=f"{type(e).__name__}: {e}"[:2000])
@@ -139,9 +156,19 @@ class Pipeline:
         specs = self._specs(raw)
         tokens = null_tokens()
         files = {sid: read_source(spec, loc.data_root, loc.restricted, tokens) for sid, spec in specs.items()}
+        if loc.rewrite:
+            from . import rewrite as RW
+            RW.apply(loc.rewrite, files, tokens)
+        Q.apply(raw, specs, files, tokens)
         with open(self._scratch(loc, run_id) / "extract.pkl", "wb") as fh:
             pickle.dump(files, fh, protocol=pickle.HIGHEST_PROTOCOL)
         total = M.record_reads(loc.warehouse, self.id, run_id, files)
+        outcomes = Q.outcomes(raw, files)
+        M.record_quarantine(loc.warehouse, self.id, run_id, outcomes)
+        for o in outcomes:
+            if o["rows"]:
+                log(f"[extract] quarantine {o['rule_id']} ({o['rule']}): {o['rows']} row(s) of {o['source_id']} "
+                    f"set aside in {o['files']} file(s)")
         for sid, fl in files.items():
             bad = [f for f in fl if f.status not in ("ok", "empty")]
             log(f"[extract] {sid}: {len(fl)} file(s), {sum(f.rows for f in fl)} row(s)"
@@ -160,7 +187,7 @@ class Pipeline:
         if self._transform_fn is None:
             raise RuntimeError(f"pipeline {self.id} has no @pipeline.transform function")
         files = self._load_extract(loc, run_id)
-        sources = Sources(self._specs(raw), files, null_tokens())
+        sources = Sources(self._specs(raw), files, null_tokens(), optional=raw.get("optional_columns"))
         table = self._transform_fn(sources)
         if not isinstance(table, pd.DataFrame):
             raise TypeError(f"the transform must return a pandas DataFrame, not {type(table).__name__}")
@@ -188,10 +215,11 @@ class Pipeline:
         if opts.exists():
             with open(opts, "rb") as fh:
                 as_read = pickle.load(fh)
-        ctx = CheckContext(Sources(self._specs(raw), files, null_tokens(), as_read), files,
+        ctx = CheckContext(Sources(self._specs(raw), files, null_tokens(), as_read,
+                                   optional=raw.get("optional_columns")), files,
                            raw["destination"].get("load_time_column"), self.custom_checks)
         declared = list(raw.get("validation_checks") or [])
-        results = CK.run_all(declared, table, ctx)
+        results = CK.run_all(declared, table, ctx) + Q.check_results(raw, files)
         undeclared = sorted(set(self.custom_checks) - {c["id"] for c in declared})
         for r in results:
             log(CK.format_line(r))
@@ -217,6 +245,7 @@ class Pipeline:
         if dest.get("mode", "full_refresh") not in LOAD_MODES:
             raise ValueError(f"load mode {dest.get('mode')!r} is not supported (supported: {LOAD_MODES})")
         n = replace_table(loc.warehouse, dest["table"], table)
+        M.replace_quarantine(loc.warehouse, self.id, run_id, Q.entries(self._load_extract(loc, run_id)))
         M.update_run(loc.warehouse, self.id, run_id, rows_written=n, status="succeeded", phase="done",
                      finished_at=M.utc_now(), error=None)
         shutil.rmtree(d, ignore_errors=True)
@@ -235,6 +264,10 @@ class Pipeline:
             try:
                 self.run_phase(ph, run_id, locations, origin, log)
                 out["phases"][ph] = "pass"
+            except H.Held as e:
+                out["phases"][ph] = "held"
+                out["held"] = str(e)
+                failed = True
             except Exception as e:
                 out["phases"][ph] = "fail"
                 tb = traceback.extract_tb(e.__traceback__)

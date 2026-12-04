@@ -23,7 +23,10 @@ ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "sources",
             "references", "steps", "validation_checks", "destination", "build", "change_log",
-            "orchestration"}
+            "orchestration", "quarantine", "optional_columns"}
+QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable")
+QUARANTINE_KEYS = {"id", "source", "rule", "column", "columns", "min", "max", "min_exclusive",
+                   "max_exclusive", "parent", "min_run", "max_fraction", "description"}
 TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
@@ -382,9 +385,101 @@ def validate_contract(raw) -> list:
             e.at("destination.mode", "only for runtime contracts (with `orchestration`)")
     if "build" in raw:
         e.keys("build", raw["build"], BUILD_KEYS)
+    if ("quarantine" in raw or "optional_columns" in raw) and not runtime:
+        e.at("quarantine" if "quarantine" in raw else "optional_columns",
+             "only for runtime contracts (with `orchestration`)")
+    elif runtime:
+        _containment(e, raw)
     if "change_log" in raw and not isinstance(raw["change_log"], list):
         e.at("change_log", "must be a list (one entry per contract version)")
     return e
+
+
+def _containment(e: _Errors, raw: dict) -> None:
+    """`quarantine` (row rules that contain instead of block) and `optional_columns`."""
+    srcs = {s["id"]: s for s in raw.get("sources") or [] if isinstance(s, dict) and s.get("id")}
+    opt = raw.get("optional_columns")
+    if opt is not None:
+        if not isinstance(opt, dict):
+            e.at("optional_columns", "must be a mapping {source id: [column, ...]}")
+        else:
+            for sid, cols in opt.items():
+                w = f"optional_columns.{sid}"
+                if sid not in srcs:
+                    e.at(w, "is not a source of this contract")
+                elif not isinstance(cols, list) or not cols or not all(isinstance(c, str) for c in cols):
+                    e.at(w, "must be a non-empty list of column names")
+                else:
+                    schema = srcs[sid].get("expected_schema") or {}
+                    for c in cols:
+                        if c not in schema:
+                            e.at(w, f"{c!r} is not in the source's expected_schema")
+    rules = raw.get("quarantine")
+    if rules is None:
+        return
+    if not isinstance(rules, list):
+        e.at("quarantine", "must be a list of rules")
+        return
+    seen = set()
+    for i, r in enumerate(rules):
+        w = f"quarantine[{i}]"
+        if not e.keys(w, r, QUARANTINE_KEYS, {"id", "source", "rule", "max_fraction"}):
+            continue
+        if not {"id", "source", "rule", "max_fraction"} <= set(r):
+            continue
+        if not isinstance(r["id"], str) or not ID_RE.match(r["id"]):
+            e.at(f"{w}.id", "must be an identifier")
+        elif r["id"] in seen:
+            e.at(f"{w}.id", f"duplicate rule id {r['id']!r}")
+        seen.add(r["id"])
+        mf = r["max_fraction"]
+        if not _is_num(mf) or not 0 < mf < 1:
+            e.at(f"{w}.max_fraction", "must be a number above 0 and below 1: the largest share of one "
+                                      "file's rows this rule may set aside before the run is stopped")
+        src = srcs.get(r["source"])
+        if src is None:
+            e.at(f"{w}.source", "is not a source of this contract")
+            continue
+        schema = src.get("expected_schema") or {}
+        kind = r["rule"]
+        if kind not in QUARANTINE_RULES:
+            e.at(f"{w}.rule", f"must be one of {', '.join(QUARANTINE_RULES)}")
+            continue
+        allowed = {"id", "source", "rule", "max_fraction", "description"} | {
+            "out_of_range": {"column", "min", "max", "min_exclusive", "max_exclusive"},
+            "null": {"column"}, "orphan": {"column", "parent"},
+            "frozen_run": {"columns", "min_run"}, "unparseable": set()}[kind]
+        for k in sorted(set(r) - allowed):
+            e.at(f"{w}.{k}", f"does not apply to rule {kind}")
+        if kind in ("out_of_range", "null", "orphan") and r.get("column") not in schema:
+            e.at(f"{w}.column", "must be a column of the source's expected_schema")
+        if kind == "out_of_range":
+            bounds = [k for k in ("min", "max", "min_exclusive", "max_exclusive") if k in r]
+            if not bounds:
+                e.at(w, "an out_of_range rule needs min, max, min_exclusive or max_exclusive")
+            for k in bounds:
+                if not _is_num(r[k]):
+                    e.at(f"{w}.{k}", "must be a number")
+        if kind == "orphan":
+            par = r.get("parent")
+            if not isinstance(par, list) or not par:
+                e.at(f"{w}.parent", "must be a non-empty list of {source, column} (keys = their union)")
+            else:
+                for j, p in enumerate(par):
+                    _ref_side(e, f"{w}.parent[{j}]", p)
+                    if isinstance(p, dict) and p.get("source") not in srcs:
+                        e.at(f"{w}.parent[{j}].source", "must be a source of this contract (the run reads "
+                                                        "the parent keys from it)")
+        if kind == "frozen_run":
+            cols = r.get("columns")
+            if not isinstance(cols, list) or not cols or any(c not in schema for c in cols):
+                e.at(f"{w}.columns", "must be a non-empty list of columns of the source's expected_schema")
+            if not _is_int(r.get("min_run")) or r.get("min_run", 0) < 2:
+                e.at(f"{w}.min_run", "must be an integer of at least 2")
+            if not isinstance(src.get("series"), dict):
+                e.at(f"{w}.source", "a frozen_run rule needs the source's `series` (entity and time column)")
+        if kind == "unparseable" and src.get("format") != "jsonl":
+            e.at(f"{w}.rule", "unparseable applies to line-based sources (format jsonl)")
 
 
 def _orchestration(e: _Errors, raw: dict, source_ids: set) -> None:
