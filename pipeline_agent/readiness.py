@@ -337,7 +337,8 @@ def assess_all(specs: dict, gate: Gate, restricted=(), listing: dict | None = No
 class Watcher:
     """Watches the data root with ``stat`` and says when files became ready.
 
-    ``poll()`` returns the batch of files to start a detection run for, or []: files that become
+    ``poll()`` returns the batch of files to start a detection run for, or []: files that became
+    ready, and files that were there and are gone (``batch_removed`` names those). Files that become
     ready close together are coalesced: the batch is released once no further file has become ready
     for ``quiet_s``, or ``max_wait_s`` after the first one, whichever comes first, and not while a
     file is still arriving unless ``max_wait_s`` has passed. The first poll only takes stock.
@@ -353,6 +354,8 @@ class Watcher:
         self.started = False
         self._specs_key, self._specs, self._cfg = None, {}, None
         self.arriving: dict = {}          # rel -> (source_id, Readiness), as of the last poll
+        self.removed: set = set()         # files that disappeared and wait in `pending` for the next batch
+        self.batch_removed: set = set()   # those of the batch last released
 
     def _load_specs(self) -> dict:
         from .detection import config as C
@@ -411,6 +414,9 @@ class Watcher:
         for rel in set(self.seen) - present:
             self.seen.pop(rel)
             self.pending.pop(rel, None)
+            if not first:                 # a file that was there is gone: detection has to look, as for a change
+                self.pending[rel] = now
+                self.removed.add(rel)
         gate = Gate.for_workspace(self.ws, self._cfg, clock_now=CK.load(self.ws.root).now(), seen=self.seen)
         gate.wall = now
         for sid, spec, rel, per in files:
@@ -443,6 +449,7 @@ class Watcher:
         if waited >= self.max_wait_s or (quiet >= self.quiet_s and not writing):
             batch = sorted(self.pending)
             self.batch_ready_at = dict(self.pending)
+            self.batch_removed, self.removed = self.removed & set(batch), set()
             self.pending, self.first_at, self.last_at = {}, None, None
             return batch
         return []

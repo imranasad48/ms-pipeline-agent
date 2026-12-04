@@ -165,9 +165,13 @@ def build_units(manifests, ctx: Context, files: dict, listing: dict, as_of: dt.d
     def add(spec, period, day, slots, extra=None):
         cfg = ctx.cfg(spec)
         ev = {s.rel: sha_of(s) for s in slots}
+        # a file's arrival time is evidence as well as its content: lateness is judged by it, so the
+        # same content delivered again at another time is another delivery
+        arrived = sorted((s.rel, (files.get(s.rel.split("#", 1)[0]) or [0, 0])[1]) for s in slots)
         parts = {
             "config": cfg_hash[spec.source_id],
             "files": _sha(sorted(ev.items(), key=lambda kv: kv[0])),
+            "arrival": _sha(arrived),
             "due": _sha([s.rel for s in slots if ev[s.rel] is None and _due(s, spec, cfg, as_of)]),
             # (an arriving file whose tolerance passes becomes "incomplete": that changes `files`)
         }
@@ -219,7 +223,10 @@ def cause_of(parts: dict, before: dict | None) -> str:
     if before is None:
         return "new"
     old = before.get("parts") or {}
-    for key, cause in (("files", "data"), ("deps", "data"), ("due", "clock"), ("config", "config")):
+    for key, cause in (("files", "data"), ("deps", "data"), ("arrival", "data"), ("due", "clock"),
+                       ("config", "config")):
+        if key == "arrival" and key not in old:
+            continue                                # evaluated before arrival times were recorded
         if parts.get(key) != old.get(key):
             return cause
     return "config"

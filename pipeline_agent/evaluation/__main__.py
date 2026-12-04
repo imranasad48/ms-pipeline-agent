@@ -56,6 +56,9 @@ def main(argv=None) -> int:
     p.add_argument("--scratch", type=Path, default=None, help="scratch workspaces here (default: results/healing_eval/work)")
     p.add_argument("--out", type=Path, default=None, help="tables and evidence here (default: results/healing_eval)")
     p.add_argument("--max-agent-runs", type=int, default=None, help="stop before exceeding this many agent runs")
+    p = sub.add_parser("demo", help="put one evaluated case into the current workspace's data root, and take it out")
+    p.add_argument("action", choices=["list", "inject", "restore"])
+    p.add_argument("type", nargs="?", help="the failure type to inject")
     p = sub.add_parser("report")
     p.add_argument("--seed", type=int, default=S.DEFAULT_SEED)
     a = ap.parse_args(argv)
@@ -88,6 +91,12 @@ def main(argv=None) -> int:
         text = run(_types(a), a.seed, a.stage, a.scratch, a.cases, a.out, a.max_agent_runs)
         if text:
             print(text)
+    elif a.cmd == "demo":
+        from . import demo
+        if a.action == "inject" and not a.type:
+            ap.error("demo inject needs a type (see `demo list`)")
+        print({"list": demo.list_cases, "restore": demo.restore}[a.action]() if a.action != "inject"
+              else demo.inject(a.type))
     elif a.cmd == "report":
         from .report import write_report
         print(write_report(a.seed))

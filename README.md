@@ -33,7 +33,9 @@ pa down                      # stops the service and Airflow (docker compose sto
   (`stat` every `detection.watch_seconds`) and, when files become ready, asks Airflow to run the
   system DAG `detection_watch` at once: one run for files that arrive together (released after
   `detection.coalesce_seconds` of quiet, at the latest `detection.max_wait_seconds` after the
-  first). Each such run's latency, by stage, is in `pa status` and `state/internal/triggers.json`.
+  first). A file that was there and is gone starts a run the same way, and a file's arrival time is
+  evidence like its content: the same bytes delivered again later are judged again.
+  Each such run's latency, by stage, is in `pa status` and `state/internal/triggers.json`.
   The DAG also runs every `detection.interval_minutes` (default 15), for what only the clock can
   tell (missing, late, silent, incomplete past tolerance) and as a safety net. A pass evaluates only the (source, period) units whose
   files, contract, learned values or schedule state changed since the last pass (a content-hash
@@ -168,5 +170,14 @@ tables the unpatched pipeline builds from clean data. The expected outcome per t
 `types.<type>.expected` in `mapping.yaml`; the result is `results/healing_eval/table.md` with the
 evidence of every case beside it (`pipeline_agent/evaluation/healing_eval.py` states the rules).
 `--stage prepare|heal|judge|report` runs one step, `--max-agent-runs N` caps the agent runs.
+
+`pa evaluation demo list | inject <type> | restore` shows one of those cases on a running workspace.
+`list` gives, per type, the case, its source and period, and how it ended in the newest healing
+results. `inject` saves the originals and delivers the case's files from the built scenario into the
+workspace's data root (written beside the destination and moved into place, with the arrival time
+the scenario gives them; a file the scenario lacks is removed), prints what to watch for, and for a
+case judged against time the `pa clock` command to run. `restore` puts the originals back with
+their times and verifies that every file of the data root is what it was. One injection at a time;
+the answer key is never opened.
 
 Requirements: Python 3.11+ (`requirements.txt` pins the tested environment), Docker for Airflow.

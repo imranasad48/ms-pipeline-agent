@@ -456,3 +456,37 @@ def test_the_due_time_used_for_readiness_is_the_schedule_s(system):
             assert R.available_at(spec, rel, per, s.world.root) == slots.get(rel), rel
             checked += 1
     assert checked > 150
+
+
+def test_a_removed_file_starts_a_detection_run_like_a_changed_one(system, monkeypatch):
+    s = system
+    s.detect()
+    clock = [time.time()]
+    monkeypatch.setattr(R, "time", type("T", (), {"time": staticmethod(lambda: clock[0])}))
+    s.svc.watcher = R.Watcher(s.ws, quiet_s=3, max_wait_s=30)
+    assert s.svc.watch_files() is None                          # the first look takes stock
+    gone = s.world.path("dock_feed", TEST_DAY)
+    rel = str(gone.relative_to(s.world.root))
+    gone.unlink()
+    clock[0] += 1
+    assert s.svc.watch_files() is None                          # noticed; waiting for the quiet time
+    clock[0] += 4
+    rec = s.svc.watch_files()
+    assert rec["files"] == [rel] and rec["removed"] == [rel]
+    assert [c for c in s.af.calls if c[0] == "trigger_detection"] == [("trigger_detection", rec["run_id"])]
+    clock[0] += 10
+    assert s.svc.watch_files() is None                          # once
+
+
+def test_the_same_content_delivered_again_at_another_time_is_evaluated_again(system):
+    s = system
+    CK.set_time(s.ws.root, PAST)
+    def evaluated():
+        return watch.run_and_report(s.ws, log=lambda *_: None, client=s.client)["stats"]["evaluated"]
+    evaluated()
+    assert evaluated() == 0                                     # nothing changed: nothing evaluated
+    p = s.world.path("rides", TEST_DAY)
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 60 * 10**9))            # same bytes, arrived a minute later
+    assert evaluated() >= 1
+    assert evaluated() == 0

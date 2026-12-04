@@ -187,7 +187,8 @@ class Service:
         batch = self.watcher.poll()
         if not batch or not self.trigger_on_ready:
             return None
-        return self.trigger_detection(batch, dict(getattr(self.watcher, "batch_ready_at", {})))
+        return self.trigger_detection(batch, dict(getattr(self.watcher, "batch_ready_at", {})),
+                                      removed=set(getattr(self.watcher, "batch_removed", ())))
 
     def _watch_loop(self) -> None:
         """Look every `detection.watch_seconds`; while a file is arriving or a batch is waiting to be
@@ -201,20 +202,21 @@ class Service:
             busy = bool(self.watcher.arriving or self.watcher.pending)
             self._stop.wait(idle / 4 if busy else idle)
 
-    def trigger_detection(self, files: list, ready_at: dict | None = None) -> dict:
+    def trigger_detection(self, files: list, ready_at: dict | None = None, removed=()) -> dict:
         now = time.time()
         run_id = "ready__" + dt.datetime.fromtimestamp(now).strftime("%Y%m%dT%H%M%S") + f"_{int(now * 1000) % 1000:03d}"
         times = [t for t in (ready_at or {}).values() if t] or [now]
         rec = {"run_id": run_id, "files": list(files), "first_ready_at": min(times), "ready_at": max(times),
                "noticed_at": now, "accepted_at": None, "plan_at": None, "report_at": None, "summary": None,
-               "error": None}
+               "error": None, "removed": sorted(removed)}
         with self._trig_lock:
             self.triggers = (self.triggers + [rec])[-50:]
         try:
             self.airflow.trigger_detection(run_id)
             rec["accepted_at"] = time.time()
-            self.log(f"detection: {len(files)} file(s) ready ({', '.join(files[:3])}{' ...' if len(files) > 3 else ''}); "
-                     f"Airflow run {run_id} requested")
+            gone = f", {len(rec['removed'])} of them removed" if rec["removed"] else ""
+            self.log(f"detection: {len(files)} file(s) ready or changed{gone} ({', '.join(files[:3])}"
+                     f"{' ...' if len(files) > 3 else ''}); Airflow run {run_id} requested")
         except Exception as ex:                                       # noqa: BLE001  (the timed pass is the safety net)
             rec["error"] = f"{type(ex).__name__}: {ex}"[:300]
             self.log(f"detection: could not trigger a run for {len(files)} ready file(s) ({rec['error']}); "
