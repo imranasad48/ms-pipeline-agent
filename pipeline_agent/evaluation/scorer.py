@@ -161,7 +161,7 @@ def score_scenario(failure_type: str, entries: list, incidents: list, mapping: d
         incidental = bool(cands) if status == "uncovered" and sid is not None else False
         status_by_error[inj["error_id"]] = status
         rows.append({"error_id": inj["error_id"], "status": status, "why": why,
-                     "incidental_flag": incidental, "artifact_id": inj["artifact_id"],
+                     "incidental_flag": incidental, "flagged": bool(cands), "artifact_id": inj["artifact_id"],
                      "target": inj["target"], "business_date": inj["business_date"]})
         for i in cands:
             if _matches_any(i["check_id"], primary + collateral):

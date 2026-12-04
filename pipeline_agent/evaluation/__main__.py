@@ -49,6 +49,13 @@ def main(argv=None) -> int:
                    help="workspace git ref whose pipelines/ + contracts/ the agent is graded against "
                         "(default: the last workspace commit before the first applied proposal, else HEAD; "
                         "'' = the live workspace files)")
+    p = sub.add_parser("healing", help="one case per type through the production healing path, "
+                                       "judged by ground truth (healing_eval.py)"); common(p)
+    p.add_argument("--stage", default="all", choices=["all", "select", "prepare", "heal", "judge", "report"])
+    p.add_argument("--cases", type=Path, default=None, help="reuse this selection (cases.json) instead of selecting")
+    p.add_argument("--scratch", type=Path, default=None, help="scratch workspaces here (default: results/healing_eval/work)")
+    p.add_argument("--out", type=Path, default=None, help="tables and evidence here (default: results/healing_eval)")
+    p.add_argument("--max-agent-runs", type=int, default=None, help="stop before exceeding this many agent runs")
     p = sub.add_parser("report")
     p.add_argument("--seed", type=int, default=S.DEFAULT_SEED)
     a = ap.parse_args(argv)
@@ -76,6 +83,11 @@ def main(argv=None) -> int:
         from .healing_arm import run_healing
         for t in _types(a):
             run_healing(t, a.seed, a.repeats, a.no_manifest, **({} if a.pipeline_ref is None else {"pipeline_ref": a.pipeline_ref}))
+    elif a.cmd == "healing":
+        from .healing_eval import run
+        text = run(_types(a), a.seed, a.stage, a.scratch, a.cases, a.out, a.max_agent_runs)
+        if text:
+            print(text)
     elif a.cmd == "report":
         from .report import write_report
         print(write_report(a.seed))
