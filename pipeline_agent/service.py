@@ -186,6 +186,18 @@ class Service:
             return None
         return self.trigger_detection(batch, dict(getattr(self.watcher, "batch_ready_at", {})))
 
+    def _watch_loop(self) -> None:
+        """Look every `detection.watch_seconds`; while a file is arriving or a batch is waiting to be
+        released, look four times as often, so readiness is noticed within a fraction of a second."""
+        idle = max(0.2, float(self.ws.detection.get("watch_seconds", 2)))
+        while not self._stop.is_set():
+            try:
+                self.watch_files()
+            except Exception as ex:                                   # noqa: BLE001  (a part never ends the service)
+                self.log(f"file-watcher: {type(ex).__name__}: {ex}")
+            busy = bool(self.watcher.arriving or self.watcher.pending)
+            self._stop.wait(idle / 4 if busy else idle)
+
     def trigger_detection(self, files: list, ready_at: dict | None = None) -> dict:
         now = time.time()
         run_id = "ready__" + dt.datetime.fromtimestamp(now).strftime("%Y%m%dT%H%M%S") + f"_{int(now * 1000) % 1000:03d}"
@@ -294,7 +306,7 @@ class Service:
         if background:
             self.worker.start()
             self._every("airflow-poller", float(self.ws.airflow.get("poll_seconds", 30)), self.poll_airflow)
-            self._every("file-watcher", float(self.ws.detection.get("watch_seconds", 2)), self.watch_files)
+            threading.Thread(target=self._watch_loop, name="file-watcher", daemon=True).start()
             self._every("alerts", float(self.ws.alerts.get("scan_seconds") or 30), self.deliver_alerts, first=2.0)
         else:
             self.worker.recover()

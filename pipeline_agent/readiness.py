@@ -307,16 +307,18 @@ def source_files(spec, data_root, restricted=()) -> list:
 
 def available_at(spec, rel: str, per, data_root) -> dt.datetime | None:
     """When the calendar says this file is due (None: it has no due time)."""
-    from .detection.schedule import due_date, expected_files
-    if per is None or not spec.dated:
+    from .detection.schedule import due_date
+    if per is None or not spec.dated or spec.available_after_hours is None:
         return None
     day = due_date(spec, per)
     if day is None:
         return None
-    for slot in expected_files(spec, day, data_root):
-        if slot.rel.split("#", 1)[0] == rel:
-            return slot.available_at
-    return None
+    # as detection/schedule.py expected_files: an hourly (or irregular) file is due from its own
+    # hour, a daily file from its day's midnight, a weekly file from the midnight of its due day
+    start = dt.datetime.combine(day, dt.time.min)
+    if spec.cadence in ("hourly", "irregular"):
+        start += dt.timedelta(hours=per.hour or 0)
+    return start + dt.timedelta(hours=spec.available_after_hours)
 
 
 def assess_all(specs: dict, gate: Gate, restricted=(), listing: dict | None = None) -> dict:
@@ -393,12 +395,15 @@ class Watcher:
                     obs = old
                     changed = (value != old["value"]) if value is not None else (
                         st.st_size != old["size"] or st.st_mtime_ns != old["mtime_ns"])
+                    # the change happened when the file says it did, if that is since the last look
+                    when = st.st_mtime if value is None and (old["changed_at"] or 0) < st.st_mtime <= now else now
                     if not changed and old["state"] != READY and value is None:
                         sha = _quiet_digest(path)                     # an arriving file: its content is watched too
                         changed, obs["sha"] = (old["sha"] is not None and sha != old["sha"]), sha
+                        when = now
                     obs.update(size=st.st_size, mtime_ns=st.st_mtime_ns, value=value)
                     if changed:
-                        obs["changed_at"], obs["dirty"] = now, True
+                        obs["changed_at"], obs["dirty"] = when, True
                 self.seen[rel] = obs
                 files.append((sid, spec, rel, per))
         for rel in set(self.seen) - present:
@@ -423,12 +428,11 @@ class Watcher:
             obs["state"] = r.state
         self.arriving = arriving
         self._publish(now)
-        if became:
-            self.first_at = self.first_at if self.first_at is not None else now
-            self.last_at = now
         if not self.pending:
             self.first_at = self.last_at = None
             return []
+        # the wait is counted from when the files were ready, not from when that was noticed
+        self.first_at, self.last_at = min(self.pending.values()), max(self.pending.values())
         waited, quiet = now - self.first_at, now - self.last_at
         writing = any(not r.settled for _, r in arriving.values())
         if waited >= self.max_wait_s or (quiet >= self.quiet_s and not writing):

@@ -423,3 +423,36 @@ def test_the_trigger_can_be_switched_off_and_a_failed_request_leaves_it_to_the_t
     s.svc.trigger_on_ready = False
     change()
     assert s.svc.watch_files() is None
+
+
+def test_a_source_has_the_same_fingerprint_in_every_process():
+    """The unit signatures of the ledger contain it: if it differed between processes, every restart
+    of Airflow or the service would evaluate every source period again."""
+    import subprocess
+    from tests.lifecycle.test_bikeshare_lifecycle import FIX
+    code = ("import sys, yaml; from pipeline_agent.detection.manifest import compile_source; "
+            "raw = yaml.safe_load(open(sys.argv[1])); "
+            "print([compile_source(s).fingerprint for s in raw['sources']])")
+    seen = set()
+    for seed in ("0", "1", "7", "4242"):
+        out = subprocess.run([sys.executable, "-c", code, str(FIX / "trips.yaml")], capture_output=True, text=True,
+                             env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": str(FIX.parents[3])},
+                             check=True).stdout
+        seen.add(out)
+    assert len(seen) == 1
+
+
+def test_the_due_time_used_for_readiness_is_the_schedule_s(system):
+    """readiness.available_at computes a file's due time without listing the day: it must agree
+    with the calendar (detection/schedule.py) for every file of every source."""
+    from pipeline_agent.detection.schedule import due_date, expected_files
+    s = system
+    checked = 0
+    for spec in specs_of(s).values():
+        for rel, per in R.source_files(spec, s.world.root):
+            day = due_date(spec, per) if per is not None else None
+            slots = {x.rel.split("#", 1)[0]: x.available_at
+                     for x in (expected_files(spec, day, s.world.root) if day else [])}
+            assert R.available_at(spec, rel, per, s.world.root) == slots.get(rel), rel
+            checked += 1
+    assert checked > 150
