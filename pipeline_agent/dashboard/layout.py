@@ -94,11 +94,37 @@ pre.log.small{max-height:240px}
 form.inline{margin:0}textarea.prompt-input{width:100%;max-width:820px;height:120px}
 input[type=text]{min-width:280px}input[type=checkbox]{margin:2px 0 0}
 button:disabled{opacity:.5;cursor:not-allowed}
+svg.chart{display:block;max-width:100%;height:auto}svg.spark{display:inline-block;vertical-align:middle}
+svg .grid{stroke:var(--line);stroke-width:1}svg .ax{fill:var(--muted);font-size:11px}svg .val{fill:var(--ink);font-size:12px}
+svg .rowlab{fill:var(--ink-2);font-size:12px}svg a .rowlab{fill:var(--link)}svg .celltext{fill:#0f141a;font-size:10px;font-weight:700;pointer-events:none}
+svg .ln{fill:none;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}svg .hit{fill:transparent}
+svg .band{fill:var(--info);opacity:.14}svg .cell{stroke:none}svg a:hover .cell,svg a:hover .bar-r{opacity:.75}
+.c-ok{fill:var(--ok);stroke:var(--ok)}.c-warn{fill:var(--warn);stroke:var(--warn)}.c-critical{fill:var(--critical);stroke:var(--critical)}
+.c-info{fill:var(--info);stroke:var(--info)}.c-muted{fill:#3a4757;stroke:#5d6b7c}.c-alt{fill:#b48ead;stroke:#b48ead}
+.c-arriving{fill:#2d5f8a;stroke:#2d5f8a}.c-incomplete{fill:#d97f3a;stroke:#d97f3a}.c-none{fill:#222c38;stroke:#222c38}.c-band{fill:var(--info);opacity:.35}
+svg .ln.c-ok,svg .ln.c-warn,svg .ln.c-critical,svg .ln.c-info,svg .ln.c-muted,svg .ln.c-alt{fill:none}
+.legend{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s4);font-size:var(--t-xs);color:var(--ink-2);margin:var(--s2) 0 0}
+.legend span{display:inline-flex;align-items:center;gap:var(--s1)}.legend .sw{display:inline-block;width:11px;height:11px;border-radius:2px}
+i.sw.c-ok{background:var(--ok)}i.sw.c-warn{background:var(--warn)}i.sw.c-critical{background:var(--critical)}i.sw.c-info{background:var(--info)}
+i.sw.c-muted{background:#3a4757}i.sw.c-alt{background:#b48ead}i.sw.c-arriving{background:#2d5f8a}i.sw.c-incomplete{background:#d97f3a}
+i.sw.c-none{background:#222c38}i.sw.c-band{background:var(--info);opacity:.35}
+.chartbox{min-width:0}.chart-note{color:var(--muted);font-size:var(--t-xs);margin:var(--s1) 0 0}
+.subnav{display:flex;gap:var(--s1);border-bottom:1px solid var(--line);margin:0 0 var(--s4)}
+.subnav a{color:var(--ink-2);padding:var(--s2) var(--s4);border-bottom:2px solid transparent;margin-bottom:-1px}
+.subnav a:hover{text-decoration:none;color:var(--ink)}.subnav a[aria-current]{color:var(--ink);border-bottom-color:var(--info)}
+.statement{font-size:var(--t-lg);margin:0 0 var(--s3)}.clock{color:var(--muted);font-size:var(--t-xs);margin:0 0 var(--s3)}
+.axis-note{color:var(--muted);font-size:var(--t-xs);font-weight:400;margin-left:var(--s2)}
+textarea.sql{width:100%;max-width:none;height:110px;font:var(--t-sm)/1.45 var(--mono)}
+table.result{width:auto;min-width:100%}table.result th{white-space:nowrap}
+table.result td{max-width:340px;min-width:60px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:var(--t-xs) var(--mono)}
 .rules li{margin:3px 0}.stat{display:inline-block;margin:0 var(--s5) var(--s1) 0}.stat b{font-size:var(--t-lg)}
 """
 
 NAV = [("overview", "Overview"), ("pipelines", "Pipelines"), ("incidents", "Incidents"),
-       ("proposals", "Proposals"), ("governance", "Governance")]
+       ("proposals", "Proposals"), ("health", "Health"), ("governance", "Governance")]
+
+
+HEALTH_PAGES = ("ingestion", "storage", "quality", "querying")
 
 
 # ------------------------------------------------------------------ links
@@ -147,9 +173,19 @@ class Links:
             return "/governance" + (f"?{urllib.parse.urlencode({'open': pid})}" if pid else "") + anchor
         return "governance.html" + anchor
 
+    def health(self, sub: str = "ingestion", **params) -> str | None:
+        """A Health page, or one of the row lists behind its numbers. The static build has the
+        four pages without filters: anything else has no static page (None)."""
+        f = {k: v for k, v in params.items() if v not in (None, "")}
+        if self.live:
+            return f"/health/{sub}" + (f"?{urllib.parse.urlencode(f)}" if f else "")
+        if f or sub not in HEALTH_PAGES:
+            return None
+        return "health.html" if sub == "ingestion" else f"health-{sub}.html"
+
     def nav(self, key: str) -> str:
         return {"overview": self.overview, "pipelines": self.pipelines, "incidents": self.incidents,
-                "proposals": self.proposals, "governance": self.governance}[key]()
+                "proposals": self.proposals, "governance": self.governance, "health": self.health}[key]()
 
 
 # ------------------------------------------------------------------ helpers
@@ -351,7 +387,7 @@ def page(title: str, active: str, body: str, links: Links, now: dt.datetime | No
             + '</div></header>'
             f"<main>{body}</main>"
             f'<footer class="foot">Generated <span id="generated-at">{e(fmt_ts(now))}</span>'
-            " &middot; read-only view of contracts, state/incidents.db, proposals and evaluation results"
+            " &middot; read-only view of contracts, the warehouse, state/incidents.db, proposals and evaluation results"
             f"{' &middot; ' + foot_note if foot_note else ''}</footer>{body_end}</body></html>")
 
 

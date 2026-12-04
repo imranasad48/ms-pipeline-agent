@@ -59,6 +59,18 @@ pa down                      # stops the service and Airflow (docker compose sto
   same durable queue, run by the worker inside the service (agent jobs one at a time unless
   `limits.agent_jobs` says otherwise, each with a time limit). Jobs survive a restart: they are
   retried or marked interrupted, never duplicated.
+* **Health pages.** The dashboard's *Health* area answers four questions without a terminal:
+  **Ingestion** (per source: what arrived, on time, late, missing, incomplete or held, as a grid
+  of sources by period; rows, bytes and files per period against the learned normal band; pipeline
+  runs and held loads), **Storage** (tables, rows, growth across loads, schema and its history,
+  quarantine, warehouse size and free disk), **Quality** (validation pass rates and failing checks,
+  incidents by age, family and how they ended, time to resolve, healing outcomes, check coverage
+  per source) and **Querying** (a table browser, a read-only query box and the log of what was
+  asked). Charts are inline SVG drawn by the package; nothing is loaded from elsewhere. What is
+  due, late or missing is judged against the workspace clock, runs and incidents are on the wall
+  clock, and every chart says which. The query box runs one statement on a read-only connection
+  whose authorizer allows only reads (no write, no second statement, no ATTACH, no PRAGMA), stops
+  at a row limit and a time limit, and logs every attempt in `state/query_log.db`.
 * **Three alerts.** `PIPELINE BROKE` (something failed and is not being fixed by itself),
   `FIX STAGED` (a proposal waits for approval), `NEEDS A HUMAN` (healing gave up, a fix failed
   verification or was rejected and the problem remains).

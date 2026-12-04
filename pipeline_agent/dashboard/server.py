@@ -7,6 +7,10 @@ POST /approve  proposal_id, confirm=apply [, confirm_check=<name> ...] -> healin
                (the second confirmation). The incidents become `applied` and a verify job is queued.
 POST /load-anyway  incident_id, confirm=load -> release the hold an open incident puts on a load
 POST /reject   proposal_id, reason        -> healing.proposals.reject_proposal  (== `pa heal reject`)
+GET  /health  /health/ingestion|storage|quality|querying   the Health area (health.py)
+GET  /health/files|runs|incidents|checks|quarantine         the rows behind a number on those pages
+POST /health/query  sql [, output=csv]    -> one read-only statement against the warehouse (query.py);
+                                             logged in state/query_log.db, answered as a page or as CSV
 Both redirect (303) back to /?msg=... so the result shows as a flash message. An approve
 without confirm=apply (i.e. not sent from the "Confirm apply to production" step) is refused.
 
@@ -175,6 +179,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                          keep_blank_values=True)
             if jobs is not None and (self.path == "/generate" or _JOB.match(self.path) or _ORCH.match(self.path)):
                 return self._gen_post(form)
+            if self.path == "/health/query":
+                return self._query(form)
             if self.path == "/load-anyway":
                 iid = (form.get("incident_id") or [""])[0].strip()
                 if (form.get("confirm") or [""])[0] != "load":
@@ -216,6 +222,24 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
                 self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+
+        def _query(self, form: dict):
+            """The read-only query box (dashboard/query.py): run, log, answer as a page or as CSV."""
+            from . import query as Q
+            from .health import route_health
+            sql = (form.get("sql") or [""])[0]
+            as_csv = (form.get("output") or ["page"])[0] == "csv"
+            res = Q.run(paths.warehouse, sql, row_limit=Q.CSV_ROW_LIMIT if as_csv else Q.ROW_LIMIT)
+            Q.record(paths.query_log_db, sql, res, actor=settings.actor or "", output="csv" if as_csv else "page")
+            if as_csv and res.ok:
+                return self._send(200, Q.to_csv(res).encode("utf-8"), "text/csv; charset=utf-8",
+                                  headers=[("Content-Disposition", 'attachment; filename="query_result.csv"')])
+            try:
+                _, html = route_health(paths, "/health/querying", {}, live=True, result=res, sql=sql)
+            except Exception as ex:
+                self.log_error("POST /health/query failed: %s: %s", type(ex).__name__, ex)
+                return self._send(500, not_found("This page could not be rendered; see the server log.", Links(True)).encode())
+            self._send(200 if res.ok else 400, html.encode())
 
         def _gen_post(self, form: dict):
             o = _ORCH.match(self.path)

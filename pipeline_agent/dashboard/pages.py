@@ -22,7 +22,7 @@ from .layout import (Links, Raw, a, bars, code, fmt_int, fmt_ts, fmt_utc, headin
 from .render import INCIDENT_HEADERS, incident_rows, pipelines_table, render, state_tag
 
 MAX_INCIDENT_ROWS = 500
-FILTER_LABEL = {"severity": "severity", "pipeline": "pipeline", "family": "check family", "period": "source period", "state": "state"}
+FILTER_LABEL = {"severity": "severity", "pipeline": "pipeline", "source": "source", "family": "check family", "period": "source period", "state": "state"}
 
 
 def _open(df: pd.DataFrame) -> pd.DataFrame:
@@ -349,10 +349,11 @@ def _filter_form(op_all: pd.DataFrame, filters: dict, pipelines: list[str], link
             f'<a class="chip" href="{e(links.incidents(severity=s))}"'
             f'{" aria-current=page" if filters.get("severity") == s else ""}>{e(s)}</a>' for s in SEVERITIES)
         return (f'<div class="chips"><span class="muted">Severity:</span>{chips}</div>'
-                '<p class="muted">Pipeline, family, period and state filters need the live server '
+                '<p class="muted">Pipeline, source, family, period and state filters need the live server '
                 '(<code>pa up</code>).</p>')
     options = {"severity": list(SEVERITIES),
                "pipeline": sorted(set(pipelines) | set(_vc(op_all, "pipeline_id"))),
+               "source": sorted(_vc(op_all, "source_id")),
                "family": sorted(_vc(op_all, "check_family")),
                "period": sorted(_vc(op_all, "period"), reverse=True),
                "state": sorted(_vc(op_all, "status"))}
@@ -460,6 +461,10 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
     path = urllib.parse.unquote(path.rstrip("/")) or "/"
     if path in ("/", "/index.html"):
         return 200, render(assemble(paths), now, live, flash, flash_error, generating, runtime)
+    if path == "/health" or path.startswith("/health/"):
+        from .health import route_health
+        out = route_health(paths, path, query, live, now)
+        return out if out is not None else (404, not_found(f"No page at {path}.", Links(live), now))
     if path == "/governance":
         return 200, render_governance(assemble_governance(paths), now, live, open_pid=_q(query, "open"))
     if path == "/incidents":
@@ -490,7 +495,9 @@ def static_routes(paths: Paths) -> dict[str, tuple[str, dict]]:
     """{file name: (logical path, query)} for every page that can be static."""
     d = assemble(paths)
     out = {"index.html": ("/", {}), "pipelines.html": ("/pipelines", {}), "incidents.html": ("/incidents", {}),
-           "proposals.html": ("/proposals", {}), "governance.html": ("/governance", {})}
+           "proposals.html": ("/proposals", {}), "governance.html": ("/governance", {}),
+           "health.html": ("/health/ingestion", {}), "health-storage.html": ("/health/storage", {}),
+           "health-quality.html": ("/health/quality", {}), "health-querying.html": ("/health/querying", {})}
     for p in d["pipelines"]:
         out[f"pipeline-{static_name(p['pipeline_id'])}.html"] = (f"/pipeline/{p['pipeline_id']}", {})
     for s in SEVERITIES:

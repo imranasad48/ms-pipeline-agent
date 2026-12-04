@@ -31,6 +31,18 @@ class Paths:
     pipelines: Path | None = None        # default: <manifests>/../pipelines
     learned: Path | None = None          # default: <manifests>/../learned
     thresholds: Path | None = None       # default: <manifests>/../thresholds.yaml
+    root: Path | None = None             # the workspace folder (its clock); None: wall clock
+    data_root: Path | None = None        # where the source files lie (read-only); None: no arrival data
+    restricted: tuple = ()               # file-name patterns that are never listed or read
+    query_log: Path | None = None        # the log of the query box (default: next to the state store)
+
+    @property
+    def state_dir(self) -> Path:
+        return Path(self.incidents).parent
+
+    @property
+    def query_log_db(self) -> Path:
+        return Path(self.query_log) if self.query_log else self.state_dir / "query_log.db"
 
     @property
     def pipelines_dir(self) -> Path:
@@ -43,7 +55,8 @@ class Paths:
                    proposals=ws.proposals / "index.json",
                    eval_summary=(ev / "results" / "summary.md") if ev else ws.state / "no_evaluation.md",
                    site=ws.site, history=ws.history,
-                   pipelines=ws.pipelines, learned=ws.learned, thresholds=ws.thresholds)
+                   pipelines=ws.pipelines, learned=ws.learned, thresholds=ws.thresholds,
+                   root=ws.root, data_root=ws.data_root, restricted=tuple(ws.restricted_files))
 
 
 # ---------------------------------------------------------------- pipelines
@@ -165,8 +178,8 @@ def _day_range(periods) -> list | None:
     return [days[0], days[-1]] if days else None
 
 
-INCIDENT_FILTERS = ("severity", "pipeline", "family", "period", "state")
-_FILTER_COLUMN = {"severity": "severity", "pipeline": "pipeline_id", "family": "check_family",
+INCIDENT_FILTERS = ("severity", "pipeline", "source", "family", "period", "state")
+_FILTER_COLUMN = {"severity": "severity", "pipeline": "pipeline_id", "source": "source_id", "family": "check_family",
                   "period": "period", "state": "status"}
 
 
