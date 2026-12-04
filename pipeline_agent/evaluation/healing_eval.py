@@ -5,7 +5,8 @@ For each failure type:
 
   select    the case: the first injection (by date, target) that detection raised an incident on
             (the scorer's per-injection rows; a type detection must not flag gets the mapping's
-            synthetic operator report). `--cases` reuses an earlier selection.
+            synthetic operator report, filed the way a person reports an incident). `--cases`
+            reuses an earlier selection.
   prepare   a scratch workspace: the workspace's pipelines, contracts and learned values on a copy
             of the clean data with the injected file swapped in; one production detection pass and
             the incident life cycle (triage jobs, heal jobs, policy escalations, held loads).
@@ -269,13 +270,11 @@ def prepare(ctx: Ctx, t: str) -> dict:
     if c["mode"] == "synthetic":
         syn = c["synthetic"]
         files = [s["file"] for s in swapped][:48]
-        iid = store.insert_incident(
-            pipeline_id=syn["pipeline_id"], source_id=syn["source_id"], check_id="synthetic.operator_report",
-            period=c["business_date"], severity="warn", check_family="synthetic",
-            expected={"note": "SYNTHETIC incident manufactured by the evaluation harness"},
-            observed={"synthetic": True, "report": f"{syn['report']}; no detection check fired"},
-            files=files, reason="synthetic operator report (healing evaluation)")
-        life._after_raise({(syn["source_id"], c["business_date"]): [iid]}, PassSummary())
+        # the production path for an incident a person reports (lifecycle.report): diagnosed by the
+        # agent, never closed by the system
+        life.report(syn["pipeline_id"], syn["source_id"], c["business_date"], f"{syn['report']}; no detection check fired",
+                    files=files, decided={"decided_by": "evaluation harness", "decided_via": "evaluation"},
+                    marks={"synthetic": True, "note": "SYNTHETIC report manufactured by the evaluation harness"})
         life.publish_holds()
     incs = [i for i in store.incidents() if not i["backlog"]]
     mine = [i for i in incs if i["source_id"] == c["source_id"]]
@@ -621,8 +620,10 @@ def outcome_class(plan: dict, run: dict) -> tuple[str, str]:
     if v == NO_CHANGE:
         return "NO_CHANGE", "no change needed (" + ("agent" if run.get("agent_ran") else "triage, no agent") + ")"
     if v == READY:
-        k = "CONTAIN" if dec == "CONTAIN" else "FIX"
-        return k, f"{k} ready for approval"
+        # contain pending confirmation is a containment (the rows are set aside by an approved
+        # rule); what differs is that the incident then waits for a person
+        k = "CONTAIN" if dec in ("CONTAIN", "CONTAIN_PENDING") else "FIX"
+        return k, ("CONTAIN pending confirmation" if dec == "CONTAIN_PENDING" else k) + " ready for approval"
     if v == ESCALATED:
         return "ESCALATE", "escalated by the agent" + held
     if v == POLICY or (v is None and not plan.get("job_id") and not plan.get("info_only")):

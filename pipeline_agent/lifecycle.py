@@ -16,11 +16,22 @@ States and transitions
     healing         -> escalated           the agent decided a human must look (needs a human)
     healing         -> heal_failed         validation failed, or the heal crashed its allowed attempts (needs a human)
     healing         -> heal_queued         the heal crashed or was interrupted and is retried
+    healing         -> escalated           the incident was reported by a person: whatever the agent found
+                                           (also "no change"), only a person closes it
+    open            -> escalated           the load of the source period is held: nothing is healed while
+                                           it is held
     proposal_ready  -> applied             a human approved; the change was validated and installed
     proposal_ready  -> open (needs human)  a human rejected the proposal
     applied         -> verifying           the verify job started: Airflow run, periods re-evaluated
     verifying       -> resolved            the run and the periods are clean (resolution fix_verified)
     verifying       -> open (needs human)  they are not: "needs a human"
+    verifying       -> contained_pending   the approved change was "contain pending confirmation": the rows
+                                           are set aside and the incident waits for a person
+    contained_pending -> resolved          a person confirmed the rows are bad (contained_confirmed), or
+                                           released them into the table (released: the rule is removed)
+    verifying       -> open (needs human)  the incident was reported by a person: verified, theirs to close
+    (reported)      -> resolved            the person closes it (resolved_by_person); the system never does
+    backlog, open   -> heal_queued         a person chose "heal this": the normal queue and life cycle
     any but resolved-> resolved            a later pass finds the condition gone (resolution condition_gone)
     resolved        -> open                the condition returned: occurrence + 1 ("reopened")
     needs human / escalated / heal_failed / proposal_ready / applied
@@ -64,7 +75,16 @@ DEFAULT_HOLD = ("freshness.missing_file", "freshness.incomplete_file", "freshnes
                 "freshness.truncated_file",
                 "freshness.unreadable_file", "freshness.silence", "stale.")
 # an occurrence that was handled: changed evidence that still fails starts a new one
-HANDLED = (S.PROPOSAL_READY, S.ESCALATED, S.HEAL_FAILED, S.APPLIED, S.VERIFYING)
+HANDLED = (S.PROPOSAL_READY, S.ESCALATED, S.HEAL_FAILED, S.APPLIED, S.VERIFYING, S.CONTAINED)
+# An incident a person raised (no check fired): the system diagnoses and recommends, a person closes it.
+PERSON_FAMILY, PERSON_CHECK = "person", "person.report"
+HELD_REASON = "policy: the load of this source period is held; nothing is healed while it is held"
+PENDING_REASON = ("contained pending confirmation: the rows are set aside; a person confirms they are bad or "
+                  "releases them into the table")
+
+
+def by_person(inc: dict) -> bool:
+    return (inc.get("check_family") or "") == PERSON_FAMILY
 
 
 # ------------------------------------------------------------------ policy
@@ -121,7 +141,9 @@ class Policy:
                         their incident is open (default: a period that is missing, empty,
                         truncated, unreadable, silent or a stale re-send); [] switches it off
       auto_heal_prefixes  optional allowlist: when set, only these checks go to the agent
-      Everything else goes to the agent, which answers FIX, CONTAIN, NO_CHANGE or ESCALATE.
+      Everything else goes to the agent, which answers FIX, CONTAIN, CONTAIN_PENDING, NO_CHANGE or
+      ESCALATE. Two rules come before the policy: a finding on a source period whose load is held
+      is not healed while it is held, and an incident a person reported is never closed by the system.
     """
     prefixes: tuple | None = None
     heal_max_attempts: int = 2
@@ -233,8 +255,8 @@ class Lifecycle:
                     if r["source_id"].split(".", 1)[0] in ("airflow", "warehouse"):
                         continue
                     if f"{r['source_id']}|{r['period']}" not in current:
-                        for inc in self.store.incidents("source_id=? AND period=? AND status<>?",
-                                                        (r["source_id"], r["period"], S.RESOLVED)):
+                        for inc in self.store.incidents("source_id=? AND period=? AND status<>? AND check_family<>?",
+                                                        (r["source_id"], r["period"], S.RESOLVED, PERSON_FAMILY)):
                             self._resolve_gone(inc, "the condition is gone: the period is no longer expected")
                             out.resolved.append(inc["incident_id"])
                         con.execute("DELETE FROM units WHERE source_id=? AND period=?", (r["source_id"], r["period"]))
@@ -336,7 +358,7 @@ class Lifecycle:
         """Bring the incidents of one pipeline and source period in line with what was found."""
         raised, gone = [], []
         existing = {i["check_id"]: i for i in self.store.incidents(
-            "pipeline_id=? AND source_id=? AND period=?", (pid, src, period))}
+            "pipeline_id=? AND source_id=? AND period=?", (pid, src, period)) if not by_person(i)}
         for f in findings:
             cid, fp = f["check_id"], f["fingerprint"]
             cur = existing.get(cid)
@@ -353,8 +375,8 @@ class Lifecycle:
                 continue
             iid = cur["incident_id"]
             if cur["status"] == S.RESOLVED:
-                if cur["resolution"] in (S.FIXED, S.NO_CHANGE) and cur["accepted_fingerprint"] == fp:
-                    continue                    # the same evidence a verified fix (or a triage) already absorbs
+                if cur["resolution"] in S.ACCEPTED and cur["accepted_fingerprint"] == fp:
+                    continue                    # the same evidence a verified fix, a triage or a person's decision absorbs
                 self._new_occurrence(cur, fp, evidence, backlog, "reopened: the condition returned")
                 raised.append(iid)
             elif cur["fingerprint"] == fp:
@@ -411,6 +433,14 @@ class Lifecycle:
             queued = False
             for pid in sorted({i["pipeline_id"] for i in live}):
                 mine = [self.store.incident(i["incident_id"]) for i in live if i["pipeline_id"] == pid]
+                # the circuit breaker comes first: while the load of this source period is held, its
+                # other findings are not healed (the held data is not loaded; a fix would be made for
+                # a period that is missing, incomplete or stale)
+                if any(h["source_id"] == src and h["period"] == period for h in self.held().get(pid, [])):
+                    for i in mine:
+                        if is_eligible(i, None) and not self.policy.holds(i["check_id"]):
+                            self.store.transition(i["incident_id"], S.ESCALATED, HELD_REASON, needs_human=1)
+                    mine = [self.store.incident(i["incident_id"]) for i in mine]
                 targets = [i for i in mine if self.policy.to_agent(i)]
                 # the rest never goes to the agent; what can be triaged is triaged first (no agent)
                 rest = [i for i in mine if i not in targets and is_eligible(i, None)]
@@ -434,7 +464,7 @@ class Lifecycle:
                                                   f"triage job {jid} queued (no agent: policy)")
                 healed = {i["incident_id"] for i in targets + triaged}
                 for i in mine:
-                    if i["incident_id"] not in healed and i["severity"] in ("warn", "critical"):
+                    if i["incident_id"] not in healed and i["severity"] in ("warn", "critical") and i["status"] == S.OPEN:
                         self.store.transition(i["incident_id"], S.ESCALATED, POLICY_REASON, needs_human=1)
             if not queued and any(i["severity"] == "critical" for i in live):
                 if self._alert(gid, occ, "raised", BROKE):
@@ -524,7 +554,19 @@ class Lifecycle:
             ESCALATED_VERDICT: (S.ESCALATED, 1, "the healing agent escalated: a human must decide"),
         }.get(verdict, (S.HEAL_FAILED, 1, f"the heal did not produce an approvable fix ({verdict})"))
         with self.store.tx():
-            for inc in self._targets(job, (S.HEALING, S.HEAL_QUEUED)):
+            targets = self._targets(job, (S.HEALING, S.HEAL_QUEUED))
+            if verdict == NO_CHANGE_VERDICT and targets and all(by_person(i) for i in targets):
+                # a person reported it: "nothing to change" is the agent's recommendation, not an ending
+                for inc in targets:
+                    self.store.transition(inc["incident_id"], S.ESCALATED,
+                                          "reported by a person: the agent recommends no change "
+                                          f"({proposal_id or 'no record'}); only a person closes it",
+                                          needs_human=1, proposal_id=proposal_id)
+                self.store.finish_job(job["job_id"], S.SUCCEEDED, {"proposal_id": proposal_id, "verdict": ESCALATED_VERDICT,
+                                                                    "recommendation": NO_CHANGE_VERDICT})
+                self._group_outcome(job["payload"]["group_id"], job["payload"]["occurrence"])
+                return
+            for inc in targets:
                 if verdict == NO_CHANGE_VERDICT:
                     self._no_change(inc, proposal_id)
                 elif verdict == POLICY_VERDICT:
@@ -600,8 +642,9 @@ class Lifecycle:
                 out.append(inc["incident_id"])
         return out
 
-    def applied(self, proposal_id: str, pipeline_id: str) -> str | None:
-        """A human approved and the change is installed: proposal_ready -> applied, and a verify job."""
+    def applied(self, proposal_id: str, pipeline_id: str, pending: bool = False) -> str | None:
+        """A human approved and the change is installed: proposal_ready -> applied, and a verify job.
+        ``pending``: the change is "contain pending confirmation" (verified, the incident waits)."""
         with self.store.tx():
             incs = self.store.incidents("proposal_id=? AND status=?", (proposal_id, S.PROPOSAL_READY))
             if not incs:
@@ -613,7 +656,7 @@ class Lifecycle:
                 "verify", {"proposal_id": proposal_id, "pipeline_id": pipeline_id,
                            "incident_ids": [i["incident_id"] for i in incs],
                            "occurrences": {i["incident_id"]: i["occurrence"] for i in incs},
-                           "units": sorted({(i["source_id"], i["period"]) for i in incs})},
+                           "units": sorted({(i["source_id"], i["period"]) for i in incs}), "pending": bool(pending)},
                 dedupe_key=f"verify:{proposal_id}", max_attempts=2, timeout_s=self.policy.verify_timeout_s)
 
     def verify_started(self, job: dict) -> list:
@@ -629,7 +672,13 @@ class Lifecycle:
         with self.store.tx():
             targets = self._targets(job, (S.VERIFYING, S.APPLIED))
             for inc in targets:
-                if ok:
+                if ok and by_person(inc):
+                    self.store.transition(inc["incident_id"], S.OPEN, f"fix verified: {detail}; reported by a person: "
+                                          "only a person closes it", needs_human=1)
+                elif ok and job["payload"].get("pending"):
+                    self.store.transition(inc["incident_id"], S.CONTAINED, f"{PENDING_REASON} (verified: {detail})"[:400],
+                                          needs_human=1)
+                elif ok:
                     self.store.transition(inc["incident_id"], S.RESOLVED, f"fix verified: {detail}",
                                           resolution=S.FIXED, accepted_fingerprint=inc["fingerprint"], needs_human=0)
                 else:
@@ -641,6 +690,120 @@ class Lifecycle:
                 for gid, occ in sorted({(i["group_id"], i["group_occurrence"]) for i in targets if i["group_id"]}):
                     self._alert(gid, occ, "verified", HUMAN, detail=detail,
                                 proposal_id=job["payload"].get("proposal_id"))
+
+    # ================================================================== a person's other decisions
+    def report(self, pipeline_id: str, source_id: str, period: str, text: str, files=(), decided: dict | None = None,
+               marks: dict | None = None) -> str:
+        """A person raises an incident no check raised. It goes through the normal queue (the agent
+        diagnoses and recommends, unless policy or a held load keeps it from the agent) and is never
+        closed by the system: not by triage, not by "no change", not by a verified fix, not by a
+        detection pass. Only `resolve_reported` closes it."""
+        decided = decided or {}
+        text = " ".join(str(text or "").split())
+        if not text:
+            raise ValueError("a report needs its text: what the person saw")
+        if source_id not in source_pipelines(self.contracts_dir) or pipeline_id not in source_pipelines(
+                self.contracts_dir)[source_id]:
+            raise ValueError(f"pipeline {pipeline_id} does not read a source {source_id}")
+        who = decided.get("decided_by", "unknown")
+        observed = {"report": text, "reported_by": who, "reported_via": decided.get("decided_via", "unknown"),
+                    "reported_at": decided.get("decided_at"), **(marks or {})}
+        fp = S.evidence_fingerprint({}, {"report": text, "at": decided.get("decided_at")})
+        with self.store.tx():
+            cur = next(iter(self.store.incidents("pipeline_id=? AND source_id=? AND period=? AND check_id=?",
+                                                 (pipeline_id, source_id, period, PERSON_CHECK))), None)
+            if cur is not None and cur["status"] != S.RESOLVED:
+                raise ValueError(f"a report for this pipeline, source and period is still open ({cur['incident_id']})")
+            if cur is not None:
+                self._new_occurrence(cur, fp, dict(severity="warn", expected_json=cur["expected_json"],
+                                                   observed_json=S._dump(observed),
+                                                   affected_files_json=S._dump(sorted(files))),
+                                     False, f"reported again by {who}")
+                iid = cur["incident_id"]
+            else:
+                iid = self.store.insert_incident(
+                    pipeline_id=pipeline_id, source_id=source_id, check_id=PERSON_CHECK, period=period, severity="warn",
+                    check_family=PERSON_FAMILY, expected={"note": "reported by a person; no check fired"},
+                    observed=observed, files=files, fingerprint=fp, reason=f"reported by {who}")
+            self._after_raise({(source_id, period): [iid]}, PassSummary())
+        self.publish_holds()
+        return iid
+
+    def resolve_reported(self, incident_id: str, note: str = "", decided: dict | None = None) -> dict:
+        """The person closes an incident a person reported."""
+        inc = self._mine(incident_id)
+        if not by_person(inc):
+            raise ValueError(f"{incident_id} was raised by a check, not reported by a person: it resolves when "
+                             "the condition is gone or a fix is verified")
+        if inc["status"] == S.RESOLVED:
+            raise ValueError(f"{incident_id} is already resolved")
+        if inc["status"] in (S.HEAL_QUEUED, S.HEALING, S.APPLIED, S.VERIFYING):
+            raise ValueError(f"{incident_id} is {inc['status']}: wait for that to end")
+        with self.store.tx():
+            if inc["status"] == S.PROPOSAL_READY:
+                self._supersede(inc.get("proposal_id"), "the person who reported the incident closed it")
+            self.store.transition(incident_id, S.RESOLVED, self._said("closed by", decided, note),
+                                  resolution=S.BY_PERSON, needs_human=0)
+        return self.store.incident(incident_id)
+
+    def heal_this(self, incident_id: str, decided: dict | None = None) -> dict:
+        """A person sends a backlog incident (found when its source was first evaluated, so never
+        healed or alerted), or one escalated only because the load was held then, through the
+        normal queue: grouped, triaged, healed by policy, alerted, like one a pass has just raised."""
+        inc = self._mine(incident_id)
+        waited = inc["status"] == S.ESCALATED and inc["reason"] == HELD_REASON
+        if not ((inc["backlog"] and inc["status"] == S.OPEN) or waited):
+            raise ValueError(f"{incident_id} is not a backlog incident waiting for a decision "
+                             f"(status {inc['status']}{'' if inc['backlog'] else ', not backlog'})")
+        if inc["severity"] not in ("warn", "critical") or inc["check_id"].startswith(NEVER_HEALED_PREFIX):
+            raise ValueError(f"{incident_id} ({inc['check_id']}, {inc['severity']}) is not something a heal can change")
+        out = PassSummary()
+        with self.store.tx():
+            self.store.transition(incident_id, S.OPEN, self._said("heal this: chosen by", decided), backlog=0,
+                                  needs_human=0)
+            if inc["status"] == S.OPEN:               # no state change to record: the decision is still logged
+                self.store.note(incident_id, self._said("heal this: chosen by", decided))
+            self._after_raise({(inc["source_id"], inc["period"]): [incident_id]}, out)
+        self.publish_holds()
+        return {"incident": self.store.incident(incident_id), "heal_jobs": out.heal_jobs}
+
+    def confirm_contained(self, incident_id: str, note: str = "", decided: dict | None = None) -> dict:
+        """A person confirms that the rows set aside pending confirmation are bad: they stay set
+        aside and the incident is resolved."""
+        inc = self._mine(incident_id)
+        if inc["status"] != S.CONTAINED:
+            raise ValueError(f"{incident_id} is {inc['status']}, not contained pending confirmation")
+        with self.store.tx():
+            self.store.transition(incident_id, S.RESOLVED, self._said("the rows set aside are bad: confirmed by",
+                                                                      decided, note),
+                                  resolution=S.CONFIRMED_BAD, accepted_fingerprint=inc["fingerprint"], needs_human=0)
+        return self.store.incident(incident_id)
+
+    def release_contained(self, incident_id: str, note: str, decided: dict | None = None, detail: str = "") -> dict:
+        """A person said the rows set aside are real, and the rule that set them aside has been
+        removed from the contract (healing/release.py does that, validated): the incident is
+        resolved as released; the same evidence does not raise it again."""
+        inc = self._mine(incident_id)
+        if inc["status"] != S.CONTAINED:
+            raise ValueError(f"{incident_id} is {inc['status']}, not contained pending confirmation")
+        with self.store.tx():
+            self.store.transition(incident_id, S.RESOLVED,
+                                  (self._said("the values are real: released into the table by", decided, note)
+                                   + (f" ({detail})" if detail else ""))[:500],
+                                  resolution=S.RELEASED, accepted_fingerprint=inc["fingerprint"], needs_human=0)
+        return self.store.incident(incident_id)
+
+    def _mine(self, incident_id: str) -> dict:
+        inc = self.store.incident(incident_id)
+        if inc is None:
+            raise KeyError(incident_id)
+        return inc
+
+    @staticmethod
+    def _said(what: str, decided: dict | None, note: str = "") -> str:
+        d = decided or {}
+        return (f"{what} {d.get('decided_by', 'unknown')} via {d.get('decided_via', 'unknown')}"
+                + (f": {' '.join(note.split())}" if note and note.strip() else ""))[:500]
 
     def confirmed_periods(self) -> dict:
         """{source_id: {periods}} with a confirmed incident (a human approved a fix for it): learning

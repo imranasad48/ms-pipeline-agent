@@ -6,7 +6,11 @@ FAILED = "FAILED_VALIDATION"
 ESCALATED = "ESCALATED"
 NO_CHANGE = "NO_CHANGE_NEEDED"          # nothing to change: proven by triage, or found by the agent
 POLICY = "ESCALATED_BY_POLICY"          # the workspace policy sends this check to a human, no agent ran
-FIX, CONTAIN, DECISIONS = "FIX", "CONTAIN", ("FIX", "CONTAIN", "NO_CHANGE", "ESCALATE")
+FIX, CONTAIN, PENDING = "FIX", "CONTAIN", "CONTAIN_PENDING"
+DECISIONS = ("FIX", "CONTAIN", "CONTAIN_PENDING", "NO_CHANGE", "ESCALATE")
+CONTAINS = (CONTAIN, PENDING)           # both set rows aside; PENDING leaves the incident open for a person
+CONTAIN_KEY = {CONTAIN: "contain:exactly_the_failing_rows", PENDING: "contain_pending:exactly_the_suspect_rows"}
+BASIS_KEY = "fix:changed_values_have_a_stated_basis"
 PASS, FAIL, SKIPPED = "pass", "fail", "skipped"
 
 

@@ -159,6 +159,12 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
                   + ", ".join(v["redefined_targets"]), ""]
         for name, p in ((v.get("proofs") or {}).get("optional") or {}).items():
             L += [f"**Optional column `{name}`**: {p['why']}.", ""]
+        bp = (v.get("proofs") or {}).get("basis")
+        if bp:
+            L += ["### Does the delivery state the basis of the changed values?", "",
+                  f"- The findings flag **{bp['flagged_rows']}** row(s) by value ({', '.join(bp['flagged_columns'])}); "
+                  "this FIX loads them with other values, or not at all.",
+                  f"- {'Yes' if bp['ok'] else '**No**'}: {bp['why']}.", ""]
         cp = (v.get("proofs") or {}).get("containment")
         if cp:
             n = sum(len(x) for d in (cp.get("expected") or {}).values() for x in d.values())
@@ -171,6 +177,10 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
               "files removed. Checks that also fail on a control run without this incident's "
               "files are marked 'scope artifact' and do not block approval._", ""]
     L += ["## Decision", ""]
+    if verdict == READY and (decision or {}).get("decision") == "CONTAIN_PENDING":
+        L += ["**Contain pending confirmation.** Approving sets the rows aside. The incident then stays open "
+              "until a person either confirms the rows are bad or releases them into the table "
+              "(`pa heal confirm <incident>` / `pa heal release <incident> --note \"...\"`).", ""]
     if verdict == READY:
         need = R.names(redefined or {})
         L.append(f"Approve:  `pa heal apply {case.proposal_id}`"
@@ -231,7 +241,7 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
     update_index(settings, proposal_id, status=APPLIED, applied_files=changed,
                  confirmed_redefined=sorted(need), **decision_record(channel, settings.actor))
     if lifecycle is not None:        # incidents -> applied; the verify job runs the pipeline and re-evaluates
-        lifecycle.applied(proposal_id, meta["pipeline_id"])
+        lifecycle.applied(proposal_id, meta["pipeline_id"], pending=entry.get("decision") == "CONTAIN_PENDING")
     return changed
 
 

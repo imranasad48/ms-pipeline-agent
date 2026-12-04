@@ -255,6 +255,70 @@ def containment_proof(settings, case, run_pipeline) -> dict:
                     else "the patched table is not the unpatched table minus the selected rows")}
 
 
+# ------------------------------------------------------------------ a fix must not invent
+VALUE_RULES = ("out_of_range", "null", "frozen_run")
+
+
+def basis_proof(settings, case, basis: dict | None) -> dict | None:
+    """A FIX for a finding about cell values (out of range, null, frozen) leaves the flagged rows in
+    the table with other values than the delivery holds, or without them. That is ready for
+    approval only when the delivery itself states why those rows differ: the agent names the column
+    that says so (``basis: {column}``), and here it is checked that the column
+
+      * is in the delivered records and is not a column the finding flags,
+      * does not merely identify who or when (the source's entity and time columns), and
+      * separates the rows: no value it takes on a flagged row occurs on an unflagged row.
+
+    None when no finding of the case is about cell values (reading, naming, parsing and ordering
+    are not value changes). What cannot be checked here, that the column really states the basis, is
+    the approver's to judge: the proposal shows the column and its values."""
+    from pipeline_agent.detection.manifest import load_manifest
+    from pipeline_agent.detection.readers import profile_file
+    from pipeline_agent.detection.schedule import _slot
+    cfg = settings.detection_config()
+    tokens = tuple(cfg["nulls"]["null_tokens"])
+    specs = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
+    flagged_cols, per_file, ident = set(), [], set()
+    for inc in case.targets or [case.incident]:
+        rule, spec = rule_of(inc), specs.get(inc["source_id"])
+        if rule is None or spec is None or rule["rule"] not in VALUE_RULES:
+            continue
+        flagged_cols |= {c for c in [rule.get("column"), *(rule.get("columns") or [])] if c}
+        ident |= {c for c in ((spec.series or {}).get("entity_column"), (spec.series or {}).get("time_column")) if c}
+        for rel in files_of(inc):
+            path = case.scoped_root / rel
+            if not path.exists():
+                continue
+            prof = profile_file(_slot(spec, case.scoped_root, rel, None, None), spec, tokens)
+            picked = set(RR.select(rule, prof.records, tokens))
+            if picked:
+                per_file.append((prof.rel, prof.records, picked))
+    if not per_file:
+        return None
+    rec = {"flagged_columns": sorted(flagged_cols), "flagged_rows": sum(len(p) for _, _, p in per_file),
+           "basis": basis, "ok": False}
+    col = (basis or {}).get("column") if isinstance(basis, dict) else None
+    if not col:
+        return {**rec, "why": "the fix is for a finding about cell values, and the decision names no column of the "
+                              "delivery that states the basis of the change (`basis: {column: ...}`)"}
+    if col in flagged_cols:
+        return {**rec, "why": f"{col} is the flagged column itself: it cannot be the basis for changing it"}
+    if col in ident:
+        return {**rec, "why": f"{col} says which entity or when, not why its values are to be read differently"}
+    on, off = set(), set()
+    for _, records, picked in per_file:
+        if not any(col in r for r in records):
+            return {**rec, "why": f"the delivery has no column {col}"}
+        for i, r in enumerate(records):
+            (on if i in picked else off).add(RR._key(r.get(col)))
+    rec["values_on_flagged_rows"], shared = sorted(map(str, on))[:10], sorted(map(str, on & off))[:5]
+    if shared:
+        return {**rec, "why": f"{col} does not separate the flagged rows: {', '.join(shared)} also occur(s) on rows "
+                              "that are not flagged, so the delivery does not state the basis there"}
+    return {**rec, "ok": True, "why": f"{col} takes on the flagged rows only values no other row has "
+                                      f"({', '.join(rec['values_on_flagged_rows'][:4])})"}
+
+
 # ------------------------------------------------------------------ optional columns
 def added_optional(case) -> list:
     """[(source id, column)] the staged contract marks optional and the live one does not."""

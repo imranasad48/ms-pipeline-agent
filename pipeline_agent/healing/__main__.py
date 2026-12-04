@@ -54,6 +54,20 @@ def main(argv=None) -> int:
     p = sub.add_parser("reject"); p.add_argument("proposal_id"); p.add_argument("--reason", required=True)
     p = sub.add_parser("load-anyway", help="release the hold an open incident puts on its pipeline's load")
     p.add_argument("incident_id")
+    p = sub.add_parser("this", help="send a backlog incident (found when its source was first evaluated) "
+                                    "through the normal queue: triage, heal, alert")
+    p.add_argument("incident_id")
+    p = sub.add_parser("confirm", help="rows set aside pending confirmation are bad: they stay set aside, "
+                                       "the incident is resolved")
+    p.add_argument("incident_id"); p.add_argument("--note", default="")
+    p = sub.add_parser("release", help="rows set aside pending confirmation are real: the rule is removed "
+                                       "(validated first) and they load")
+    p.add_argument("incident_id"); p.add_argument("--note", required=True, help="why the values are real")
+    p = sub.add_parser("report", help="report an incident no check raised; only a person closes it")
+    p.add_argument("--pipeline", required=True); p.add_argument("--source", required=True)
+    p.add_argument("--period", required=True); p.add_argument("--text", required=True, help="what you saw")
+    p = sub.add_parser("resolve", help="close an incident a person reported")
+    p.add_argument("incident_id"); p.add_argument("--note", default="")
     a = ap.parse_args(argv)
 
     s = Settings.active(a.workspace)
@@ -123,6 +137,39 @@ def main(argv=None) -> int:
             except (KeyError, ValueError) as ex:
                 raise SystemExit(f"{ex}") from None
         print(f"{a.incident_id}: the hold is released; the next run of its pipeline loads. The incident stays open.")
+    elif a.cmd in ("this", "confirm", "release", "resolve"):
+        action = "heal_this" if a.cmd == "this" else a.cmd
+        note = getattr(a, "note", "")
+        via = _service(a)
+        if via is not None:
+            out = via.post("/internal/incidents/action", {"action": action, "incident_id": a.incident_id, "note": note})
+        else:
+            from ..service import incident_action
+            if action == "release":
+                from pipeline_agent.dashboard.jobs import refuse_if_generating
+                refuse_if_generating(s.proposals_dir.parent / "jobs")
+            out = incident_action(s, s.lifecycle(), action, a.incident_id, note, "cli")
+        print({"heal_this": f"{a.incident_id}: queued for healing ({len(out.get('heal_jobs') or [])} job(s)); "
+                            f"status {out['status']}" + ("" if via is not None else "; it runs when the service is up"),
+               "confirm": f"{a.incident_id}: confirmed bad; the rows stay set aside; resolved",
+               "release": f"{a.incident_id}: released; rule(s) {', '.join(out.get('rules') or [])} removed from the "
+                          f"contract of {out.get('pipeline_id')}; its next run loads the rows"
+                          + (f" (run {out['run_id']} started)" if out.get("run_id") else ""),
+               "resolve": f"{a.incident_id}: closed by you"}[action])
+    elif a.cmd == "report":
+        via = _service(a)
+        body = {"pipeline_id": a.pipeline, "source_id": a.source, "period": a.period, "text": a.text}
+        if via is not None:
+            out = via.post("/internal/incidents/report", body)
+        else:
+            from .proposals import decision_record
+            try:
+                iid = s.lifecycle().report(a.pipeline, a.source, a.period, a.text, decided=decision_record("cli", s.actor))
+            except ValueError as ex:
+                raise SystemExit(str(ex)) from None
+            out = {"incident_id": iid, "status": s.lifecycle().store.incident(iid)["status"]}
+        print(f"{out['incident_id']}: reported ({out['status']}). The system diagnoses and recommends; only a person "
+              f"closes it: pa heal resolve {out['incident_id']}")
     elif a.cmd == "reject":
         via = _service(a)
         if via is not None:

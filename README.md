@@ -72,11 +72,34 @@ pa down                      # stops the service and Airflow (docker compose sto
   escalated, and a source period that is missing, incomplete or stale **holds the loads** of the
   pipelines reading it until the incident resolves or a person chooses "load anyway". Everything
   else goes to the healing agent, which answers **FIX** (code or contract), **CONTAIN** (a
-  quarantine rule: the bad rows are set aside, the good rows load), **NO CHANGE** or
-  **ESCALATE**. FIX and CONTAIN are proposals a person approves; a proposal that changes nothing
-  is never ready for approval. `workspace.yaml` `autonomy:` sets the policy: `triage` (default
-  true), `no_agent_prefixes`, `hold_prefixes`, and optionally `auto_heal_prefixes` (an allowlist
-  of the checks that may go to the agent).
+  quarantine rule: the bad rows are set aside, the good rows load), **CONTAIN PENDING
+  CONFIRMATION**, **NO CHANGE** or **ESCALATE**. FIX and both CONTAINs are proposals a person
+  approves; a proposal that changes nothing is never ready for approval. `workspace.yaml`
+  `autonomy:` sets the policy: `triage` (default true), `no_agent_prefixes`, `hold_prefixes`, and
+  optionally `auto_heal_prefixes` (an allowlist of the checks that may go to the agent).
+  Five rules sit above the policy:
+  * **Contain pending confirmation.** Rows that break a rule but may be genuine are set aside by
+    an approved rule (proven like any containment: exactly those rows, nothing else changed), and
+    the incident stays open (`contained_pending`) until a person decides: `pa heal confirm <id>`
+    (they are bad; they stay set aside) or `pa heal release <id> --note "..."` (they are real: the
+    rule is taken out of the contract again, validated on the full data first, and the rows load;
+    if a check of the pipeline rejects them, nothing changes and the refusal names the check).
+    Both are recorded on the incident with who and why.
+  * **A fix must not invent.** A FIX for a finding about cell values (out of range, null, frozen)
+    is ready for approval only when the delivery itself states the basis: the agent names the
+    column that says so, and validation checks that it is not the flagged column, does not merely
+    identify the entity or time, and takes on the flagged rows only values no other row has.
+    Otherwise the proposal fails validation; the right endings are contain pending confirmation
+    or escalate.
+  * **An incident a person raised is never closed by the system.** `pa heal report --pipeline P
+    --source S --period D --text "..."` files one. Triage does not apply; the agent diagnoses and
+    recommends (its "no change" is a recommendation, a verified fix leaves the incident waiting);
+    no detection pass resolves it; only `pa heal resolve <id>` does.
+  * **Nothing is healed while its load is held.** A finding on a source period whose load the
+    circuit breaker holds is escalated, not sent to triage or the agent.
+  * **Heal this.** Incidents found when a source was first evaluated (backlog) are recorded, not
+    healed. `pa heal this <id>` (or the button on the incidents page) sends one through the
+    normal queue and life cycle.
 * **One job queue, one worker.** generate, replace, heal, learn and verify jobs are rows in the
   same durable queue, run by the worker inside the service (agent jobs one at a time unless
   `limits.agent_jobs` says otherwise, each with a time limit). Jobs survive a restart: they are

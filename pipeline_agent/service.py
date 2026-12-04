@@ -125,6 +125,36 @@ class Service:
         self.log(f"incident {incident_id}: load anyway chosen via {channel}; {inc['pipeline_id']} is no longer held")
         return {"incident_id": incident_id, "pipeline_id": inc["pipeline_id"], "held": self.life.held()}
 
+    def incident_action(self, action: str, incident_id: str, note: str = "", channel: str = "dashboard") -> dict:
+        """A person's decision on one incident (dashboard, or the CLI through the internal API):
+        heal_this (a backlog incident goes through the normal queue), confirm (rows set aside pending
+        confirmation are bad), release (they are real: the rule is removed, validated), resolve (the
+        person closes an incident a person reported). Every one is recorded on the incident."""
+        return incident_action(self.settings, self.life, action, incident_id, note, channel, log=self.log,
+                               busy=bool(self.jobs.active()), trigger=self._run_after_release)
+
+    def report_incident(self, pipeline_id: str, source_id: str, period: str, text: str,
+                        channel: str = "dashboard") -> dict:
+        """A person reports an incident no check raised."""
+        from .healing.proposals import decision_record
+        try:
+            iid = self.life.report(pipeline_id, source_id, period, text,
+                                   decided=decision_record(channel, self.settings.actor))
+        except (KeyError, ValueError) as ex:
+            raise SystemExit(str(ex)) from None
+        self.log(f"incident {iid}: reported by a person via {channel} ({pipeline_id}, {source_id}, {period})")
+        return {"incident_id": iid, "status": self.store.incident(iid)["status"]}
+
+    def _run_after_release(self, pipeline_id: str) -> str | None:
+        run_id = "released__" + dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+        try:
+            self.airflow.trigger(pipeline_id, run_id)
+            return run_id
+        except Exception as ex:                                       # noqa: BLE001  (its schedule loads them)
+            self.log(f"loads: {pipeline_id} not started after the release ({type(ex).__name__}: {ex}); "
+                     "its next scheduled run loads the released rows")
+            return None
+
     def submit_pipeline_job(self, body: dict) -> dict:
         from .dashboard.jobs import Refused
         action, pid = str(body.get("action") or ""), str(body.get("pipeline_id") or "")
@@ -488,3 +518,41 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
                 pass
         time.sleep(0.5)
     return None
+
+
+INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve")
+
+
+def incident_action(settings, life, action: str, incident_id: str, note: str = "", channel: str = "cli",
+                    log=lambda *_: None, busy: bool = False, trigger=None) -> dict:
+    """One person's decision on one incident, with or without a running service (Service.incident_action)."""
+    from .healing.proposals import decision_record
+    decided = decision_record(channel, settings.actor)
+    try:
+        if action == "heal_this":
+            out = life.heal_this(incident_id, decided)
+            log(f"incident {incident_id}: heal this chosen via {channel}; {len(out['heal_jobs'])} job(s) queued")
+            return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"]}
+        if action == "confirm":
+            inc = life.confirm_contained(incident_id, note, decided)
+        elif action == "resolve":
+            inc = life.resolve_reported(incident_id, note, decided)
+        elif action == "release":
+            if busy:
+                from .dashboard.jobs import GENERATING_REFUSAL
+                raise SystemExit(GENERATING_REFUSAL + " Nothing was released.")
+            from .healing.release import release
+            doc = release(settings, life, incident_id, note, decided)
+            run_id = trigger(doc["pipeline_id"]) if trigger else None
+            log(f"incident {incident_id}: rows released via {channel} (rule(s) {', '.join(doc['rules'])} removed"
+                + (f"; run {run_id} started)" if run_id else ")"))
+            return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"],
+                    "rules": doc["rules"], "run_id": run_id, "pipeline_id": doc["pipeline_id"]}
+        else:
+            raise SystemExit(f"unknown action {action!r} (one of {', '.join(INCIDENT_ACTIONS)})")
+    except KeyError:
+        raise SystemExit(f"unknown incident {incident_id}") from None
+    except ValueError as ex:
+        raise SystemExit(str(ex)) from None
+    log(f"incident {incident_id}: {action} via {channel}")
+    return {"incident_id": incident_id, "status": inc["status"], "resolution": inc.get("resolution")}

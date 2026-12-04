@@ -130,6 +130,14 @@ class Api:
                                                 str((body or {}).get("reason") or ""), channel="cli")
             if (method, path) == ("POST", "/internal/incidents/load-anyway"):
                 return 200, svc.load_anyway(str((body or {}).get("incident_id") or ""), channel="cli")
+            if (method, path) == ("POST", "/internal/incidents/action"):
+                b = body or {}
+                return 200, svc.incident_action(str(b.get("action") or ""), str(b.get("incident_id") or ""),
+                                                str(b.get("note") or ""), channel="cli")
+            if (method, path) == ("POST", "/internal/incidents/report"):
+                b = body or {}
+                return 200, svc.report_incident(str(b.get("pipeline_id") or ""), str(b.get("source_id") or ""),
+                                                str(b.get("period") or ""), str(b.get("text") or ""), channel="cli")
         except SystemExit as ex:                       # healing signals refusals this way
             return 409, {"refused": [str(ex)]}
         except Exception as ex:                        # noqa: BLE001

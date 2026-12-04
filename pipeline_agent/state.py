@@ -39,10 +39,16 @@ from pathlib import Path
 OPEN, HEAL_QUEUED, HEALING = "open", "heal_queued", "healing"
 PROPOSAL_READY, ESCALATED, HEAL_FAILED = "proposal_ready", "escalated", "heal_failed"
 APPLIED, VERIFYING, RESOLVED = "applied", "verifying", "resolved"
-STATES = (OPEN, HEAL_QUEUED, HEALING, PROPOSAL_READY, ESCALATED, HEAL_FAILED, APPLIED, VERIFYING, RESOLVED)
+# rows are set aside by an approved rule, and a person still has to say whether they are bad
+CONTAINED = "contained_pending"
+STATES = (OPEN, HEAL_QUEUED, HEALING, PROPOSAL_READY, ESCALATED, HEAL_FAILED, APPLIED, VERIFYING, CONTAINED, RESOLVED)
 ACTIVE = tuple(s for s in STATES if s != RESOLVED)
 # how an incident was resolved
 GONE, FIXED, NO_CHANGE = "condition_gone", "fix_verified", "no_change_needed"
+# a person's decisions: the contained rows are bad; the contained rows are real and were released
+# into the table; an incident a person reported was closed by a person
+CONFIRMED_BAD, RELEASED, BY_PERSON = "contained_confirmed", "released", "resolved_by_person"
+ACCEPTED = (FIXED, NO_CHANGE, CONFIRMED_BAD, RELEASED)      # the same evidence never raises the incident again
 
 # ---- job states --------------------------------------------------------------------------------
 QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, INTERRUPTED = (

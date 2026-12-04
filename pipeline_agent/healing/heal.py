@@ -16,8 +16,8 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
 from .settings import Settings
 from . import triage as T
 from ..runtime import quarantine as Q
-from .verdict import (CONTAIN, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
-                      decide, merge_detection, select_targets, table_rows)
+from .verdict import (BASIS_KEY, CONTAIN_KEY, CONTAINS, FIX, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL,
+                      NO_CHANGE, PASS, POLICY, READY, SKIPPED, decide, merge_detection, select_targets, table_rows)
 
 
 def _flat(res: dict) -> dict:
@@ -177,13 +177,16 @@ def contract_only(settings: Settings, case: Case) -> bool:
     return all(r == case.contract_rel for r in changed_files(settings, case.root))
 
 
-def run_validation(settings: Settings, case: Case, baseline: dict, decision: str = "FIX") -> dict:
+def run_validation(settings: Settings, case: Case, baseline: dict, decision: str = "FIX",
+                   basis: dict | None = None) -> dict:
     """Step 4: same checks on the staged (patched) copy; decide the verdict.
 
     The targets are the checks failing at baseline; when nothing was failing, the incident's own
-    finding re-evaluated on the destination the PATCHED pipeline builds (output:*). A CONTAIN
-    proposal must also prove that exactly the failing rows are set aside and nothing else changed
-    (contain:*), and a contract that marks a column optional that nothing uses it (optional:*)."""
+    finding re-evaluated on the destination the PATCHED pipeline builds (output:*). A CONTAIN or
+    CONTAIN_PENDING proposal must also prove that exactly the rows the findings select are set
+    aside and nothing else changed (contain:* / contain_pending:*), a contract that marks a column
+    optional that nothing uses it (optional:*), and a FIX for a finding about cell values that the
+    delivery itself states the basis of the change (``basis``, from the agent's decision; fix:*)."""
     res = run_pipeline(settings, case.staging, case.pipeline_id, case.steps,
                        case.scoped_root, case.work, "patched")
     mrel = case.contract_rel
@@ -201,13 +204,13 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
                 # the damage is in the source file and no longer in what the pipeline produces
                 before.pop(f"detect:{k[len('output:'):]}"), after.pop(f"detect:{k[len('output:'):]}")
     proofs = {}
-    if decision == CONTAIN and case.runtime:
-        key = "contain:exactly_the_failing_rows"
+    if decision in CONTAINS and case.runtime:
+        key = CONTAIN_KEY[decision]
         if res["results"].get("step:load") != PASS:
             before[key], after[key] = FAIL, SKIPPED
         elif not contract_only(settings, case):
             before[key], after[key] = FAIL, FAIL
-            proofs["containment"] = {"ok": False, "why": "a CONTAIN proposal changes the contract only"}
+            proofs["containment"] = {"ok": False, "why": f"a {decision} proposal changes the contract only"}
         else:
             proofs["containment"] = T.containment_proof(settings, case, run_pipeline)
             before[key], after[key] = FAIL, PASS if proofs["containment"]["ok"] else FAIL
@@ -216,6 +219,12 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
                 # the contained rows stay in the source file: the finding on the file is expected
                 for k in case.detection_keys:
                     before.pop(k, None), after.pop(k, None)
+    if decision == FIX and case.runtime:
+        proofs["basis"] = T.basis_proof(settings, case, basis)
+        if proofs["basis"] is None:
+            proofs.pop("basis")
+        else:
+            before[BASIS_KEY], after[BASIS_KEY] = PASS, PASS if proofs["basis"]["ok"] else FAIL
     if case.runtime and T.added_optional(case) and res["results"].get("step:load") == PASS:
         proofs["optional"] = T.optional_proof(settings, case, run_pipeline)
         for name, p in proofs["optional"].items():
@@ -227,9 +236,8 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
     red = redefined_by(case)
     non_evidence = R.non_evidence(red, set(before) | set(after))
     targets = select_targets(before, case.detection_keys)
-    if decision == CONTAIN and "contain:exactly_the_failing_rows" in before and (
-            "contain:exactly_the_failing_rows" not in targets):
-        targets = sorted(targets + ["contain:exactly_the_failing_rows"])
+    if decision in CONTAINS and CONTAIN_KEY[decision] in before and CONTAIN_KEY[decision] not in targets:
+        targets = sorted(targets + [CONTAIN_KEY[decision]])
     d = decide(before, after, targets, baseline.get("scope_artifacts", []),
                excuse_targets=baseline.get("control_mode") in ("emptied_source", "reduced_source"),
                non_evidence=non_evidence)
@@ -293,7 +301,16 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     baseline = run_baseline(settings, case)
     failing = [k for k, v in baseline["pipeline"].items() if v == FAIL]
     print(f"[2/5] baseline: failing={failing}  errors={baseline['errors']}")
-    if case.runtime:
+    reported = any((t.get("check_family") or "") == "person" for t in (case.targets or [case.incident]))
+    if reported:
+        # reported by a person: triage does not apply (no check fired, and only a person closes it)
+        (case.staging / "case" / "triage.json").write_text(json.dumps(
+            {"outcome": "not_triaged", "why": "the incident was reported by a person: triage does not apply"}, indent=1))
+        if not agent:
+            shutil.rmtree(case.root, ignore_errors=True)
+            print(f"[5/5] verdict: {POLICY} (reported by a person, no agent by policy)")
+            return case, POLICY
+    elif case.runtime:
         rec = T.triage(settings, case, baseline, run_pipeline)
         record_triage(settings, case, rec)
         print(f"[triage] {rec['outcome']}: {rec['why']}")
@@ -349,7 +366,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         print(f"[4/5] no change proposed ({verdict})")
     else:
         print("[4/5] validating patched pipeline ...")
-        validation = run_validation(settings, case, baseline, decision["decision"])
+        validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"))
         verdict = validation["verdict"]
         if not diff.strip():                    # an empty diff is never ready for approval
             verdict = FAILED
