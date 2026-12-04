@@ -40,6 +40,15 @@ pa down                      # stops the service and Airflow (docker compose sto
   ledger); nobody passes a date in. Schedule checks (missing, late, silent) are judged against the
   workspace clock: the wall clock, or a frozen replay time (`pa clock show | set <time> |
   advance <duration> | live`). An undated source is one period and raises one incident.
+* **A pipeline loads what arrived, when it arrived.** When a pass has evaluated newly ready files,
+  the pipelines that consume them run at once through Airflow, unless their load is held
+  (`loads.on_arrival`, default on); each pipeline's own schedule stays as the safety net. No run
+  parses a file it parsed before (a parse cache keyed by content and reader settings). A pipeline
+  whose periods are proven independent loads incrementally: `pa pipelines load-mode <id>
+  incremental` runs the independence test and switches only if it passes; a run then builds only
+  the periods whose files are new or changed and replaces exactly their rows.
+  `pa pipelines backfill <id> [--periods ...]` reprocesses on request. See docs/runtime.md,
+  "Loading what arrived".
 * **One owner of state.** The service on the host owns incidents, the job queue, the proposals
   index and the alert ledger (`state/incidents.db`, `proposals/index.json`, `state/alerts.db`).
   Airflow reads data, contracts and learned values read-only and reports findings to the service's
@@ -105,7 +114,7 @@ Each `python -m pipeline_agent.<component>` still works.
 ```
 workspace.yaml     name, data_root, timezone, user, warehouse, airflow, dashboard, alerts, limits, restricted_files,
                    detection (interval_minutes, settle_seconds, trigger_on_ready, watch_seconds,
-                   coalesce_seconds, max_wait_seconds), autonomy (workspace policy: triage, no_agent_prefixes,
+                   coalesce_seconds, max_wait_seconds), loads (on_arrival, parse_cache_days), autonomy (workspace policy: triage, no_agent_prefixes,
                    hold_prefixes, auto_heal_prefixes; see "How an incident ends")
 clock.yaml         the workspace clock when it is not the wall clock (written by `pa clock`)
 thresholds.yaml    optional overrides of the generic detection thresholds (global or per source)

@@ -72,7 +72,7 @@ Airflow runs four tasks per run, `extract >> transform >> validate >> load`:
 
 | phase | what the runtime does |
 |---|---|
-| extract | lists every file of every source (restricted names skipped, never opened), parses each with the shared reader, records rows per source and per file |
+| extract | lists and fingerprints every file of every source (restricted names skipped, never opened); decides from the load state what is new (see "Loading what arrived"); parses the files this run needs with the shared reader, or takes them from the parse cache; records rows per source and per file |
 | transform | calls the transform; adds `destination.load_time_column` (one UTC ISO 8601 value per run) |
 | validate | runs **every** declared check (a check that raises is a failed check; the others still run), prints one line per check, records each result; fails the run if any check failed. The live table is untouched |
 | load | writes `<table>__pa_build`, then swaps it in with one transaction (drop old, rename new). Readers see the old table or the new one, never a half-loaded one. Records rows written |
@@ -95,7 +95,7 @@ a test run from the arguments of the runner:
 
 ```
 python -m pipeline_agent.runtime run --pipelines DIR --pid ID --contracts DIR --data-root DIR \
-       --warehouse SCRATCH.db --scratch DIR [--restricted GLOB ...] [--out results.json]
+       --warehouse SCRATCH.db --scratch DIR [--restricted GLOB ...] [--cache DIR] [--out results.json]
 ```
 
 Generation jobs and healing use the runner for every test run; its `--out` file lists
@@ -192,7 +192,7 @@ run" of a pipeline is its `_pa_runs` row with the greatest `started_at`; the oth
 | `status` | `running`, `succeeded`, `failed`, `held` (the load was held before anything was read; `error` says why) |
 | `phase` | the phase running, or the one that failed; `done` after a successful load |
 | `started_at`, `finished_at` | UTC ISO 8601 |
-| `destination_table`, `load_mode` | the table built; `full_refresh` |
+| `destination_table`, `load_mode` | the table built; `full_refresh` or `incremental` |
 | `load_time` | the value written to the load-time column |
 | `rows_read`, `rows_built`, `rows_written` | rows over all files read; rows the transform produced; rows in the table after the swap |
 | `checks_total`, `checks_failed` | validation outcome |
@@ -226,17 +226,128 @@ contract_version, columns_json` (the loaded table's columns and declared types, 
 Storage page reads for the history of a table's schema and of the warehouse's size; both
 histories begin with the first load after this table existed.
 
-## Load modes
+**Load state and plans** (`runtime/incremental.py`)
 
-Full refresh is the only mode: every run reads every file and replaces the table. Nothing in the
-design prevents an incremental mode per pipeline later. It would be added as `destination.mode:
-incremental` with a `merge_key`:
+| table | one row per | holds |
+|---|---|---|
+| `_pa_load_state` | pipeline | load mode, fingerprint of code and contract, `proof` (`ok` or what differed), the table's columns and identity as loaded, the last backfill request answered, the last full rebuild |
+| `_pa_load_files` | file the table is loaded from | source, file, period, content digest, status, rows, when it was ready |
+| `_pa_load_periods` | loaded period (incremental) | rowid range, rows, the run that loaded it, its load time |
+| `_pa_run_plans` | run | `kind` (`full`, `periods`, `none`, `together`), the reason, periods processed and left, new files, files not ready, files parsed and taken from the cache, seconds from the newest new file being ready to its rows being loaded |
+| `_pa_run_periods` | period a run processed | rows, why (`<file> is new`, `changed`, `backfill requested`), when its newest file was ready |
 
-* extract would read only the files whose `(source, file, bytes)` is not in `_pa_run_files` of the
-  pipeline's last successful run (the per-file record already exists for that reason),
-* the load phase would copy the live table into the build table and upsert the new rows by
-  `merge_key` there before the same atomic swap, so readers keep the all-or-nothing guarantee,
-* validation would run on the merged build table, exactly as now.
+In `_pa_run_files` a file an incremental run left alone is listed with the status and rows of its
+last load; `removed` marks a loaded file that is gone from the data root.
 
-The contract validator accepts only `full_refresh` today, so a contract cannot silently ask for a
-mode the runtime does not implement.
+## Loading what arrived
+
+### The parse cache
+
+Parsing is the expensive part of reading a source, and almost every file a run lists was parsed by
+an earlier run. The extract phase lists and fingerprints every file (sha1 of its bytes) and keeps
+what the shared reader returned for it (`runtime/cache.py`) under the file's content fingerprint
+plus everything that decides how the bytes are parsed: the source's format, reader options, sheet,
+table and declared schema, the null tokens, and the reader's own code. A file whose bytes were
+parsed before with the same settings is not parsed again, whatever its name or time; a changed
+file, reader option or reader is. The cache holds the reader's result before quarantine rules and
+counterfactual rewrites, so it changes no result; an entry that cannot be loaded is a miss. It
+lives in `<workspace>/state/runtime/_cache/` (the one state folder Airflow may write), entries
+unused for `loads.parse_cache_days` (default 30) are removed. Healing's test runs keep their own
+cache (`state/test_run_cache/`): they execute proposed code, so nothing they write is ever read by
+a real run. Every run records how many files it parsed and how many came from the cache
+(`_pa_run_plans`).
+
+### The load state
+
+With every successful load the runtime records, in the same transaction as the table, the files
+the table was built from (`_pa_load_files`: content digest, status, rows). The next run compares
+what it lists with that record, so every run, in either mode, knows which files are new or changed
+since the last successful load. A failed or held run records nothing: the next run sees the same
+files as new.
+
+### Load modes
+
+`destination.mode` is `full_refresh` (the default: every run builds the table from every file and
+swaps it in) or `incremental` (by source period). A period is the label a dated source's file name
+states (a day, an hour, an ISO week). In incremental mode the table is the union of what each
+period produces when its files are processed alone, with every undated source read whole:
+
+* a run builds only the periods with a ready file that is new or changed, replaces exactly those
+  periods' rows in the destination in **one transaction** (each period's rows are one range of
+  rowids, `_pa_load_periods`), and records what it processed and how many periods it left
+  (`_pa_run_plans`, `_pa_run_periods`). With nothing new it reads nothing and changes nothing;
+* a corrected file reprocesses its period. A file that was loaded and is not ready any more is left
+  out, and its period is rebuilt without it, exactly as a full rebuild leaves it out;
+* a **removed** file deletes nothing by itself: its rows stay until its period is reprocessed
+  (`pa pipelines backfill <id> --periods <period>`) or the table is rebuilt in full;
+* the table is **rebuilt in full** on the first load, when the pipeline's code or its contract
+  changed (so every applied proposal and every replaced pipeline), when a source that is not
+  dated changed, when the destination is not as the last load left it (rows and rowids are
+  checked), when a period's frame does not fit the table as loaded (other columns or types), and
+  on request (`pa pipelines backfill <id>`).
+
+**Incremental is granted by proof, never declared.** `pa pipelines load-mode <id> incremental` runs
+the independence test on the workspace's whole history: the table built from all files together
+must be, row for row, the union of the tables built period by period (`Pipeline.prove`,
+`incremental.compare`). Only if it passes is the contract's mode changed; otherwise the command
+refuses and names periods that differ. A pipeline that joins across periods, deduplicates across
+periods or keeps the latest state fails, and stays on full rebuilds: that is the intended result.
+Two contract features rule the mode out before any data is read: no dated source, and an `orphan`
+quarantine rule (it judges a row by the rows of other files). `pa pipelines load-mode --all` shows
+the test's verdict for every pipeline and changes nothing.
+
+The proof is repeated, on the data of the moment, by **every full rebuild** of an incremental
+pipeline: the run builds the table both ways and compares. If they differ, the table built from all
+files together is loaded (the result of a full rebuild), the difference is recorded
+(`_pa_load_state.proof`, shown on the ingestion page), and every later run builds from all files
+together until the code or contract changes or a backfill of everything proves independence again.
+And an incremental run whose table check fails rebuilds in full before it gives up, to rule out
+that the new files made periods depend on each other. Incremental loading is never trusted further
+than it was proven.
+
+### Validation in an incremental run
+
+| check | evaluated on | why |
+|---|---|---|
+| `not_null`, `accepted_values`, `range`, `format` | the processed periods | each judges a row by itself; the rows left alone passed the same check under the same contract and code when they were loaded (a change to either forces a full rebuild) |
+| `columns` | the processed periods | every period has the same columns as the table, or the run rebuilds in full |
+| `foreign_key` | the processed periods' rows, against the **whole** parent source | the rule is per row; the keys it looks up may be in any file |
+| `quarantine_bound:*`, `unparseable_lines:*` | the processed files | the bound is a share of one file's rows |
+| `unique` | the whole table | a key can collide with a row of a period left alone |
+| `row_count` | the whole table (rows of every file the table is loaded from; `equals_distinct_of` reads the whole source) | it states a property of the table |
+| `custom` | the whole table and whole sources | the runtime cannot know that a hand-written check is row-wise |
+
+"The whole table" is the table as it will be after the load: the frames built for the periods left
+alone (kept beside the parse cache; built again from the same files when absent; read back from
+the destination as a last resort) plus the new ones. In a full rebuild every check runs on the
+whole table, as in `full_refresh`.
+
+Quarantine, held loads, optional columns and files that are not ready behave the same in both
+modes: rules are applied per file at extract; a held load stops the run before anything is read,
+and when it is released the next run processes every period that arrived meanwhile; rows in
+`_pa_quarantine` are replaced per processed period.
+
+### Healing and incremental pipelines
+
+| step | what runs | in incremental mode |
+|---|---|---|
+| baseline, control, validation and the agent's self-test | the runner, into a throw-away warehouse | no load state exists there, so every test run is a full rebuild of all periods, built both ways and compared: a proposed change that makes periods depend on each other is visible in the run's log and the run loads the full-rebuild table |
+| triage | the runner with a counterfactual read (`--rewrite`) | always a full rebuild (a rewritten read is never incremental) |
+| containment (a quarantine rule) | a contract change | the changed contract forces a full rebuild: the rule is applied to every period, not only the newest |
+| applying an approved proposal | files installed in the workspace | the pipeline's code or contract changed, so its next run, the verification run, rebuilds **every** period with the fix and proves independence again |
+| verification after approval | the pipeline's run in Airflow, then detection | as above; a fix that fails verification leaves the previous table in place (the swap never happened) |
+| a held load released | the next run | every period that arrived while held is processed |
+
+### Load on arrival
+
+When a detection pass has evaluated new or changed files that are ready, the service runs every
+pipeline that consumes those sources at once, through Airflow (`service.load_arrivals`): one run
+per pipeline per pass, however many files arrived together. No run is started while the pipeline's
+load is held, while it is being generated or replaced, while it is not enabled in Airflow, while a
+queued run will read the same files, or when its table was already loaded from exactly these files.
+The pipeline's own schedule stays as the safety net (`loads.on_arrival: false` leaves only that).
+Airflow is asked through its REST API with the session a login gives (`dashboard/airflow.py`
+`AirflowREST`; nothing in Airflow's configuration changes); the command line is the fallback.
+What was started and what was not, and why, is in `pa status`, the service log and
+`state/internal/loads.json`; the ingestion page shows per pipeline the load mode, the last periods
+processed and how long after the newest new file was ready its rows were in the table.
