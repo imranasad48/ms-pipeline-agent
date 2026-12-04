@@ -113,8 +113,73 @@ class AirflowError(Exception):
     pass
 
 
+class AirflowREST:
+    """Airflow's own REST API (/api/v1), reached the way a person's browser reaches it: a session
+    opened by logging in with the workspace's Airflow user. Nothing in Airflow's configuration is
+    changed for it (the API keeps its default session authentication). A call costs milliseconds
+    where `docker compose exec airflow ...` costs seconds. Only the standard library is used."""
+
+    def __init__(self, base: str, user: str, password: str, timeout: float = 10.0):
+        self.base, self.user, self.password, self.timeout = base.rstrip("/"), user, password, timeout
+        self._opener = None
+        self._lock = threading.Lock()
+
+    def _login(self):
+        import http.cookiejar
+        import re
+        import urllib.parse
+        op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        html = op.open(self.base + "/login/", timeout=self.timeout).read().decode("utf-8", "replace")
+        m = re.search(r'name="csrf_token"[^>]*value="([^"]+)"', html)
+        if not m:
+            raise AirflowError("Airflow's login page has no form token")
+        form = urllib.parse.urlencode({"csrf_token": m.group(1), "username": self.user, "password": self.password})
+        op.open(urllib.request.Request(self.base + "/login/", data=form.encode()), timeout=self.timeout).read()
+        self._opener = op
+
+    def call(self, method: str, path: str, body: dict | None = None) -> dict:
+        import urllib.error
+        with self._lock:
+            for attempt in (1, 2):
+                try:
+                    if self._opener is None:
+                        self._login()
+                    req = urllib.request.Request(
+                        self.base + "/api/v1" + path, method=method,
+                        data=json.dumps(body).encode() if body is not None else None,
+                        headers={"Content-Type": "application/json", "Accept": "application/json"})
+                    with self._opener.open(req, timeout=self.timeout) as r:
+                        return json.loads(r.read().decode() or "{}")
+                except urllib.error.HTTPError as ex:
+                    if ex.code in (401, 403) and attempt == 1:
+                        self._opener = None                  # the session ended: log in again, once
+                        continue
+                    detail = ex.read().decode("utf-8", "replace")[:300]
+                    raise AirflowError(f"Airflow API {method} {path}: {ex.code} {detail}") from None
+                except (OSError, ValueError) as ex:
+                    self._opener = None
+                    raise AirflowError(f"Airflow API {method} {path}: {type(ex).__name__}: {ex}") from None
+        raise AirflowError(f"Airflow API {method} {path}: not authorised")
+
+    def trigger(self, dag_id: str, run_id: str) -> dict:
+        return self.call("POST", f"/dags/{dag_id}/dagRuns", {"dag_run_id": run_id})
+
+    def dag(self, dag_id: str) -> dict:
+        return self.call("GET", f"/dags/{dag_id}")
+
+    def runs(self, dag_id: str, states=("queued", "running")) -> list:
+        q = "&".join(f"state={s}" for s in states)
+        return self.call("GET", f"/dags/{dag_id}/dagRuns?limit=20&{q}").get("dag_runs") or []
+
+    def tasks(self, dag_id: str, run_id: str) -> list:
+        import urllib.parse
+        return self.call("GET", f"/dags/{dag_id}/dagRuns/{urllib.parse.quote(run_id, safe='')}/taskInstances"
+                         ).get("task_instances") or []
+
+
 class AirflowCLI:
     data_dir_container = CONTAINER_DATA
+    rest: AirflowREST | None = None          # the fast path; every operation it serves falls back to the command line
 
     def __init__(self, compose_dir: Path, pipelines_dir: Path | None = None, service: str = "airflow-scheduler",
                  health_url: str = "http://localhost:8080/health", logs_dir: Path | None = None,
@@ -128,8 +193,43 @@ class AirflowCLI:
     @classmethod
     def for_workspace(cls, ws) -> "AirflowCLI":
         port = int(ws.airflow.get("webserver_port", 8080))
-        return cls(ws.airflow_dir, ws.pipelines, health_url=f"http://localhost:{port}/health",
-                   logs_dir=ws.logs / "airflow", restricted=ws.restricted_files)
+        af = cls(ws.airflow_dir, ws.pipelines, health_url=f"http://localhost:{port}/health",
+                 logs_dir=ws.logs / "airflow", restricted=ws.restricted_files)
+        af.rest = AirflowREST(f"http://localhost:{port}", str(ws.airflow.get("admin_user", "admin")),
+                              str(ws.airflow.get("admin_password", "admin")))
+        return af
+
+    def _trigger(self, dag_id: str, run_id: str, timeout: float | None = None) -> str:
+        """Ask Airflow for a run: through its REST API, else through its command line. Returns how."""
+        if self.rest is not None:
+            try:
+                self.rest.trigger(dag_id, run_id)
+                return "api"
+            except AirflowError as ex:
+                if " 409 " in str(ex):                      # the run exists already: it was asked for
+                    return "api"
+                self.rest_error = str(ex)
+        self._exec(["airflow", "dags", "trigger", dag_id, "--run-id", run_id], timeout=timeout)
+        return "command line"
+
+    def quick_info(self, dag_id: str) -> dict | None:
+        """{"paused": bool} of one DAG, or None when Airflow does not know it."""
+        if self.rest is not None:
+            try:
+                return {"paused": bool(self.rest.dag(dag_id).get("is_paused"))}
+            except AirflowError as ex:
+                if " 404 " in str(ex):
+                    return None
+        return self.dag_info(dag_id)
+
+    def active_runs(self, dag_id: str) -> list:
+        """[{"run_id", "state"}] of the DAG's queued and running runs ([] when that cannot be told)."""
+        if self.rest is None:
+            return []
+        try:
+            return [{"run_id": r.get("dag_run_id"), "state": r.get("state")} for r in self.rest.runs(dag_id)]
+        except AirflowError:
+            return []
 
     def manageable(self, dag_id: str) -> bool:
         return manageable(self.pipelines_dir, dag_id)
@@ -193,7 +293,7 @@ class AirflowCLI:
     def trigger_detection(self, run_id: str) -> None:
         """Ask Airflow to run the detection pass now (a file became ready). Airflow still schedules
         and runs it; with max_active_runs=1 a run asked for while one is running waits its turn."""
-        self._exec(["airflow", "dags", "trigger", DETECTION_DAG, "--run-id", run_id], timeout=120)
+        self.last_trigger_via = self._trigger(DETECTION_DAG, run_id, timeout=120)
 
     def delete(self, dag_id: str) -> None:
         """Remove the DAG's records (runs, task instances) from Airflow's database."""
@@ -202,7 +302,7 @@ class AirflowCLI:
 
     def trigger(self, dag_id: str, run_id: str) -> None:
         self._guard(dag_id)
-        self._exec(["airflow", "dags", "trigger", dag_id, "--run-id", run_id])
+        self.last_trigger_via = self._trigger(dag_id, run_id)
 
     def run(self, dag_id: str, run_id: str) -> dict:
         """{"state": queued|running|success|failed|None, "tasks": [{task_id, state, start}]}"""

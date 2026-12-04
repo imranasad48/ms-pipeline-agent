@@ -284,6 +284,42 @@ def _runs_cards(d: dict, links: Links, scope: HD.Scope) -> str:
                     anchor="held"))
 
 
+def _loads(d: dict, links: Links) -> str:
+    """Per pipeline: the load mode, the last periods processed, and how soon after arrival."""
+    rows = []
+    for x in d.get("loads") or []:
+        mode = "incremental" if x["load_mode"] == "incremental" else "full rebuild"
+        if x["load_mode"] == "incremental" and x["proof"] not in (None, "ok"):
+            mode_cell = Raw(f'{e(mode)} {tag("rebuilding in full", "warn")}')
+        else:
+            mode_cell = mode
+        if x["kind"] is None:
+            what = Raw('<span class="muted">no load recorded yet</span>')
+        elif x["kind"] == "periods":
+            what = f"{', '.join(reversed(x['periods']))}" + (
+                f" (+{x['periods_processed'] - len(x['periods'])} more)" if (x["periods_processed"] or 0) > len(x["periods"]) else "")
+        else:
+            what = f"everything ({x['reason'] or 'full rebuild'})"
+        rows.append([a(links.pipeline(x["pipeline_id"]), x["pipeline_id"]), mode_cell,
+                     fmt_utc(x["loaded_at"]) if x["loaded_at"] else "", what,
+                     fmt_int(x["periods_skipped"]) if x["kind"] == "periods" else "",
+                     fmt_duration(x["seconds_after_ready"]) if x["seconds_after_ready"] is not None else "",
+                     fmt_duration(x["median_after_ready"]) if x["median_after_ready"] is not None else "",
+                     f"{x['parse_misses']} / {(x['parse_misses'] or 0) + (x['parse_hits'] or 0)}"
+                     if x["parse_misses"] is not None else ""])
+    if not rows:
+        return ""
+    return _card("Loads", table(
+        ["pipeline", "load mode", "last load of new files", "periods processed", "periods left as loaded",
+         "loaded after arrival", "median", "files parsed / read"], rows, num={4},
+        empty="No pipeline matches this filter.") + (
+        '<p class="chart-note">Loaded after arrival: from the moment the newest new file was ready to be read until '
+        'its rows were in the table (the last load, and the median of every load of new files on record). Incremental: '
+        'a run replaces only the periods whose files are new or changed; the mode is granted by the independence test '
+        '(<code>pa pipelines load-mode</code>) and proven again at every full rebuild. Files parsed: the others were '
+        'unchanged and came from the parse cache.</p>'), anchor="loads")
+
+
 def _not_ready(d: dict, links: Links) -> str:
     """Files that are there but not ready to be read yet: being written, or waiting for their signal."""
     rows = d.get("not_ready") or []
@@ -347,7 +383,7 @@ def render_ingestion(paths: Paths, scope: HD.Scope, links: Links, now=None) -> s
             + _card("Sources", sources + '<p class="chart-note">Arrival is the file’s time in the data root, which is what '
                     'the freshness check judges. Late: after its due time plus the tolerance. Still arriving: the period '
                     'has begun and the file is not due yet.</p>', DATA_AXIS)
-            + _volume(d, links, scope) + _runs_cards(d, links, scope))
+            + _loads(d, links) + _volume(d, links, scope) + _runs_cards(d, links, scope))
     return _shell("ingestion", "Ingestion", e(statement), tiles, body, links, scope, d["model"], now, cls)
 
 

@@ -61,6 +61,10 @@ DEFAULTS: dict = {
     # only the clock can tell (missing, late, silent, incomplete past tolerance) and a safety net
     "detection": {"interval_minutes": 15, "settle_seconds": 10, "trigger_on_ready": True, "watch_seconds": 2,
                   "coalesce_seconds": 3, "max_wait_seconds": 30},
+    # a pipeline is run as soon as a detection pass has evaluated newly ready files of its sources
+    # (unless its load is held); its own schedule stays as the safety net. Parsed files are kept
+    # between runs for parse_cache_days after their last use (runtime/cache.py)
+    "loads": {"on_arrival": True, "parse_cache_days": 30},
 }
 
 
@@ -149,6 +153,10 @@ class Workspace:
     @property
     def detection(self) -> dict:
         return _merge(DEFAULTS["detection"], self.cfg.get("detection") or {})
+
+    @property
+    def loads(self) -> dict:
+        return _merge(DEFAULTS["loads"], self.cfg.get("loads") or {})
 
     @property
     def evaluation_dir(self) -> Path | None:

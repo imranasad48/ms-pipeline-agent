@@ -114,6 +114,10 @@ class Api:
                 doc = svc.apply_pass(body or {})
                 svc.note_run((body or {}).get("run_id"), "report_at", summary=doc,
                              pass_started_at=(body or {}).get("started_at"))
+                try:                                   # the pass is applied; starting loads never fails it
+                    svc.load_arrivals(body or {})
+                except Exception as ex:                # noqa: BLE001
+                    svc.log(f"loads: {type(ex).__name__}: {ex}")
                 return 200, doc
             if (method, path) == ("POST", "/internal/pipelines/submit"):
                 return 200, svc.submit_pipeline_job(body or {})

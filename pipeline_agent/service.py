@@ -70,6 +70,7 @@ class Service:
         self.watcher = R.Watcher(ws, quiet_s=float(det.get("coalesce_seconds", 3)),
                                  max_wait_s=float(det.get("max_wait_seconds", 30)), log=log)
         self.triggers: list = []                     # the detection runs started because files became ready
+        self.loads: list = []                        # the pipeline runs started because their files arrived
         self._trig_lock = threading.Lock()
         self._stop = threading.Event()
         self.srv = None
@@ -167,7 +168,9 @@ class Service:
                           "trigger_on_ready": self.trigger_on_ready,
                           "arriving": {rel: {"source_id": sid, **r.to_doc()}
                                        for rel, (sid, r) in sorted(self.watcher.arriving.items())},
-                          "triggered_runs": [latency(r) for r in self.triggers[-5:]], "last_pass_at": s.meta("last_pass_at") or None,
+                          "triggered_runs": [latency(r) for r in self.triggers[-5:]],
+                          "loads_on_arrival": bool(self.ws.loads.get("on_arrival", True)),
+                          "loads_started": [r for r in self.loads[-8:]], "last_pass_at": s.meta("last_pass_at") or None,
                           "last_pass_as_of": s.meta("last_pass_as_of") or None, "last_pass": stats},
             "incidents": {"by_status": by_status,
                           "needs_human": s.query("SELECT COUNT(*) n FROM incidents WHERE needs_human=1 "
@@ -218,6 +221,89 @@ class Service:
                      "the timed pass will pick them up")
         self._save_triggers()
         return rec
+
+    # ------------------------------------------------------------------ load on arrival
+    def load_arrivals(self, result: dict) -> list:
+        """After a detection pass is applied: every pipeline that consumes a source whose new or
+        changed files the pass evaluated is run now, through Airflow, unless its load is held. One
+        run per pipeline per pass, however many files arrived together; none while a run that will
+        read the same files is still queued. The pipeline's own schedule stays as the safety net."""
+        from .lifecycle import source_pipelines
+        from .runtime import holds as H
+        if not self.ws.loads.get("on_arrival", True):
+            return []
+        from .runtime import incremental as INC
+        ready: dict = {}                                  # source -> {file: digest} the pass evaluated, ready files only
+        for u in result.get("units") or []:
+            if u.get("cause") in ("new", "data"):
+                for rel, sha in (u.get("evidence") or {}).items():
+                    if isinstance(sha, str) and len(sha) == 40:
+                        ready.setdefault(u["source_id"], {})[rel.split("#", 1)[0]] = sha
+        if not ready:
+            return []
+        pipes_of = source_pipelines(self.ws.contracts)
+        wanted: dict = {}
+        for s in sorted(ready):
+            for pid in pipes_of.get(s, []):
+                if pid not in wanted:
+                    wanted[pid] = []
+                    wanted[pid + "\0"] = INC.loaded_digests(self.ws.warehouse, pid)
+                loaded = wanted[pid + "\0"]
+                if loaded is None or any(loaded.get((s, rel)) != sha for rel, sha in ready[s].items()):
+                    wanted[pid].append(s)                 # something the table was not loaded from
+        wanted = {pid: srcs for pid, srcs in wanted.items() if not pid.endswith("\0") and srcs}
+        held = H.read(self.life.holds_path)
+        now = time.time()
+        stamp = dt.datetime.fromtimestamp(now).strftime("%Y%m%dT%H%M%S") + f"_{int(now * 1000) % 1000:03d}"
+        det = next((r for r in self.triggers if r["run_id"] == result.get("run_id")), None) or {}
+        out = []
+        for pid, srcs in sorted(wanted.items()):
+            rec = {"pipeline_id": pid, "sources": srcs, "run_id": None, "detection_run_id": result.get("run_id"),
+                   "files_ready_at": det.get("ready_at"), "pass_reported_at": now, "requested_at": None,
+                   "accepted_at": None, "via": None, "skipped": None}
+            try:
+                if not self.airflow.manageable(pid):
+                    continue                              # not a pipeline of this workspace
+                if held.get(pid):
+                    rec["skipped"] = "held: " + H.reason(held[pid])[:200]
+                elif (self.jobs.active() or {}).get("pipeline_id") == pid:
+                    rec["skipped"] = "being generated or replaced"
+                else:
+                    info = (getattr(self.airflow, "quick_info", None) or self.airflow.dag_info)(pid)
+                    active = getattr(self.airflow, "active_runs", lambda _p: [])(pid)
+                    if not info or info.get("paused"):
+                        rec["skipped"] = "not enabled in Airflow"
+                    elif any(r.get("state") == "queued" for r in active):
+                        rec["skipped"] = "a queued run will read these files"
+                    else:
+                        rec["run_id"], rec["requested_at"] = f"arrival__{stamp}", time.time()
+                        self.airflow.trigger(pid, rec["run_id"])
+                        rec["accepted_at"] = time.time()
+                        rec["via"] = getattr(self.airflow, "last_trigger_via", None)
+            except Exception as ex:                                   # noqa: BLE001  (its schedule is the safety net)
+                rec["run_id"], rec["skipped"] = None, f"could not be started: {type(ex).__name__}: {ex}"[:300]
+            out.append(rec)
+            self.log(f"loads: {pid} " + (f"not started ({rec['skipped']})" if rec["skipped"] else
+                                         f"run {rec['run_id']} requested: new files of {', '.join(srcs)}"))
+        with self._trig_lock:
+            self.loads = (self.loads + out)[-100:]
+        self._save_loads()
+        return out
+
+    def _save_loads(self) -> None:
+        def iso(t):
+            return dt.datetime.fromtimestamp(t).isoformat(timespec="milliseconds") if isinstance(t, (int, float)) else t
+        try:
+            path = self.ws.state / "internal" / "loads.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with self._trig_lock:
+                text = json.dumps({"loads": [{k: (iso(v) if k.endswith("_at") else v) for k, v in r.items()}
+                                             for r in self.loads]}, indent=1)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(text)
+            os.replace(tmp, path)
+        except OSError:
+            pass
 
     def note_run(self, run_id, key: str, **more) -> None:
         """A triggered detection run asked for its plan, or reported: note when (for the latency)."""

@@ -33,6 +33,10 @@ class FakeAirflow:
         self.runs: dict = {}
         self._info_calls = 0
         self.logs: dict = {}
+        self.active: dict = {}        # dag_id -> [{"run_id", "state"}] its queued and running runs
+
+    def active_runs(self, dag_id):
+        return list(self.active.get(dag_id, []))
 
     restricted = ("error_manifest.*",)
 

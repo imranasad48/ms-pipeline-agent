@@ -50,13 +50,15 @@ def alias_agent(settings, case):
 class Sys:
     """One workspace with the service running in this process (no background threads)."""
 
-    def __init__(self, tmp: Path):
+    def __init__(self, tmp: Path, on_arrival: bool = False):
         self.world = Bikeshare(tmp / "data").build()
         self.ws = W.init(tmp / "ws", self.world.root, name="bike", timezone="UTC", git=False,
                          restricted_files=["answer_key.*"],
                          # files in these tests are dropped whole and judged at once; the readiness
                          # tests (tests/lifecycle/test_readiness.py) set their own settle time
-                         extra={"detection": {"settle_seconds": 0}})
+                         # and they start every pipeline run themselves: loading on arrival has its
+                         # own tests (tests/lifecycle/test_load_on_arrival.py), which switch it on
+                         extra={"detection": {"settle_seconds": 0}, "loads": {"on_arrival": on_arrival}})
         for name in ("fleet.yaml", "safety.yaml"):
             shutil.copy(CONTRACTS / name, self.ws.contracts / name)
         shutil.copy(FIX / "trips.yaml", self.ws.contracts / "trips.yaml")

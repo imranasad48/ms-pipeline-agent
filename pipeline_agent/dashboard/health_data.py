@@ -410,6 +410,53 @@ def learned_band(model: Model, spec) -> tuple | None:
     return None
 
 
+def loads(paths: Paths, model, pids: list) -> list:
+    """Per pipeline: its load mode, what its last successful load processed, and how long after the
+    newest new file was ready its rows were in the table (runtime/incremental.py records both)."""
+    def build():
+        def q(con):
+            have = _tables(con)
+            if not {"_pa_run_plans", "_pa_runs"} <= have:
+                return {}
+            out = {}
+            for r in _rows(con, "SELECT p.*, r.finished_at, r.rows_written, r.rows_built FROM _pa_run_plans p JOIN _pa_runs r "
+                                "ON r.pipeline_id=p.pipeline_id AND r.run_id=p.run_id WHERE r.status='succeeded' "
+                                "ORDER BY r.started_at, r.rowid"):
+                d = out.setdefault(r["pipeline_id"], {"last": None, "last_new": None, "after": []})
+                d["last"] = r
+                if r["kind"] != "none":
+                    d["last_new"] = r
+                if r["seconds_after_ready"] is not None and r["files_new"]:
+                    d["after"].append(r["seconds_after_ready"])
+            for pid, d in out.items():
+                ln = d["last_new"]
+                d["periods"] = [x["period"] for x in _rows(
+                    con, "SELECT period FROM _pa_run_periods WHERE pipeline_id=? AND run_id=? ORDER BY period DESC LIMIT 4",
+                    (pid, ln["run_id"]))] if ln and "_pa_run_periods" in have else []
+                st = _rows(con, "SELECT proof, full_at FROM _pa_load_state WHERE pipeline_id=?", (pid,)) if (
+                    "_pa_load_state" in have) else []
+                d["proof"], d["full_at"] = (st[0]["proof"], st[0]["full_at"]) if st else (None, None)
+            return out
+        return _warehouse(paths, q, {})
+    got = cached(("loads", _wh_key(paths)), build) or {}
+    out = []
+    for pid in pids:
+        d = got.get(pid) or {}
+        ln = d.get("last_new") or {}
+        after = d.get("after") or []
+        out.append({"pipeline_id": pid,
+                    "load_mode": ((model.raw.get(pid) or {}).get("destination") or {}).get("mode", "full_refresh"),
+                    "proof": d.get("proof"), "full_at": d.get("full_at"), "kind": ln.get("kind"),
+                    "reason": ln.get("reason"), "loaded_at": ln.get("loaded_at") or ln.get("finished_at"),
+                    "periods_processed": ln.get("periods_processed"), "periods_skipped": ln.get("periods_skipped"),
+                    "periods": d.get("periods") or [], "files_new": ln.get("files_new"),
+                    "seconds_after_ready": ln.get("seconds_after_ready") if ln.get("files_new") else None,
+                    "median_after_ready": sorted(after)[len(after) // 2] if after else None,
+                    "parse_hits": ln.get("parse_hits"), "parse_misses": ln.get("parse_misses"),
+                    "last_checked": (d.get("last") or {}).get("finished_at")})
+    return out
+
+
 def ingestion(paths: Paths, scope: Scope) -> dict:
     """Everything the Ingestion page shows."""
     model = load_model(paths)
@@ -445,6 +492,7 @@ def ingestion(paths: Paths, scope: Scope) -> dict:
     wanted = {s["source_id"] for s in sources}
     by_file = {sl["rel"]: s["source_id"] for s in sources for sl in s["slots"]}
     return {"model": model, "sources": sources, "bad": bad, "holds": holds,
+            "loads": loads(paths, model, model.pipelines_in(scope)),
             "not_ready": [{"rel": rel, "source_id": by_file.get(rel, ""), **w} for rel, w in sorted(waiting.items())
                           if not (scope.source or scope.pipeline) or by_file.get(rel) in wanted],
             "runs": runs(paths, scope, model), "totals": {
