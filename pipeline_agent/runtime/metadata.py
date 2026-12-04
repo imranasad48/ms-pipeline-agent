@@ -1,6 +1,6 @@
 """Run metadata in the warehouse: what every run read, built, checked and wrote.
 
-Six tables, created on first use, written by the runtime only (pipelines never touch them):
+Seven tables, created on first use, written by the runtime only (pipelines never touch them):
 
   _pa_runs            one row per (pipeline_id, run_id)
       pipeline_id, run_id        the pipeline and the run (Airflow run id, or the runner's)
@@ -35,6 +35,12 @@ Six tables, created on first use, written by the runtime only (pipelines never t
                       run_id, rule_id, rule, reason, source_id, source_file, period, row (record
                       index in the file as read; the line number for an unparseable line), original
                       (the record as JSON, or the raw line), quarantined_at
+
+  _pa_table_states    one row per successful load: table_name, recorded_at, contract_version,
+                      columns_json ([[column, declared type], ...] of the table as loaded),
+                      schema_hash (of columns_json), warehouse_bytes (size of the warehouse file
+                      after the load). The history of a table's schema and of the warehouse's
+                      size starts with the first load after this table existed.
 
 Dashboards read "the latest run of a pipeline" as the _pa_runs row with the greatest started_at
 for that pipeline_id, and join the other three tables on (pipeline_id, run_id). Every write is a
@@ -74,6 +80,10 @@ CREATE TABLE IF NOT EXISTS _pa_run_quarantine (
 CREATE TABLE IF NOT EXISTS _pa_quarantine (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, rule_id TEXT NOT NULL, rule TEXT, reason TEXT,
   source_id TEXT, source_file TEXT, period TEXT, row INTEGER, original TEXT, quarantined_at TEXT);
+CREATE TABLE IF NOT EXISTS _pa_table_states (
+  pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, table_name TEXT NOT NULL, recorded_at TEXT NOT NULL,
+  contract_version INTEGER, columns_json TEXT NOT NULL, schema_hash TEXT NOT NULL, warehouse_bytes INTEGER,
+  PRIMARY KEY (pipeline_id, run_id));
 CREATE INDEX IF NOT EXISTS _pa_quarantine_pipeline ON _pa_quarantine (pipeline_id);
 CREATE INDEX IF NOT EXISTS _pa_runs_latest ON _pa_runs (pipeline_id, started_at);
 """
@@ -177,6 +187,23 @@ def replace_quarantine(db: Path, pid: str, run_id: str, entries: list) -> None:
         con.executemany("INSERT INTO _pa_quarantine VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         [(pid, run_id, q["rule_id"], q["rule"], q["reason"], q["source_id"], q["source_file"],
                           q["period"], q["row"], q["original"], at) for q in entries])
+    _write(db, w)
+
+
+def record_table_state(db: Path, pid: str, run_id: str, table: str, contract_version=None) -> None:
+    """The loaded table's columns and the warehouse's size, once per successful load."""
+    import hashlib
+    import os
+
+    def w(con):
+        cols = json.dumps([[r[1], r[2] or ""] for r in con.execute(f'PRAGMA table_info("{table}")')])
+        try:
+            size = os.path.getsize(db)
+        except OSError:
+            size = None
+        con.execute("INSERT OR REPLACE INTO _pa_table_states VALUES (?,?,?,?,?,?,?,?)",
+                    (pid, run_id, table, utc_now(), contract_version, cols,
+                     hashlib.sha1(cols.encode()).hexdigest()[:16], size))
     _write(db, w)
 
 

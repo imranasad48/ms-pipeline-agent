@@ -178,7 +178,7 @@ removed or filled). A scheduled run never has a plan.
 
 ## Run metadata
 
-Six tables in the warehouse, written only by the runtime (`runtime/metadata.py`). "The latest
+Seven tables in the warehouse, written only by the runtime (`runtime/metadata.py`). "The latest
 run" of a pipeline is its `_pa_runs` row with the greatest `started_at`; the other tables join on
 `(pipeline_id, run_id)`.
 
@@ -215,6 +215,12 @@ for unparseable lines no rule contains), `within_bound` (0/1).
 reason, source_id, source_file, period, row, original, quarantined_at`.
 
 The dashboard's pipeline page shows the latest run and the quarantine from these tables.
+
+**`_pa_table_states`**: one row per successful load: `pipeline_id, run_id, table_name, recorded_at,
+contract_version, columns_json` (the loaded table's columns and declared types, in order),
+`schema_hash`, `warehouse_bytes` (the warehouse file after the load). It is what the dashboard's
+Storage page reads for the history of a table's schema and of the warehouse's size; both
+histories begin with the first load after this table existed.
 
 ## Load modes
 

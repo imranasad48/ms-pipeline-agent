@@ -246,6 +246,7 @@ class Pipeline:
             raise ValueError(f"load mode {dest.get('mode')!r} is not supported (supported: {LOAD_MODES})")
         n = replace_table(loc.warehouse, dest["table"], table)
         M.replace_quarantine(loc.warehouse, self.id, run_id, Q.entries(self._load_extract(loc, run_id)))
+        M.record_table_state(loc.warehouse, self.id, run_id, dest["table"], raw.get("version"))
         M.update_run(loc.warehouse, self.id, run_id, rows_written=n, status="succeeded", phase="done",
                      finished_at=M.utc_now(), error=None)
         shutil.rmtree(d, ignore_errors=True)
