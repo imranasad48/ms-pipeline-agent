@@ -82,11 +82,12 @@ def _run_entry(r: dict, acks: dict) -> dict:
             "source_id": "", "period": "", "title": "Rows were set aside",
             "seen": f"A load of {r['pipeline_id']} met {r['rows']:,} row(s) that a rule of its contract keeps out of "
                     f"the table: {per_rule}.",
-            "why": "The rule was approved earlier, so the rows were set aside without asking again.",
+            "why": "The rule was approved earlier (or your treatment policy asks for it), so the rows were set "
+                   "aside without asking again.",
             "effect": f"The table was loaded without these {r['rows']:,} row(s); they are kept, with the reason, "
                       "and can be looked at.",
             "incident_id": "", "check_id": "", "rules": r["rules"], "run_id": r["run_id"],
-            "link": f"/pipeline/{r['pipeline_id']}", "acknowledged": acks.get(key), "can_treat": False}
+            "link": f"/quarantine/{r['pipeline_id']}", "acknowledged": acks.get(key), "can_treat": False}
 
 
 def entries(incidents_db, warehouse=None, limit: int = LIMIT) -> list:

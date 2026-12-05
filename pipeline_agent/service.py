@@ -90,6 +90,11 @@ class Service:
         return doc
 
     def deliver_alerts(self) -> int:
+        try:                                                          # rows set aside report themselves
+            from . import setaside
+            setaside.watch(self.life, self.ws.warehouse, self.ws.contracts, self.ws.root)
+        except Exception as ex:                                       # noqa: BLE001
+            self.log(f"set-aside watch failed: {type(ex).__name__}: {ex}")
         if self.alerter is None:
             return 0
         try:
@@ -132,6 +137,30 @@ class Service:
         person closes an incident a person reported). Every one is recorded on the incident."""
         return incident_action(self.settings, self.life, action, incident_id, note, channel, log=self.log,
                                busy=bool(self.jobs.active()), trigger=self._run_after_release)
+
+    def set_aside_action(self, action: str, pipeline_id: str, rule_id: str, note: str = "",
+                         channel: str = "dashboard") -> dict:
+        """A person decides about the rows one quarantine rule sets aside (setaside.py): "bad" (they
+        stay out; recorded) or "real" (the rule is removed from the contract, validated; they load)."""
+        from . import setaside
+        from .healing.proposals import decision_record
+        decided = decision_record(channel, self.settings.actor)
+        if action == "bad":
+            out = setaside.confirm(self.life, self.ws.warehouse, pipeline_id, rule_id, note, decided)
+            self.log(f"set aside: rule {rule_id} of {pipeline_id} confirmed bad via {channel}")
+            return out
+        if action != "real":
+            raise SystemExit(f"unknown decision {action!r} (bad or real)")
+        if self.jobs.active():
+            from .dashboard.jobs import GENERATING_REFUSAL
+            raise SystemExit(GENERATING_REFUSAL + " Nothing was released.")
+        from .healing.release import release_rule
+        doc = release_rule(self.settings, self.life, pipeline_id, rule_id, note, decided)
+        run_id = self._run_after_release(pipeline_id)
+        self.log(f"set aside: rule {rule_id} of {pipeline_id} released via {channel}"
+                 + (f"; run {run_id} started" if run_id else ""))
+        return {"pipeline_id": pipeline_id, "rule_id": rule_id, "decision": "real", "run_id": run_id,
+                "incidents": doc["incidents"]}
 
     def acknowledge(self, keys, channel: str = "dashboard") -> dict:
         """A person has seen entries of the "handled automatically" feed ("*": every one not seen yet)."""
@@ -458,6 +487,9 @@ class Service:
         """Bind the server and start the parts. ``background=False`` (tests) starts no thread: the
         caller serves the server and drives the worker and the pollers itself."""
         from .dashboard.server import make_server
+        if not self.store.meta("setaside:since"):         # rows set aside from now on are reported at once
+            from .state import now_iso
+            self.store.set_meta("setaside:since", now_iso())
         self.srv = make_server(self.paths, self.settings, self.port, jobs=self.jobs,
                                airflow_status=self.airflow_status, service=self)
         self.port = self.srv.server_address[1]

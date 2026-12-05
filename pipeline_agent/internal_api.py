@@ -134,6 +134,10 @@ class Api:
                 b = body or {}
                 return 200, svc.incident_action(str(b.get("action") or ""), str(b.get("incident_id") or ""),
                                                 str(b.get("note") or ""), channel="cli")
+            if (method, path) == ("POST", "/internal/set-aside"):
+                b = body or {}
+                return 200, svc.set_aside_action(str(b.get("action") or ""), str(b.get("pipeline_id") or ""),
+                                                 str(b.get("rule_id") or ""), str(b.get("note") or ""), channel="cli")
             if (method, path) == ("POST", "/internal/feed/ack"):
                 return 200, svc.acknowledge(list((body or {}).get("keys") or []), channel="cli")
             if (method, path) == ("POST", "/internal/feed/treat"):

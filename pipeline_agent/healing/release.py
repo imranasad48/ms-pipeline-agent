@@ -86,10 +86,8 @@ def without_rules(text: str, ids: list, entry: str) -> str:
 def release(settings: Settings, lifecycle, incident_id: str, note: str, decided: dict) -> dict:
     """Release the rows of one incident that is contained pending confirmation (module doc).
     Raises SystemExit with the reason when it cannot be done; nothing is changed then."""
-    from ..generation import job as G
-    from ..generation.validate import validate_staged
     from ..state import CONTAINED
-    from .proposals import _read_index, proposal_dir
+    from .proposals import proposal_dir
     note = " ".join((note or "").split())
     if not note:
         raise SystemExit("releasing rows needs the person's statement of why the values are real (--note)")
@@ -99,7 +97,6 @@ def release(settings: Settings, lifecycle, incident_id: str, note: str, decided:
     if inc["status"] != CONTAINED:
         raise SystemExit(f"{incident_id} is {inc['status']}, not contained pending confirmation")
     prop = inc.get("proposal_id") or ""
-    entry = _read_index(settings).get(prop) or {}
     pid = inc["pipeline_id"]
     crel = f"contracts/{pid}.yaml"
     try:
@@ -114,15 +111,45 @@ def release(settings: Settings, lifecycle, incident_id: str, note: str, decided:
         raise SystemExit(f"the contract of {pid} no longer holds a rule that proposal {prop} added")
     others = [i["incident_id"] for i in lifecycle.store.incidents("proposal_id=? AND status=? AND incident_id<>?",
                                                                   (prop, CONTAINED, incident_id))]
+    return remove_rules(settings, lifecycle, pid, ids, note, decided, [incident_id, *others], prop)
+
+
+def release_rule(settings: Settings, lifecycle, pipeline_id: str, rule_id: str, note: str, decided: dict) -> dict:
+    """Release the rows one quarantine rule sets aside, whoever added the rule: a person says the
+    values are real. The same contract change, validated the same way; an incident that waits for a
+    confirmation of this rule is resolved as released."""
+    from .. import setaside
+    note = " ".join((note or "").split())
+    if not note:
+        raise SystemExit("releasing rows needs the person's statement of why the values are real")
+    live = settings.live_path(f"contracts/{pipeline_id}.yaml")
+    if not live.exists():
+        raise SystemExit(f"unknown pipeline {pipeline_id}")
+    present = {r.get("id") for r in (yaml.safe_load(live.read_text()) or {}).get("quarantine") or [] if isinstance(r, dict)}
+    if rule_id not in present:
+        raise SystemExit(f"the contract of {pipeline_id} has no quarantine rule {rule_id!r}")
+    incs = [i["incident_id"] for i in setaside.pending_incidents(lifecycle, pipeline_id, rule_id)]
+    return remove_rules(settings, lifecycle, pipeline_id, [rule_id], note, decided, incs, "")
+
+
+def remove_rules(settings: Settings, lifecycle, pid: str, ids: list, note: str, decided: dict, incidents: list,
+                 prop: str) -> dict:
+    """Stage the contract without the rules, validate it on the full data, install it; the
+    incidents (contained pending confirmation) are resolved as released."""
+    from ..generation import job as G
+    from ..generation.validate import validate_staged
+    from ..state import now_iso
+    live = settings.live_path(f"contracts/{pid}.yaml")
+    incident_id = incidents[0] if incidents else ""
     who = decided.get("decided_by", "unknown")
     stamp = dt.datetime.now().strftime("%Y%m%d%H%M%S")
-    rec = settings.proposals_dir / "_releases" / f"{prop or incident_id}-{stamp}"
+    rec = settings.proposals_dir / "_releases" / f"{prop or incident_id or pid}-{stamp}"
     st = rec / "staging"
     ws_root = live.parent.parent
     shutil.copytree(ws_root / "pipelines" / pid, st / "pipelines" / pid, ignore=shutil.ignore_patterns("__pycache__"))
     (st / "contracts").mkdir(parents=True)
-    line = (f"released by {who}: quarantine rule(s) {', '.join(ids)} removed, the rows they set aside load again "
-            f"(incident {incident_id}): {note}")
+    line = (f"released by {who}: quarantine rule(s) {', '.join(ids)} removed, the rows they set aside load again"
+            + (f" (incident {incident_id})" if incident_id else "") + f": {note}")
     (st / "contracts" / f"{pid}.yaml").write_text(without_rules(live.read_text(), ids, line))
     from ..contracts import shared as SH
     SH.copy_into(live.parent, st / "contracts")
@@ -133,13 +160,18 @@ def release(settings: Settings, lifecycle, incident_id: str, note: str, decided:
            **decided, "ok": rep.ok, "errors": rep.errors[:10]}
     (rec / "release.json").write_text(json.dumps(doc, indent=1, default=str))
     if not rep.ok:
-        lifecycle.store.note(incident_id, f"release refused ({who}: {note}): the pipeline does not accept the rows: "
-                             + "; ".join(rep.errors[:2])[:300])
+        for iid in incidents[:1]:
+            lifecycle.store.note(iid, f"release refused ({who}: {note}): the pipeline does not accept the rows: "
+                                 + "; ".join(rep.errors[:2])[:300])
         raise SystemExit("the rows cannot be released: without the rule the pipeline does not pass on the data, so "
                          "nothing was changed and they stay set aside:\n  " + "\n  ".join(rep.errors[:6])
                          + "\nA check that rejects values a person calls real has to change first; that is a "
                            "proposal of its own.")
     G.install(rec, ws_root, pid)
-    for iid in [incident_id, *others]:
+    for iid in incidents:
         lifecycle.release_contained(iid, note, decided, f"rule(s) {', '.join(ids)} removed; record {rec.name}")
-    return {**doc, "record": str(rec), "incidents": [incident_id, *others]}
+    for rid in ids:
+        lifecycle.store.set_meta(f"setaside:decided:{pid}:{rid}", json.dumps(
+            {"decision": "real", "by": who, "via": decided.get("decided_via", "unknown"),
+             "at": decided.get("decided_at") or now_iso(), "note": note, "record": rec.name}))
+    return {**doc, "record": str(rec), "incidents": incidents}

@@ -477,6 +477,13 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         from .policy import governance_card
         return 200, render_governance(assemble_governance(paths), now, live, open_pid=_q(query, "open"),
                                       extra=governance_card(paths.root or Path(paths.manifests).parent, live))
+    if path.startswith("/quarantine/"):
+        from .setaside import render_set_aside
+        pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
+        pid = path[len("/quarantine/"):].strip("/")
+        if pid not in pipes:
+            return 404, not_found(f"No pipeline “{pid}”.", Links(live, set(pipes)))
+        return 200, render_set_aside(paths, pid, pipes, now, live)
     if path == "/policy":
         from .policy import render_policy
         pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]

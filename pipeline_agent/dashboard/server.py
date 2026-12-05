@@ -208,6 +208,20 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._feed_post(form)
             if self.path in ("/policy/set", "/policy/unset", "/policy/rows"):
                 return self._policy_post(form)
+            if self.path == "/set-aside":
+                def f(k):
+                    return (form.get(k) or [""])[0].strip()
+                back = f"/quarantine/{f('pipeline_id')}"
+                if service is None:
+                    return self._redirect("This needs the running service (`pa up`), or `pa heal set-aside`.", True, to=back)
+                try:
+                    out = service.set_aside_action(f("action"), f("pipeline_id"), f("rule_id"), f("note"), "dashboard")
+                except (SystemExit, KeyError, ValueError) as ex:
+                    return self._redirect(f"Not done: {ex}", True, to=back)
+                return self._redirect(
+                    "Recorded with your name: the rows stay out of the table." if out.get("decision") == "bad" else
+                    "The rule was removed; the rows are loaded with the pipeline's next run. Recorded with your name.",
+                    to=back)
             if self.path not in ("/approve", "/reject"):
                 return self._send(404, b"not found", "text/plain")
             pid = (form.get("proposal_id") or [""])[0].strip()

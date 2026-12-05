@@ -71,6 +71,11 @@ def main(argv=None) -> int:
     p.add_argument("--period", required=True); p.add_argument("--text", required=True, help="what you saw")
     p = sub.add_parser("resolve", help="close an incident a person reported, or one that waits for a person")
     p.add_argument("incident_id"); p.add_argument("--note", default="")
+    p = sub.add_parser("set-aside", help="the rows a pipeline's rules set aside: list them, say they are bad "
+                                         "(they stay out) or real (the rule is removed, validated; they load)")
+    p.add_argument("decision", choices=["list", "bad", "real"])
+    p.add_argument("pipeline_id", nargs="?"); p.add_argument("rule_id", nargs="?")
+    p.add_argument("--note", default="", help="real: why the values are real (required)")
     p = sub.add_parser("column", help="decide about a new column: load it (the agent proposes adding it; you "
                                       "approve) or ignore it (recorded in the contract; not raised again)")
     p.add_argument("incident_id"); p.add_argument("decision", choices=["load", "ignore"])
@@ -174,6 +179,27 @@ def main(argv=None) -> int:
                "ignore_column": f"{a.incident_id}: column {out.get('column')} is recorded in the contract of "
                                 f"{out.get('pipeline_id')} as known and not loaded; it is not raised again",
                "resolve": f"{a.incident_id}: closed by you"}[action])
+    elif a.cmd == "set-aside":
+        from .. import setaside
+        if a.decision == "list":
+            rows = [r for r in setaside.now(s.warehouse_db) if not a.pipeline_id or r["pipeline_id"] == a.pipeline_id]
+            for r in rows:
+                rule = setaside.contract_rules(s.live_path("contracts/x.yaml").parent, r["pipeline_id"]).get(r["rule_id"]) or r
+                print(f"{r['pipeline_id']:24} {r['rule_id']:34} {r['rows']:>7,} row(s)  {setaside.means(rule)}")
+            if not rows:
+                print("nothing is set aside")
+            return 0
+        if not a.pipeline_id or not a.rule_id:
+            raise SystemExit("pa heal set-aside bad|real PIPELINE RULE [--note ...]")
+        via = _service(a)
+        if via is None:
+            raise SystemExit("this needs the running service: pa up")
+        out = via.post("/internal/set-aside", {"action": a.decision, "pipeline_id": a.pipeline_id,
+                                               "rule_id": a.rule_id, "note": a.note})
+        print(f"{a.pipeline_id} / {a.rule_id}: " + (
+            "confirmed bad; the rows stay out of the table" if a.decision == "bad" else
+            "released; the rule is removed and the rows load with the next run"
+            + (f" (run {out['run_id']} started)" if out.get("run_id") else "")))
     elif a.cmd == "handled":
         from .. import feed
         items = feed.entries(s.incidents_db, s.warehouse_db)
