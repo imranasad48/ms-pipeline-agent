@@ -19,8 +19,8 @@ files show, never a guess presented as fact:
              also whether unique across all sampled files
   delivery   how much of each file repeats the previous file (snapshot vs new records)
   closed sets, series   low-cardinality text columns; entity + time + value readings
-  declared   contracts that already declare this source (id, and the full declaration when
-             another pipeline shares it: shared sources must be declared identically)
+  declared   contracts that already read this source (id, and its declaration: a source that
+             exists is referenced as `{shared: id}`, never declared again)
   references columns whose values are contained in a key column of another profiled source or of
              a contracted source, with the containment share (a source's own single-column keys
              are never listed: they name its own records)
@@ -43,6 +43,8 @@ import statistics
 from pathlib import Path
 
 import yaml
+
+from ..contracts import shared as SH
 
 from ..contracts import periods as P
 from ..workspace import is_restricted
@@ -401,7 +403,7 @@ def _contracts(contracts_dir: Path | None) -> list:
     out = []
     for p in sorted(Path(contracts_dir).glob("*.yaml")) if contracts_dir and Path(contracts_dir).is_dir() else []:
         try:
-            raw = yaml.safe_load(p.read_text())
+            raw = SH.load(p)
         except (OSError, yaml.YAMLError):
             continue
         if isinstance(raw, dict) and isinstance(raw.get("sources"), list):

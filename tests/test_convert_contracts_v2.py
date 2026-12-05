@@ -46,9 +46,14 @@ def _convert(tmp_path, out):
 def test_converter_reproduces_the_committed_v2_contracts(tmp_path):
     rc, notes = _convert(tmp_path, tmp_path / "out")
     assert rc == 0
-    got = {p.name: p.read_text() for p in (tmp_path / "out").glob("*.yaml")}
-    want = {p.name: p.read_text() for p in CONTRACTS.glob("*.yaml")}
-    assert got == want
+    # v1 had no shared sources: the v2 contracts are the converter's output with every source that
+    # two contracts declare moved to shared/sources.yaml by the second deterministic converter
+    from pipeline_agent.contracts import shared
+    moved = shared.convert(tmp_path / "out")
+    assert moved["errors"] == [] and list(moved["moved"]) == ["crm_sales_orders_csv"]
+    got = {p.relative_to(tmp_path / "out").as_posix(): p.read_text() for p in (tmp_path / "out").rglob("*.yaml")}
+    want = {p.relative_to(CONTRACTS).as_posix(): p.read_text() for p in CONTRACTS.rglob("*.yaml")}
+    assert got == want and "shared/sources.yaml" in got
 
 
 def test_converter_is_deterministic(tmp_path):

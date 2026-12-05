@@ -11,6 +11,7 @@ DECISIONS = ("FIX", "CONTAIN", "CONTAIN_PENDING", "NO_CHANGE", "ESCALATE")
 CONTAINS = (CONTAIN, PENDING)           # both set rows aside; PENDING leaves the incident open for a person
 CONTAIN_KEY = {CONTAIN: "contain:exactly_the_failing_rows", PENDING: "contain_pending:exactly_the_suspect_rows"}
 BASIS_KEY = "fix:changed_values_have_a_stated_basis"
+SHARED_KEY = "policy:shared_sources_unchanged"
 PASS, FAIL, SKIPPED = "pass", "fail", "skipped"
 
 

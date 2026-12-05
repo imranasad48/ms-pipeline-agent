@@ -116,6 +116,10 @@ WORKFLOW
    both the old and new form (e.g. map the renamed column back to the canonical name) over
    breaking the old behaviour. Only edit the staged contract if the contract genuinely
    changes. If CONTAIN or CONTAIN_PENDING: edit only the staged contract.
+   A source the contract lists as `- {{shared: <id>}}` is declared in
+   contracts/shared/sources.yaml and read by other pipelines too: a proposal for one pipeline
+   cannot change that file (validation fails if it differs). If only a change to a shared
+   declaration would fix the incident, ESCALATE and say which change.
    Whenever you edit the contract, increment its `version` integer and append an entry (a
    string describing the change) to a top-level `change_log:` list in that yaml.
    How your change is judged (deterministically, after you finish): every check failing at

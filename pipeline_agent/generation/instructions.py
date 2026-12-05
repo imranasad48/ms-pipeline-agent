@@ -85,11 +85,13 @@ The SOURCE PROFILE below was measured from the files. Use it:
     its lines). Never reference category columns that merely share values (cities, types). A parent
     must be declared in a contract: in this one, or in context/contracts/ (then name it by its id
     there).
-  - a source that `declared_in` shows in another pipeline's contract is SHARED: copy that
-    declaration exactly (every field except `observed`); a shared source must be identical in
-    every contract. The one exception: where that declaration breaks a rule above (the validator
-    says so), declare the source correctly here; the other contract is then replaced next. A source
-    the profile shows declared only by the pipeline you are replacing keeps that source id.
+  - a source that exists already is NEVER declared again. One that
+    context/contracts/shared/sources.yaml declares, or that `declared_in` shows in another
+    pipeline's contract, is referenced by its id, as the whole list item: `- {shared: <source id>}`.
+    Use its columns and types as declared there. (If you declare it anyway, the platform replaces
+    your declaration by the reference to the existing one.) You cannot change a shared declaration.
+    A source the profile shows declared only by the pipeline you are replacing keeps that source id
+    and is declared in your contract.
 
 THE PIPELINE MODULE
 Follow RUNTIME exactly. Only `from pipeline_agent.runtime import Pipeline`, pandas, numpy and the

@@ -158,11 +158,14 @@ def compile_source(s: dict) -> SourceSpec:
 
 def read_contract(path: Path) -> dict:
     """Parse and validate one contract document; ContractError on any problem."""
+    from ..contracts import shared as SH
     path = Path(path)
     try:
-        raw = yaml.safe_load(path.read_text())
+        raw = SH.load(path)
     except yaml.YAMLError as e:
         raise ContractError([f"not valid YAML: {e}"], str(path)) from None
+    except SH.SharedError as e:
+        raise ContractError(e.errors, str(path)) from None
     errors = CS.validate_contract(raw)
     if errors:
         raise ContractError(errors, str(path))
@@ -188,8 +191,13 @@ def load_manifest(path: Path, cfg: dict | None = None) -> Manifest:
 
 def load_manifests(directory: Path, cfg: dict | None = None) -> list[Manifest]:
     """Every ``*.yaml`` contract in a directory (sorted by name), validated as a set."""
+    from ..contracts import shared as SH
     raws, errors = {}, []
     paths = sorted(Path(directory).glob("*.yaml"))
+    try:
+        errors += SH.validate_declarations(SH.declarations(directory))
+    except SH.SharedError as e:
+        raise ContractError(e.errors, str(directory)) from None
     for p in paths:
         try:
             raws[p.name] = read_contract(p)
@@ -203,7 +211,7 @@ def load_manifests(directory: Path, cfg: dict | None = None) -> list[Manifest]:
 
 
 def sources_by_id(manifests) -> dict:
-    """source_id -> SourceSpec over a set of manifests (shared sources are declared identically)."""
+    """source_id -> SourceSpec over a set of manifests (a shared source has one declaration)."""
     out: dict = {}
     for m in manifests:
         for s in m.sources:

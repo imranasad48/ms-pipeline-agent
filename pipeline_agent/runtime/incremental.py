@@ -114,13 +114,22 @@ def eligibility(raw: dict, specs: dict) -> list:
 
 # ------------------------------------------------------------------ fingerprints and signatures
 def fingerprint(pipe, loc) -> str:
-    """The pipeline's code (every .py beside its module) and its contract file: a change to either
-    means every period must be built again."""
+    """The pipeline's code (every .py beside its module), its contract file and the shared source
+    declarations that contract references: a change to any of them means every period must be built
+    again."""
     import inspect
+    import yaml
+    from ..contracts import shared as SH
     h = hashlib.sha1(ENGINE.encode())
     try:
-        h.update((Path(loc.contracts) / f"{pipe.id}.yaml").read_bytes())
-    except OSError:
+        text = (Path(loc.contracts) / f"{pipe.id}.yaml").read_bytes()
+        h.update(text)
+        refs = SH.references(yaml.safe_load(text))
+        if refs:
+            decls = SH.declarations(loc.contracts)
+            h.update(json.dumps([[r, SH.comparable(decls.get(r) or {})] for r in sorted(refs)], sort_keys=True,
+                                default=str).encode())
+    except (OSError, ValueError, yaml.YAMLError):
         h.update(b"?")
     fn = pipe._transform_fn
     src = inspect.getsourcefile(fn) if fn is not None else None

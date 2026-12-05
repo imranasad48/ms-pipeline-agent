@@ -184,7 +184,9 @@ def load_model(paths: Paths) -> Model:
         except Exception as ex:                       # contracts or thresholds that do not load
             m.error = f"{type(ex).__name__}: {ex}"
         return m
-    key = ("model", tuple(_stat_key(p) for p in sorted(Path(paths.manifests).glob("*.yaml"))),
+    from ..contracts import shared as SH
+    key = ("model", tuple(_stat_key(p) for p in [*sorted(Path(paths.manifests).glob("*.yaml")),
+                                                 *(q for q in [SH.path(paths.manifests)] if q.is_file())]),
            str(paths.learned), str(paths.thresholds))
     return cached(key, build)
 

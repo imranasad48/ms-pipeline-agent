@@ -128,7 +128,7 @@ same table. If a destination column or a check depends on it, the incident is es
 
 | field | required | meaning |
 |---|---|---|
-| `id` | yes | identifier, unique in the workspace. A source used by two contracts must be declared identically in both (apart from `observed`) |
+| `id` | yes | identifier, unique in the workspace. A source is declared once; one that several pipelines read is a [shared source](#shared-sources) |
 | `format` | yes | `csv`, `jsonl`, `json`, `xlsx` or `sqlite` |
 | `path_pattern` | yes | `${DATA_ROOT}/...`, with [date tokens](#path-patterns-and-periods) for a dated source. No glob characters and no `#` |
 | `reader` | sqlite: yes | [reader options](#reader-options) for the format |
@@ -146,6 +146,46 @@ same table. If a destination column or a check depends on it, the incident is es
 | `series` | no | `{entity_column, time_column, value_columns}`: one row per entity per reading. Enables the series checks: cadence gaps (an entity silent for `gap_multiple` × its learned interval, or an always-on entity missing) and flatlines (a value column constant for `flatline_min_run` readings) |
 | `ready` | no | when a file of the source is [ready](#ready) to be read: a settle time, a completion signal, or a table's change signal |
 | `observed` | no | build-time notes from generation (`files, total_rows, null_rates, rows_per_file, key_candidates, layout`). Shown to people, **never read by checks** |
+
+### Shared sources
+
+A source used by more than one pipeline is declared **once**, in `contracts/shared/sources.yaml`,
+and each contract that reads it names it by id:
+
+```yaml
+# contracts/shared/sources.yaml
+sources:
+  - id: orders_csv
+    format: csv
+    path_pattern: ${DATA_ROOT}/crm/orders_{YYYY}-{MM}-{DD}.csv
+    ...                               # exactly the fields of a source declaration
+
+# contracts/orders.yaml and contracts/delivery.yaml
+sources:
+  - {shared: orders_csv}
+  - id: something_only_this_pipeline_reads
+    ...
+```
+
+* Reading a contract puts the shared declaration in the place of the reference, so the runtime,
+  detection, learning and healing see an ordinary contract. A source's learned values, its
+  incidents and the evidence of what was evaluated are keyed by its id and its declaration, not
+  by the file that holds the declaration.
+* Two declarations of one source id, or of the same files under two ids, are an error, whether or
+  not they agree. `pa contracts shared` lists the shared sources and who reads them;
+  `pa contracts share` is the deterministic converter that moves every source declared in several
+  contracts (identically) to the shared file and leaves references. It does not choose between
+  declarations that differ.
+* Generation reuses what exists: a source that is declared already is referenced, never declared
+  again. If the staged contract declares it anyway, its declaration is replaced by the reference;
+  if the existing declaration was inside another pipeline's contract, the install moves it to the
+  shared file and that contract keeps a reference (what it resolves to is unchanged).
+* A pipeline holds only a reference, so replacing one pipeline never touches what the others
+  read: the contract set is valid before, during and after. One pipeline's generation job or
+  healing proposal cannot change a shared declaration (validation refuses it); changing one is a
+  change for every pipeline that reads the source.
+* An incremental pipeline's fingerprint covers the shared declarations it references: a change to
+  one rebuilds every period of the pipelines that read it.
 
 ### Reader options
 
@@ -278,8 +318,9 @@ check family, whether the family is active, warming up or not applicable, and wh
 
 `pa contracts validate` fails (exit 1) on any error. It checks:
 
-- **The schema**: every field above, unknown fields, types, cadence/token consistency, and that
-  sources shared by two contracts are declared identically and that references resolve.
+- **The schema**: every field above, unknown fields, types, cadence/token consistency, that no
+  source (and no set of files under two ids) is declared twice, that every `{shared: id}` names a
+  declaration in `shared/sources.yaml`, and that references resolve.
 - **The data root**: the pattern matches files, and every matching name parses to a period that is
   due. A sample of files (first, last and three between) is readable with the declared reader
   options and has the declared columns. JSON paths, the xlsx sheet and the sqlite table resolve.

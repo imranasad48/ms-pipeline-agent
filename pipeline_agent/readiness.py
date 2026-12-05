@@ -360,7 +360,9 @@ class Watcher:
     def _load_specs(self) -> dict:
         from .detection import config as C
         from .detection.manifest import load_manifests, sources_by_id
-        key = tuple(sorted((p.name, p.stat().st_mtime_ns) for p in Path(self.ws.contracts).glob("*.yaml")))
+        from .contracts import shared as SH
+        files = [*Path(self.ws.contracts).glob("*.yaml"), *(p for p in [SH.path(self.ws.contracts)] if p.is_file())]
+        key = tuple(sorted((p.name, p.stat().st_mtime_ns) for p in files))
         if key != self._specs_key:
             self._cfg = C.load_config(workspace=self.ws)
             try:

@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from pipeline_agent.contracts import shared
+
 from pipeline_agent.dashboard.__main__ import build
 from pipeline_agent.dashboard.data import PKG, Paths
 from tests.helpers import CONTRACTS
@@ -122,7 +124,7 @@ def test_pipeline_page_for_each_of_the_five_manifests(tmp_path):
     assert len(FIVE) == 5
     p = _repo_paths(tmp_path)
     for pid in FIVE:
-        m = yaml.safe_load((CONTRACTS / f"{pid}.yaml").read_text())
+        m = shared.load(CONTRACTS / f"{pid}.yaml")           # a shared source is read where it is declared
         code, html = route(p, f"/pipeline/{pid}", {})
         assert code == 200 and f"<h1>{pid}</h1>" in html
         assert f"<dd>{len(m.get('validation_checks') or [])}</dd>" in html        # number of checks

@@ -124,6 +124,8 @@ def release(settings: Settings, lifecycle, incident_id: str, note: str, decided:
     line = (f"released by {who}: quarantine rule(s) {', '.join(ids)} removed, the rows they set aside load again "
             f"(incident {incident_id}): {note}")
     (st / "contracts" / f"{pid}.yaml").write_text(without_rules(live.read_text(), ids, line))
+    from ..contracts import shared as SH
+    SH.copy_into(live.parent, st / "contracts")
     rep = validate_staged(st, pid, live.parent, settings.data_root, settings.restricted_files,
                           warehouse=settings.warehouse_db, replacing=pid, python=settings.python)
     (rec / "validation.txt").write_text(rep.text())

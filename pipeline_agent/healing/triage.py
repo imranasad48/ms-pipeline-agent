@@ -40,6 +40,7 @@ from collections import Counter
 from pathlib import Path
 
 from ..contracts import rowrules as RR
+from ..contracts import shared as SH
 from .verdict import FAIL, PASS
 
 COUNTERFACTUAL = ("layout", "arrival", "extra_column", "order", "repeat", "misfiled", "null", "orphan",
@@ -106,7 +107,8 @@ def all_pass(results: dict) -> bool:
 
 def destination(contract_path: Path) -> tuple[str, tuple]:
     import yaml
-    d = yaml.safe_load(Path(contract_path).read_text())["destination"]
+
+    d = SH.load(contract_path)["destination"]
     return d["table"], tuple(c for c in [d.get("load_time_column")] if c)
 
 
@@ -349,7 +351,7 @@ def optional_proof(settings, case, run_pipeline) -> dict:
     check and build the same table, no destination column and no check depends on the column."""
     import yaml
     out = {}
-    raw = yaml.safe_load((case.staging / case.contract_rel).read_text())
+    raw = SH.load(case.staging / case.contract_rel)
     table, ignore = destination(case.staging / case.contract_rel)
     schemas = {s["id"]: s.get("expected_schema") or {} for s in raw["sources"]}
     for sid, col in added_optional(case):

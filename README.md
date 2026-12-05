@@ -100,6 +100,12 @@ pa down                      # stops the service and Airflow (docker compose sto
   * **Heal this.** Incidents found when a source was first evaluated (backlog) are recorded, not
     healed. `pa heal this <id>` (or the button on the incidents page) sends one through the
     normal queue and life cycle.
+* **A shared source is declared once.** A source several pipelines read lives in
+  `contracts/shared/sources.yaml`; each contract references it as `- {shared: <id>}`
+  ([docs/contract.md](docs/contract.md#shared-sources)). Two declarations of the same source or
+  the same files are rejected, generation references what exists instead of declaring it again,
+  and `pa contracts share` converts a workspace deterministically. Replacing one pipeline never
+  leaves the contract set invalid.
 * **One job queue, one worker.** generate, replace, heal, learn and verify jobs are rows in the
   same durable queue, run by the worker inside the service (agent jobs one at a time unless
   `limits.agent_jobs` says otherwise, each with a time limit). Jobs survive a restart: they are

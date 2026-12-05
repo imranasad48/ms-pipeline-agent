@@ -25,6 +25,8 @@ from pathlib import Path
 
 import yaml
 
+from ..contracts import shared as SH
+
 from ..runtime.dag import dag_file_text
 
 REPO = Path(__file__).resolve().parents[2]
@@ -45,7 +47,7 @@ def selftest_command(python: str | None = None) -> str:
 
 def _contract(path: Path) -> dict | None:
     try:
-        raw = yaml.safe_load(Path(path).read_text())
+        raw = SH.load(path)
     except (OSError, yaml.YAMLError):
         return None
     return raw if isinstance(raw, dict) else None
@@ -73,6 +75,8 @@ def prepare(job_dir: Path, req: dict, workspace_root: Path, data_root: Path, res
     for p in sorted(live.glob("*.yaml")) if live.is_dir() else []:
         if p.stem != pid:
             shutil.copy2(p, st / "context" / "contracts" / p.name)
+    SH.copy_into(live, st / "context" / "contracts")           # the shared declarations: to reference, not to copy
+    SH.copy_into(live, st / "contracts")
     doc = profile_sources(req["sources"], data_root, live, restricted,
                           exclude_pipeline=pid if req.get("kind") == "replace" else None)
     (st / "context" / "profile.json").write_text(json.dumps(doc, indent=1, sort_keys=True, default=str))
@@ -92,8 +96,11 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
     req = json.loads((Path(job_dir) / "request.json").read_text())
     pid = req["pipeline_id"]
     replacing = pid if req.get("kind") == "replace" else None
+    # a source that is declared already is referenced, never declared again (contracts/shared.py)
+    reused = SH.reuse(staging_dir(job_dir) / "contracts" / f"{pid}.yaml", Path(workspace_root) / "contracts", replacing)
     rep = validate_staged(staging_dir(job_dir), pid, Path(workspace_root) / "contracts", data_root, restricted,
                           warehouse=warehouse, replacing=replacing, run=run, python=python, source_names=True)
+    rep.lines[:0] = [f"shared sources: {ln}" for ln in reused]
     prev = req.get("previous_table")
     if replacing and prev and rep.table and rep.table != prev:
         rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")
@@ -131,7 +138,13 @@ def install(job_dir: Path, workspace_root: Path, pid: str) -> list:
     written.append(f"contracts/{pid}.yaml")
     _atomic_write(root / "pipelines" / f"{pid}_dag.py", dag_file_text(pid))
     written.append(f"pipelines/{pid}_dag.py")
-    return written
+    # a source another contract declared becomes a shared one: declared once, referenced by both
+    moved = [f"contracts/{r}" for r in SH.promote(st / "contracts", root / "contracts", backup)]
+    if moved:
+        info = json.loads((Path(job_dir) / "installed.json").read_text())
+        info.update(files=info["files"] + moved, backup=True, shared=moved)
+        (Path(job_dir) / "installed.json").write_text(json.dumps(info, indent=1))
+    return written + moved
 
 
 def uninstall(job_dir: Path, workspace_root: Path) -> list:

@@ -2,7 +2,7 @@
 
 ``validate_contract(raw)`` checks one contract document on its own and returns a list of error
 strings (empty = valid). ``validate_set(contracts)`` adds the checks that need every contract of a
-workspace: a source shared by two contracts must be declared identically, and every reference must
+workspace: a source is declared once (contracts/shared.py), and every reference must
 name a declared source and one of its columns. Unknown fields are errors everywhere.
 
 Nothing here reads data; see contracts/datacheck.py for the checks against the data root.
@@ -386,6 +386,10 @@ def validate_contract(raw) -> list:
         srcs = []
     seen = set()
     for i, s in enumerate(srcs):
+        if isinstance(s, dict) and set(s) == {"shared"}:      # a reference nothing resolved (contracts/shared.py)
+            e.at(f"sources[{i}]", f"references shared source {s['shared']!r}, which shared/sources.yaml does not "
+                                  "declare")
+            continue
         _source(e, f"sources[{i}]", s)
         sid = s.get("id") if isinstance(s, dict) else None
         if sid in seen:
@@ -570,12 +574,14 @@ def _comparable(s: dict) -> dict:
 
 
 def shared_sources(contracts: dict) -> list:
-    """Sources declared by more than one contract: [{source, contracts, identical, differing_fields}].
-    ``contracts`` maps a name (file) -> raw document."""
+    """Sources read by more than one contract: [{source, contracts, identical, differing_fields}].
+    ``contracts`` maps a name (file) -> raw document (resolved or not: a reference counts)."""
     by: dict = {}
     for name, raw in sorted(contracts.items()):
         for s in (raw.get("sources") or []) if isinstance(raw, dict) else []:
-            if isinstance(s, dict) and s.get("id"):
+            if isinstance(s, dict) and set(s) == {"shared"}:
+                by.setdefault(s["shared"], []).append((name, {}))
+            elif isinstance(s, dict) and s.get("id"):
                 by.setdefault(s["id"], []).append((name, _comparable(s)))
     out = []
     for sid, decls in sorted(by.items()):
@@ -618,16 +624,29 @@ def validate_set(contracts: dict, superseded=()) -> list:
     ``superseded``: contracts known to be invalid on their own (stale_contracts), given when a
     replacement is being validated next to them: their source declarations are not what a shared
     source is compared with, and their own errors are not repeated here."""
+    from .shared import DIR, FILE, SharedDecl, files_key
     e = _Errors()
     defs: dict = {}
+    files: dict = {}
     superseded = set(superseded)
+    once = (f"a source is declared once: move it to {DIR}/{FILE} and reference it from each contract as "
+            "`- {shared: <id>}` (`pa contracts share` does this)")
     for name, raw in sorted(contracts.items(), key=lambda kv: (kv[0] in superseded, kv[0])):
         for s in raw.get("sources") or []:
-            if (s["id"] in defs and name not in superseded
-                    and _comparable(defs[s["id"]][1]) != _comparable(s)):
+            mine = not isinstance(s, SharedDecl)        # declared in this contract, not a reference
+            if s["id"] in defs and name not in superseded:
+                first, other = defs[s["id"]]
+                if mine or not isinstance(other, SharedDecl):
+                    where = first if not isinstance(other, SharedDecl) else f"{DIR}/{FILE}"
+                    how = "also declared" if _comparable(other) == _comparable(s) else "declared differently"
+                    e.at(f"{name}: sources.{s['id']}", f"{how} in {where}: {once}")
+            key = files_key(s)
+            if key in files and files[key][1] != s["id"] and name not in superseded:
                 e.at(f"{name}: sources.{s['id']}",
-                     f"declared differently in {defs[s['id']][0]}: a shared source must be "
-                     "declared identically in every contract")
+                     f"declares the same files as source {files[key][1]!r} ({files[key][0]}): two declarations "
+                     "of the same files; use that source")
+            if key is not None:
+                files.setdefault(key, (name if mine else f"{DIR}/{FILE}", s["id"]))
             defs.setdefault(s["id"], (name, s))
     for name, sid, col, ref in closed_identifiers(contracts):
         if name not in superseded:

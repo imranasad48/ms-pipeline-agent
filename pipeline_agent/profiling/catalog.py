@@ -21,6 +21,8 @@ from pathlib import Path
 
 import yaml
 
+from ..contracts import shared as SH
+
 from ..contracts import periods as P
 from ..workspace import is_restricted
 
@@ -71,7 +73,7 @@ def manifest_patterns(manifests_dir: Path) -> list[tuple[str, str]]:
     out = []
     for p in sorted(Path(manifests_dir).glob("*.yaml")):
         try:
-            m = yaml.safe_load(p.read_text())
+            m = SH.load(p)
         except (OSError, yaml.YAMLError):
             continue
         if not isinstance(m, dict):

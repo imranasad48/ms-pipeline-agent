@@ -33,6 +33,8 @@ from pathlib import Path
 
 import yaml
 
+from ..contracts import shared as SH
+
 REPO = Path(__file__).resolve().parents[2]
 IGNORED_TOP = {"context", "scratch", "agent_out", ".claude", "case"}   # case/: a healing proposal's evidence
 ALLOWED_IMPORTS = {"pandas", "numpy", "datetime", "re", "math", "json", "decimal", "collections",
@@ -84,7 +86,7 @@ def file_set(staging: Path, pid: str) -> tuple[list, list]:
     for rel in sorted(need - set(found)):
         errors.append(f"missing {rel}")
     for rel in found:
-        if rel in need:
+        if rel in need or rel == f"contracts/{SH.DIR}/{SH.FILE}":     # the shared declarations: checked in validate_staged
             continue
         if rel in tolerated:
             if (Path(staging) / rel).read_text().strip():
@@ -244,24 +246,54 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
     cpath = staging / "contracts" / f"{pid}.yaml"
     ppath = staging / "pipelines" / pid / "pipeline.py"
     raw = None
+    if other_contracts and Path(other_contracts).is_dir() and cpath.parent.is_dir():
+        SH.copy_into(other_contracts, cpath.parent)          # staged without it: the workspace's, unchanged
     if cpath.is_file():
         try:
-            raw = yaml.safe_load(cpath.read_text())
+            raw = SH.load(cpath)
         except yaml.YAMLError as e:
             rep.errors.append(f"contract: not valid YAML: {e}")
+        except SH.SharedError as e:
+            rep.errors += [f"contract: {x}" for x in e.errors]
     from ..contracts.schema import validate_contract
     others = {}
-    for p in sorted(Path(other_contracts).glob("*.yaml")) if other_contracts and Path(other_contracts).is_dir() else []:
+    live_dir = Path(other_contracts) if other_contracts and Path(other_contracts).is_dir() else None
+    promoted: dict = {}
+    try:
+        staged_shared = SH.declarations(cpath.parent)
+        live_shared = SH.declarations(live_dir) if live_dir else {}
+    except SH.SharedError as e:
+        rep.errors += [f"contract: {x}" for x in e.errors]
+        staged_shared = live_shared = {}
+    for sid, decl in live_shared.items():
+        if sid not in staged_shared or SH.comparable(staged_shared[sid]) != SH.comparable(decl):
+            rep.errors.append(f"contract: {SH.DIR}/{SH.FILE}: the declaration of {sid} "
+                              + ("is missing" if sid not in staged_shared else "differs from the workspace's")
+                              + ": a shared source is read by other pipelines and is not changed by one "
+                                "pipeline's job or proposal")
+    promoted = {sid: d for sid, d in staged_shared.items() if sid not in live_shared}
+    rep.errors += [f"contract: {x}" for x in SH.validate_declarations(promoted)]
+    declared_elsewhere = set()
+    for p in sorted(live_dir.glob("*.yaml")) if live_dir else []:
         if p.stem in (pid, replacing):
             continue
         try:
-            other = yaml.safe_load(p.read_text())
-        except yaml.YAMLError:
+            other = SH.load(p)
+        except (yaml.YAMLError, SH.SharedError):
             other = None
+        if isinstance(other, dict) and isinstance(other.get("sources"), list):
+            # a declaration the install will replace by a reference to the staged shared one
+            other = {**other, "sources": [
+                SH.SharedDecl(s) if isinstance(s, dict) and s.get("id") in promoted
+                and SH.comparable(s) == SH.comparable(promoted[s["id"]]) else s for s in other["sources"]]}
+            declared_elsewhere |= {s["id"] for s in other["sources"] if isinstance(s, SH.SharedDecl)}
         if isinstance(other, dict) and not validate_contract(other):
             others[p.name] = other
         else:
             rep.warnings.append(f"contracts/{p.name} is not a valid contract; not compared with this one")
+    for sid in sorted(set(promoted) - declared_elsewhere):
+        rep.errors.append(f"contract: {SH.DIR}/{SH.FILE}: {sid} is new there, but no other contract declares it: a "
+                          f"source only this pipeline reads is declared in contracts/{pid}.yaml")
     replacing_table = None
     if replacing:
         old = Path(other_contracts) / f"{replacing}.yaml"

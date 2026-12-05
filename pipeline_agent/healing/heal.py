@@ -16,7 +16,7 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
 from .settings import Settings
 from . import triage as T
 from ..runtime import quarantine as Q
-from .verdict import (BASIS_KEY, CONTAIN_KEY, CONTAINS, FIX, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL,
+from .verdict import (BASIS_KEY, CONTAIN_KEY, CONTAINS, FIX, SHARED_KEY, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL,
                       NO_CHANGE, PASS, POLICY, READY, SKIPPED, decide, merge_detection, select_targets, table_rows)
 
 
@@ -229,6 +229,12 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
         proofs["optional"] = T.optional_proof(settings, case, run_pipeline)
         for name, p in proofs["optional"].items():
             before[f"optional:{name}:unused"], after[f"optional:{name}:unused"] = PASS, PASS if p["ok"] else FAIL
+    from ..contracts import shared as SH
+    sh_new, sh_old = SH.path((case.staging / mrel).parent), SH.path((case.originals / mrel).parent)
+    if sh_old.is_file() or sh_new.is_file():
+        # a shared source is read by other pipelines too: a proposal for one pipeline cannot change it
+        same = sh_old.is_file() and sh_new.is_file() and sh_old.read_bytes() == sh_new.read_bytes()
+        before[SHARED_KEY], after[SHARED_KEY] = PASS, PASS if same else FAIL
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status

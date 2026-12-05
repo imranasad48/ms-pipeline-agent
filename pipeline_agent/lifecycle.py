@@ -57,6 +57,8 @@ from pathlib import Path
 
 import yaml
 
+from .contracts import shared as SH
+
 from . import state as S
 from .runtime import holds as H
 
@@ -175,7 +177,7 @@ def source_pipelines(contracts_dir) -> dict:
     out: dict = {}
     for p in sorted(Path(contracts_dir).glob("*.yaml")):
         try:
-            raw = yaml.safe_load(p.read_text()) or {}
+            raw = SH.load(p) or {}
         except (OSError, yaml.YAMLError):
             continue
         pid = str(raw.get("pipeline_id") or p.stem)
@@ -192,7 +194,7 @@ def optional_columns(contracts_dir) -> dict:
     out: dict = {}
     for p in sorted(Path(contracts_dir).glob("*.yaml")):
         try:
-            raw = yaml.safe_load(p.read_text()) or {}
+            raw = SH.load(p) or {}
         except (OSError, yaml.YAMLError):
             continue
         if isinstance(raw.get("optional_columns"), dict):

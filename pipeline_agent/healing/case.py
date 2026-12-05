@@ -15,6 +15,8 @@ from pathlib import Path
 
 import yaml
 
+from ..contracts import shared as SH
+
 from pipeline_agent.detection.manifest import load_manifest
 from pipeline_agent.detection.schedule import expected_files
 
@@ -83,7 +85,7 @@ def contract_rel(pid: str, runtime: bool) -> str:
 
 def is_runtime(settings: Settings, pid: str) -> bool:
     try:
-        raw = yaml.safe_load(settings.live_path(f"contracts/{pid}.yaml").read_text())
+        raw = SH.load(settings.live_path(f"contracts/{pid}.yaml"))
     except (OSError, yaml.YAMLError):
         return False
     return isinstance(raw, dict) and "orchestration" in raw
@@ -171,7 +173,7 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
     runtime = is_runtime(settings, pid)
     manifest_rel = contract_rel(pid, runtime)
     mpath = settings.live_path(manifest_rel)
-    raw_manifest = yaml.safe_load(mpath.read_text())
+    raw_manifest = SH.load(mpath)
     live = {manifest_rel}
     if runtime:
         from pipeline_agent.runtime.context import PHASES
@@ -208,6 +210,9 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
     if not settings.include_manifest:      # detection/validation still need it, in originals only
         (case.originals / manifest_rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(settings.live_path(manifest_rel), case.originals / manifest_rel)
+    for base in (case.originals, case.staging):          # shared declarations resolve the same way there
+        if (base / manifest_rel).parent.is_dir():
+            SH.copy_into(mpath.parent, (base / manifest_rel).parent)
     case.work.mkdir(parents=True, exist_ok=True)
     (case.staging / "agent_out" / "work").mkdir(parents=True, exist_ok=True)
 

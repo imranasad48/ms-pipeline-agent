@@ -24,12 +24,14 @@ from pathlib import Path
 
 import yaml
 
+from ..contracts import shared as SH
+
 ALL = "*"
 
 
 def _yaml(path: Path) -> dict:
     try:
-        doc = yaml.safe_load(Path(path).read_text())
+        doc = SH.load(path)
     except (OSError, yaml.YAMLError):
         return {}
     return doc if isinstance(doc, dict) else {}

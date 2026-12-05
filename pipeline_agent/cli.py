@@ -429,8 +429,10 @@ def _load_mode(ws, a, ids) -> int:
 
 def _contract_mode(ws, pid) -> str:
     import yaml
+
+    from .contracts import shared as SH
     try:
-        raw = yaml.safe_load((ws.contracts / f"{pid}.yaml").read_text()) or {}
+        raw = SH.load(ws.contracts / f"{pid}.yaml") or {}
     except (OSError, yaml.YAMLError):
         return "?"
     return (raw.get("destination") or {}).get("mode", "full_refresh")
@@ -527,23 +529,66 @@ def cmd_check(a) -> int:
 
 # ------------------------------------------------------------------ contracts
 def _shared_sources(ws) -> int:
-    """Report only: which sources more than one contract declares, and whether they agree."""
+    """Report only: the shared sources and who reads them; and sources still declared more than once."""
     import yaml
+    from .contracts import shared as SH
+    try:
+        decls = SH.declarations(ws.contracts)
+    except SH.SharedError as e:
+        print("\n".join(e.errors))
+        return 1
+    readers: dict = {sid: [] for sid in decls}
+    for p in sorted(ws.contracts.glob("*.yaml")):
+        try:
+            for sid in SH.references(yaml.safe_load(p.read_text())):
+                readers.setdefault(sid, []).append(p.stem)
+        except yaml.YAMLError:
+            print(f"{p.name}: not valid YAML; skipped")
+    print(f"{len(decls)} shared source(s) in {SH.path(ws.contracts)}:")
+    for sid in sorted(readers):
+        print(f"  {sid:<32} read by {', '.join(readers[sid]) or 'no pipeline'}"
+              + ("" if sid in decls else "   NOT DECLARED"))
     from .contracts.schema import shared_sources
     raws = {}
     for p in sorted(ws.contracts.glob("*.yaml")):
         try:
             raws[p.name] = yaml.safe_load(p.read_text())
         except yaml.YAMLError:
-            print(f"{p.name}: not valid YAML; skipped")
-    rows = shared_sources(raws)
-    total = len({s.get("id") for r in raws.values() if isinstance(r, dict) for s in r.get("sources") or []
-                 if isinstance(s, dict)})
-    print(f"{len(rows)} of {total} source(s) are declared by more than one contract ({ws.contracts}):")
+            pass
+    own = {n: {**r, "sources": [s for s in r.get("sources") or [] if not SH.is_ref(s)]}
+           for n, r in raws.items() if isinstance(r, dict)}
+    rows = shared_sources(own)
+    total = len({s.get("id") for r in own.values() for s in r["sources"] if isinstance(s, dict)} | set(decls))
+    print(f"{len(rows)} of {total} source(s) are declared by more than one contract ({ws.contracts})"
+          + (": each must be declared once (`pa contracts share` moves the identical ones)" if rows else ""))
     for r in rows:
         print(f"  {r['source']:<32} {', '.join(n[:-5] for n in r['contracts'])}: "
               + ("identical" if r["identical"] else "DISAGREE on " + ", ".join(r["differing_fields"])))
     return 0
+
+
+def _share(ws, dry_run: bool) -> int:
+    """The deterministic converter: a source declared more than once is declared once (contracts/shared.py)."""
+    from .contracts import shared as SH
+    from .contracts.datacheck import validate_workspace
+    out = SH.convert(ws.contracts, dry_run=dry_run)
+    for e in out["errors"]:
+        print(e)
+    if out["errors"]:
+        return 1
+    if not out["moved"]:
+        print("nothing to convert: no source is declared more than once")
+        return 0
+    for sid, files in out["moved"].items():
+        print(f"{sid}: declared once in {SH.DIR}/{SH.FILE}; referenced from {', '.join(f[:-5] for f in files)}")
+    if dry_run:
+        print("dry run: nothing written")
+        return 0
+    errors, _, _ = validate_workspace(ws.contracts, None)
+    print(f"{len(out['files'])} file(s) written; the contracts " + ("validate" if not errors else "DO NOT validate:"))
+    for e in errors:
+        print(f"  {e}")
+    return 1 if errors else 0
 
 
 def cmd_contracts(a) -> int:
@@ -551,6 +596,8 @@ def cmd_contracts(a) -> int:
     ws = _ws(a)
     if a.action == "shared":
         return _shared_sources(ws)
+    if a.action == "share":
+        return _share(ws, a.dry_run)
     if not a.all and not a.id:
         print("name a contract or source id, or pass --all")
         return 2
@@ -666,8 +713,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=1800, help="seconds for the whole enable run")
     p.set_defaults(fn=cmd_pipelines)
     p = sub.add_parser("contracts", help="validate contracts against the schema and the data")
-    p.add_argument("action", choices=["validate", "shared"],
-                   help="validate; shared: sources declared by more than one contract (report only)")
+    p.add_argument("action", choices=["validate", "shared", "share"],
+                   help="validate; shared: the shared sources and who reads them (report only); share: "
+                        "move every source declared more than once into shared/sources.yaml (deterministic)")
+    p.add_argument("--dry-run", action="store_true", help="share: show what would move, write nothing")
     p.add_argument("id", nargs="?", help="a pipeline (contract) id or a source id")
     p.add_argument("--all", action="store_true")
     p.set_defaults(fn=cmd_contracts)

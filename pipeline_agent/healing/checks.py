@@ -20,9 +20,11 @@ REPO = Path(__file__).resolve().parents[2]
 def is_runtime_root(pipeline_root: Path, pid: str) -> bool:
     """A runtime pipeline staged with the real folder names (contracts/<pid>.yaml with orchestration)."""
     import yaml
+
+    from ..contracts import shared as SH
     p = Path(pipeline_root) / "contracts" / f"{pid}.yaml"
     try:
-        raw = yaml.safe_load(p.read_text())
+        raw = SH.load(p)
     except (OSError, yaml.YAMLError):
         return False
     return isinstance(raw, dict) and "orchestration" in raw

@@ -330,3 +330,49 @@ def test_a_backlog_incident_is_healed_only_when_a_person_chooses_heal_this(tmp_p
         s.stop()
         for m in ("trips", "trips.pipeline"):
             sys.modules.pop(m, None)
+
+
+# ------------------------------------------------------------------ a shared source in a heal
+def _share_rides(s):
+    """Declare rides in shared/sources.yaml and reference it from trips (as a converted workspace does)."""
+    from pipeline_agent.contracts import shared as SH
+    p = s.ws.contracts / "trips.yaml"
+    before = SH.load(p)
+    decl = next(x for x in before["sources"] if x["id"] == "rides")
+    SH.write_declarations(s.ws.contracts, {"rides": decl}, {"rides": SH.declaration_text(p.read_text(), "rides")})
+    p.write_text(SH.with_references(p.read_text(), ["rides"]))
+    assert SH.load(p) == before and "{shared: rides}" in p.read_text()
+    return SH
+
+
+def test_a_heal_works_on_a_shared_source_and_cannot_change_its_declaration(system):
+    s = system
+    SH = _share_rides(s)
+    assert s.detect()["raised"] == 0                            # where it is declared changes nothing detection sees
+    rename(s.rides())
+    s.detect()
+    inc = s.inc(RENAMED)
+
+    def edits_the_shared_declaration(settings, case):
+        sh = SH.path(case.staging / "contracts")
+        assert sh.is_file() and SH.path(case.originals / "contracts").is_file()     # it travels with the case
+        sh.write_text(sh.read_text().replace("fare_eur: float64", "fare: float64"))
+        return alias_agent(settings, case)
+
+    s.agent = edits_the_shared_declaration
+    s.work()
+    inc = s.inc(RENAMED)
+    assert inc["status"] == "heal_failed", inc["reason"]
+    [p] = list(s.svc.settings.proposals_dir.glob("p-*"))
+    assert "policy:shared_sources_unchanged" in json.loads((p / "validation.json").read_text())["regressions"]
+    live = SH.path(s.ws.contracts).read_text()
+    s.agent = alias_agent                                       # the fix in the pipeline's own code is fine
+    s.store.transition(inc["incident_id"], "open", "again", needs_human=0)
+    s.svc.life._after_raise({("rides", DAY): [inc["incident_id"]]}, PassSummary())
+    s.work()
+    inc = s.inc(RENAMED)
+    assert inc["status"] == "proposal_ready", inc["reason"]
+    s.svc.apply_proposal(inc["proposal_id"], channel="test")
+    s.work()
+    assert s.inc(RENAMED)["status"] == "resolved" and SH.path(s.ws.contracts).read_text() == live
+    assert "{shared: rides}" in (s.ws.contracts / "trips.yaml").read_text()

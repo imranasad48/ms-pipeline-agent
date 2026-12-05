@@ -15,6 +15,8 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+from ..contracts import shared as SH
+
 PKG = Path(__file__).resolve().parent.parent
 SEVERITIES = ("critical", "warn", "info")
 
@@ -64,7 +66,7 @@ def read_manifest(p: Path) -> dict | None:
     """A manifest as a dict, or None when it is unreadable or incomplete (e.g. being written
     by a generation job right now) -- such files are skipped, never a 500."""
     try:
-        m = yaml.safe_load(Path(p).read_text())
+        m = SH.load(Path(p))
     except (OSError, yaml.YAMLError):
         return None
     return m if isinstance(m, dict) and m.get("pipeline_id") else None
