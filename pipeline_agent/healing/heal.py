@@ -321,7 +321,8 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         record_triage(settings, case, rec)
         print(f"[triage] {rec['outcome']}: {rec['why']}")
         (case.staging / "case" / "triage.json").write_text(json.dumps(rec, indent=1, default=str))
-        if rec["outcome"] == "no_change" or not agent:
+        instructed = any(t.get("instruction") for t in (case.targets or [case.incident]))
+        if (rec["outcome"] == "no_change" and not instructed) or not agent:
             verdict = NO_CHANGE if rec["outcome"] == "no_change" else POLICY
             shutil.rmtree(case.root, ignore_errors=True)        # no agent, no proposal
             print(f"[5/5] verdict: {verdict}")

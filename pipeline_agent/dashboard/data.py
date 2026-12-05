@@ -142,7 +142,8 @@ def state_label(r: dict) -> str:
                 "no_change_needed": "resolved (no change needed)",
                 "contained_confirmed": "resolved (rows set aside, confirmed bad)",
                 "released": "resolved (rows released: the values are real)",
-                "resolved_by_person": "resolved (closed by a person)"}.get(
+                "resolved_by_person": "resolved (closed by a person)",
+                "recorded": "recorded only (your treatment policy)"}.get(
             r.get("resolution") or "", s)
     if s == "contained_pending":
         return "contained, awaiting confirmation"
@@ -394,6 +395,12 @@ def summarize_audit(rows: list[dict]) -> dict:
 
 
 # ------------------------------------------------------------------ one call
+def load_feed(paths: Paths) -> list:
+    """The "handled automatically" feed (pipeline_agent/feed.py), newest first."""
+    from .. import feed
+    return feed.entries(paths.incidents, paths.warehouse)
+
+
 def assemble(paths: Paths | None = None) -> dict:
     """Everything the page needs, as plain data."""
     if paths is None:
@@ -415,6 +422,7 @@ def assemble(paths: Paths | None = None) -> dict:
             "pipelines": load_pipelines(paths.manifests, paths.warehouse),
             "incidents": summarize_incidents(inc),
             "proposals": props, "proposal_counts": summarize_proposals(props),
+            "feed": load_feed(paths),
             "evaluation": load_eval_summary(paths.eval_summary)}
 
 

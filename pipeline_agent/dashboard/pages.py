@@ -475,6 +475,13 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         return out if out is not None else (404, not_found(f"No page at {path}.", Links(live), now))
     if path == "/governance":
         return 200, render_governance(assemble_governance(paths), now, live, open_pid=_q(query, "open"))
+    if path == "/handled" or path.startswith("/incident/"):
+        from .handled import render_handled, render_incident
+        pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
+        if path == "/handled":
+            return 200, render_handled(paths, query, pipes, now, live)
+        html = render_incident(paths, path[len("/incident/"):], pipes, now, live)
+        return (200, html) if html else (404, not_found(f"No incident “{path[len('/incident/'):]}”.", Links(live), now))
     if path == "/incidents":
         pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
         return 200, render_incidents(load_incidents(paths.incidents), parse_incident_filters(query), pipes, now, live,
@@ -504,6 +511,7 @@ def static_routes(paths: Paths) -> dict[str, tuple[str, dict]]:
     d = assemble(paths)
     out = {"index.html": ("/", {}), "pipelines.html": ("/pipelines", {}), "incidents.html": ("/incidents", {}),
            "proposals.html": ("/proposals", {}), "governance.html": ("/governance", {}),
+           "handled.html": ("/handled", {"show": ["all"]}),
            "health.html": ("/health/ingestion", {}), "health-storage.html": ("/health/storage", {}),
            "health-quality.html": ("/health/quality", {}), "health-querying.html": ("/health/querying", {})}
     for p in d["pipelines"]:

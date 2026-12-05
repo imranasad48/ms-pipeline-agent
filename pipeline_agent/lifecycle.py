@@ -32,6 +32,9 @@ States and transitions
     verifying       -> open (needs human)  the incident was reported by a person: verified, theirs to close
     (reported)      -> resolved            the person closes it (resolved_by_person); the system never does
     backlog, open   -> heal_queued         a person chose "heal this": the normal queue and life cycle
+    resolved / info -> heal_queued         a person chose "treat this differently" on something the system
+                                           ended or only recorded: a new occurrence goes to the agent with
+                                           their instruction; from then on only a person closes it
     any but resolved-> resolved            a later pass finds the condition gone (resolution condition_gone)
     resolved        -> open                the condition returned: occurrence + 1 ("reopened")
     needs human / escalated / heal_failed / proposal_ready / applied
@@ -87,6 +90,10 @@ PENDING_REASON = ("contained pending confirmation: the rows are set aside; a per
 
 def by_person(inc: dict) -> bool:
     return (inc.get("check_family") or "") == PERSON_FAMILY
+
+
+OWNED = "owned:"                              # meta key prefix: this occurrence is a person's to close
+ASKED_REASON = "a person asked for this to be treated differently"
 
 
 # ------------------------------------------------------------------ policy
@@ -259,6 +266,8 @@ class Lifecycle:
                     if f"{r['source_id']}|{r['period']}" not in current:
                         for inc in self.store.incidents("source_id=? AND period=? AND status<>? AND check_family<>?",
                                                         (r["source_id"], r["period"], S.RESOLVED, PERSON_FAMILY)):
+                            if self.owned(inc):
+                                continue
                             self._resolve_gone(inc, "the condition is gone: the period is no longer expected")
                             out.resolved.append(inc["incident_id"])
                         con.execute("DELETE FROM units WHERE source_id=? AND period=?", (r["source_id"], r["period"]))
@@ -382,7 +391,8 @@ class Lifecycle:
                 self._new_occurrence(cur, fp, evidence, backlog, "reopened: the condition returned")
                 raised.append(iid)
             elif cur["fingerprint"] == fp:
-                self.store.update_incident(iid, **evidence)
+                self.store.update_incident(iid, **({k: v for k, v in evidence.items() if k != "severity"}
+                                                   if self.owned(cur) else evidence))
             elif iid in verifying:
                 self._new_occurrence(cur, fp, evidence, False, "the evidence changed while the fix was being verified")
                 raised.append(iid)
@@ -399,6 +409,8 @@ class Lifecycle:
         for cid, cur in existing.items():
             if cid not in found and cur["incident_id"] in verifying:
                 continue                        # the fix removed it: the verify job resolves it as fix_verified
+            if cid not in found and cur["status"] != S.RESOLVED and self.owned(cur):
+                continue                        # a person's to close: the system never does
             if cid not in found and cur["status"] != S.RESOLVED:
                 self._resolve_gone(cur, "the condition is gone" + {
                     "data": ": the data changed and the check passes now",
@@ -557,11 +569,13 @@ class Lifecycle:
         }.get(verdict, (S.HEAL_FAILED, 1, f"the heal did not produce an approvable fix ({verdict})"))
         with self.store.tx():
             targets = self._targets(job, (S.HEALING, S.HEAL_QUEUED))
-            if verdict == NO_CHANGE_VERDICT and targets and all(by_person(i) for i in targets):
-                # a person reported it: "nothing to change" is the agent's recommendation, not an ending
+            if verdict == NO_CHANGE_VERDICT and targets and all(by_person(i) or self.owned(i) for i in targets):
+                # a person reported it, or asked for another treatment: "nothing to change" is the
+                # agent's recommendation, not an ending
                 for inc in targets:
                     self.store.transition(inc["incident_id"], S.ESCALATED,
-                                          "reported by a person: the agent recommends no change "
+                                          ("reported by a person" if by_person(inc) else ASKED_REASON)
+                                          + ": the agent recommends no change "
                                           f"({proposal_id or 'no record'}); only a person closes it",
                                           needs_human=1, proposal_id=proposal_id)
                 self.store.finish_job(job["job_id"], S.SUCCEEDED, {"proposal_id": proposal_id, "verdict": ESCALATED_VERDICT,
@@ -734,7 +748,7 @@ class Lifecycle:
     def resolve_reported(self, incident_id: str, note: str = "", decided: dict | None = None) -> dict:
         """The person closes an incident a person reported."""
         inc = self._mine(incident_id)
-        if not by_person(inc):
+        if not (by_person(inc) or self.owned(inc)):
             raise ValueError(f"{incident_id} was raised by a check, not reported by a person: it resolves when "
                              "the condition is gone or a fix is verified")
         if inc["status"] == S.RESOLVED:
@@ -794,6 +808,71 @@ class Lifecycle:
                                    + (f" ({detail})" if detail else ""))[:500],
                                   resolution=S.RELEASED, accepted_fingerprint=inc["fingerprint"], needs_human=0)
         return self.store.incident(incident_id)
+
+    # ================================================================== nothing is quiet
+    def owned(self, inc: dict) -> dict | None:
+        """What a person decided about this occurrence that makes it theirs to close (an instruction
+        to treat it differently, or a policy that says "ask me first"), or None."""
+        raw = self.store.meta(OWNED + inc["incident_id"])
+        if not raw:
+            return None
+        try:
+            doc = json.loads(raw)
+        except ValueError:
+            return None
+        return doc if doc.get("occurrence") == inc["occurrence"] else None
+
+    def _own(self, inc: dict, why: str, decided: dict | None = None, **more) -> None:
+        d = decided or {}
+        self.store.set_meta(OWNED + inc["incident_id"], json.dumps(
+            {"occurrence": inc["occurrence"], "why": why, "by": d.get("decided_by", ""), "via": d.get("decided_via", ""),
+             "at": d.get("decided_at") or S.now_iso(), **more}, default=str))
+
+    def acknowledge(self, keys, decided: dict | None = None) -> int:
+        """A person has seen these entries of the "handled automatically" feed (feed.py)."""
+        d = decided or {}
+        n = self.store.acknowledge(keys, d.get("decided_by", "unknown"), d.get("decided_via", "unknown"))
+        for k in keys:
+            parts = str(k).split(":")
+            if parts[0] == "inc" and len(parts) == 3 and self.store.incident(parts[1]):
+                self.store.note(parts[1], self._said("seen and acknowledged by", decided))
+        return n
+
+    def treat_differently(self, incident_id: str, instruction: str, decided: dict | None = None) -> dict:
+        """A person does not agree with how the system handled something it ended or only recorded
+        by itself: they say what they want instead. A new occurrence of the incident goes to the
+        agent with that instruction and ends in a normal proposal (or an escalation that says why it
+        cannot be done). From then on only a person closes it."""
+        from .feed import is_quiet
+        inc = self._mine(incident_id)
+        text = " ".join(str(instruction or "").split())
+        if not text:
+            raise ValueError("say what you want instead: the instruction is what the agent works from")
+        if not is_quiet(inc):
+            raise ValueError(f"{incident_id} was not handled automatically (it is {inc['status']}): use the "
+                             "decision that is offered for it")
+        if inc["check_id"].startswith(NEVER_HEALED_PREFIX):
+            raise ValueError(f"{incident_id} is about a load, not about data: no change to a pipeline treats it")
+        out = PassSummary()
+        with self.store.tx():
+            self.store.transition(incident_id, S.OPEN, self._said("treat this differently: asked by", decided, text),
+                                  occurrence=inc["occurrence"] + 1, needs_human=0, backlog=0, resolution=None,
+                                  accepted_fingerprint=None, resolved_at=None, proposal_id=None, group_id=None,
+                                  group_occurrence=None, severity="warn" if inc["severity"] == "info" else inc["severity"])
+            cur = self.store.incident(incident_id)
+            self._own(cur, "instruction", decided, instruction=text)
+            gid, occ = self.store.bump_group(cur["source_id"], cur["period"])
+            self.store.update_incident(incident_id, group_id=gid, group_occurrence=occ)
+            jid = self.store.enqueue(
+                "heal", {"group_id": gid, "occurrence": occ, "pipeline_id": cur["pipeline_id"],
+                         "source_id": cur["source_id"], "period": cur["period"], "incident_ids": [incident_id],
+                         "occurrences": {incident_id: cur["occurrence"]}, "agent": True, "instruction": text},
+                dedupe_key=f"heal:{gid}:{occ}:{cur['pipeline_id']}",
+                max_attempts=self.policy.heal_max_attempts, timeout_s=self.policy.heal_timeout_s)
+            if jid:
+                out.heal_jobs.append(jid)
+                self.store.transition(incident_id, S.HEAL_QUEUED, f"heal job {jid} queued with the person's instruction")
+        return {"incident": self.store.incident(incident_id), "heal_jobs": out.heal_jobs}
 
     def _mine(self, incident_id: str) -> dict:
         inc = self.store.incident(incident_id)

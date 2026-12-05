@@ -466,3 +466,70 @@ def test_the_incidents_page_offers_heal_this_for_a_backlog_incident(tmp_path):
         s.stop()
         for m in ("trips", "trips.pipeline"):
             sys.modules.pop(m, None)
+
+
+# ------------------------------------------------------------------ nothing is quiet (the feed)
+def test_what_the_system_handles_alone_is_in_the_feed_and_can_be_acknowledged_or_sent_back(system):
+    import urllib.parse
+    import urllib.request
+
+    from pipeline_agent import feed as F
+    from pipeline_agent.dashboard.data import Paths
+    from pipeline_agent.dashboard.pages import route
+    s = system
+    paths = Paths.from_workspace(s.ws)
+    port = s.svc.srv.server_address[1]
+
+    def post(path, **form):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST",
+                                     data=urllib.parse.urlencode(form).encode())
+        with urllib.request.urlopen(req) as r:
+            return urllib.parse.unquote_plus(r.geturl())
+
+    assert F.entries(s.ws.incidents_db, s.ws.warehouse) == []
+    s.af.trigger("trips", "first")
+    _rewrite(s, lambda rows: rows.reverse())                    # another order: triage closes it by itself
+    s.detect()
+    s.work()
+    [x] = F.entries(s.ws.incidents_db, s.ws.warehouse)
+    inc = s.store.incident(x["incident_id"])
+    assert inc["resolution"] == "no_change_needed" and x["acknowledged"] is None and x["kind"] == "checked, nothing to change"
+    assert "both gave exactly the same table" in x["why"] and "exactly what it would have been" in x["effect"]
+    home = route(paths, "/")[1]
+    assert "Handled automatically" in home and "have not been looked at by anyone yet" in home and x["seen"] in home
+    assert "no_change_needed" not in route(paths, "/handled")[1]            # no internal state names
+    page = route(paths, f"/incident/{x['incident_id']}")[1]
+    assert "What was seen" in page and "Everything that happened" in page and "The check the system ran" in page
+    assert 'href="/handled"' in route(paths, "/health/quality")[1]
+    # acknowledged: counted no more, kept in the full list, logged with who
+    assert "1 entry marked as seen by you" in post("/feed/ack", key=x["key"], back="/handled")
+    [y] = F.entries(s.ws.incidents_db, s.ws.warehouse)
+    assert y["acknowledged"]["via"] == "dashboard" and F.unacknowledged([y]) == []
+    assert any("seen and acknowledged by" in e["reason"] for e in s.store.events(x["incident_id"]))
+    assert "All 1 have been looked at" in route(paths, "/")[1]
+    # treat this differently: an instruction is required; the agent gets it; the proposal is a normal one
+    assert "Not done" in post("/feed/treat", incident_id=x["incident_id"], instruction="  ")
+    seen = {}
+
+    def agent(settings, case):
+        seen["instruction"] = json.loads(case.incident["observed_json"]).get("instruction")
+        return alias_agent(settings, case) if False else _decide(case, "NO_CHANGE", "the order does not matter")
+    s.agent = agent
+    assert "Sent back with your instruction" in post("/feed/treat", incident_id=x["incident_id"],
+                                                     instruction="sort the rides by start time before loading")
+    cur = s.store.incident(x["incident_id"])
+    assert cur["status"] == "heal_queued" and cur["occurrence"] == inc["occurrence"] + 1
+    assert any("treat this differently: asked by" in e["reason"] and "sort the rides" in e["reason"]
+               for e in s.store.events(x["incident_id"]))
+    s.work()
+    assert seen["instruction"]["text"] == "sort the rides by start time before loading"
+    cur = s.store.incident(x["incident_id"])
+    # the agent's "no change" is a recommendation now: the system does not close it a second time
+    assert cur["status"] == "escalated" and cur["needs_human"] == 1 and "asked for this to be treated differently" in cur["reason"]
+    assert F.entries(s.ws.incidents_db, s.ws.warehouse) == []
+    s.detect()                                                  # nor does a later pass
+    assert s.store.incident(x["incident_id"])["status"] == "escalated"
+    s.svc.incident_action("resolve", x["incident_id"], note="fine as it is", channel="test")
+    assert s.store.incident(x["incident_id"])["resolution"] == "resolved_by_person"
+    with pytest.raises(SystemExit, match="was not handled automatically"):
+        s.svc.treat_differently(x["incident_id"], "again")

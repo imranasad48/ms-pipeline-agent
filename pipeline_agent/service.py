@@ -133,6 +133,29 @@ class Service:
         return incident_action(self.settings, self.life, action, incident_id, note, channel, log=self.log,
                                busy=bool(self.jobs.active()), trigger=self._run_after_release)
 
+    def acknowledge(self, keys, channel: str = "dashboard") -> dict:
+        """A person has seen entries of the "handled automatically" feed ("*": every one not seen yet)."""
+        from . import feed
+        from .healing.proposals import decision_record
+        keys = list(keys)
+        if "*" in keys:
+            keys = [x["key"] for x in feed.unacknowledged(feed.entries(self.ws.incidents_db, self.ws.warehouse))]
+        n = self.life.acknowledge(keys, decision_record(channel, self.settings.actor))
+        self.log(f"feed: {n} entr{'y' if n == 1 else 'ies'} acknowledged via {channel}")
+        return {"acknowledged": n}
+
+    def treat_differently(self, incident_id: str, instruction: str, channel: str = "dashboard") -> dict:
+        """A person wants something the system handled by itself treated differently (lifecycle.py)."""
+        from .healing.proposals import decision_record
+        try:
+            out = self.life.treat_differently(incident_id, instruction, decision_record(channel, self.settings.actor))
+        except KeyError:
+            raise SystemExit(f"unknown incident {incident_id}") from None
+        except ValueError as ex:
+            raise SystemExit(str(ex)) from None
+        self.log(f"incident {incident_id}: treat this differently asked via {channel}; {len(out['heal_jobs'])} job(s) queued")
+        return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"]}
+
     def report_incident(self, pipeline_id: str, source_id: str, period: str, text: str,
                         channel: str = "dashboard") -> dict:
         """A person reports an incident no check raised."""

@@ -68,6 +68,13 @@ def main(argv=None) -> int:
     p.add_argument("--period", required=True); p.add_argument("--text", required=True, help="what you saw")
     p = sub.add_parser("resolve", help="close an incident a person reported")
     p.add_argument("incident_id"); p.add_argument("--note", default="")
+    p = sub.add_parser("handled", help="what the system handled without a person (the feed), newest first")
+    p.add_argument("--all", action="store_true", help="also what somebody has already looked at")
+    p = sub.add_parser("ack", help="mark entries of the feed as seen by you")
+    p.add_argument("keys", nargs="*", help="entry keys from `pa heal handled`"); p.add_argument("--all", action="store_true")
+    p = sub.add_parser("treat", help="treat this differently: send something the system handled by itself back "
+                                     "to the agent with your instruction")
+    p.add_argument("incident_id"); p.add_argument("--text", required=True, help="what you want instead")
     a = ap.parse_args(argv)
 
     s = Settings.active(a.workspace)
@@ -156,6 +163,46 @@ def main(argv=None) -> int:
                           f"contract of {out.get('pipeline_id')}; its next run loads the rows"
                           + (f" (run {out['run_id']} started)" if out.get("run_id") else ""),
                "resolve": f"{a.incident_id}: closed by you"}[action])
+    elif a.cmd == "handled":
+        from .. import feed
+        items = feed.entries(s.incidents_db, s.warehouse_db)
+        shown = items if a.all else feed.unacknowledged(items)
+        print(feed.summary_line(items))
+        for x in shown:
+            where = " / ".join(v for v in (x["pipeline_id"], x["source_id"], str(x["period"] or "")) if v and v != "-")
+            print(f"\n{x['title']}  [{x['kind']}]  {where}  {x['at']}\n  key: {x['key']}"
+                  + ("" if not x["acknowledged"] else f"  (seen by {x['acknowledged']['by']})")
+                  + f"\n  What was seen: {x['seen']}\n  Why nothing more was done: {x['why']}"
+                    f"\n  What it means for the data: {x['effect']}")
+    elif a.cmd == "ack":
+        keys = ["*"] if a.all else a.keys
+        if not keys:
+            raise SystemExit("name the entries (keys from `pa heal handled`) or pass --all")
+        via = _service(a)
+        if via is not None:
+            n = via.post("/internal/feed/ack", {"keys": keys})["acknowledged"]
+        else:
+            from .. import feed
+            from .proposals import decision_record
+            if "*" in keys:
+                keys = [x["key"] for x in feed.unacknowledged(feed.entries(s.incidents_db, s.warehouse_db))]
+            n = s.lifecycle().acknowledge(keys, decision_record("cli", s.actor))
+        print(f"{n} entr{'y' if n == 1 else 'ies'} marked as seen by you")
+    elif a.cmd == "treat":
+        via = _service(a)
+        if via is not None:
+            out = via.post("/internal/feed/treat", {"incident_id": a.incident_id, "instruction": a.text})
+        else:
+            from .proposals import decision_record
+            try:
+                r = s.lifecycle().treat_differently(a.incident_id, a.text, decision_record("cli", s.actor))
+            except KeyError:
+                raise SystemExit(f"unknown incident {a.incident_id}") from None
+            except ValueError as ex:
+                raise SystemExit(str(ex)) from None
+            out = {"heal_jobs": r["heal_jobs"]}
+        print(f"{a.incident_id}: sent back with your instruction ({len(out.get('heal_jobs') or [])} job(s) queued"
+              + (")" if via is not None else "; it runs when the service is up)") + ". Only you close it from now on.")
     elif a.cmd == "report":
         via = _service(a)
         body = {"pipeline_id": a.pipeline, "source_id": a.source, "period": a.period, "text": a.text}

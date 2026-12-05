@@ -1,0 +1,144 @@
+"""Plain language for what a person reads on the dashboard and in an email: what was seen, what
+the system did, what it means for the data, and what the person can do. No internal state names.
+
+One table of the kinds of finding (the part of a check id before the colon), used by the feed
+(feed.py), the treatment policy (treatment.py), the incident page and the digest.
+"""
+from __future__ import annotations
+
+import json
+
+# kind -> (short name, what was seen; {col} is the part of the check id after the colon)
+KINDS = {
+    "freshness.missing_file": ("A file did not arrive", "A file that was due for this period did not arrive."),
+    "freshness.late_file": ("A file arrived late", "The file for this period arrived later than its schedule allows."),
+    "freshness.incomplete_file": ("A file is incomplete", "The file for this period is incomplete."),
+    "freshness.empty_file": ("A file is empty", "The file for this period holds no records."),
+    "freshness.truncated_file": ("A file is cut off", "The file for this period ends in the middle of a record."),
+    "freshness.unreadable_file": ("A file cannot be read", "The file for this period cannot be read."),
+    "freshness.silence": ("A source went silent", "Nothing has arrived from this source for longer than its schedule allows."),
+    "stale.identical_to_previous": ("The same data was sent again", "The file for this period is identical to the previous period's."),
+    "stale.unchanged_periods": ("Data stopped changing", "Several periods in a row hold exactly the same data."),
+    "schema.new_column": ("A new column appeared", "The file has a column the pipeline does not know: {col}."),
+    "schema.missing_column": ("A column is missing", "A column the pipeline expects is missing from the file: {col}."),
+    "schema.renamed": ("A column was renamed", "A column appears under another name: {col}."),
+    "schema.type_change": ("A column changed its type", "The values of {col} are no longer of the expected type."),
+    "schema.column_order": ("Columns are in another order", "The file's columns are in a different order than before."),
+    "schema.corrupt_line": ("Unreadable records", "Some records in the file cannot be read."),
+    "schema.header_row_shift": ("The header moved", "The header is not on the row where it used to be."),
+    "schema.sheet_renamed": ("A sheet was renamed", "The workbook's sheet has another name than expected."),
+    "schema.header": ("The header changed", "The file's header is not what the pipeline expects."),
+    "volume.row_count": ("Unusual number of rows", "The file has an unusual number of rows for this source."),
+    "nulls.spike": ("More empty values than usual", "The column {col} has far more empty values than usual."),
+    "duplicates.key": ("Repeated records", "Some records appear more than once (same key: {col})."),
+    "duplicates.row": ("Repeated rows", "Some rows appear more than once, identical in every column."),
+    "ordering.non_monotonic": ("Records out of order", "Records are not in the order this source normally delivers them."),
+    "ordering.out_of_window": ("Dates outside the period", "Some records carry a date outside the period the file is for ({col})."),
+    "value_range.out_of_bounds": ("Values outside the usual range", "Some values of {col} are outside the range this column normally has."),
+    "value_range.constant_column": ("A column stopped varying", "Every value of {col} is the same, which is unusual for this column."),
+    "value_range.column": ("Values outside the usual range", "Values of {col} are outside the range this column normally has."),
+    "referential.orphan": ("References to unknown records", "Some rows refer to a record that does not exist ({col})."),
+    "referential.unknown_value": ("Values outside the allowed list", "Some values of {col} are not in the list of allowed values."),
+    "series.cadence_gap": ("Readings are missing", "A device or series stopped reporting for longer than its normal rhythm."),
+    "series.flatline": ("Readings stopped changing", "A device or series reports exactly the same value again and again."),
+    "hygiene.padding": ("Stray spaces around values", "Some values of {col} have spaces or invisible characters around them."),
+    "hygiene.format_drift": ("Known values written differently", "Some values of {col} are a known value written in another way (case, spacing or separators)."),
+    "hygiene.near_miss": ("Possible typing mistakes", "Some values of {col} are one keystroke away from a known value."),
+    "run_health.airflow_run_failed": ("A load failed", "The scheduled load of this pipeline failed."),
+    "run_health.dag_paused": ("A load is switched off", "The schedule of this pipeline is paused."),
+    "run_health.dag_never_run": ("A load has never run", "This pipeline has never been run by its schedule."),
+    "run_health.load_stale": ("A table was not refreshed", "The table of this pipeline was not refreshed when its schedule says it should be."),
+    "run_health.table_missing": ("A table is missing", "The table of this pipeline is not in the warehouse."),
+    "run_health.table_empty": ("A table is empty", "The table of this pipeline holds no rows."),
+    "run_health.warehouse_unavailable": ("The warehouse cannot be read", "The warehouse could not be opened."),
+    "person.report": ("Reported by a person", "A person reported that something looks wrong."),
+}
+
+
+def kind_of(check_id: str) -> str:
+    return str(check_id or "").split(":", 1)[0]
+
+
+def column_of(check_id: str) -> str:
+    return str(check_id or "").partition(":")[2]
+
+
+def name(check_id: str) -> str:
+    k = kind_of(check_id)
+    return KINDS[k][0] if k in KINDS else k.replace("_", " ").replace(".", ": ")
+
+
+def _obs(inc: dict) -> dict:
+    try:
+        return json.loads(inc.get("observed_json") or "{}") or {}
+    except ValueError:
+        return {}
+
+
+def seen(inc: dict) -> str:
+    """What was seen, in one or two sentences."""
+    k, col = kind_of(inc["check_id"]), column_of(inc["check_id"])
+    obs = _obs(inc)
+    if k == "person.report":
+        return f"{obs.get('reported_by') or 'A person'} reported: “{obs.get('report', '')}”"
+    text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
+    text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")
+    text = text.replace("{col}", col or "a column")
+    n = next((obs[x] for x in ("failing_rows", "rows_affected", "count", "affected_rows", "n_bad", "bad_rows")
+              if isinstance(obs.get(x), int)), None)
+    return text + (f" {n:,} row(s) are affected." if n else "")
+
+
+def where(inc: dict) -> str:
+    per = inc.get("period") or "-"
+    return f"{inc.get('source_id', '')}" + (f", {per}" if per != "-" else "")
+
+
+def handled(inc: dict) -> tuple[str, str]:
+    """(why nothing more was done, the effect on the loaded data) for an incident the system ended
+    or only recorded without a person."""
+    res, reason = inc.get("resolution") or "", str(inc.get("reason") or "")
+    if res == "no_change_needed" and inc.get("proposal_id"):
+        return ("The system examined it and found nothing to change: the pipeline passes every one of its checks on "
+                "this data.", "The data was loaded as delivered.")
+    if res == "no_change_needed":
+        return ("The system loaded this data twice in a sandbox, as delivered and with the deviation taken out, and "
+                "both gave exactly the same table. So nothing needed to change.",
+                "The loaded table is exactly what it would have been without the deviation.")
+    if res == "recorded":
+        return ("Your treatment policy says this kind of finding is only recorded.",
+                "The data was loaded as delivered; nothing was changed or held back.")
+    if res == "condition_gone":
+        why = {"the file arrived": "The file arrived after all.",
+               "the data changed and the check passes now": "The data was corrected or replaced, and the check passes now.",
+               "after the applied fix": "It disappeared after an approved fix.",
+               "the contract, thresholds or learned values changed": "The pipeline's contract or the learned normal "
+                                                                     "values changed, and the check passes now.",
+               "the period is no longer expected": "This period is no longer expected from the source."}
+        said = next((v for k, v in why.items() if k in reason), "The condition went away by itself.")
+        return (said + " Nothing was changed by the system.", "The data now on record passes this check.")
+    return ("This kind of finding is for information: no action is taken on it.",
+            "The data was loaded as delivered; nothing was changed or held back.")
+
+
+def state(inc: dict) -> str:
+    """Where an incident stands, for a person."""
+    s, res = str(inc.get("status") or ""), inc.get("resolution") or ""
+    if s == "resolved":
+        return {"condition_gone": "went away by itself", "fix_verified": "fixed and verified",
+                "no_change_needed": "checked: nothing needed to change", "contained_confirmed": "bad rows kept out",
+                "released": "rows released into the table", "resolved_by_person": "closed by a person",
+                "recorded": "recorded only"}.get(res, "closed")
+    if s == "contained_pending":
+        return "rows set aside: waiting for you to confirm or release"
+    if s == "proposal_ready":
+        return "a fix is ready for your approval"
+    if s in ("heal_queued", "healing"):
+        return "being examined"
+    if s in ("applied", "verifying"):
+        return "approved fix being verified"
+    if int(inc.get("needs_human") or 0) or s in ("escalated", "heal_failed"):
+        return "waiting for a person"
+    if int(inc.get("backlog") or 0):
+        return "found in existing data: not acted on"
+    return "open"

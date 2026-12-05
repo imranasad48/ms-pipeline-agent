@@ -271,10 +271,15 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
              (len(d["pipelines"]), "pipelines", "", links.pipelines()),
              (pending, "proposals awaiting approval", "warn" if pending else "",
               links.proposals("READY_FOR_APPROVAL"))]
+    feed = d.get("feed") or []
+    unseen = sum(1 for x in feed if not x["acknowledged"])
+    tiles.insert(4, (unseen, "handled automatically, not looked at yet", "info" if unseen else "", links.handled()))
     s.append('<div class="grid tiles">' + "".join(
         f'<a class="tile" href="{e(href)}"><div class="n {c}">{n}</div><div class="l">{e(label)}</div></a>'
         for n, label, c, href in tiles) + "</div>")
 
+    from .handled import overview_card
+    s.append(overview_card(feed, links, live))
     s += [f'<section class=card><h2>Pipelines <a class="more" href="{e(links.pipelines())}">all pipelines &rarr;</a></h2>',
           pipelines_table(d["pipelines"], inc.get("by_pipeline", {}), links), "</section>"]
 

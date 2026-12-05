@@ -87,9 +87,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             self.end_headers()
             self.wfile.write(body)
 
-        def _redirect(self, msg: str, err: bool = False):
+        def _redirect(self, msg: str, err: bool = False, to: str = "/"):
             q = urllib.parse.urlencode({"msg": msg, **({"err": "1"} if err else {})})
-            self._send(303, b"", headers=[("Location", f"/?{q}")])
+            self._send(303, b"", headers=[("Location", f"{to}?{q}")])
 
         def _generating(self) -> dict | None:
             """The active generation job (this server's, or one recorded on disk by another process)."""
@@ -198,6 +198,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     return self._redirect(f"Refused: {ex}", True)
             if self.path in ("/incident-action", "/report-incident"):
                 return self._incident_post(form)
+            if self.path in ("/feed/ack", "/feed/treat"):
+                return self._feed_post(form)
             if self.path not in ("/approve", "/reject"):
                 return self._send(404, b"not found", "text/plain")
             pid = (form.get("proposal_id") or [""])[0].strip()
@@ -224,6 +226,25 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
                 self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+
+        def _feed_post(self, form: dict):
+            """The "handled automatically" feed: a person has seen an entry, or wants another treatment."""
+            def f(k):
+                return (form.get(k) or [""])[0].strip()
+            back = f("back") if f("back") in ("/", "/handled") else "/handled"
+            if service is None:
+                return self._redirect("This needs the running service (`pa up`), or `pa heal ack` / `pa heal treat`.",
+                                      True, to=back)
+            try:
+                if self.path == "/feed/ack":
+                    n = service.acknowledge([k for k in form.get("key") or [] if k], channel="dashboard")["acknowledged"]
+                    return self._redirect(f"Noted: {n} entr{'y' if n == 1 else 'ies'} marked as seen by you.", to=back)
+                out = service.treat_differently(f("incident_id"), f("instruction"), channel="dashboard")
+                return self._redirect("Sent back with your instruction. The system is looking at it again and will "
+                                      "come back with a proposal, or tell you why it cannot be done. "
+                                      f"({out['incident_id']})", to=back)
+            except (SystemExit, KeyError, ValueError) as ex:
+                return self._redirect(f"Not done: {ex}", True, to=back)
 
         def _incident_post(self, form: dict):
             """A person's decision about an incident, or a report of one (lifecycle.py)."""

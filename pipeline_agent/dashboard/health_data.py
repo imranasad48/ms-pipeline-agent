@@ -749,7 +749,7 @@ def check_rows(paths: Paths, pipeline: str, check: str = "", only_failed: bool =
 
 
 OUTCOMES = ("fixed", "contained", "contained, pending confirmation", "released", "no change needed",
-            "condition gone", "closed by a person", "escalated", "in progress")
+            "condition gone", "recorded only", "closed by a person", "escalated", "in progress")
 
 
 def outcome_of(inc: dict, decisions: dict) -> str:
@@ -764,6 +764,8 @@ def outcome_of(inc: dict, decisions: dict) -> str:
             return "closed by a person"
         if res == "no_change_needed":
             return "no change needed"
+        if res == "recorded":
+            return "recorded only"
         return "condition gone"
     if inc["status"] == "contained_pending":
         return "contained, pending confirmation"

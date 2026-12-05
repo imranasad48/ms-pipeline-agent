@@ -17,7 +17,8 @@ Tables
     units       detection ledger: the signature each (source, period) was last evaluated with
     jobs        the durable queue: generate, replace, remove, orchestrate, heal, verify, learn
     alert_intents  alerts decided by the life cycle, delivered at most once by the alerter
-    meta        counters
+    meta        counters, and what a person decided about one occurrence of an incident
+    feed_acks   the entries of the "handled automatically" feed a person has acknowledged
 
 The offline tools (`pa detect replay`, calibration, the evaluation) keep their own per-date table
 (detection/incidents.py) in files of their own; a file of that older shape found at this path is
@@ -48,7 +49,11 @@ GONE, FIXED, NO_CHANGE = "condition_gone", "fix_verified", "no_change_needed"
 # a person's decisions: the contained rows are bad; the contained rows are real and were released
 # into the table; an incident a person reported was closed by a person
 CONFIRMED_BAD, RELEASED, BY_PERSON = "contained_confirmed", "released", "resolved_by_person"
-ACCEPTED = (FIXED, NO_CHANGE, CONFIRMED_BAD, RELEASED)      # the same evidence never raises the incident again
+# the workspace's treatment policy says this kind of finding is only recorded
+RECORDED = "recorded"
+ACCEPTED = (FIXED, NO_CHANGE, CONFIRMED_BAD, RELEASED, RECORDED)   # the same evidence never raises the incident again
+# ended by the system with no person involved: what the "handled automatically" feed lists (feed.py)
+QUIET = (GONE, NO_CHANGE, RECORDED)
 
 # ---- job states --------------------------------------------------------------------------------
 QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, INTERRUPTED = (
@@ -109,6 +114,8 @@ CREATE TABLE IF NOT EXISTS alert_intents (
     group_id TEXT NOT NULL, occurrence INTEGER NOT NULL, stage TEXT NOT NULL, trigger TEXT NOT NULL,
     payload_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (group_id, occurrence, stage));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS feed_acks (
+    key TEXT PRIMARY KEY, at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '');
 """
 
 _local = threading.local()
@@ -210,6 +217,21 @@ class Store:
     def set_meta(self, key: str, value) -> None:
         with self.tx() as con:
             con.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, str(value)))
+
+    def meta_like(self, prefix: str) -> dict:
+        return {r["key"]: r["value"] for r in self.query("SELECT key, value FROM meta WHERE key LIKE ?", (prefix + "%",))}
+
+    # ------------------------------------------------------------------ the feed
+    def acknowledge(self, keys, by: str = "", via: str = "") -> int:
+        """A person has seen these feed entries. Returns how many were not acknowledged before."""
+        n = 0
+        with self.tx() as con:
+            for k in keys:
+                n += con.execute("INSERT OR IGNORE INTO feed_acks VALUES (?,?,?,?)", (str(k), now_iso(), by, via)).rowcount
+        return n
+
+    def acknowledged(self) -> dict:
+        return {r["key"]: r for r in self.query("SELECT * FROM feed_acks")}
 
     # ------------------------------------------------------------------ incidents
     def incident(self, iid: str) -> dict | None:

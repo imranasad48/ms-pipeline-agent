@@ -99,6 +99,18 @@ def load_incident(settings: Settings, incident_id: str) -> dict:
     if not rows:
         raise SystemExit(f"incident {incident_id} not found in {settings.incidents_db}")
     inc = rows[0]
+    own = read_only(settings.incidents_db, "SELECT value FROM meta WHERE key=?", ("owned:" + incident_id,))
+    try:
+        doc = json.loads(own[0]["value"]) if own else {}
+    except ValueError:
+        doc = {}
+    if doc.get("instruction") and doc.get("occurrence") == inc["occurrence"]:
+        # a person asked for this to be treated differently (lifecycle.py): what they want is part
+        # of what the agent reads, and triage does not end the heal
+        obs = json.loads(inc.get("observed_json") or "{}")
+        obs["instruction"] = {"text": doc["instruction"], "by": doc.get("by", ""), "at": doc.get("at", "")}
+        inc["observed_json"] = json.dumps(obs, sort_keys=True, default=str)
+        inc["instruction"] = doc["instruction"]
     inc["same_period"] = read_only(
         settings.incidents_db, "SELECT * FROM incidents WHERE period=? AND pipeline_id=? AND incident_id<>? "
         "AND status<>'resolved'", (inc["period"], inc["pipeline_id"], incident_id))

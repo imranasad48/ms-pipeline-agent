@@ -598,6 +598,8 @@ def render_quality(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
         '<div class="grid two"><div><h3>Open now, by severity and age</h3>' + open_tbl
         + "<h3>By check family</h3>" + fam + "</div><div>"
         + "<h3>Opened and resolved per day</h3>" + per_day_chart + "<h3>How each ended</h3>" + outcomes
+        + (f'<p><a href="{e(links.handled())}">What the system handled without a person, with the reason for each '
+           '&rarr;</a></p>')
         + "</div></div><h3>Time to detect and to resolve</h3>" + times), WALL_AXIS)
     # healing
     by_status: dict = {}

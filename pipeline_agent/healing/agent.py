@@ -112,6 +112,12 @@ WORKFLOW
    An incident whose check is `person.report` was reported by a person, not raised by a
    check: `observed_json.report` is what they saw. Diagnose it like any other. Whatever you
    conclude is a recommendation to that person: the system never closes their incident.
+   An incident whose `observed_json.instruction` is set was first handled by the system
+   without a person (closed as nothing to change, or only recorded) and a person then asked
+   for another treatment: `instruction.text` is what they want. Do exactly that if it can be
+   done correctly and safely through the staged contract and pipeline, as a FIX, CONTAIN or
+   CONTAIN_PENDING that passes validation. If it cannot, or it is not what the data supports,
+   ESCALATE (or NO_CHANGE) and say plainly in the diagnosis why not and what would be needed.
 3. If FIX: make the smallest robust patch to the staged pipeline module. Prefer accepting
    both the old and new form (e.g. map the renamed column back to the canonical name) over
    breaking the old behaviour. Only edit the staged contract if the contract genuinely
