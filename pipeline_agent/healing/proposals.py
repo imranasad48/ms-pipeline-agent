@@ -211,7 +211,7 @@ def decision_record(channel: str, actor: str | None = None) -> dict:
 
 
 def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = False,
-                   channel: str = "cli", confirm_redefined=None, lifecycle=None) -> list:
+                   channel: str = "cli", confirm_redefined=None, lifecycle=None, decided: dict | None = None) -> list:
     """Copy changed staged files over the live ones (human-run). A proposal that redefines checks
     is applied only with ``confirm_redefined`` naming exactly those checks (the second confirmation).
     With ``lifecycle``, the proposal's incidents become `applied` and a verify job is queued."""
@@ -239,7 +239,7 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
         for r in changed:
             shutil.copy2(root / "staging" / r, settings.live_path(r))
     update_index(settings, proposal_id, status=APPLIED, applied_files=changed,
-                 confirmed_redefined=sorted(need), **decision_record(channel, settings.actor))
+                 confirmed_redefined=sorted(need), **(decided or decision_record(channel, settings.actor)))
     if lifecycle is not None:        # incidents -> applied; the verify job runs the pipeline and re-evaluates
         lifecycle.applied(proposal_id, meta["pipeline_id"], pending=entry.get("decision") == "CONTAIN_PENDING")
     return changed

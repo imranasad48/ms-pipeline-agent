@@ -203,7 +203,8 @@ def _provenance_section(contracts: list[dict], prov: dict, links: Links) -> str:
             + "</section>")
 
 
-def render_governance(g: dict, now: dt.datetime | None = None, live: bool = False, open_pid: str = "") -> str:
+def render_governance(g: dict, now: dt.datetime | None = None, live: bool = False, open_pid: str = "",
+                      extra: str = "") -> str:
     links = Links(live, {c["pipeline_id"] for c in g["contracts"]})
     body = [heading("Governance", "Claim: <b>nothing touches production without a logged human decision.</b> "
                     "No auto-refresh on this page."),
@@ -212,5 +213,5 @@ def render_governance(g: dict, now: dt.datetime | None = None, live: bool = Fals
             "".join(_contract_html(c, c["pipeline_id"] == open_pid) for c in g["contracts"])
             or '<p class="empty">No manifests found.</p>',
             "</section>", _provenance_section(g["contracts"], g.get("provenance", {}), links),
-            _autonomy_html(g["autonomy"]), _audit_html(g["audit"], g["audit_counts"], links)]
+            _autonomy_html(g["autonomy"]), extra, _audit_html(g["audit"], g["audit_counts"], links)]
     return page("Governance", "governance", "".join(body), links, now)

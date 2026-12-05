@@ -283,7 +283,8 @@ def record_triage(settings: Settings, case: Case, rec: dict) -> None:
              "at": dt.datetime.now().isoformat(timespec="seconds")}, indent=1, default=str))
 
 
-def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True) -> tuple[Case, str]:
+def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
+             policy_quarantine: dict | None = None) -> tuple[Case, str]:
     """Run the whole flow for one incident, or for every incident of one group and pipeline (a list
     of ids: all of them are the heal's targets). `agent_fn(settings, case)` is injectable (tests use
     a fake); `on_case(case)` is called as soon as the proposal folder exists.
@@ -291,7 +292,15 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     Triage comes first (healing/triage.py): when the unpatched pipeline provably builds the same
     table with and without the deviation, the result is NO_CHANGE_NEEDED and no agent runs and no
     proposal is kept. ``agent=False`` (workspace policy: this check goes to a human) stops after
-    triage with ESCALATED_BY_POLICY."""
+    triage with ESCALATED_BY_POLICY.
+
+    ``policy_quarantine`` ({incident id: largest share}): the workspace's treatment policy says to
+    set the affected rows aside. No agent runs: the rule each finding points at is written into the
+    staged contract (healing/policy_rule.py) and validated like any containment; triage is kept as
+    evidence and does not end the heal."""
+    if policy_quarantine:
+        from .policy_rule import stage_rules
+        agent, agent_fn = True, (lambda s, c: stage_rules(s, c, policy_quarantine))
     case = assemble_case(settings, incident_id)
     incident_id = case.incident["incident_id"]
     if on_case:
@@ -321,7 +330,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         record_triage(settings, case, rec)
         print(f"[triage] {rec['outcome']}: {rec['why']}")
         (case.staging / "case" / "triage.json").write_text(json.dumps(rec, indent=1, default=str))
-        instructed = any(t.get("instruction") for t in (case.targets or [case.incident]))
+        instructed = bool(policy_quarantine) or any(t.get("instruction") for t in (case.targets or [case.incident]))
         if (rec["outcome"] == "no_change" and not instructed) or not agent:
             verdict = NO_CHANGE if rec["outcome"] == "no_change" else POLICY
             shutil.rmtree(case.root, ignore_errors=True)        # no agent, no proposal

@@ -51,6 +51,9 @@ def main(argv=None) -> int:
     p.add_argument("--result", type=Path, required=True)
     p.add_argument("--marker", type=Path, help="written with the proposal id as soon as the case exists")
     p.add_argument("--no-agent", action="store_true", help="triage only (policy keeps these checks from the agent)")
+    p.add_argument("--policy-quarantine", default="", metavar="JSON",
+                   help="the treatment policy says to set the affected rows aside: {incident id: largest share}; "
+                        "no agent runs, the rule the finding points at is staged and validated")
     p = sub.add_parser("reject"); p.add_argument("proposal_id"); p.add_argument("--reason", required=True)
     p = sub.add_parser("load-anyway", help="release the hold an open incident puts on its pipeline's load")
     p.add_argument("incident_id")
@@ -86,8 +89,9 @@ def main(argv=None) -> int:
         import json
         from .heal import run_heal
         ids = [i for i in a.incidents.split(",") if i]
+        pq = json.loads(a.policy_quarantine) if a.policy_quarantine else None
         case, verdict = run_heal(s, ids, on_case=(lambda c: a.marker.write_text(c.proposal_id)) if a.marker else None,
-                                 agent=not a.no_agent)
+                                 agent=not a.no_agent, policy_quarantine=pq)
         tmp = a.result.with_suffix(".tmp")
         tmp.write_text(json.dumps({"proposal_id": case.proposal_id if case.root.exists() else None,
                                    "verdict": verdict}))

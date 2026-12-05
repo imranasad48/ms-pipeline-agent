@@ -114,6 +114,8 @@ class Alerter:
     def compose(self, intent: dict) -> tuple[str, str, str | None]:
         """(subject, body, first proposal id) for one alert intent."""
         p = intent["payload"]
+        if intent["trigger"] == "NOTICE":
+            return self.compose_notice(p)
         incs = p.get("incidents") or []
         trigger, stage = intent["trigger"], intent["stage"]
         pipes = sorted({i["pipeline_id"] for i in incs})
@@ -148,6 +150,22 @@ class Alerter:
             body = ("The agent could not produce an approvable fix for every pipeline of this group. "
                     f"A human is needed.\n\n{head}{heal_text}\nDetails: {self.dashboard}/governance\n")
         return subject, body, pid
+
+    def compose_notice(self, p: dict) -> tuple[str, str, None]:
+        """A plain-language notice (lifecycle.notify): what was seen, what the system did, what it
+        means, what the person can do. No internal names."""
+        title = p.get("title") or "Something needs your attention"
+        subject = f"[pipeline-agent] {title}" + (f" ({p['where']})" if p.get("where") else "")
+        lines = [f"You are getting this now because {p.get('why') or 'it needs you'}.", ""]
+        for label, key in (("What was seen", "seen"), ("Where", "where"), ("What the system did", "did"),
+                           ("What it means for the data", "effect"), ("What you can do", "can")):
+            if p.get(key):
+                lines.append(f"{label}: {p[key]}")
+        for ln in p.get("lines") or []:
+            lines.append(f"  - {ln}")
+        link = p.get("link") or "/"
+        lines += ["", f"Look at it: {self.dashboard}{link}"]
+        return subject, "\n".join(lines) + "\n", None
 
     # ---- delivery ----------------------------------------------------------------
     def deliver_pending(self) -> int:

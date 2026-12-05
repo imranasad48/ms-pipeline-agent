@@ -687,6 +687,49 @@ def cmd_secrets(a) -> int:
     return 0
 
 
+def cmd_policy(a) -> int:
+    """The treatment policy (pipeline_agent/treatment.py): show it, or change it (validated, logged)."""
+    from . import treatment as T
+    from .healing.proposals import decision_record
+    ws = _ws(a)
+    decided = decision_record("cli", ws.user)
+    try:
+        if a.action == "show":
+            pol = T.load(ws.root)
+            print(f"treatment policy of {ws.name}: version {pol.version}"
+                  + (f", last changed by {pol.changed_by} at {pol.changed_at}" if pol.changed_by else " (defaults)"))
+            print(f"\n{'kind':34} {'what is found':36} treatment")
+            for r in pol.table():
+                print(f"{r['kind']:34} {r['name'][:35]:36} {r['treatment']}{'' if r['set'] else '  (default)'}")
+                for o in r["overrides"]:
+                    scope = ", ".join(x for x in (o.get("source", ""), o.get("column", "")) if x)
+                    print(f"{'':34}   only {scope}: {o['treatment']}"
+                          + (f" (at most {o['max_fraction']:.0%} of one file)" if o.get("max_fraction") else ""))
+            print(f"\ntold when one load sets aside {pol.quarantine_notify_rows:,} rows or more by one rule; "
+                  "an informational finding is recorded unless set otherwise")
+            print("treatments: " + "; ".join(f"{t} = {T.LABEL[t]}" for t in T.TREATMENTS))
+        elif a.action == "history":
+            for h in T.history(ws.root):
+                print(f"v{h.get('version')}  {h.get('at')}  {h.get('by')} via {h.get('via')}: {h.get('change')}")
+        elif a.action == "notify-rows":
+            pol = T.set_notify_rows(ws.root, int(a.kind or 0), decided)
+            print(f"policy version {pol.version}: told when one load sets aside {pol.quarantine_notify_rows:,} rows or more")
+        elif a.action == "unset":
+            pol = T.unset(ws.root, a.kind or "", decided, a.source, a.column, contracts_dir=ws.contracts)
+            print(f"policy version {pol.version}: removed")
+        else:
+            if not a.kind or not a.treatment:
+                print("pa policy set KIND TREATMENT [--source S] [--column C] [--max-fraction F]")
+                return 2
+            pol = T.set_treatment(ws.root, a.kind, a.treatment, decided, a.source, a.column, a.max_fraction,
+                                  contracts_dir=ws.contracts)
+            print(f"policy version {pol.version}: " + T.describe(a.kind, a.treatment, a.source, a.column, a.max_fraction))
+    except (T.PolicyError, ValueError) as ex:
+        print(f"not saved: {ex}")
+        return 1
+    return 0
+
+
 # ----------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="pa", description="pipeline-agent: self-healing data pipelines.")
@@ -750,6 +793,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from", dest="from_")
     p.add_argument("--to")
     p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("policy", help="how each kind of finding is treated in this workspace (the business's choice)")
+    p.add_argument("action", choices=["show", "set", "unset", "history", "notify-rows"], nargs="?", default="show")
+    p.add_argument("kind", nargs="?", help="the kind of finding (see `pa policy show`); notify-rows: the number of rows")
+    p.add_argument("treatment", nargs="?", help="record | notify | ask | propose | quarantine | block")
+    p.add_argument("--source", default="", help="only for this source")
+    p.add_argument("--column", default="", help="only for this column")
+    p.add_argument("--max-fraction", type=float, help="quarantine: the largest share of one file's rows (0.05 = 5%%)")
+    p.set_defaults(fn=cmd_policy)
     p = sub.add_parser("secrets", help="store a secret in the macOS Keychain")
     p.add_argument("action", choices=["set"])
     p.add_argument("name", choices=["smtp-password"])

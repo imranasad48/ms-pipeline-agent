@@ -40,6 +40,16 @@ States and transitions
     needs human / escalated / heal_failed / proposal_ready / applied
                     -> open                the evidence changed and the check still fails: occurrence + 1
 
+The treatment policy (treatment.py) comes before all of this for a finding a person has set a
+treatment for (and for a new column, which asks by default):
+    record      -> resolved (recorded), shown in the "handled automatically" feed
+    notify      -> the same, and a person is emailed at once
+    ask         -> stays open, marked as waiting for a person and theirs to close; the system never closes it
+    quarantine  -> a heal job without an agent adds the rule the finding points at to the contract;
+                   validated like any containment, then installed as the policy setter's decision
+    block       -> escalated, and the loads of the pipelines reading the source period are held
+Triage still runs where it can and is kept as evidence (an "evidence" job that changes no state).
+
 Circuit breaker: an open incident that says a source period is missing, incomplete or stale holds
 the loads of the pipelines reading that source (`held`, written to state/internal/holds.json for the runtime)
 until it resolves or a person chooses "load anyway".
@@ -63,6 +73,7 @@ import yaml
 from .contracts import shared as SH
 
 from . import state as S
+from . import treatment as T
 from .runtime import holds as H
 
 DEFAULT_PREFIXES = ("schema.", "value_range.", "duplicates.", "volume.", "nulls.")
@@ -94,6 +105,7 @@ def by_person(inc: dict) -> bool:
 
 OWNED = "owned:"                              # meta key prefix: this occurrence is a person's to close
 ASKED_REASON = "a person asked for this to be treated differently"
+NOTICE = "NOTICE"                             # an alert that carries its own plain-language text
 
 
 # ------------------------------------------------------------------ policy
@@ -289,10 +301,8 @@ class Lifecycle:
         the policy holds on (a source period missing, incomplete or stale), and for which nobody
         chose "load anyway", holds the load of its pipeline."""
         out: dict = {}
-        if not self.policy.hold:
-            return out
         for inc in self.store.incidents("status<>? AND backlog=0 AND severity<>'info'", (S.RESOLVED,)):
-            if not self.policy.holds(inc["check_id"]) or self.released(inc):
+            if not self.holds(inc) or self.released(inc):
                 continue
             out.setdefault(inc["pipeline_id"], []).append(
                 {"incident_id": inc["incident_id"], "source_id": inc["source_id"], "period": inc["period"],
@@ -327,7 +337,7 @@ class Lifecycle:
         inc = self.store.incident(incident_id)
         if inc is None:
             raise KeyError(incident_id)
-        if inc["status"] == S.RESOLVED or not self.policy.holds(inc["check_id"]):
+        if inc["status"] == S.RESOLVED or not self.holds(inc):
             raise ValueError(f"{incident_id} does not hold a load")
         if self.released(inc):
             raise ValueError(f"the hold of {incident_id} was already released")
@@ -428,7 +438,7 @@ class Lifecycle:
     def _resolve_gone(self, cur: dict, reason: str) -> None:
         self.store.transition(cur["incident_id"], S.RESOLVED, reason, resolution=S.GONE, needs_human=0)
 
-    def _after_raise(self, raised_by_unit: dict, out: PassSummary) -> None:
+    def _after_raise(self, raised_by_unit: dict, out: PassSummary, forced=None) -> None:
         """Group what one pass raised per source period; queue one heal job per group and pipeline;
         escalate what policy does not heal; decide the group's "pipeline broke" alert."""
         for (src, period), iids in sorted(raised_by_unit.items()):
@@ -452,9 +462,13 @@ class Lifecycle:
                 # a period that is missing, incomplete or stale)
                 if any(h["source_id"] == src and h["period"] == period for h in self.held().get(pid, [])):
                     for i in mine:
-                        if is_eligible(i, None) and not self.policy.holds(i["check_id"]):
+                        if is_eligible(i, None) and not self.holds(i):
                             self.store.transition(i["incident_id"], S.ESCALATED, HELD_REASON, needs_human=1)
                     mine = [self.store.incident(i["incident_id"]) for i in mine]
+                # the business's treatment policy comes next: what a person has set a treatment for
+                # (and what asks by default) is treated that way; the rest goes on as before
+                mine, jobs = self._by_policy(mine, gid, occ, pid, src, period, forced or ())
+                out.heal_jobs += jobs
                 targets = [i for i in mine if self.policy.to_agent(i)]
                 # the rest never goes to the agent; what can be triaged is triaged first (no agent)
                 rest = [i for i in mine if i not in targets and is_eligible(i, None)]
@@ -507,6 +521,132 @@ class Lifecycle:
             supersede_proposal(self.settings, proposal_id, reason)
         except (SystemExit, OSError, ValueError) as ex:
             self.log(f"lifecycle: could not supersede {proposal_id}: {ex}")
+
+    # ================================================================== the treatment policy
+    def decide(self, inc: dict) -> T.Decision:
+        """What the workspace's treatment policy says for this incident (the defaults when the
+        policy cannot be read: that is logged, and never guessed around)."""
+        try:
+            pol = T.load(self.contracts_dir.parent)
+        except T.PolicyError as ex:
+            self.log(f"lifecycle: the treatment policy is not valid, the defaults apply: {ex}")
+            pol = T.Policy()
+        return pol.decide(inc["check_id"], inc["source_id"], inc["severity"])
+
+    def holds(self, inc: dict) -> bool:
+        """Does an open incident of this kind hold the loads of its pipeline? What a person set
+        decides; otherwise the workspace's hold list (a period that is missing, incomplete or stale)."""
+        if by_person(inc) or inc["check_id"].startswith(NEVER_HEALED_PREFIX):
+            return False
+        d = self.decide(inc)
+        return d.treatment == T.BLOCK if d.explicit else self.policy.holds(inc["check_id"])
+
+    def _by_policy(self, mine: list, gid: str, occ: int, pid: str, src: str, period: str, forced) -> tuple[list, list]:
+        """Carry out the policy for the incidents of one pipeline and source period a person has
+        set a treatment for. Returns (the incidents left to the usual path, the jobs queued)."""
+        rest, jobs, evidence, contain = [], [], [], []
+        for i in mine:
+            d = self.decide(i)
+            usual = (i["status"] != S.OPEN or by_person(i) or i["check_id"].startswith(NEVER_HEALED_PREFIX)
+                     or i["incident_id"] in forced or d.treatment == T.PROPOSE
+                     or not (d.explicit or d.treatment == T.ASK)
+                     or (d.treatment == T.BLOCK and self.policy.holds(i["check_id"])))
+            if usual:
+                rest.append(i)
+                continue
+            iid, by = i["incident_id"], f"your treatment policy ({d.origin})"
+            if d.treatment in (T.RECORD, T.NOTIFY):
+                if i["severity"] != "info":
+                    self.store.transition(iid, S.RESOLVED, f"recorded only: {by}", severity="info",
+                                          resolution=S.RECORDED, accepted_fingerprint=i["fingerprint"], needs_human=0)
+                else:
+                    self.store.note(iid, f"recorded only: {by}")
+                if d.treatment == T.NOTIFY:
+                    self.notify(f"inc:{iid}", i["occurrence"], i, "you asked to be told about this at once",
+                                "It was recorded and nothing else was done.")
+                evidence.append(i)
+            elif d.treatment == T.ASK:
+                # it stays open and waits: nothing is held, nothing is healed, the system never closes it
+                self.store.update_incident(iid, needs_human=1, reason=f"waiting for a person: {by} says to ask first")
+                self.store.note(iid, f"waiting for a person: {by} says to ask first")
+                self._own(self.store.incident(iid), "ask", d.decided())
+                evidence.append(i)
+            elif d.treatment == T.BLOCK:
+                self.store.transition(iid, S.ESCALATED, f"the load is blocked until a person decides: {by}",
+                                      needs_human=1)
+                self._own(self.store.incident(iid), "block", d.decided())
+                self.notify(f"inc:{iid}", i["occurrence"], i, "the load is blocked until you decide",
+                            f"The pipeline {pid} does not load this data until you decide (your treatment policy).")
+            elif d.treatment == T.QUARANTINE:
+                contain.append((i, d))
+        if contain:
+            d = contain[0][1]
+            batch = [i for i, _ in contain]
+            jid = self.store.enqueue(
+                "heal", {"group_id": gid, "occurrence": occ, "pipeline_id": pid, "source_id": src, "period": period,
+                         "incident_ids": [i["incident_id"] for i in batch],
+                         "occurrences": {i["incident_id"]: i["occurrence"] for i in batch}, "agent": False,
+                         "policy_quarantine": {"max_fraction": {i["incident_id"]: (dd.max_fraction or T.DEFAULT_FRACTION)
+                                                                for i, dd in contain}, "decided": d.decided()}},
+                dedupe_key=f"heal:{gid}:{occ}:{pid}:policy",
+                max_attempts=self.policy.heal_max_attempts, timeout_s=self.policy.heal_timeout_s)
+            if jid:
+                jobs.append(jid)
+                for i in batch:
+                    self.store.transition(i["incident_id"], S.HEAL_QUEUED,
+                                          f"job {jid} queued: your treatment policy ({d.origin}) says to set the "
+                                          "affected rows aside")
+        if evidence and self.policy.triage and can_triage(evidence):
+            self.store.enqueue(
+                "heal", {"group_id": gid, "occurrence": occ, "pipeline_id": pid, "source_id": src, "period": period,
+                         "incident_ids": [i["incident_id"] for i in evidence],
+                         "occurrences": {i["incident_id"]: i["occurrence"] for i in evidence}, "agent": False,
+                         "evidence_only": True},
+                dedupe_key=f"evidence:{gid}:{occ}:{pid}", max_attempts=1, timeout_s=self.policy.heal_timeout_s)
+        return rest, jobs
+
+    def evidence_finished(self, job: dict, verdict: str | None, error: str = "") -> None:
+        """An evidence job ended: what triage showed is noted on the incidents; no state changes
+        (the policy already decided what happens)."""
+        said = {NO_CHANGE_VERDICT: "checked: loading this data as delivered and with the deviation taken out gives "
+                                   "exactly the same table",
+                POLICY_VERDICT: "checked: it could not be shown that the load is unaffected"}.get(
+            verdict or "", f"the check could not be run ({error or verdict})"[:300])
+        with self.store.tx():
+            for iid in job["payload"].get("incident_ids") or []:
+                if self.store.incident(iid):
+                    self.store.note(iid, said)
+            self.store.finish_job(job["job_id"], S.SUCCEEDED if verdict else S.FAILED, {"verdict": verdict}, error)
+
+    def policy_apply(self, proposal_id: str, policy: dict, busy: bool = False) -> bool:
+        """Install a containment the treatment policy asked for: the person who set the policy is
+        the one who decided (their standing decision), and it is logged as that."""
+        from .healing.proposals import apply_proposal
+        decided = policy.get("decided") or {}
+        incs = self.store.incidents("proposal_id=? AND status=?", (proposal_id, S.PROPOSAL_READY))
+        try:
+            if busy:
+                raise SystemExit("a pipeline is being generated right now")
+            apply_proposal(self.settings, proposal_id, channel="policy", lifecycle=self, decided=decided)
+        except (SystemExit, OSError, ValueError) as ex:
+            for i in incs:
+                self.store.note(i["incident_id"], "the rule your policy asks for is ready but was not installed "
+                                                  f"automatically ({str(ex)[:200]}): approve or reject it yourself")
+            return False
+        for i in incs:
+            self.store.note(i["incident_id"], f"installed under the standing treatment policy: decided by "
+                                              f"{decided.get('decided_by', 'unknown')} via {decided.get('decided_via', 'policy')}")
+        return True
+
+    def notify(self, key: str, occurrence: int, inc: dict | None, why: str, did: str, **more) -> bool:
+        """Decide an immediate plain-language email (delivered once, by the alerter)."""
+        from . import plain as P
+        payload = {"trigger": NOTICE, "why": why, "did": did, **more}
+        if inc is not None:
+            payload.update(title=P.name(inc["check_id"]), seen=P.seen(inc), where=P.where(inc),
+                           pipeline_id=inc["pipeline_id"], incident_id=inc["incident_id"],
+                           link=f"/incident/{inc['incident_id']}", incidents=[])
+        return self.store.add_alert_intent(f"notice:{key}", occurrence, "notice", NOTICE, payload)
 
     # ================================================================== alerts
     def _alert(self, gid: str, occ: int, stage: str, trigger: str, **extra) -> bool:
@@ -567,6 +707,10 @@ class Lifecycle:
             READY_VERDICT: (S.PROPOSAL_READY, 0, "a fix is staged for approval"),
             ESCALATED_VERDICT: (S.ESCALATED, 1, "the healing agent escalated: a human must decide"),
         }.get(verdict, (S.HEAL_FAILED, 1, f"the heal did not produce an approvable fix ({verdict})"))
+        if job["payload"].get("policy_quarantine") and verdict != READY_VERDICT:
+            human, why = 1, ("your treatment policy says to set the affected rows aside, but that could not be done "
+                             f"safely ({verdict}): a person has to decide")
+            to = S.ESCALATED if verdict == ESCALATED_VERDICT else to
         with self.store.tx():
             targets = self._targets(job, (S.HEALING, S.HEAL_QUEUED))
             if verdict == NO_CHANGE_VERDICT and targets and all(by_person(i) or self.owned(i) for i in targets):
@@ -767,7 +911,8 @@ class Lifecycle:
         healed or alerted), or one escalated only because the load was held then, through the
         normal queue: grouped, triaged, healed by policy, alerted, like one a pass has just raised."""
         inc = self._mine(incident_id)
-        waited = inc["status"] == S.ESCALATED and inc["reason"] == HELD_REASON
+        waited = ((inc["status"] == S.ESCALATED and inc["reason"] == HELD_REASON)
+                  or (inc["status"] in (S.OPEN, S.ESCALATED) and (self.owned(inc) or {}).get("why") in ("ask", "block")))
         if not ((inc["backlog"] and inc["status"] == S.OPEN) or waited):
             raise ValueError(f"{incident_id} is not a backlog incident waiting for a decision "
                              f"(status {inc['status']}{'' if inc['backlog'] else ', not backlog'})")
@@ -779,7 +924,7 @@ class Lifecycle:
                                   needs_human=0)
             if inc["status"] == S.OPEN:               # no state change to record: the decision is still logged
                 self.store.note(incident_id, self._said("heal this: chosen by", decided))
-            self._after_raise({(inc["source_id"], inc["period"]): [incident_id]}, out)
+            self._after_raise({(inc["source_id"], inc["period"]): [incident_id]}, out, forced={incident_id})
         self.publish_holds()
         return {"incident": self.store.incident(incident_id), "heal_jobs": out.heal_jobs}
 
@@ -848,7 +993,8 @@ class Lifecycle:
         text = " ".join(str(instruction or "").split())
         if not text:
             raise ValueError("say what you want instead: the instruction is what the agent works from")
-        if not is_quiet(inc):
+        if not (is_quiet(inc) or (inc["status"] in (S.OPEN, S.ESCALATED)
+                                  and (self.owned(inc) or {}).get("why") in ("ask", "block"))):
             raise ValueError(f"{incident_id} was not handled automatically (it is {inc['status']}): use the "
                              "decision that is offered for it")
         if inc["check_id"].startswith(NEVER_HEALED_PREFIX):

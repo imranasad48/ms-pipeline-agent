@@ -167,6 +167,17 @@ class Worker:
 
     # ------------------------------------------------------------------ heal
     def _run_heal(self, job: dict) -> None:
+        if job["payload"].get("evidence_only"):
+            # triage as evidence for a finding the treatment policy already decided: no state changes
+            try:
+                _, verdict = self.heal_fn(job, list(job["payload"].get("incident_ids") or []))
+                self.life.evidence_finished(job, verdict)
+            except Interrupted:
+                raise
+            except Exception as ex:                                   # noqa: BLE001
+                self._drop_orphan_proposal(job)
+                self.life.evidence_finished(job, None, f"{type(ex).__name__}: {ex}")
+            return
         ids = self.life.heal_started(job)
         if not ids:
             self.store.finish_job(job["job_id"], S.CANCELLED, error="nothing left to heal: the incidents moved on")
@@ -182,6 +193,11 @@ class Worker:
             self.log(f"worker: heal {job['job_id']} crashed: {ex}" + ("; queued again" if retried else "; needs a human"))
             return
         self.life.heal_finished(job, proposal_id, verdict)
+        pq = job["payload"].get("policy_quarantine")
+        if pq and verdict == "READY_FOR_APPROVAL" and proposal_id:
+            ok = self.life.policy_apply(proposal_id, pq, busy=bool(self.jobs is not None and self.jobs.active()))
+            self.log(f"worker: policy containment {proposal_id} " + ("installed; verification queued" if ok else
+                                                                     "left for a person to approve"))
 
     def heal_dir(self, job_id: str) -> Path:
         d = self.ws.state / "heal_jobs" / job_id
@@ -212,6 +228,8 @@ class Worker:
                 "--result", str(result), "--marker", str(marker)]
         if job["payload"].get("agent") is False:      # policy: triage only, this check never goes to the agent
             argv.append("--no-agent")
+        if job["payload"].get("policy_quarantine"):   # the treatment policy: the rule the finding points at
+            argv += ["--policy-quarantine", json.dumps(job["payload"]["policy_quarantine"]["max_fraction"])]
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
                "PA_WORKSPACE": str(self.ws.root),
                "PYTHONPATH": str(PKG.parent) + (os.pathsep + os.environ["PYTHONPATH"]

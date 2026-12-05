@@ -34,6 +34,7 @@ ever waits for the airflow CLI.
 from __future__ import annotations
 
 import http.server
+from pathlib import Path
 import re
 import urllib.parse
 
@@ -158,6 +159,11 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                                                       or url.path.startswith("/pipeline/")) else None,
                                    airflow=airflow_status.get() if airflow_status is not None else None,
                                    runtime=service.status() if service is not None else None)
+                msg = (q.get("msg") or [""])[0]
+                if msg and url.path.rstrip("/") not in ("", "/index.html"):   # the overview shows its own
+                    from html import escape
+                    page = page.replace("<main>", f'<main><section class="card notice{" err" if "err" in q else ""}">'
+                                                  f'{escape(msg)}</section>', 1)
             except Exception as ex:                # never a traceback in the browser
                 self.log_error("GET %s failed: %s: %s", url.path, type(ex).__name__, ex)
                 code, page = 500, not_found("This page could not be rendered; see the server log.", Links(True))
@@ -200,6 +206,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._incident_post(form)
             if self.path in ("/feed/ack", "/feed/treat"):
                 return self._feed_post(form)
+            if self.path in ("/policy/set", "/policy/unset", "/policy/rows"):
+                return self._policy_post(form)
             if self.path not in ("/approve", "/reject"):
                 return self._send(404, b"not found", "text/plain")
             pid = (form.get("proposal_id") or [""])[0].strip()
@@ -226,6 +234,30 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
                 self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+
+        def _policy_post(self, form: dict):
+            """A person changes the treatment policy (treatment.py): validated, versioned, logged."""
+            from .. import treatment as T
+            def f(k):
+                return (form.get(k) or [""])[0].strip()
+            decided = decision_record("dashboard", settings.actor)
+            _root = paths.root or Path(paths.manifests).parent
+            try:
+                if self.path == "/policy/rows":
+                    pol = T.set_notify_rows(_root, int(f("rows") or 0), decided)
+                    said = f"You are told when one load sets aside {pol.quarantine_notify_rows:,} rows or more."
+                elif self.path == "/policy/unset":
+                    T.unset(_root, f("kind"), decided, f("source"), f("column"), contracts_dir=paths.manifests)
+                    said = "Removed."
+                else:
+                    pct = f("max_percent")
+                    frac = (float(pct) / 100) if pct else None
+                    T.set_treatment(_root, f("kind"), f("treatment"), decided, f("source"), f("column"), frac,
+                                    contracts_dir=paths.manifests)
+                    said = "Saved: " + T.describe(f("kind"), f("treatment"), f("source"), f("column"), frac) + "."
+                return self._redirect(said + " The change is logged with your name.", to="/policy")
+            except (T.PolicyError, ValueError) as ex:
+                return self._redirect(f"Not saved: {ex}", True, to="/policy")
 
         def _feed_post(self, form: dict):
             """The "handled automatically" feed: a person has seen an entry, or wants another treatment."""

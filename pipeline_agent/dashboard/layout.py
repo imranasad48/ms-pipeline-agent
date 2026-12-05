@@ -80,6 +80,7 @@ details.confirm[open]>summary::after{content:" (cancel)"}
 .decision .actions{margin-top:var(--s2);padding-top:0;border-top:0;gap:var(--s2)}.decision .actions form{flex-wrap:wrap}
 dl.kv.plain{grid-template-columns:minmax(150px,220px) 1fr;margin:var(--s2) 0}dl.kv.plain dd{max-width:860px}
 .entry p{margin:var(--s2) 0 0}
+form.rowform{display:flex;gap:var(--s2);align-items:center}form.rowform select{max-width:330px}
 .redefined{margin:var(--s3) 0;padding:var(--s3);border:2px solid var(--critical);border-radius:var(--radius)}
 .redefined h3{margin-top:0;color:var(--critical)}
 .redefined pre.def{white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px;max-height:260px;overflow:auto}
@@ -125,7 +126,7 @@ table.result td{max-width:340px;min-width:60px;white-space:nowrap;overflow:hidde
 """
 
 NAV = [("overview", "Overview"), ("handled", "Handled"), ("pipelines", "Pipelines"), ("incidents", "Incidents"),
-       ("proposals", "Proposals"), ("health", "Health"), ("governance", "Governance")]
+       ("proposals", "Proposals"), ("health", "Health"), ("policy", "Policy"), ("governance", "Governance")]
 
 
 HEALTH_PAGES = ("ingestion", "storage", "quality", "querying")
@@ -190,8 +191,11 @@ class Links:
     def handled(self) -> str:
         return "/handled" if self.live else "handled.html"
 
+    def policy(self) -> str:
+        return "/policy" if self.live else "policy.html"
+
     def nav(self, key: str) -> str:
-        return {"handled": self.handled, "overview": self.overview, "pipelines": self.pipelines, "incidents": self.incidents,
+        return {"handled": self.handled, "policy": self.policy, "overview": self.overview, "pipelines": self.pipelines, "incidents": self.incidents,
                 "proposals": self.proposals, "governance": self.governance, "health": self.health}[key]()
 
 
