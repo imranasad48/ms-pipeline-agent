@@ -259,7 +259,9 @@ class Service:
         """After a detection pass is applied: every pipeline that consumes a source whose new or
         changed files the pass evaluated is run now, through Airflow, unless its load is held. One
         run per pipeline per pass, however many files arrived together; none while a run that will
-        read the same files is still queued. The pipeline's own schedule stays as the safety net."""
+        read the same files is still queued, and none while a run this service started for exactly
+        these files (the same content) is still executing. The pipeline's own schedule stays as the
+        safety net."""
         from .lifecycle import source_pipelines
         from .runtime import holds as H
         if not self.ws.loads.get("on_arrival", True):
@@ -290,9 +292,10 @@ class Service:
         det = next((r for r in self.triggers if r["run_id"] == result.get("run_id")), None) or {}
         out = []
         for pid, srcs in sorted(wanted.items()):
+            files = {s: dict(ready[s]) for s in srcs}     # what a run started now is started for
             rec = {"pipeline_id": pid, "sources": srcs, "run_id": None, "detection_run_id": result.get("run_id"),
                    "files_ready_at": det.get("ready_at"), "pass_reported_at": now, "requested_at": None,
-                   "accepted_at": None, "via": None, "skipped": None}
+                   "accepted_at": None, "via": None, "skipped": None, "files": files}
             try:
                 if not self.airflow.manageable(pid):
                     continue                              # not a pipeline of this workspace
@@ -307,6 +310,8 @@ class Service:
                         rec["skipped"] = "not enabled in Airflow"
                     elif any(r.get("state") == "queued" for r in active):
                         rec["skipped"] = "a queued run will read these files"
+                    elif (same := self._executing_for(pid, files, active)):
+                        rec["skipped"] = f"run {same} is already executing for these files"
                     else:
                         rec["run_id"], rec["requested_at"] = f"arrival__{stamp}", time.time()
                         self.airflow.trigger(pid, rec["run_id"])
@@ -321,6 +326,21 @@ class Service:
             self.loads = (self.loads + out)[-100:]
         self._save_loads()
         return out
+
+    def _executing_for(self, pid: str, files: dict, active: list) -> str | None:
+        """The id of an executing run that this service started for exactly these files (every file
+        with the same content), or None. A run somebody else started is never assumed to read them:
+        it may have listed its files before they arrived."""
+        running = {r.get("run_id") for r in active if r.get("state") == "running"}
+        if not running:
+            return None
+        with self._trig_lock:
+            mine = [r for r in self.loads if r.get("pipeline_id") == pid and r.get("run_id") in running]
+        for r in reversed(mine):
+            had = r.get("files") or {}
+            if all((had.get(s) or {}).get(rel) == sha for s, per in files.items() for rel, sha in per.items()):
+                return r["run_id"]
+        return None
 
     def _save_loads(self) -> None:
         def iso(t):

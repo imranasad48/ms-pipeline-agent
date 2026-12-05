@@ -376,3 +376,23 @@ def test_a_heal_works_on_a_shared_source_and_cannot_change_its_declaration(syste
     s.work()
     assert s.inc(RENAMED)["status"] == "resolved" and SH.path(s.ws.contracts).read_text() == live
     assert "{shared: rides}" in (s.ws.contracts / "trips.yaml").read_text()
+
+
+# ------------------------------------------------------------------ a held run is not a success
+def test_enable_tells_a_held_run_from_a_run_that_loaded(system):
+    from pipeline_agent import clock as CK
+    from pipeline_agent.cli import held_run
+    s = system
+    last = lambda: _trips(s, "SELECT run_id FROM _pa_runs ORDER BY rowid DESC LIMIT 1")[0][0]     # noqa: E731
+    s.af.trigger("trips", "first")
+    first = last()
+    assert held_run(s.ws.warehouse, "trips", first) is None     # it loaded
+    CK.set_time(s.ws.root, dt.datetime.combine(TEST_DAY, dt.time(12)))
+    s.rides().unlink()
+    CK.advance(s.ws.root, CK.parse_duration("1d"))
+    s.detect()
+    assert "trips" in H.read(H.path(s.ws.state))
+    s.af.trigger("trips", "second")                             # Airflow calls this run a success
+    why = held_run(s.ws.warehouse, "trips", last())
+    assert why and "freshness.missing_file" in why and why.startswith("held:")
+    assert held_run(s.ws.warehouse, "trips", first) is None     # not the latest run: not judged

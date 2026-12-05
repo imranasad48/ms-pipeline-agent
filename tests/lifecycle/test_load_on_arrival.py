@@ -3,6 +3,8 @@ the pipelines that consume them are run through Airflow at once, one run per pip
 never while their load is held. Bike-share fixture, fake Airflow, no docker."""
 from __future__ import annotations
 
+import os
+
 import sqlite3
 import sys
 
@@ -107,6 +109,27 @@ def test_no_run_is_started_for_a_disabled_pipeline_a_queued_run_or_when_switched
     change()
     s.detect()
     assert len(_triggers(s)) == n + 1                       # the new file needs a run of its own
+    # a run this service starts that is still executing (here: started, not yet finished) when the
+    # same file is evaluated again, delivered once more with the same content: no second run
+    real = s.af.trigger
+    s.af.trigger = lambda pid, run_id, *a, **k: s.af.calls.append(("trigger", pid, run_id))
+    s.af.active.clear()
+    change()
+    s.detect()
+    mine = s.svc.loads[-1]["run_id"]
+    assert len(_triggers(s)) == n + 2 and mine and s.svc.loads[-1]["files"]["rides"]
+    s.af.active["trips"] = [{"run_id": mine, "state": "running"}]
+    p = s.world.path("rides", day)
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    s.detect()
+    assert len(_triggers(s)) == n + 2
+    assert s.svc.loads[-1]["skipped"] == f"run {mine} is already executing for these files"
+    change()                                                # other content: that run cannot have read it
+    s.detect()
+    assert len(_triggers(s)) == n + 3 and s.svc.loads[-1]["run_id"] not in (None, mine)
+    s.af.trigger = real
+    n += 2
     s.af.active.clear()
     s.af.paused["trips"] = True
     change()

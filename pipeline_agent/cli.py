@@ -464,6 +464,16 @@ def _backfill(ws, a, ids) -> int:
     return 0
 
 
+def held_run(warehouse, pid: str, run_id: str) -> str | None:
+    """Why the pipeline's run `run_id` was held (the circuit breaker: nothing was loaded), or None
+    when it was not. Airflow reports such a run as a success: its task did what it should."""
+    from .runtime import metadata as M
+    run = M.latest_run(warehouse, pid)
+    if run is None or run.get("run_id") != run_id or run.get("status") != "held":
+        return None
+    return " ".join(str(run.get("error") or "the load is held").split())
+
+
 def cmd_pipelines(a) -> int:
     from .dashboard import airflow as afl
     ws = _ws(a)
@@ -507,9 +517,13 @@ def cmd_pipelines(a) -> int:
         res = results[pid]
         table = _destination(ws, pid)
         state = res.get("state") or res.get("outcome")
+        why = held_run(ws.warehouse, pid, f"pa_enable__{stamp}") if res.get("ok") else None
+        if why:                                   # the run ended, but it loaded nothing
+            res = {**res, "ok": False, "error": f"nothing was loaded: {why}"}
+            state = "held"
         bad += not res.get("ok")
         print(f"{pid:<28} {state:<11} {str(_rows(ws, table)):<9} {table}"
-              + ("" if res.get("ok") else f"   ({res.get('error', '')[:120]})"))
+              + ("" if res.get("ok") else f"   ({res.get('error', '')[:200]})"))
     return 1 if bad else 0
 
 
