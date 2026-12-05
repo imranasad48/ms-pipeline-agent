@@ -101,7 +101,9 @@ def load_pipelines(manifests_dir: Path, warehouse_db: Path) -> list[dict]:
     for m, table in zip(mans, tables):
         state = states.get(table) or {"rows": None, "last_loaded_at": None, "note": "warehouse not found"}
         out.append({"pipeline_id": m["pipeline_id"], "version": m.get("version", 1),
+                    "load_mode": (m.get("destination") or {}).get("mode") or "full_refresh",
                     "destination": table, "sources": [s["id"] for s in m.get("sources", [])],
+                    "shared": [s["id"] for s in m.get("sources", []) if isinstance(s, SH.SharedDecl)],
                     "brief": m.get("brief", ""), **state})
     return out
 
@@ -137,8 +139,13 @@ def state_label(r: dict) -> str:
     s = str(r.get("status") or "")
     if s == RESOLVED:
         return {"condition_gone": "resolved (condition gone)", "fix_verified": "resolved (fix verified)",
-                "no_change_needed": "resolved (no change needed)"}.get(
+                "no_change_needed": "resolved (no change needed)",
+                "contained_confirmed": "resolved (rows set aside, confirmed bad)",
+                "released": "resolved (rows released: the values are real)",
+                "resolved_by_person": "resolved (closed by a person)"}.get(
             r.get("resolution") or "", s)
+    if s == "contained_pending":
+        return "contained, awaiting confirmation"
     if int(r.get("needs_human") or 0):
         return s + " (needs a human)"
     if int(r.get("backlog") or 0) and s == "open":

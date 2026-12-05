@@ -294,7 +294,7 @@ def _loads(d: dict, links: Links) -> str:
         else:
             mode_cell = mode
         if x["kind"] is None:
-            what = Raw('<span class="muted">no load recorded yet</span>')
+            what = Raw('<span class="muted">no load since loads are recorded per period; its next run records one</span>')
         elif x["kind"] == "periods":
             what = f"{', '.join(reversed(x['periods']))}" + (
                 f" (+{x['periods_processed'] - len(x['periods'])} more)" if (x["periods_processed"] or 0) > len(x["periods"]) else "")
@@ -447,8 +447,9 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
             width=540, height=150, label=f"rows of {t['table']} per load") + "</div>")
     growth = (f'<div class="grid two">{"".join(charts)}</div>' if charts else
               f'<p class="empty">No successful load is recorded in {e(_range_text(scope))}.</p>')
-    growth += ('<p class="chart-note">One point per successful load: the rows in the table after it. Every load is a full '
-               'refresh, so the line follows the size of the source history.</p>')
+    growth += ('<p class="chart-note">One point per successful load: the rows in the table after it. A full rebuild writes '
+               'the whole table and an incremental load replaces only the periods that changed; either way the line '
+               'follows the size of the source history.</p>')
     schema = "".join(
         f'<details><summary><code>{e(t["table"])}</code> <span class="muted">{len(t["columns"])} columns</span></summary>'
         + table(["column", "type"], [[c, typ or Raw('<span class="muted">none declared</span>')] for c, typ in t["columns"]])

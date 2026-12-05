@@ -76,6 +76,8 @@ details.confirm[open]>summary::after{content:" (cancel)"}
 .confirm-box{margin-top:var(--s3);padding:var(--s3);border:1px solid var(--warn);border-radius:var(--radius);max-width:560px}
 .confirm-box p{margin:0 0 var(--s2)}
 .confirm-check{display:block;margin:0 0 var(--s2)}
+.decision{padding:var(--s3) 0;border-top:1px solid var(--line)}.decision .what{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center}
+.decision .actions{margin-top:var(--s2);padding-top:0;border-top:0;gap:var(--s2)}.decision .actions form{flex-wrap:wrap}
 .redefined{margin:var(--s3) 0;padding:var(--s3);border:2px solid var(--critical);border-radius:var(--radius)}
 .redefined h3{margin-top:0;color:var(--critical)}
 .redefined pre.def{white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px;max-height:260px;overflow:auto}
@@ -249,7 +251,7 @@ STATUS_CLASS = {"APPLIED": "ok", "READY_FOR_APPROVAL": "warn", "ESCALATED": "inf
                 "critical": "critical", "warn": "warn", "info": "info",
                 "open": "warn", "resolved": "ok", "closed": "muted",
                 "heal_queued": "info", "healing": "info", "proposal_ready": "warn", "escalated": "critical",
-                "heal_failed": "critical", "applied": "info", "verifying": "info",
+                "heal_failed": "critical", "applied": "info", "verifying": "info", "contained_pending": "warn",
                 "queued": "info", "generating": "info", "loading": "info", "succeeded": "ok", "failed": "critical",
                 "cancelled": "muted", "interrupted": "warn", "orchestrating": "info",
                 "preparing": "info", "validating": "info", "installing": "info", "removing": "info",

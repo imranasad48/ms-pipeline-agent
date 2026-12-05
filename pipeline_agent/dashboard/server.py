@@ -196,6 +196,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                           f"Incident {iid} stays open; the decision is recorded.")
                 except (SystemExit, KeyError, ValueError) as ex:
                     return self._redirect(f"Refused: {ex}", True)
+            if self.path in ("/incident-action", "/report-incident"):
+                return self._incident_post(form)
             if self.path not in ("/approve", "/reject"):
                 return self._send(404, b"not found", "text/plain")
             pid = (form.get("proposal_id") or [""])[0].strip()
@@ -222,6 +224,37 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
                 self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+
+        def _incident_post(self, form: dict):
+            """A person's decision about an incident, or a report of one (lifecycle.py)."""
+            def f(k):
+                return (form.get(k) or [""])[0].strip()
+            try:
+                if self.path == "/report-incident":
+                    if service is None:
+                        return self._redirect("Reporting needs the running service (`pa up`), or `pa heal report`.",
+                                              True)
+                    out = service.report_incident(f("pipeline_id"), f("source_id"), f("period"), f("text"),
+                                                  channel="dashboard")
+                    return self._redirect(f"Reported as {out['incident_id']}: the healing agent will diagnose it; "
+                                          "only a person closes it.")
+                action, iid = f("action"), f("incident_id")
+                if service is not None:
+                    out = service.incident_action(action, iid, note=f("note"), channel="dashboard")
+                elif lifecycle is not None:
+                    from ..service import incident_action
+                    out = incident_action(settings, lifecycle, action, iid, note=f("note"), channel="dashboard")
+                else:
+                    return self._redirect("No life cycle in this process: use `pa heal`.", True)
+                said = {"heal_this": f"{iid} is queued for healing.",
+                        "confirm": f"{iid}: the rows stay set aside; the incident is closed.",
+                        "release": f"{iid}: the rule was removed; the rows load with the pipeline's next run.",
+                        "resolve": f"{iid} is closed."}.get(action, f"{iid}: {out.get('status', 'done')}")
+                return self._redirect(said + " The decision is recorded.")
+            except (SystemExit, KeyError, ValueError) as ex:
+                return self._redirect(f"Refused: {ex}", True)
+            except Exception as ex:                                   # noqa: BLE001
+                return self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
 
         def _query(self, form: dict):
             """The read-only query box (dashboard/query.py): run, log, answer as a page or as CSV."""

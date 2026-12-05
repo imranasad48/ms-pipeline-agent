@@ -748,7 +748,8 @@ def check_rows(paths: Paths, pipeline: str, check: str = "", only_failed: bool =
     return _warehouse(paths, q, [])
 
 
-OUTCOMES = ("fixed", "contained", "no change needed", "condition gone", "escalated", "in progress")
+OUTCOMES = ("fixed", "contained", "contained, pending confirmation", "released", "no change needed",
+            "condition gone", "closed by a person", "escalated", "in progress")
 
 
 def outcome_of(inc: dict, decisions: dict) -> str:
@@ -757,9 +758,15 @@ def outcome_of(inc: dict, decisions: dict) -> str:
         res = inc.get("resolution") or ""
         if res == "fix_verified":
             return "contained" if decisions.get(inc.get("proposal_id")) == "CONTAIN" else "fixed"
+        if res in ("contained_confirmed", "released"):
+            return "contained" if res == "contained_confirmed" else "released"
+        if res == "resolved_by_person":
+            return "closed by a person"
         if res == "no_change_needed":
             return "no change needed"
         return "condition gone"
+    if inc["status"] == "contained_pending":
+        return "contained, pending confirmation"
     if inc["status"] == "escalated" or int(inc.get("needs_human") or 0):
         return "escalated"
     return "in progress"

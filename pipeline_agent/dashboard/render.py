@@ -129,11 +129,12 @@ def _ready_card(r: dict, live: bool, generating: dict | None = None) -> str:
 
 def pipelines_table(pipelines: list[dict], open_by_pipeline: dict, links: Links) -> str:
     rows = [[a(links.pipeline(p["pipeline_id"]), p["pipeline_id"]), f"v{p['version']}", code(p["destination"]),
+             "incremental" if p.get("load_mode") == "incremental" else "full rebuild",
              Raw(f'<span class="nowrap">{e(fmt_utc(p["last_loaded_at"]))}</span>') if p["last_loaded_at"] else Raw('<span class="muted">n/a</span>'),
              fmt_int(p["rows"]), open_by_pipeline.get(p["pipeline_id"], 0),
              Raw(f'<span class="muted">{e(p["note"])}</span>')] for p in pipelines]
-    return table(["pipeline", "version", "destination", "last load", "rows", "open incidents", "note"], rows,
-                 {4, 5}, empty="No manifests found.")
+    return table(["pipeline", "version", "destination", "load mode", "last load", "rows", "open incidents", "note"],
+                 rows, {5, 6}, empty="No manifests found.")
 
 
 def state_tag(r: dict) -> Raw:
@@ -148,6 +149,83 @@ def incident_rows(records: list[dict], links: Links, with_pipeline: bool = True)
 
 
 INCIDENT_HEADERS = ["period", "severity", "state", "pipeline", "source", "check", "family", "id"]
+HELD_NOTE = "the load of this source period is held"
+
+
+def incident_action(r: dict) -> Raw:
+    """What a person can decide about one incident, as forms (the live server; lifecycle.py says
+    what each does). Empty when there is nothing to decide here."""
+    iid, status = e(str(r["incident_id"])), str(r.get("status") or "")
+
+    def form(action: str, label: str, text: str, note: str | None, cls: str = "secondary") -> str:
+        field = "" if note is None else (
+            f'<textarea name="note" placeholder="{e(note)}"{" required" if action == "release" else ""}></textarea>')
+        return (f'<details class="confirm"><summary class="btn {cls}">{e(label)}&hellip;</summary>'
+                f'<div class="confirm-box"><p>{text}</p><form method="post" action="/incident-action">'
+                f'<input type="hidden" name="incident_id" value="{iid}">'
+                f'<input type="hidden" name="action" value="{action}">{field}'
+                f'<button class="{cls}" type="submit">{e(label)}</button></form></div></details>')
+
+    out = []
+    if status == "contained_pending":
+        out.append(form("confirm", "Confirm bad", "The rows this incident's rule set aside are bad. They stay set "
+                        "aside and the incident is closed. Recorded with your name.", "Why (optional)"))
+        out.append(form("release", "Release rows", "<b>These values are real.</b> The rule is taken out of the contract "
+                        "again (validated on the full data first) and the rows load with the pipeline's next run. "
+                        "Refused, with the reason, if a check of the pipeline rejects them.",
+                        "Your statement: why the values are real (required)", "approve"))
+    elif str(r.get("check_family") or "") == "person" and status != "resolved":
+        out.append(form("resolve", "Close", "You reported this incident; only a person closes it. Recorded with your "
+                        "name.", "What was done about it (optional)"))
+    elif status == "open" and int(r.get("backlog") or 0) or (
+            status == "escalated" and HELD_NOTE in str(r.get("reason") or "")):
+        out.append(form("heal_this", "Heal this", "Send this incident through the normal queue: triage, then the "
+                        "healing agent, then a proposal you approve or reject.", None))
+    return Raw("".join(out))
+
+
+def decisions_card(records: list, links: Links, live: bool) -> str:
+    """The open incidents a person can decide something about, each with its actions."""
+    items = []
+    for r in records:
+        act = incident_action(r)
+        if not str(act):
+            continue
+        items.append('<div class="decision"><div class="what">'
+                     f'{state_tag(r)} {a(links.pipeline(r["pipeline_id"]), r["pipeline_id"])} &middot; '
+                     f'{e(str(r["source_id"]))} &middot; {e(str(r["period"]))} &middot; <code>{e(str(r["check_id"]))}</code> '
+                     f'<span class="muted"><code>{e(str(r["incident_id"]))}</code></span></div>'
+                     + (f'<div class="actions">{act}</div>' if live else "") + "</div>")
+    if not items:
+        return ""
+    return ('<section class="card decisions"><h2>Waiting for your decision '
+            f'<span class="more muted">{len(items)}</span></h2>'
+            + ("" if live else '<p class="muted"><code>pa heal confirm|release|resolve|this &lt;incident&gt;</code>, '
+                               'or the live dashboard for buttons.</p>')
+            + "".join(items[:MAX_DECISIONS])
+            + (f'<p class="muted">{len(items) - MAX_DECISIONS} more: narrow the list with the filters below.</p>'
+               if len(items) > MAX_DECISIONS else "") + "</section>")
+
+
+MAX_DECISIONS = 12
+
+
+def report_card(pipelines: list, live: bool) -> str:
+    """The form for an incident a person reports (no check fired)."""
+    h = '<details class="card"><summary>Report an incident no check raised</summary>'
+    if not live:
+        return h + ('<p class="muted"><code>pa heal report --pipeline P --source S --period D --text "..."</code> '
+                    '(or the live dashboard).</p></details>')
+    opts = "".join(f'<option value="{e(p)}">{e(p)}</option>' for p in pipelines)
+    return (h + '<p class="muted">The healing agent diagnoses it and recommends; triage does not apply, and the system '
+            'never closes it: only you do.</p>'
+            '<form class="filters" method="post" action="/report-incident">'
+            f'<label>pipeline<select name="pipeline_id" required>{opts}</select></label>'
+            '<label>source id<input type="text" name="source_id" required placeholder="a source of that pipeline"></label>'
+            '<label>source period<input type="text" name="period" required placeholder="2026-08-14 or 2026-W33"></label>'
+            '<label class="wide">what looks wrong<textarea name="text" required '
+            'placeholder="What you saw, in your words"></textarea></label>'
+            '<button class="secondary" type="submit">Report</button></form></details>')
 
 
 def runtime_banner(rt: dict | None) -> str:

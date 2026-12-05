@@ -396,3 +396,73 @@ def test_enable_tells_a_held_run_from_a_run_that_loaded(system):
     why = held_run(s.ws.warehouse, "trips", last())
     assert why and "freshness.missing_file" in why and why.startswith("held:")
     assert held_run(s.ws.warehouse, "trips", first) is None     # not the latest run: not judged
+
+
+# ------------------------------------------------------------------ what a person sees and decides
+def test_the_incidents_page_offers_each_decision_and_the_dashboard_carries_it_out(system):
+    import urllib.parse
+    import urllib.request
+
+    from pipeline_agent.dashboard.data import Paths
+    from pipeline_agent.dashboard.pages import route
+    s = system
+    paths = Paths.from_workspace(s.ws)
+    port = s.svc.srv.server_address[1]
+
+    def post(path, **form):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST",
+                                     data=urllib.parse.urlencode(form).encode())
+        with urllib.request.urlopen(req) as r:
+            return urllib.parse.unquote_plus(r.geturl())
+
+    inc = _to_pending(s)
+    s.svc.apply_proposal(inc["proposal_id"], channel="test")
+    s.work()
+    html = route(paths, "/incidents")[1]
+    assert "contained, awaiting confirmation" in html and "Waiting for your decision" in html
+    assert "Confirm bad" in html and "Release rows" in html and 'action="/incident-action"' in html
+    assert "Report an incident no check raised" in html and 'action="/report-incident"' in html
+    assert ">contained, pending confirmation<" in route(paths, "/health/quality")[1]     # its own outcome
+    assert "Refused" in post("/incident-action", action="release", incident_id=inc["incident_id"])   # no statement
+    assert "the rows stay set aside" in post("/incident-action", action="confirm", incident_id=inc["incident_id"],
+                                             note="till misconfigured")
+    done = s.store.incident(inc["incident_id"])
+    assert (done["status"], done["resolution"]) == ("resolved", "contained_confirmed") and "via dashboard" in done["reason"]
+    assert "resolved (rows set aside, confirmed bad)" in route(paths, "/incidents")[1]
+    # a report, through the form; the agent recommends no change; the person closes it
+    s.agent = lambda settings, case: _decide(case, "NO_CHANGE", "nothing is wrong")
+    assert "Reported as inc_" in post("/report-incident", pipeline_id="trips", source_id="rides", period=DAY,
+                                      text="fares look low")
+    assert "Refused" in post("/report-incident", pipeline_id="trips", source_id="nope", period=DAY, text="x")
+    [rep] = s.store.incidents("check_family='person'")
+    s.work()
+    html = route(paths, "/incidents")[1]
+    assert rep["incident_id"] in html and ">Close&hellip;<" in html
+    assert "is closed" in post("/incident-action", action="resolve", incident_id=rep["incident_id"], note="checked")
+    assert s.store.incident(rep["incident_id"])["resolution"] == "resolved_by_person"
+    assert "resolved (closed by a person)" in route(paths, "/incidents")[1]
+    # the health page counts the new endings as their own outcomes
+    q = route(paths, "/health/quality")[1]
+    assert ">closed by a person<" in q and ">contained<" in q and "contained, pending confirmation" not in q
+    assert "hygiene" in q                                        # the hygiene family is in the coverage grid
+    assert "full rebuild" in route(paths, "/")[1]                # the load mode of each pipeline
+
+
+def test_the_incidents_page_offers_heal_this_for_a_backlog_incident(tmp_path):
+    from pipeline_agent.dashboard.data import Paths
+    from pipeline_agent.dashboard.pages import route
+    for m in ("trips", "trips.pipeline"):
+        sys.modules.pop(m, None)
+    s = Sys(tmp_path)
+    try:
+        rename(s.rides())
+        s.detect()
+        inc = s.inc(RENAMED)
+        html = route(Paths.from_workspace(s.ws), "/incidents")[1]
+        assert "open (found at first evaluation)" in html and "Heal this&hellip;" in html
+        assert f'name="incident_id" value="{inc["incident_id"]}"' in html and 'name="action" value="heal_this"' in html
+        assert "Heal this&hellip;" not in route(Paths.from_workspace(s.ws), "/incidents", {}, live=False)[1]
+    finally:
+        s.stop()
+        for m in ("trips", "trips.pipeline"):
+            sys.modules.pop(m, None)

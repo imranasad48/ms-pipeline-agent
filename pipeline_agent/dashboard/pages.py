@@ -19,7 +19,8 @@ from .governance import (assemble_governance, audit_stats, audit_table, load_con
                          render_governance)
 from .layout import (Links, Raw, a, bars, code, fmt_int, fmt_ts, fmt_utc, heading, not_found, page, sev, static_name,
                      status_class, table, tag)
-from .render import INCIDENT_HEADERS, incident_rows, pipelines_table, render, state_tag
+from .render import (INCIDENT_HEADERS, decisions_card, incident_rows, pipelines_table, render, report_card,
+                     state_tag)
 
 MAX_INCIDENT_ROWS = 500
 FILTER_LABEL = {"severity": "severity", "pipeline": "pipeline", "source": "source", "family": "check family", "period": "source period", "state": "state"}
@@ -307,11 +308,17 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
     op = _open(filter_incidents(df, {"pipeline": pid}))
     op = op.sort_values(["period", "severity"], ascending=[False, True]) if len(op) else op
     hist = [r for r in d.get("audit", []) if r["pipeline_id"] == pid]
-    sources = ", ".join(f"<code>{e(x)}</code>" for x in p["sources"]) or "&mdash;"
+    sources = ", ".join(f"<code>{e(x)}</code>" + (' <span class="muted">(shared: declared once in '
+                                                    'contracts/shared/sources.yaml)</span>'
+                                                    if x in p.get("shared", ()) else "")
+                        for x in p["sources"]) or "&mdash;"
+    mode = "incremental: a run replaces only the periods whose files changed" if p.get("load_mode") == "incremental" \
+        else "full rebuild at every run"
     contract = ('<section class="card"><h2>Contract</h2><dl class="kv">'
                 f'<dt>version</dt><dd>v{e(str(p["version"]))}</dd>'
                 f'<dt>sources</dt><dd>{sources}</dd>'
                 f'<dt>destination</dt><dd><code>{e(p["destination"] or "-")}</code></dd>'
+                f'<dt>load mode</dt><dd>{e(mode)}</dd>'
                 f'<dt>validation checks</dt><dd>{len(c["checks"])}</dd>'
                 f'<dt>manifest</dt><dd><code>contracts/{e(c["file"])}</code></dd></dl>'
                 f'<p><a href="{e(links.governance(pid))}">Full contract on Governance &rarr;</a></p></section>')
@@ -401,7 +408,7 @@ def render_incidents(df: pd.DataFrame, filters: dict, pipelines: list[str], now=
     sev_counts = {s: int((op["severity"] == s).sum()) if len(op) else 0 for s in SEVERITIES}
     shown = op.head(MAX_INCIDENT_ROWS).to_dict("records")
     body = [heading("Incidents", f"{len(op_all)} open of {len(df)} recorded."),
-            holds_card(holds or {}, links, live),
+            holds_card(holds or {}, links, live), decisions_card(shown, links, live),
             '<section class="card">', _filter_form(op_all, filters, pipelines, links),
             _active_filters(filters, links),
             "".join(f'<p class="warn">{e(x)}</p>' for x in problems), "</section>",
@@ -415,6 +422,7 @@ def render_incidents(df: pd.DataFrame, filters: dict, pipelines: list[str], now=
                   [r + [Raw(f'<span class="nowrap">{e(fmt_ts(x["detected_at"]))}</span>')]
                    for r, x in zip(incident_rows(shown, links), shown)],
                   empty="No open incidents for this filter."), "</section>",
+            report_card(sorted(pipelines), live),
             '<section class="card"><h2>Recently resolved</h2>',
             table(["period", "state", "pipeline", "check", "why", "id"],
                   [[r["period"], state_tag(r), a(links.pipeline(r["pipeline_id"]), r["pipeline_id"]),
