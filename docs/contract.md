@@ -66,6 +66,7 @@ destination: {type: sqlite, table: rentals, path: "${WAREHOUSE_DB}", load_time_c
 | `build` | no | `{test_db, attempts_used, status}` from the generation run |
 | `quarantine` | no (runtime contracts) | row rules that **contain** instead of block, per source ([Quarantine](#quarantine)). Absent by default: a new pipeline blocks |
 | `optional_columns` | no (runtime contracts) | `{source id: [column, ...]}`: columns of that source's `expected_schema` a file may lack ([Optional columns](#optional-columns)) |
+| `ignored_columns` | no (runtime contracts) | `{source id: [column, ...]}`: columns the source delivers that a person decided this pipeline does not load ([A new column](#a-new-column)) |
 
 ## Quarantine
 
@@ -123,6 +124,27 @@ this pipeline. Marking a column optional is a contract change a person approves;
 it only when **nothing uses the column**: the pipeline is run with the column removed from every
 file and with the column filled in every record, and both runs must pass every check and build the
 same table. If a destination column or a check depends on it, the incident is escalated instead.
+A column a proposal itself adds to `expected_schema` (see below) may be optional without that
+proof: files from before it appeared do not have it.
+
+## A new column
+
+When a file carries a column the contract does not know, a person decides (the treatment policy's
+default for this kind of finding is "ask me first"); until then the pipeline loads as before.
+
+* **Ignore it**: the column is recorded under `ignored_columns` (never a column of
+  `expected_schema`), the contract's version is raised and its change_log names the person. The
+  pipeline module is unchanged; the staged contract is validated on the full data before it is
+  installed. Detection does not raise the column again for this pipeline.
+* **Load it**: the healing agent proposes the change (the column in `expected_schema` and
+  `optional_columns`, carried through the pipeline into the destination). Validation proves that
+  every column the table had is unchanged, row for row, and that the added column holds exactly
+  the delivered values. A person approves the proposal like any other.
+
+```yaml
+ignored_columns:
+  shipments: [driver_note]
+```
 
 ## Source
 

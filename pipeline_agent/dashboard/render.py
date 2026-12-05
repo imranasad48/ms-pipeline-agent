@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 from html import escape as e
 
+from .. import plain as P
 from .data import state_label
 from .governance import audit_table
 from .layout import (Links, Raw, a, code, diff_files, diff_html, fmt_int, fmt_ts, fmt_utc, heading,  # noqa: F401
@@ -150,6 +151,7 @@ def incident_rows(records: list[dict], links: Links, with_pipeline: bool = True)
 
 INCIDENT_HEADERS = ["period", "severity", "state", "pipeline", "source", "check", "family", "id"]
 HELD_NOTE = "the load of this source period is held"
+ASK_NOTE, BLOCK_NOTE = "says to ask first", "the load is blocked until a person decides"
 
 
 def incident_action(r: dict) -> Raw:
@@ -177,6 +179,20 @@ def incident_action(r: dict) -> Raw:
     elif str(r.get("check_family") or "") == "person" and status != "resolved":
         out.append(form("resolve", "Close", "You reported this incident; only a person closes it. Recorded with your "
                         "name.", "What was done about it (optional)"))
+    elif str(r.get("check_id") or "").startswith("schema.new_column:") and status in ("open", "escalated", "heal_failed") \
+            and int(r.get("needs_human") or 0):
+        col = e(str(r["check_id"]).split(":", 1)[1])
+        out.append(form("load_column", "Load it", f"The system works out how to add <b>{col}</b> to the pipeline and "
+                        "its table, with the values as delivered, and shows you the change. Nothing is installed "
+                        "until you approve it.", None, "approve"))
+        out.append(form("ignore_column", "Ignore it", f"<b>{col}</b> is recorded in the pipeline's contract as known "
+                        "and not loaded. The table stays as it is and this is not raised again. Recorded with your "
+                        "name.", None))
+    elif status in ("open", "escalated") and any(n in str(r.get("reason") or "") for n in (ASK_NOTE, BLOCK_NOTE)):
+        out.append(form("heal_this", "Propose a fix", "The system examines it and proposes a change you approve or "
+                        "reject. Nothing is installed without you.", None))
+        out.append(form("resolve", "Close", "Nothing needs to change. The finding is closed with your name and is "
+                        "not raised again for the same data.", "Why (optional)"))
     elif status == "open" and int(r.get("backlog") or 0) or (
             status == "escalated" and HELD_NOTE in str(r.get("reason") or "")):
         out.append(form("heal_this", "Heal this", "Send this incident through the normal queue: triage, then the "
@@ -194,7 +210,8 @@ def decisions_card(records: list, links: Links, live: bool) -> str:
         items.append('<div class="decision"><div class="what">'
                      f'{state_tag(r)} {a(links.pipeline(r["pipeline_id"]), r["pipeline_id"])} &middot; '
                      f'{e(str(r["source_id"]))} &middot; {e(str(r["period"]))} &middot; <code>{e(str(r["check_id"]))}</code> '
-                     f'<span class="muted"><code>{e(str(r["incident_id"]))}</code></span></div>'
+                     f'<span class="muted"><code>{e(str(r["incident_id"]))}</code></span>'
+                     f'<div class="muted">{e(P.seen(r))}</div></div>'
                      + (f'<div class="actions">{act}</div>' if live else "") + "</div>")
     if not items:
         return ""

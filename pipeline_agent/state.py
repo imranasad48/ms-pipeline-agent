@@ -51,7 +51,7 @@ GONE, FIXED, NO_CHANGE = "condition_gone", "fix_verified", "no_change_needed"
 CONFIRMED_BAD, RELEASED, BY_PERSON = "contained_confirmed", "released", "resolved_by_person"
 # the workspace's treatment policy says this kind of finding is only recorded
 RECORDED = "recorded"
-ACCEPTED = (FIXED, NO_CHANGE, CONFIRMED_BAD, RELEASED, RECORDED)   # the same evidence never raises the incident again
+ACCEPTED = (FIXED, NO_CHANGE, CONFIRMED_BAD, RELEASED, RECORDED, BY_PERSON)   # the same evidence never raises the incident again
 # ended by the system with no person involved: what the "handled automatically" feed lists (feed.py)
 QUIET = (GONE, NO_CHANGE, RECORDED)
 

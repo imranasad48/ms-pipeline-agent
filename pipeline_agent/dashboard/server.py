@@ -302,6 +302,10 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 said = {"heal_this": f"{iid} is queued for healing.",
                         "confirm": f"{iid}: the rows stay set aside; the incident is closed.",
                         "release": f"{iid}: the rule was removed; the rows load with the pipeline's next run.",
+                        "load_column": "The system is working out how to add the column; the change will be shown "
+                                       "to you for approval.",
+                        "ignore_column": f"The column {out.get('column', '')} is recorded as known and not loaded; "
+                                         "it will not be raised again.",
                         "resolve": f"{iid} is closed."}.get(action, f"{iid}: {out.get('status', 'done')}")
                 return self._redirect(said + " The decision is recorded.")
             except (SystemExit, KeyError, ValueError) as ex:

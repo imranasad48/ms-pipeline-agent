@@ -340,12 +340,88 @@ def added_optional(case) -> list:
                   if c not in (old.get(s) or []))
 
 
+def added_columns(case) -> list:
+    """[(source id, column)] the staged contract declares in a source's expected_schema and the live
+    one does not: columns the proposal starts loading."""
+    try:
+        old = {s["id"]: s.get("expected_schema") or {} for s in SH.load(case.originals / case.contract_rel)["sources"]}
+        new = {s["id"]: s.get("expected_schema") or {} for s in SH.load(case.staging / case.contract_rel)["sources"]}
+    except (OSError, KeyError, TypeError, ValueError):
+        return []
+    return sorted((sid, c) for sid, sch in new.items() for c in sch if sid in old and c not in old[sid])
+
+
+def _text(v) -> str:
+    """A cell as text, for comparing what a file delivers with what a table holds."""
+    if isinstance(v, bool):
+        return str(int(v))
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v).strip()
+
+
+def column_proof(settings, case) -> dict:
+    """A proposal that starts loading a new column (the finding is that the column appeared) proves:
+    the destination the patched pipeline builds is the one it built before, row for row, in every
+    column it had; it has at least one column more; and what the added column(s) hold is what the
+    files deliver in the new column, nothing else, and not nothing. {source.column: {ok, why}}."""
+    from pipeline_agent.detection.manifest import load_manifest
+    from pipeline_agent.detection.readers import profile_file
+    from pipeline_agent.detection.schedule import _slot
+    added = set(added_columns(case))
+    wanted = [(t["source_id"], t["check_id"].split(":", 1)[1], t) for t in case.targets or [case.incident]
+              if t["check_id"].startswith("schema.new_column:")]
+    wanted = [w for w in wanted if (w[0], w[1]) in added]
+    if not wanted:
+        return {}
+    cfg = settings.detection_config()
+    tokens = tuple(cfg["nulls"]["null_tokens"])
+    specs = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
+    table, ignore = destination(case.staging / case.contract_rel)
+    old = table_rows(case.work / "baseline_warehouse.db", table, ignore)
+    new = table_rows(case.work / "patched_warehouse.db", table, ignore)
+    out = {}
+    for sid, col, inc in wanted:
+        name = f"{sid}.{col}"
+        if old is None or new is None:
+            out[name] = {"ok": False, "why": "a destination table is missing"}
+            continue
+        extra = [c for c in new[0] if c not in old[0]]
+        if [c for c in old[0] if c not in new[0]] or not extra:
+            out[name] = {"ok": False, "why": "the destination must keep every column it had and gain the new one "
+                                             f"(had {old[0]}, has {new[0]})"}
+            continue
+        keep = [new[0].index(c) for c in old[0]]
+        was, now = Counter(map(repr, old[1])), Counter(repr(tuple(r[i] for i in keep)) for r in new[1])
+        if was != now:
+            out[name] = {"ok": False, "why": "the columns the destination already had changed: "
+                                             f"{sum((was - now).values())} row(s) lost, {sum((now - was).values())} new"}
+            continue
+        delivered = set()
+        for rel in files_of(inc):
+            path = case.scoped_root / rel
+            if path.exists() and sid in specs:
+                prof = profile_file(_slot(specs[sid], case.scoped_root, rel, None, None), specs[sid], tokens)
+                delivered |= {_text(r.get(col)) for r in prof.records
+                              if r.get(col) is not None and _text(r.get(col)) not in tokens and _text(r.get(col)) != ""}
+        idx = [new[0].index(c) for c in extra]
+        loaded = {_text(r[i]) for r in new[1] for i in idx if r[i] is not None and _text(r[i]) != ""}
+        ok = loaded <= delivered and (bool(loaded) or not delivered)
+        out[name] = {"ok": ok, "added_columns": extra, "delivered_values": len(delivered), "loaded_values": len(loaded),
+                     "why": ("every column the destination had is unchanged, and the added column holds the delivered "
+                             "values") if ok else
+                            ("the added column is empty although the files deliver values" if not loaded else
+                             "the added column holds values the files do not deliver: "
+                             + ", ".join(sorted(loaded - delivered)[:5]))}
+    return out
+
+
 PROBE = {"string": "optional-column-probe", "int64": 1, "float64": 1.5, "bool": True,
          "date": "2000-01-01", "datetime": "2000-01-01T00:00:00"}
 
 
 def optional_proof(settings, case, run_pipeline) -> dict:
-    """A column may be marked optional only if nothing uses it. The patched pipeline is run twice on
+    """A column the pipeline already read may be marked optional only if nothing uses it. The patched pipeline is run twice on
     the case data: with the column removed from EVERY file of its source, and with the column
     present in every record holding a probe value of its declared type. If both runs pass every
     check and build the same table, no destination column and no check depends on the column."""
@@ -354,7 +430,13 @@ def optional_proof(settings, case, run_pipeline) -> dict:
     raw = SH.load(case.staging / case.contract_rel)
     table, ignore = destination(case.staging / case.contract_rel)
     schemas = {s["id"]: s.get("expected_schema") or {} for s in raw["sources"]}
+    new = set(added_columns(case))
     for sid, col in added_optional(case):
+        if (sid, col) in new:
+            # a column this proposal starts loading: files from before it appeared do not have it.
+            # Nothing used it before; that it is loaded as delivered is the column proof's to show.
+            out[f"{sid}.{col}"] = {"ok": True, "why": "the column is new: earlier files do not have it"}
+            continue
         runs = {}
         for name, op in (("absent", {"op": "drop_column", "source": sid, "column": col}),
                          ("present", {"op": "fill_column", "source": sid, "column": col,

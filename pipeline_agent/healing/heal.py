@@ -16,7 +16,7 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
 from .settings import Settings
 from . import triage as T
 from ..runtime import quarantine as Q
-from .verdict import (BASIS_KEY, CONTAIN_KEY, CONTAINS, FIX, SHARED_KEY, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL,
+from .verdict import (BASIS_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, SHARED_KEY, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL,
                       NO_CHANGE, PASS, POLICY, READY, SKIPPED, decide, merge_detection, select_targets, table_rows)
 
 
@@ -229,6 +229,12 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
         proofs["optional"] = T.optional_proof(settings, case, run_pipeline)
         for name, p in proofs["optional"].items():
             before[f"optional:{name}:unused"], after[f"optional:{name}:unused"] = PASS, PASS if p["ok"] else FAIL
+    if decision == FIX and case.runtime and res["results"].get("step:load") == PASS:
+        proofs["column"] = T.column_proof(settings, case)
+        if not proofs["column"]:
+            proofs.pop("column")
+        for name, p in (proofs.get("column") or {}).items():
+            before[f"{COLUMN_KEY}:{name}"], after[f"{COLUMN_KEY}:{name}"] = FAIL, PASS if p["ok"] else FAIL
     from ..contracts import shared as SH
     sh_new, sh_old = SH.path((case.staging / mrel).parent), SH.path((case.originals / mrel).parent)
     if sh_old.is_file() or sh_new.is_file():

@@ -63,6 +63,13 @@ WORKFLOW
                (keep it in `expected_schema`). Validation removes the column from every file
                and compares the table: if a destination column or a check uses it, it fails,
                so in that case ESCALATE instead.
+               A NEW column a person asked to LOAD (the instruction says so) is a FIX: declare
+               it in the source's `expected_schema`, list it under `optional_columns` for its
+               source (files from before it appeared do not have it; they read as null), carry
+               it through the pipeline unchanged and add it to the destination table and to the
+               contract check that lists the table's columns. Validation compares the table
+               with the one built before: every column it had must be unchanged, row for row,
+               and the added column must hold exactly the values the files deliver.
                A FIX MUST NOT INVENT. Changing how the data is read, named, parsed or ordered
                is a fix. Changing the VALUES themselves (converting a unit, rescaling,
                filling in, correcting) is a fix only when the delivery itself states the

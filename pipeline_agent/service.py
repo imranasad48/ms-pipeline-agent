@@ -563,7 +563,7 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
     return None
 
 
-INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve")
+INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "load_column", "ignore_column")
 
 
 def incident_action(settings, life, action: str, incident_id: str, note: str = "", channel: str = "cli",
@@ -576,6 +576,20 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
             out = life.heal_this(incident_id, decided)
             log(f"incident {incident_id}: heal this chosen via {channel}; {len(out['heal_jobs'])} job(s) queued")
             return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"]}
+        if action == "load_column":
+            out = life.load_column(incident_id, decided)
+            log(f"incident {incident_id}: load the new column chosen via {channel}; {len(out['heal_jobs'])} job(s) queued")
+            return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"]}
+        if action == "ignore_column":
+            if busy:
+                from .dashboard.jobs import GENERATING_REFUSAL
+                raise SystemExit(GENERATING_REFUSAL + " Nothing was changed.")
+            from .healing.column import ignore
+            doc = ignore(settings, life, incident_id, decided)
+            log(f"incident {incident_id}: column {doc['column']} of {doc['source_id']} recorded as known and ignored "
+                f"in the contract of {doc['pipeline_id']} via {channel}")
+            return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"],
+                    "column": doc["column"], "pipeline_id": doc["pipeline_id"], "resolution": "resolved_by_person"}
         if action == "confirm":
             inc = life.confirm_contained(incident_id, note, decided)
         elif action == "resolve":

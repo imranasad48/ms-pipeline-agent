@@ -117,16 +117,19 @@ class Manifest:
     references: tuple = ()          # Reference, as declared in this contract
     load_time_column: str | None = None   # destination column holding each row's load time
     optional: dict = field(default_factory=dict)   # source_id -> columns this pipeline accepts as absent
+    ignored: dict = field(default_factory=dict)    # source_id -> delivered columns a person decided not to load
 
     def accepts(self, source_id: str, check_id: str) -> bool:
         """True for a finding this pipeline's contract already allows: a column it marks optional
-        (``optional_columns``) being absent from a file."""
-        return accepts(self.optional, source_id, check_id)
+        (``optional_columns``) being absent from a file, or a column a person decided it does not
+        load (``ignored_columns``) being present."""
+        return accepts(self.optional, source_id, check_id, self.ignored)
 
 
-def accepts(optional: dict, source_id: str, check_id: str) -> bool:
+def accepts(optional: dict, source_id: str, check_id: str, ignored: dict | None = None) -> bool:
     kind, _, col = check_id.partition(":")
-    return kind == "schema.missing_column" and col in (optional.get(source_id) or ())
+    return ((kind == "schema.missing_column" and col in (optional.get(source_id) or ()))
+            or (kind == "schema.new_column" and col in ((ignored or {}).get(source_id) or ())))
 
 
 def compile_source(s: dict) -> SourceSpec:
@@ -180,7 +183,8 @@ def build_manifest(raw: dict, path: Path | None = None) -> Manifest:
     return Manifest(raw["pipeline_id"], tuple(compile_source(s) for s in raw["sources"]),
                     dest["table"], dest["path"], Path(path) if path else None, refs,
                     dest.get("load_time_column"),
-                    {k: tuple(v) for k, v in (raw.get("optional_columns") or {}).items()})
+                    {k: tuple(v) for k, v in (raw.get("optional_columns") or {}).items()},
+                    {k: tuple(v) for k, v in (raw.get("ignored_columns") or {}).items()})
 
 
 def load_manifest(path: Path, cfg: dict | None = None) -> Manifest:

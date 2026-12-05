@@ -12,6 +12,7 @@ CONTAINS = (CONTAIN, PENDING)           # both set rows aside; PENDING leaves th
 CONTAIN_KEY = {CONTAIN: "contain:exactly_the_failing_rows", PENDING: "contain_pending:exactly_the_suspect_rows"}
 BASIS_KEY = "fix:changed_values_have_a_stated_basis"
 SHARED_KEY = "policy:shared_sources_unchanged"
+COLUMN_KEY = "load_column:added_as_delivered_nothing_else_changed"
 PASS, FAIL, SKIPPED = "pass", "fail", "skipped"
 
 

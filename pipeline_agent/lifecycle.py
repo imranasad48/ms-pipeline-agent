@@ -105,6 +105,9 @@ def by_person(inc: dict) -> bool:
 
 OWNED = "owned:"                              # meta key prefix: this occurrence is a person's to close
 ASKED_REASON = "a person asked for this to be treated differently"
+NEW_COLUMN = "schema.new_column"
+ASK_NOTE = "says to ask first"                # in the reason of an incident that waits because the policy asks
+BLOCK_NOTE = "the load is blocked until a person decides"
 NOTICE = "NOTICE"                             # an alert that carries its own plain-language text
 
 
@@ -208,16 +211,17 @@ def source_pipelines(contracts_dir) -> dict:
     return out
 
 
-def optional_columns(contracts_dir) -> dict:
-    """{pipeline id: {source id: [columns the contract marks optional]}} from the contracts as written."""
+def optional_columns(contracts_dir, key: str = "optional_columns") -> dict:
+    """{pipeline id: {source id: [columns the contract marks optional]}} from the contracts as written
+    (``key="ignored_columns"``: the delivered columns a person decided the pipeline does not load)."""
     out: dict = {}
     for p in sorted(Path(contracts_dir).glob("*.yaml")):
         try:
             raw = SH.load(p) or {}
         except (OSError, yaml.YAMLError):
             continue
-        if isinstance(raw.get("optional_columns"), dict):
-            out[str(raw.get("pipeline_id") or p.stem)] = {k: list(v or []) for k, v in raw["optional_columns"].items()}
+        if isinstance(raw.get(key), dict):
+            out[str(raw.get("pipeline_id") or p.stem)] = {k: list(v or []) for k, v in raw[key].items()}
     return out
 
 
@@ -251,6 +255,7 @@ class Lifecycle:
         out = PassSummary()
         pipes_of = source_pipelines(self.contracts_dir)
         optional = optional_columns(self.contracts_dir)
+        ignored = optional_columns(self.contracts_dir, "ignored_columns")
         from .detection.manifest import accepts
         with self.store.tx() as con:
             seen = self.store.sources_seen()
@@ -263,7 +268,8 @@ class Lifecycle:
                     ev = {r: (u.get("evidence") or {}).get(r) for r in f.get("files") or []}
                     findings.append({**f, "fingerprint": S.evidence_fingerprint(ev, None if ev else u.get("extra"))})
                 for pid in pipes_of.get(src, []):
-                    mine = [f for f in findings if not accepts(optional.get(pid, {}), src, f["check_id"])]
+                    mine = [f for f in findings
+                            if not accepts(optional.get(pid, {}), src, f["check_id"], ignored.get(pid, {}))]
                     r, gone = self._reconcile(pid, src, period, mine, backlog, u.get("cause", "data"),
                                               verifying or set())
                     raised_by_unit.setdefault((src, period), []).extend(r)
@@ -903,7 +909,45 @@ class Lifecycle:
             if inc["status"] == S.PROPOSAL_READY:
                 self._supersede(inc.get("proposal_id"), "the person who reported the incident closed it")
             self.store.transition(incident_id, S.RESOLVED, self._said("closed by", decided, note),
-                                  resolution=S.BY_PERSON, needs_human=0)
+                                  resolution=S.BY_PERSON, needs_human=0,
+                                  # a check's finding a person closed is not raised again on the same evidence
+                                  accepted_fingerprint=None if by_person(inc) else inc["fingerprint"])
+        return self.store.incident(incident_id)
+
+    # ---- a new column: a person decides (healing/column.py)
+    def new_column(self, incident_id: str) -> tuple[dict, str]:
+        """(the incident, the column) of a new-column finding that waits for a person's decision."""
+        inc = self._mine(incident_id)
+        kind, _, col = inc["check_id"].partition(":")
+        if kind != NEW_COLUMN or not col:
+            raise ValueError(f"{incident_id} is not about a new column")
+        if inc["status"] == S.RESOLVED:
+            raise ValueError(f"{incident_id} is already closed")
+        if inc["status"] in (S.HEAL_QUEUED, S.HEALING, S.APPLIED, S.VERIFYING, S.PROPOSAL_READY):
+            raise ValueError(f"{incident_id} is {inc['status']}: a decision about it is already being carried out")
+        return inc, col
+
+    def load_column(self, incident_id: str, decided: dict | None = None) -> dict:
+        """"Load it": the agent proposes adding the column through contract, pipeline and
+        destination; a person approves the proposal like any other."""
+        inc, col = self.new_column(incident_id)
+        self._own(inc, "ask", decided)                    # so a finding that was only recorded can be sent on too
+        return self.treat_differently(
+            incident_id,
+            f"Load the new column `{col}` of source `{inc['source_id']}`: declare it in the contract, carry it "
+            "through the pipeline and add it to the destination table with the values exactly as delivered. Files "
+            "delivered before the column appeared do not have it: for their rows the column is empty, and that must "
+            "not be raised as a missing column. Change nothing else about the table.", decided)
+
+    def column_ignored(self, incident_id: str, decided: dict | None = None, detail: str = "") -> dict:
+        """"Ignore it" was carried out (healing/column.py recorded the column in the contract as
+        known and ignored): the incident is closed by that person's decision."""
+        inc, col = self.new_column(incident_id)
+        with self.store.tx():
+            self.store.transition(incident_id, S.RESOLVED,
+                                  (self._said(f"the column {col} is known and not loaded: decided by", decided)
+                                   + (f" ({detail})" if detail else ""))[:500],
+                                  resolution=S.BY_PERSON, accepted_fingerprint=inc["fingerprint"], needs_human=0)
         return self.store.incident(incident_id)
 
     def heal_this(self, incident_id: str, decided: dict | None = None) -> dict:

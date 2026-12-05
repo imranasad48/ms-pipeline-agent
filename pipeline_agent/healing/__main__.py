@@ -69,8 +69,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("report", help="report an incident no check raised; only a person closes it")
     p.add_argument("--pipeline", required=True); p.add_argument("--source", required=True)
     p.add_argument("--period", required=True); p.add_argument("--text", required=True, help="what you saw")
-    p = sub.add_parser("resolve", help="close an incident a person reported")
+    p = sub.add_parser("resolve", help="close an incident a person reported, or one that waits for a person")
     p.add_argument("incident_id"); p.add_argument("--note", default="")
+    p = sub.add_parser("column", help="decide about a new column: load it (the agent proposes adding it; you "
+                                      "approve) or ignore it (recorded in the contract; not raised again)")
+    p.add_argument("incident_id"); p.add_argument("decision", choices=["load", "ignore"])
     p = sub.add_parser("handled", help="what the system handled without a person (the feed), newest first")
     p.add_argument("--all", action="store_true", help="also what somebody has already looked at")
     p = sub.add_parser("ack", help="mark entries of the feed as seen by you")
@@ -148,15 +151,15 @@ def main(argv=None) -> int:
             except (KeyError, ValueError) as ex:
                 raise SystemExit(f"{ex}") from None
         print(f"{a.incident_id}: the hold is released; the next run of its pipeline loads. The incident stays open.")
-    elif a.cmd in ("this", "confirm", "release", "resolve"):
-        action = "heal_this" if a.cmd == "this" else a.cmd
+    elif a.cmd in ("this", "confirm", "release", "resolve", "column"):
+        action = {"this": "heal_this", "column": f"{getattr(a, 'decision', '')}_column"}.get(a.cmd, a.cmd)
         note = getattr(a, "note", "")
         via = _service(a)
         if via is not None:
             out = via.post("/internal/incidents/action", {"action": action, "incident_id": a.incident_id, "note": note})
         else:
             from ..service import incident_action
-            if action == "release":
+            if action in ("release", "ignore_column"):
                 from pipeline_agent.dashboard.jobs import refuse_if_generating
                 refuse_if_generating(s.proposals_dir.parent / "jobs")
             out = incident_action(s, s.lifecycle(), action, a.incident_id, note, "cli")
@@ -166,6 +169,10 @@ def main(argv=None) -> int:
                "release": f"{a.incident_id}: released; rule(s) {', '.join(out.get('rules') or [])} removed from the "
                           f"contract of {out.get('pipeline_id')}; its next run loads the rows"
                           + (f" (run {out['run_id']} started)" if out.get("run_id") else ""),
+               "load_column": f"{a.incident_id}: the agent will propose adding the column; you approve or reject the "
+                              "proposal" + ("" if via is not None else " (it runs when the service is up)"),
+               "ignore_column": f"{a.incident_id}: column {out.get('column')} is recorded in the contract of "
+                                f"{out.get('pipeline_id')} as known and not loaded; it is not raised again",
                "resolve": f"{a.incident_id}: closed by you"}[action])
     elif a.cmd == "handled":
         from .. import feed

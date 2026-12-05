@@ -23,7 +23,7 @@ ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "sources",
             "references", "steps", "validation_checks", "destination", "build", "change_log",
-            "orchestration", "quarantine", "optional_columns"}
+            "orchestration", "quarantine", "optional_columns", "ignored_columns"}
 QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded")
 QUARANTINE_KEYS = {"id", "source", "rule", "column", "columns", "min", "max", "min_exclusive",
                    "max_exclusive", "parent", "min_run", "max_fraction", "description"}
@@ -435,8 +435,8 @@ def validate_contract(raw) -> list:
             e.at("destination.mode", "only for runtime contracts (with `orchestration`)")
     if "build" in raw:
         e.keys("build", raw["build"], BUILD_KEYS)
-    if ("quarantine" in raw or "optional_columns" in raw) and not runtime:
-        e.at("quarantine" if "quarantine" in raw else "optional_columns",
+    if any(k in raw for k in ("quarantine", "optional_columns", "ignored_columns")) and not runtime:
+        e.at(next(k for k in ("quarantine", "optional_columns", "ignored_columns") if k in raw),
              "only for runtime contracts (with `orchestration`)")
     elif runtime:
         _containment(e, raw)
@@ -464,6 +464,24 @@ def _containment(e: _Errors, raw: dict) -> None:
                     for c in cols:
                         if c not in schema:
                             e.at(w, f"{c!r} is not in the source's expected_schema")
+    ign = raw.get("ignored_columns")
+    if ign is not None:
+        # columns a source delivers that a person decided this pipeline does not load: known, and
+        # not raised as a new column again
+        if not isinstance(ign, dict):
+            e.at("ignored_columns", "must be a mapping {source id: [column, ...]}")
+        else:
+            for sid, cols in ign.items():
+                w = f"ignored_columns.{sid}"
+                if sid not in srcs:
+                    e.at(w, "is not a source of this contract")
+                elif not isinstance(cols, list) or not cols or not all(isinstance(c, str) and c for c in cols):
+                    e.at(w, "must be a non-empty list of column names")
+                else:
+                    schema = srcs[sid].get("expected_schema") or {}
+                    for c in cols:
+                        if c in schema:
+                            e.at(w, f"{c!r} is in the source's expected_schema: a column is either loaded or ignored")
     rules = raw.get("quarantine")
     if rules is None:
         return
