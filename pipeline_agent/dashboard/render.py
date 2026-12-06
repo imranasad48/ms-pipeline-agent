@@ -145,11 +145,16 @@ def state_tag(r: dict) -> Raw:
 def incident_rows(records: list[dict], links: Links, with_pipeline: bool = True) -> list[list]:
     return [[r["period"], sev(r["severity"]), state_tag(r),
              *([a(links.pipeline(r["pipeline_id"]), r["pipeline_id"])] if with_pipeline else []),
-             r["source_id"], code(r["check_id"]), r.get("check_family", ""), code(r["incident_id"])]
+             r["source_id"], what_cell(r["check_id"]), r.get("check_family", ""), code(r["incident_id"])]
             for r in records]
 
 
-INCIDENT_HEADERS = ["period", "severity", "state", "pipeline", "source", "check", "family", "id"]
+def what_cell(check_id: str) -> Raw:
+    """What an incident is about, in plain words, with the check's own id small beneath."""
+    return Raw(f'{e(P.name(check_id))}<br><span class="muted small">{code(check_id)}</span>')
+
+
+INCIDENT_HEADERS = ["period", "severity", "state", "pipeline", "source", "what was seen", "family", "id"]
 HELD_NOTE = "the load of this source period is held"
 ASK_NOTE, BLOCK_NOTE = "says to ask first", "the load is blocked until a person decides"
 
@@ -305,18 +310,18 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
     s += [f'<section class=card><h2>Pipelines <a class="more" href="{e(links.pipelines())}">all pipelines &rarr;</a></h2>',
           pipelines_table(d["pipelines"], inc.get("by_pipeline", {}), links), "</section>"]
 
-    other = ", ".join(f"{e(k)}={v}" for k, v in sorted(inc["status_counts"].items())) or "none"
+    other = ", ".join(f"{v} {e(P.state({'status': k}))}" for k, v in sorted(inc["status_counts"].items())) or "none"
     s += [f'<section class=card><h2>Open incidents <a class="more" href="{e(links.incidents())}">all incidents &rarr;</a></h2>',
           f'<p class="sub">{inc["open"]} open of {inc["total"]} recorded'
           + (f" &middot; {inc['needs_human']} need a human" if inc.get("needs_human") else "")
           + (f" &middot; periods {e(inc['date_range'][0])} &rarr; {e(inc['date_range'][1])}"
-             if inc["date_range"] else "") + f"; by state: {other}</p>",
+             if inc["date_range"] else "") + f" &middot; {other}</p>",
           "<h3>Most recent open</h3>",
           table(INCIDENT_HEADERS, incident_rows(inc["recent_open"][:8], links), empty="No open incidents."),
           "<h3>Recently resolved</h3>",
-          table(["period", "state", "pipeline", "check", "id"],
+          table(["period", "how it ended", "pipeline", "what was seen", "id"],
                 [[r["period"], state_tag(r), a(links.pipeline(r["pipeline_id"]), r["pipeline_id"]),
-                  code(r["check_id"]), code(r["incident_id"])] for r in inc.get("recent_closed", [])[:5]],
+                  what_cell(r["check_id"]), code(r["incident_id"])] for r in inc.get("recent_closed", [])[:5]],
                 empty="Nothing resolved yet."),
           "</section>"]
 

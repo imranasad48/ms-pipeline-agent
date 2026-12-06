@@ -138,7 +138,7 @@ def state_label(r: dict) -> str:
     """The life-cycle state as shown: the state, plus who has to act."""
     s = str(r.get("status") or "")
     if s == RESOLVED:
-        return {"condition_gone": "resolved (condition gone)", "fix_verified": "resolved (fix verified)",
+        return {"condition_gone": "resolved (went away by itself)", "fix_verified": "resolved (fix verified)",
                 "no_change_needed": "resolved (no change needed)",
                 "contained_confirmed": "resolved (rows set aside, confirmed bad)",
                 "released": "resolved (rows released: the values are real)",

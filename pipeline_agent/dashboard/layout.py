@@ -96,6 +96,7 @@ details{margin:var(--s2) 0}summary{cursor:pointer}details.card>summary{font-weig
 blockquote.prompt{margin:0 0 var(--s2);padding:var(--s2) var(--s3);border-left:3px solid var(--line);white-space:pre-wrap;color:var(--ink-2)}
 pre.log{background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s2) var(--s3);font:var(--t-xs)/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow-y:auto;margin:0}
 pre.log.small{max-height:240px}
+span.small{font-size:12px}
 .jobbar{display:flex;justify-content:space-between;align-items:center;gap:var(--s4);flex-wrap:wrap;margin-bottom:var(--s3)}
 form.inline{margin:0}textarea.prompt-input{width:100%;max-width:820px;height:120px}
 input[type=text]{min-width:280px}input[type=checkbox]{margin:2px 0 0}

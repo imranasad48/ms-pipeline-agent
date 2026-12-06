@@ -68,6 +68,15 @@ def name(check_id: str) -> str:
     return KINDS[k][0] if k in KINDS else k.replace("_", " ").replace(".", ": ")
 
 
+def in_general(kind: str) -> str:
+    """What a kind of finding is, with no particular column named."""
+    text = KINDS[kind][1]
+    for a, b in ((" ({col})", ""), (" (same key: {col})", ""), (": {col}.", "."), ("The column {col} has", "A column has"),
+                 ("Every value of {col} is", "Every value of a column is"), ("{col}", "a column")):
+        text = text.replace(a, b)
+    return text
+
+
 def _obs(inc: dict) -> dict:
     try:
         return json.loads(inc.get("observed_json") or "{}") or {}

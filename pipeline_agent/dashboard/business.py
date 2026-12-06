@@ -11,6 +11,7 @@ from .. import clock as CK
 from .data import Paths
 from .layout import Links, Raw, fmt_ts, heading, page, table, tag
 
+FIRST_SHOWN = 20          # with every rule mixed: the newest few; one rule chosen: MAX_SHOWN
 MAX_SHOWN = 60
 
 
@@ -29,7 +30,7 @@ def summary(paths: Paths) -> dict:
 
 
 def _entity(a: dict) -> str:
-    return ", ".join(f"{k} {v}" for k, v in (a.get("entity") or {}).items())
+    return ", ".join(f"{str(k).replace('_', ' ')} {v}" for k, v in (a.get("entity") or {}).items())
 
 
 def _alert(a: dict, live: bool) -> str:
@@ -154,16 +155,16 @@ def render_business(paths: Paths, pipelines: list, query: dict | None = None, no
                     "the event is real. They are not data errors: nothing here is corrected, set aside or healed, "
                     "and only a person closes an alert.")
             + (f'<section class="card notice err">The rules file cannot be read: {e(err)}</section>' if err else "")
-            + f'<section class="card business"><h2>Alerts <span class="more muted">{len(items):,} shown</span></h2>{chips}'
-            + ("".join(_alert(a, live) for a in items[:MAX_SHOWN])
-               or '<p class="empty">No business alert here.</p>')
-            + (f'<p class="muted">{len(items) - MAX_SHOWN:,} more: choose one rule below to narrow the list.</p>'
-               if len(items) > MAX_SHOWN else "") + "</section>"
             + '<section class="card"><h2>The rules</h2>'
             + (f'<p class="sub">Dates “in the past” are judged against the workspace clock: {e(ck.date().isoformat())}.</p>'
                if ck else "")
             + table(["rule", "when it happens", "alerts", ""], rule_rows,
                     empty="No business rule yet. Add one below, or with `pa business add`.") + "</section>"
+            + f'<section class="card business"><h2>Alerts <span class="more muted">{min(len(items), MAX_SHOWN if rule else FIRST_SHOWN):,} of {len(items):,} shown, newest first</span></h2>{chips}'
+            + ("".join(_alert(a, live) for a in items[:MAX_SHOWN if rule else FIRST_SHOWN])
+               or '<p class="empty">No business alert here.</p>')
+            + (f'<p class="muted">{len(items) - (MAX_SHOWN if rule else FIRST_SHOWN):,} more: choose one rule in the '
+               'table above to see its alerts.</p>' if len(items) > (MAX_SHOWN if rule else FIRST_SHOWN) else "") + "</section>"
             + (_rule_form(tables) if live else "")
             + f'<section class="card"><h2>Every change to the rules</h2>{hist}</section>')
     return page("Business alerts", "business", body, links, now)

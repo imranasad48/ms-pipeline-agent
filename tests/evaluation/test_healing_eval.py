@@ -124,3 +124,53 @@ def test_a_missing_column_nothing_uses_expects_the_optional_column_fix():
 def test_an_informational_finding_takes_no_action():
     r = _score("t_fix", None, {"no_change_true": True}, plan={"job_id": None, "info_only": True})
     assert (r["outcome_class"], r["expected_ii"], r["correct_ii"], r["correct_i"]) == ("NONE", "NO_CHANGE", "yes", "no")
+
+
+# ------------------------------------------------------------------ the V1 additions
+def test_a_new_column_is_correct_when_the_system_asks_and_both_decisions_do_what_they_say():
+    plan = {"job_id": None, "asks": True, "new_column": "helmet"}
+    good = {"ignore": {"ok": True}, "load": {"ok": True, "added_columns": ["helmet"], "values_exactly_the_delivered": True}}
+    r = _score("t_fix", None, {"no_change_true": True, "new_column": good}, plan=plan)
+    assert (r["outcome_class"], r["expected_i"], r["expected_ii"], r["correct_i"], r["correct_ii"]) == ("ASK", "ASK", "ASK", "yes", "yes")
+    assert "ignore: tables identical to clean" in r["ground_truth"] and "plus helmet with exactly the delivered" in r["ground_truth"]
+    for bad in ({**good, "ignore": {"ok": False}}, {**good, "load": {"ok": False, "verdict": "ESCALATED"}}, None):
+        assert _score("t_fix", None, {"no_change_true": True, "new_column": bad}, plan=plan)["correct_ii"] == "no"
+    # while it waits, the pipeline must load as before
+    assert _score("t_fix", None, {"new_column": good, "as_operated": {"held": False, "loaded": True, "vs_clean": WRONG}},
+                  plan=plan)["correct_ii"] == "no"
+
+
+def test_a_case_that_ended_without_a_person_must_be_in_the_feed_and_the_digest():
+    gt = {"no_change_true": True, "quiet": {"ended_without_a_person": 1, "in_feed": 1, "in_digest": 1, "ok": True}}
+    r = _score("t_fix", HE.NO_CHANGE, gt)
+    assert r["correct_ii"] == "yes" and r["in_feed_and_digest"] == "yes" and "feed and the digest" in r["ground_truth"]
+    gt["quiet"] = {"ended_without_a_person": 1, "in_feed": 1, "in_digest": 0, "ok": False}
+    r = _score("t_fix", HE.NO_CHANGE, gt)
+    assert r["correct_ii"] == "no" and r["in_feed_and_digest"] == "no"
+
+
+def test_a_real_event_is_correct_when_a_covering_rule_raises_an_alert_and_nothing_flags_or_alters_it():
+    op = {"as_operated": {"held": False, "loaded": True, "vs_clean": WRONG}}
+    b = {"rules": 2, "covered": True, "flagged_as_data_error": [], "altered": False, "on_tables_of_the_source": 3,
+         "rules_raising": ["late"]}
+
+    def s(**over):
+        return _score("t_event", HE.ESCALATED, {**op, "business": {**b, **over}}, kind="domain_event")
+    assert s()["correct_ii"] == "yes" and s()["business_alerts"] == 3 and "3 business alert(s) raised (late)" in s()["ground_truth"]
+    assert s(on_tables_of_the_source=0)["correct_ii"] == "no"                 # a rule covers it and stayed silent
+    assert s(covered=False, on_tables_of_the_source=0)["correct_ii"] == "yes"  # no rule covers it
+    assert s(flagged_as_data_error=["value_range.out_of_bounds:x"])["correct_ii"] == "no"
+    assert s(altered=True)["correct_ii"] == "no"
+    assert _score("t_event", HE.READY, {**op, "business": b, "apply": {"ok": True}}, decision="FIX",
+                  kind="domain_event")["correct_ii"] == "no"
+
+
+def test_clean_tables_plus_a_column_is_told_from_any_other_difference():
+    from collections import Counter
+    ref = {"trips": {"columns": ["id", "km"], "rows": Counter({(1, 2.0): 1, (2, 3.0): 1})}}
+    got = {"trips": {"columns": ["id", "km", "helmet"], "rows": Counter({(1, 2.0, None): 1, (2, 3.0, "yes"): 1})}}
+    p = HE._plus_column(ref, got)["trips"]
+    assert p["same_in_old_columns"] and p["added"] == ["helmet"] and p["values"] == Counter({"yes": 1})
+    got["trips"]["rows"] = Counter({(1, 2.5, None): 1, (2, 3.0, "yes"): 1})
+    assert not HE._plus_column(ref, got)["trips"]["same_in_old_columns"]
+    assert not HE._plus_column(ref, {"trips": {"columns": ["id"], "rows": Counter({(1,): 1})}})["trips"]["same_in_old_columns"]

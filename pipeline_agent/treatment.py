@@ -156,7 +156,7 @@ class Policy:
         default is to record)."""
         def default(k):
             return RECORD if k in informational and default_for(k) == PROPOSE else default_for(k)
-        return [{"kind": k, "name": P.KINDS[k][0], "seen": P.KINDS[k][1].replace("{col}", "a column"),
+        return [{"kind": k, "name": P.KINDS[k][0], "seen": P.in_general(k),
                  "default": default(k), "treatment": self.kinds.get(k, default(k)),
                  "set": k in self.kinds, "can_quarantine": k in QUARANTINE_KINDS,
                  "overrides": [o for o in self.overrides if o["kind"] == k]} for k in kinds()]

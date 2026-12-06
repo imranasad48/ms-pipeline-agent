@@ -249,11 +249,21 @@ def inject(t: str) -> str:
         out.append("  no check should fire: this is a real event in correct data. In the evaluation a person "
                    "reports it;")
         out.append(f"  the report ended as: {row.get('outcome', '?')}")
+        if str(row.get("business_alerts") or "").strip() not in ("", "0"):
+            out.append(f"  business alerts: {row['business_alerts']} new one(s) in the evaluation, raised by the workspace's "
+                       "business rules once the data is loaded (the Business page, `pa business alerts`); nothing is "
+                       "changed and no data incident is opened")
     else:
         out.append(f"  detection: {row.get('detected_as', '?')} on {c['source_id']}, period {_period(c, row)}"
                    f" (a detection run starts about {settle:.0f} s after the file stops changing)")
         out.append(f"  pipeline:  {_pipeline(row)}")
         out.append(f"  outcome in the evaluation: {row.get('outcome', '?')}")
+        if row.get("in_feed_and_digest") == "yes":
+            out.append("  it ends without a person: look for it under \"Handled automatically\" and in the daily digest "
+                       "(`pa alerts digest`)")
+        if str(row.get("outcome", "")).startswith("asks a person"):
+            out.append("  it waits for your decision on the incidents page: \"Load it\" (a proposal you approve) or "
+                       "\"Ignore it\" (recorded in the contract)")
     out += _clock_note(ws, c, row)
     out += ["  where: `pa status`, the dashboard's incidents and proposals pages",
             "", "take it out again with: pa evaluation demo restore"]

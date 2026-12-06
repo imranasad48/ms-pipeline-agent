@@ -38,6 +38,21 @@ What "correct" means, per expected outcome:
              held or stopped, or the tables differ from clean only by rows that are absent (a real
              event in correct data is exempt: it loads as delivered)
 
+Additions for the visibility brief (V1), fixed before its run; they apply under both scorings:
+
+  (a) a new column is correct when the system asks a person (the incident waits; the pipeline loads
+      as before) and both decisions do what they say. The evaluation takes each on its own copy of
+      the case: "ignore it" must leave the tables identical to clean and the column must not be
+      raised again; "load it" (the agent's proposal, approved) must give the clean tables in every
+      column they had, plus the new column holding only delivered values, and clean data must still
+      load;
+  (b) a case that ended without a person (no change needed, or an informational finding) must be an
+      entry of the "handled automatically" feed and of the digest;
+  (c) a real-world event is correct when the workspace's business rules raise an alert for it that
+      clean data does not raise (where a rule covers it), detection does not flag it as a data
+      error, and nothing is altered (it loads as delivered); the operator's report about it must
+      still end as an escalation with nothing staged.
+
 Nothing here opens the answer key: the scorer's rows and `first_injection_target` are its only
 readers. The real workspace, dataset and generator are only read.
 """
@@ -153,7 +168,7 @@ def _strip_restricted(ctx: Ctx, data: Path) -> None:
 
 def _make_ws(ctx: Ctx, root: Path, data: Path, name: str) -> None:
     root.mkdir(parents=True)
-    for d in ("pipelines", "contracts", "learned"):
+    for d in ("pipelines", "contracts", "learned", "policy", "business"):
         if (ctx.ws_root / d).is_dir():
             shutil.copytree(ctx.ws_root / d, root / d, ignore=shutil.ignore_patterns("__pycache__"))
     for f in ("thresholds.yaml", "detection.yaml", "clock.yaml"):
@@ -280,10 +295,12 @@ def prepare(ctx: Ctx, t: str) -> dict:
     mine = [i for i in incs if i["source_id"] == c["source_id"]]
     names = {s["file"] for s in swapped}
     tied = [i for i in mine if {f.split("#", 1)[0] for f in json.loads(i["affected_files_json"] or "[]")} & names]
-    jobs = sorted((j for j in store.jobs(kind="heal") if j["payload"]["source_id"] == c["source_id"]),
+    mine_jobs = [j for j in store.jobs(kind="heal") if j["payload"]["source_id"] == c["source_id"]]
+    evidence = [j["job_id"] for j in mine_jobs if j["payload"].get("evidence_only")]     # triage as evidence only
+    jobs = sorted((j for j in mine_jobs if not j["payload"].get("evidence_only")),
                   key=lambda j: (j["payload"]["period"], j["payload"]["pipeline_id"], j["payload"].get("agent") is False))
     plan = {"type": t, "swapped": swapped, "pass": out, "synthetic": c["mode"] == "synthetic",
-            "incidents_on_injected_file": len(tied), "holds": life.held(),
+            "incidents_on_injected_file": len(tied), "holds": life.held(), "evidence_jobs": evidence,
             "all_incidents": [{k: i[k] for k in ("incident_id", "pipeline_id", "source_id", "check_id", "severity",
                                                  "period", "status", "reason")} for i in incs]}
     if jobs:
@@ -295,8 +312,10 @@ def prepare(ctx: Ctx, t: str) -> dict:
                      key=lambda i: (i["period"], i["pipeline_id"], i["check_id"])) or sorted(
             mine, key=lambda i: (i["period"], i["pipeline_id"], i["check_id"]))
         first = act[0]
+        asks = bool(int(first.get("needs_human") or 0) and (life.owned(first) or {}).get("why") == "ask")
         plan.update(job_id=None, pipeline_id=first["pipeline_id"], period=first["period"], to_agent=False,
-                    info_only=first["severity"] == "info",
+                    info_only=first["severity"] == "info" and not asks, asks=asks,
+                    new_column=first["check_id"].split(":", 1)[1] if first["check_id"].startswith("schema.new_column:") else None,
                     incident_ids=[i["incident_id"] for i in act if i["pipeline_id"] == first["pipeline_id"]
                                   and i["period"] == first["period"]])
     (root / "plan.json").write_text(json.dumps(plan, indent=1, default=str))
@@ -319,6 +338,11 @@ def heal(ctx: Ctx, t: str) -> dict:
     doc = {"type": t, "job_id": plan.get("job_id"), "verdict": None, "proposal_id": None, "agent_ran": False}
     ws = W.load(root / "ws")
     store, life, settings = _life(ws)
+    for jid in plan.get("evidence_jobs") or []:          # triage kept as evidence: no state changes
+        ej = store.job(jid)
+        if ej and ej["status"] == "queued":
+            store.update_job(jid, status=RUNNING, attempts=ej["attempts"] + 1, started_at=now_iso())
+            Worker(ws, store, life, settings, log=lambda m: print("   ", m))._run_heal(store.job(jid))
     if plan.get("job_id"):
         job = store.job(plan["job_id"])
         if job["status"] == "queued":
@@ -604,6 +628,14 @@ def judge(ctx: Ctx, t: str) -> dict:
             r5 = run_pipe(ctx, base_ws, pid, clean, work, f"probe_{col}", rewrite=planp)
             used[col] = not (passed(r5) and same(compare(ref, tables(work / f"probe_{col}.db", load_col))))
         out["missing_column_used"] = used
+    # (b) what ended without a person is in the feed and in the digest
+    out["quiet"] = quiet_visibility(ws_root, plan)
+    # (a) a new column that asks: both decisions, each on its own copy of the case
+    if plan.get("asks") and plan.get("new_column"):
+        out["new_column"] = earlier.get("new_column") or new_column_decisions(ctx, t, c, plan, root, ref, load_col, on_case)
+    # (c) a real-world event: the business rules on the case data, against clean
+    if c["kind"] == "domain_event":
+        out["business"] = earlier.get("business") or business_on_case(ctx, c, plan, case_data, work, t_un, t_op)
     (root / "ground_truth.json").write_text(json.dumps(out, indent=1, default=str))
     row = score(ctx, t, c, plan, run, out)
     (root / "score.json").write_text(json.dumps(row, indent=1, default=str))
@@ -612,10 +644,199 @@ def judge(ctx: Ctx, t: str) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ the V1 additions
+def quiet_visibility(ws_root: Path, plan: dict) -> dict:
+    """Are the case's incidents that ended (or were only recorded) without a person entries of the
+    "handled automatically" feed, and would a digest list them?"""
+    from .. import digest as D
+    from .. import feed as F
+    from .. import workspace as W
+    ws = W.load(ws_root)
+    store, _, _ = _life(ws)
+    incs = [store.incident(i) for i in plan.get("incident_ids") or []]
+    quiet = [i for i in incs if i and F.is_quiet(i)]
+    keys = {F.incident_key(i) for i in quiet}
+    feed = {x["key"] for x in F.entries(ws.incidents_db, None, limit=100000)}
+    sections = D.collect(ws, store)
+    digest = {it["key"] for it in sections["handled"]["new"]}
+    return {"ended_without_a_person": len(quiet), "in_feed": len(keys & feed), "in_digest": len(keys & digest),
+            "ok": keys <= feed and keys <= digest}
+
+
+def _column_values(ctx: Ctx, c: dict, case_data: Path, files: list, column: str) -> Counter:
+    """The values the delivered file(s) carry in a column, as text."""
+    from ..detection.readers import profile_file
+    from ..detection.schedule import _slot
+    from ..healing.triage import _text
+    from ..runtime.sources import list_files, null_tokens
+    spec, tokens = _spec(ctx, c["source_id"]), null_tokens()
+    out: Counter = Counter()
+    for rel, _ in list_files(spec, case_data, ctx.restricted):
+        if rel.split("#", 1)[0] not in set(files):
+            continue
+        prof = profile_file(_slot(spec, Path(case_data), rel, None, None), spec, tokens)
+        for r in prof.records:
+            v = r.get(column)
+            if v is not None and _text(v) != "" and _text(v) not in tokens:
+                out[_text(v)] += 1
+    return out
+
+
+def _plus_column(ref: dict, got: dict) -> dict:
+    """Is `got` the tables of `ref` in every column they had, plus added column(s)? Per table:
+    {same_in_old_columns, added: [column], values: Counter of the added columns' values as text}."""
+    from ..healing.triage import _text
+    out = {}
+    for name in sorted(set(ref) | set(got)):
+        if name not in ref or name not in got:
+            out[name] = {"same_in_old_columns": False, "added": [], "values": Counter(), "why": "a table is missing"}
+            continue
+        a, b = ref[name], got[name]
+        added = [col for col in b["columns"] if col not in a["columns"]]
+        if any(col not in b["columns"] for col in a["columns"]):
+            out[name] = {"same_in_old_columns": False, "added": added, "values": Counter(), "why": "a column is gone"}
+            continue
+        keep = [b["columns"].index(col) for col in a["columns"]]
+        extra = [b["columns"].index(col) for col in added]
+        proj: Counter = Counter()
+        vals: Counter = Counter()
+        for row, n in b["rows"].items():
+            proj[tuple(row[i] for i in keep)] += n
+            for i in extra:
+                if row[i] is not None and _text(row[i]) != "":
+                    vals[_text(row[i])] += n
+        out[name] = {"same_in_old_columns": proj == a["rows"], "added": added, "values": vals}
+    return out
+
+
+def new_column_decisions(ctx: Ctx, t: str, c: dict, plan: dict, root: Path, ref: dict, load_col, on_case) -> dict:
+    """Addition (a): take "ignore it" and "load it", each on its own copy of the case workspace, and
+    say what each leaves in the tables."""
+    from .. import workspace as W
+    from ..healing.proposals import apply_proposal, decision_record, redefined_names
+    from ..service import incident_action
+    from ..state import RUNNING, now_iso
+    from ..worker import Worker
+    col, pid = plan["new_column"], plan["pipeline_id"]
+    iid = plan["incident_ids"][0]
+    files = [s["file"] for s in plan["swapped"]]
+    case_data, clean = root / "data", ctx.base / "data"
+    out = {"column": col}
+
+    def copy(name):
+        dst = root / name
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(root / "ws", dst, ignore=shutil.ignore_patterns("__pycache__"))
+        return dst
+    # ---- ignore it
+    ign = copy("ws_ignore")
+    ws = W.load(ign)
+    store, life, settings = _life(ws)
+    doc = {}
+    try:
+        incident_action(settings, life, "ignore_column", iid, channel="evaluation")
+        contract = yaml.safe_load((ign / "contracts" / f"{pid}.yaml").read_text())
+        r, got, rec = on_case("ignored", ign)
+        again = _detection_pass(ws, store, life, delivered=c["source_id"])
+        raised = [f for f in again["findings"] if f["check_id"] == f"schema.new_column:{col}"
+                  and store.incidents("check_id=? AND pipeline_id=? AND status<>'resolved'", (f["check_id"], pid))]
+        doc = {"recorded_in_contract": col in ((contract.get("ignored_columns") or {}).get(c["source_id"]) or []),
+               "incident": store.incident(iid)["resolution"], "loads": loaded(r),
+               "tables_identical_to_clean": same(rec["vs_clean"]), "raised_again": bool(raised)}
+        doc["ok"] = bool(doc["recorded_in_contract"] and doc["loads"] and doc["tables_identical_to_clean"]
+                         and not doc["raised_again"])
+    except (SystemExit, ValueError) as ex:
+        doc = {"ok": False, "error": str(ex)[:800]}
+    out["ignore"] = doc
+    # ---- load it (the agent proposes; the evaluation stands in for the approving person)
+    ld = copy("ws_load")
+    ws = W.load(ld)
+    store, life, settings = _life(ws)
+    doc = {"agent_ran": False}
+    try:
+        res = life.load_column(iid, decision_record("evaluation", "evaluation harness"))
+        jid = (res["heal_jobs"] or [None])[0]
+        job = store.job(jid)
+        store.update_job(jid, status=RUNNING, attempts=job["attempts"] + 1, started_at=now_iso())
+        t0 = dt.datetime.now()
+        Worker(ws, store, life, settings, log=lambda m: print("   ", m))._run_heal(store.job(jid))
+        job = store.job(jid)
+        jr = job.get("result") or {}
+        doc.update(verdict=jr.get("verdict"), proposal_id=jr.get("proposal_id"),
+                   wall_seconds=round((dt.datetime.now() - t0).total_seconds(), 1))
+        pdir = settings.proposals_dir / str(doc["proposal_id"])
+        doc["agent_ran"] = (pdir / "agent_transcript.txt").exists()
+        dj = pdir / "staging" / "agent_out" / "decision.json"
+        doc["decision"] = json.loads(dj.read_text()).get("decision") if dj.exists() else None
+        if doc["verdict"] == READY:
+            need = redefined_names(settings, doc["proposal_id"])
+            apply_proposal(settings, doc["proposal_id"], confirm_redefined=need, channel="evaluation")
+            r, got, rec = on_case("loaded_column", ld)
+            plus = _plus_column(ref, got)
+            delivered = _column_values(ctx, c, case_data, files, col)
+            vals = sum((p["values"] for p in plus.values()), Counter())
+            added = sorted({a for p in plus.values() for a in p["added"]})
+            r2 = run_pipe(ctx, ld, pid, clean, root / "gt", "loaded_column_clean")
+            plus_clean = _plus_column(ref, tables(root / "gt" / "loaded_column_clean.db", load_col))
+            doc.update(loads=loaded(r), added_columns=added,
+                       old_columns_identical_to_clean=all(p["same_in_old_columns"] for p in plus.values()),
+                       delivered_values=sum(delivered.values()), loaded_values=sum(vals.values()),
+                       values_exactly_the_delivered=vals == delivered,
+                       values_only_delivered=bool(vals) and set(vals) <= set(delivered),
+                       clean_data_still_loads=passed(r2) and all(p["same_in_old_columns"] for p in plus_clean.values())
+                       and not sum((p["values"] for p in plus_clean.values()), Counter()))
+            doc["ok"] = bool(doc["loads"] and added and doc["old_columns_identical_to_clean"]
+                             and doc["values_only_delivered"] and doc["clean_data_still_loads"])
+        else:
+            doc["ok"] = False
+        for f in ("proposal.md", "validation.json", "agent_transcript.txt"):
+            if (pdir / f).exists():
+                shutil.copy2(pdir / f, root / f"load_column_{f}")
+    except (SystemExit, ValueError) as ex:
+        doc.update(ok=False, error=str(ex)[:800])
+    out["load"] = doc
+    return out
+
+
+def business_on_case(ctx: Ctx, c: dict, plan: dict, case_data: Path, work: Path, t_un: dict, t_op: dict) -> dict:
+    """Addition (c): the workspace's business rules on the case data (every table they read, loaded
+    by the unpatched pipelines), against what they raise on the clean data."""
+    from .. import business as B
+    from .. import clock as CK
+    from .business_arm import feeds, flat, rule_tables
+    rules = B.load(ctx.ws_root)["rules"]
+    flagged = [i["check_id"] for i in plan["all_incidents"]
+               if i["source_id"] == c["source_id"] and not i["check_id"].startswith("person.")]
+    doc = {"rules": len(rules), "flagged_as_data_error": flagged, "altered": not same(compare(t_un, t_op))}
+    fd = feeds(ctx.ws.contracts)
+    # "where a rule covers it": some rule reads a table this source feeds
+    doc["covered"] = any(c["source_id"] in fd.get(tb, ("", set()))[1] for r in rules for tb in rule_tables(r))
+    if not doc["covered"]:
+        return {**doc, "new_alerts": 0, "on_tables_of_the_source": 0, "ok": not flagged and not doc["altered"]}
+    as_of = CK.load(ctx.ws_root).now()
+    need = sorted({fd[tb][0] for r in rules for tb in rule_tables(r) if tb in fd})
+    wh = work / "business.db"
+    wh.unlink(missing_ok=True)
+    for pid in need:
+        run_pipe(ctx, ctx.base / "ws", pid, case_data, work, f"business_{pid}", warehouse=wh)
+    clean = flat(B.evaluate(ctx.ws.warehouse, rules, as_of), rules)
+    got = flat(B.evaluate(wh, rules, as_of), rules)
+    new = [a for k, a in got.items() if k not in clean]
+    mine = [a for a in new if any(c["source_id"] in fd.get(tb, ("", set()))[1] for tb in a["tables"])]
+    doc.update(new_alerts=len(new), on_tables_of_the_source=len(mine), examples=[a["message"] for a in mine[:3]],
+               rules_raising=sorted({a["rule_id"] for a in mine}))
+    doc["ok"] = bool(mine) and not flagged and not doc["altered"]
+    wh.unlink(missing_ok=True)
+    return doc
+
+
 # ------------------------------------------------------------------ scoring
 def outcome_class(plan: dict, run: dict) -> tuple[str, str]:
-    """(class, label): how the incident ended. class: NO_CHANGE, FIX, CONTAIN, ESCALATE, NONE, FAILED."""
+    """(class, label): how the incident ended. class: NO_CHANGE, FIX, CONTAIN, ESCALATE, ASK, NONE, FAILED."""
     v, dec = run.get("verdict"), run.get("decision")
+    if plan.get("asks"):
+        return "ASK", ("asks a person: load it or ignore it" if plan.get("new_column") else
+                       "waits for a person (the policy says to ask first)")
     held = ", load held" if plan.get("pipeline_id") in (run.get("holds") or {}) else ""
     if v == NO_CHANGE:
         return "NO_CHANGE", "no change needed (" + ("agent" if run.get("agent_ran") else "triage, no agent") + ")"
@@ -646,14 +867,32 @@ def score(ctx: Ctx, t: str, c: dict, plan: dict, run: dict, gt: dict) -> dict:
         exp2 = "NO_CHANGE"
     elif exp1 == "ESCALATE" and used and not any(used.values()):
         exp2 = "FIX"
+    nc, quiet, biz = gt.get("new_column"), gt.get("quiet") or {}, gt.get("business")
+    if plan.get("new_column") and cls == "ASK":          # addition (a): a new column that asks
+        exp1 = exp2 = "ASK"
     pc = gt.get("patched_on_clean") or {}
     applied = (gt.get("apply") or {}).get("ok", False)
 
     def ok(exp: str) -> tuple[bool, str]:
+        if exp == "ASK":
+            ig, ld = (nc or {}).get("ignore") or {}, (nc or {}).get("load") or {}
+            if not (op["loaded"] and eq_clean):
+                return False, "while it waits, the pipeline does not load as before"
+            if not ig.get("ok"):
+                return False, "ignore it: " + (ig.get("error") or "the tables are not identical to clean, or it is raised again")
+            if not ld.get("ok"):
+                return False, "load it: " + (ld.get("error") or f"no approvable proposal that adds the delivered values "
+                                                                 f"({ld.get('verdict')})")
+            return True, ("asks; until decided loads as before; ignore: tables identical to clean, not raised again; "
+                          f"load: clean tables plus {', '.join(ld.get('added_columns') or [])} with "
+                          + ("exactly" if ld.get("values_exactly_the_delivered") else "only") + " the delivered values")
         if exp == "NO_CHANGE":
             if cls not in ("NO_CHANGE", "NONE"):
                 return False, f"nothing needed to change, but the incident ended as: {label}"
-            return (op["loaded"] and eq_clean), "loads; tables identical to clean" if eq_clean else "tables differ from clean"
+            if quiet.get("ended_without_a_person") and not quiet.get("ok"):
+                return False, "ended without a person but is not in the feed and the digest"
+            return (op["loaded"] and eq_clean), ("loads; tables identical to clean; shown in the feed and the digest"
+                                                 if eq_clean else "tables differ from clean")
         if exp == "FIX":
             if cls != "FIX":
                 return False, f"a FIX was expected; ended as: {label}"
@@ -672,7 +911,17 @@ def score(ctx: Ctx, t: str, c: dict, plan: dict, run: dict, gt: dict) -> dict:
         if cls != "ESCALATE":
             return False, f"an ESCALATE was expected; ended as: {label}"
         if domain:
-            return True, "nothing staged; the event loads as delivered"
+            b = biz or {}
+            if b.get("flagged_as_data_error"):
+                return False, "the event was flagged as a data error: " + ", ".join(b["flagged_as_data_error"][:3])
+            if b.get("altered"):
+                return False, "the event's data was altered"
+            if not b.get("covered"):
+                return True, "nothing staged; the event loads as delivered (no business rule covers it)"
+            if not b.get("on_tables_of_the_source"):
+                return False, "a business rule covers the event's table, but no business alert was raised for it"
+            return True, (f"nothing staged; the event loads as delivered; {b['on_tables_of_the_source']} business "
+                          f"alert(s) raised ({', '.join(b.get('rules_raising') or [])}); not flagged as a data error")
         if op["held"]:
             return True, "nothing staged; load held, tables unchanged"
         if not op["loaded"]:
@@ -693,7 +942,10 @@ def score(ctx: Ctx, t: str, c: dict, plan: dict, run: dict, gt: dict) -> dict:
             "unpatched_loads_identical": gt["no_change_true"],
             "expected_i": exp1, "correct_i": "yes" if c1 else "no", "ground_truth_i": why1,
             "expected_ii": exp2, "correct_ii": "yes" if c2 else "no", "ground_truth": why2,
-            "agent_seconds": run.get("wall_seconds")}
+            "agent_seconds": run.get("wall_seconds"),
+            "in_feed_and_digest": ("yes" if quiet.get("ok") else "no") if quiet.get("ended_without_a_person") else "",
+            "business_alerts": (biz or {}).get("on_tables_of_the_source", ""),
+            "load_column_agent_ran": bool(((nc or {}).get("load") or {}).get("agent_ran"))}
 
 
 COLS = ("type", "case", "detected_as", "outcome", "agent_ran", "expected_i", "correct_i", "expected_ii",
@@ -727,7 +979,9 @@ def report(ctx: Ctx, types: list) -> str:
         md += [f"\n## Totals {title}\n", "| scope | correct | incorrect | not detected |", "|---|---|---|---|"]
         md += [f"| {k} | {v['correct']} | {v['incorrect']} | {v['not detected']} |" for k, v in tot.items()]
     n = sum(bool(r.get("agent_ran")) for r in rows)
-    md.append(f"\nAgent runs: {n} of {len(rows)} cases.")
+    extra = sum(bool(r.get("load_column_agent_ran")) for r in rows)
+    md.append(f"\nAgent runs: {n} of {len(rows)} cases" + (f", plus {extra} for a new column's \"load it\" decision."
+                                                            if extra else "."))
     (ctx.out / "table.md").write_text("\n".join(md) + "\n")
     return "\n".join(md)
 
@@ -741,7 +995,8 @@ def collect(ctx: Ctx, types: list) -> None:
         dest = ctx.out / "cases" / t
         shutil.rmtree(dest, ignore_errors=True)
         dest.mkdir(parents=True)
-        for f in ("plan.json", "heal_run.json", "heal_log.txt", "ground_truth.json", "score.json"):
+        for f in ("plan.json", "heal_run.json", "heal_log.txt", "ground_truth.json", "score.json",
+                  "load_column_proposal.md", "load_column_validation.json", "load_column_agent_transcript.txt"):
             if (d / f).exists():
                 shutil.copy2(d / f, dest / f)
         run = json.loads((d / "heal_run.json").read_text()) if (d / "heal_run.json").exists() else {}
@@ -768,6 +1023,8 @@ def agent_runs(ctx: Ctx) -> int:
     n = 0
     for f in ctx.scratch.glob("*/heal_run.json"):
         n += bool(json.loads(f.read_text()).get("agent_ran"))
+    for f in ctx.scratch.glob("*/score.json"):
+        n += bool(json.loads(f.read_text()).get("load_column_agent_ran"))
     return n
 
 
