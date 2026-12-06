@@ -266,6 +266,62 @@ def score_types(types: list, seed: int, root: Path | None = None, mapping: dict 
     return results
 
 
+def score_business(failure_type: str, seed: int, new_alerts: list, feeds: dict, mapping: dict,
+                   root: Path | None = None) -> dict:
+    """How many injected real-world events raise a business alert. ``new_alerts``: the alerts the
+    scenario raises that clean data does not ({rule_id, tables, entity, day}); ``feeds``: {table:
+    [source ids its pipeline reads]}. An alert is about an injection when it is on a table fed by
+    the injection's source and either names one of the injection's affected records (a value of the
+    alert's entity is one of the keys, or a part of one) or, when it names none, is dated on the
+    injection's business date (within the type's date window). Counts only: the answer key is read
+    here and nowhere else."""
+    import re
+    gt = scenario_dir(failure_type, seed, root) / "ground_truth" / "error_manifest.json"
+    entries = json.loads(gt.read_text())["entries"]
+    tmap = mapping["types"][failure_type]
+    window = int(tmap.get("date_window_days", 0))
+    art_src = mapping["artifact_sources"]
+    by_key = by_day = 0
+    no_alert_on_source = no_match = 0
+    used = set()
+    for en in entries:
+        src = art_src.get(en["artifact_id"])
+        cands = [(i, a) for i, a in enumerate(new_alerts) if any(src in (feeds.get(t) or []) for t in a["tables"])]
+        keys = set()
+        for k in en.get("affected_keys") or []:
+            keys.add(str(k))
+            keys.update(p for p in re.split(r"[|:#,; ]+", str(k)) if p)
+        hit = [i for i, a in cands if any(str(v) in keys for v in a["entity"].values())]
+        if hit:
+            by_key += 1
+            used.update(hit)
+            continue
+        hit = [i for i, a in cands if a["day"] and _date_ok(a["day"], en["business_date"], window)
+               and not any(str(v) in keys for v in a["entity"].values())]
+        if hit and (not keys or en.get("affected_keys_truncated") or not _comparable(cands, keys)):
+            by_day += 1
+            used.update(hit)
+            continue
+        if not cands:
+            no_alert_on_source += 1
+        else:
+            no_match += 1
+    return {"failure_type": failure_type, "injections": len(entries), "raised": by_key + by_day,
+            "matched_by_record": by_key, "matched_by_day": by_day,
+            "not_raised_no_alert_on_its_source": no_alert_on_source, "not_raised_alerts_are_about_other_records": no_match,
+            "new_alerts_about_no_injection": len(new_alerts) - len(used)}
+
+
+def _comparable(cands: list, keys: set) -> bool:
+    """Could the alerts' entities name the injection's records at all (the same kind of identifier)?
+    True when some alert entity value has the shape of some key (same length and character classes)."""
+    import re
+    def shape(s):
+        return re.sub(r"[a-z]", "a", re.sub(r"[A-Z]", "A", re.sub(r"\d", "9", str(s))))
+    shapes = {shape(k) for k in keys}
+    return any(shape(v) in shapes for _, a in cands for v in a["entity"].values())
+
+
 def first_injection_target(failure_type: str, seed: int, root: Path | None = None) -> dict:
     """(business_date, target file, artifact) of the first injection in a scenario.
 

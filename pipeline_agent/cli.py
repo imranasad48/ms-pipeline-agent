@@ -753,7 +753,10 @@ def cmd_business(a) -> int:
             for m in out["examples"][:3]:
                 print("  e.g. " + B.text_for(r, m))
             if a.action != "check" and service() is not None:
-                service().post("/internal/business/evaluate", {})
+                try:
+                    service().post("/internal/business/evaluate", {})
+                except ApiError:                          # a service that cannot yet: it evaluates on its next tick
+                    pass
         elif a.action == "remove":
             for rid in a.ids or ([a.id] if a.id else []):
                 out = B.remove_rule(ws.root, rid, decided)

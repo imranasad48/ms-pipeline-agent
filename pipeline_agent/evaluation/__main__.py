@@ -59,6 +59,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("demo", help="put one evaluated case into the current workspace's data root, and take it out")
     p.add_argument("action", choices=["list", "inject", "restore"])
     p.add_argument("type", nargs="?", help="the failure type to inject")
+    p = sub.add_parser("business", help="the workspace's business rules on the real-world-event scenarios: how many "
+                                        "injected events raise a business alert (business_arm.py)")
+    p.add_argument("--types", default="", help="comma list (default: every domain-event type of the mapping)")
+    p.add_argument("--seed", type=int, default=S.DEFAULT_SEED)
+    p.add_argument("--out", type=Path, default=None, help="results here (default: results/business)")
     p = sub.add_parser("report")
     p.add_argument("--seed", type=int, default=S.DEFAULT_SEED)
     a = ap.parse_args(argv)
@@ -97,6 +102,15 @@ def main(argv=None) -> int:
             ap.error("demo inject needs a type (see `demo list`)")
         print({"list": demo.list_cases, "restore": demo.restore}[a.action]() if a.action != "inject"
               else demo.inject(a.type))
+    elif a.cmd == "business":
+        from .business_arm import run
+        from .scorer import load_mapping
+        types = [t for t in a.types.split(",") if t] or [t for t, m in load_mapping()["types"].items()
+                                                         if m.get("kind") == "domain_event"]
+        s = run(types, a.seed, a.out)
+        print(f"\nclean data raises {s['clean_alerts']} business alert(s): "
+              + ", ".join(f"{r['id']} {r['clean_alerts']}" for r in s["rules"]))
+        print(f"{s['raised']} of {s['injections']} injected real-world events raise a business alert")
     elif a.cmd == "report":
         from .report import write_report
         print(write_report(a.seed))

@@ -101,6 +101,13 @@ class Service:
             self.log(f"business rules: evaluation failed: {type(ex).__name__}: {ex}")
         if self.alerter is None:
             return 0
+        try:                                                          # the daily digest, when its time has come
+            from . import digest
+            out = digest.tick(self.ws, self.store, self.alerter.dashboard)
+            if out is not None:
+                self.log("digest: " + (f"decided ({out['items']} item(s))" if out["sent"] else out.get("why", "not sent")))
+        except Exception as ex:                                       # noqa: BLE001
+            self.log(f"digest failed: {type(ex).__name__}: {ex}")
         try:
             return self.alerter.deliver_pending()
         except Exception as ex:                                       # noqa: BLE001  (alerting never takes the service down)
@@ -180,6 +187,15 @@ class Service:
         n = B.close(self.store, ids, note, decision_record(channel, self.settings.actor))
         self.log(f"business alerts: {n} closed via {channel}")
         return n
+
+    def send_digest(self) -> dict:
+        """A digest on demand (`pa alerts digest --send`): what no digest has carried yet."""
+        from . import digest
+        if self.alerter is None:
+            raise SystemExit("alerting is switched off in this workspace (workspace.yaml, alerts.enabled)")
+        out = digest.send(self.ws, self.store, self.alerter.dashboard, on_demand=True)
+        self.alerter.deliver_pending()
+        return {k: out.get(k) for k in ("sent", "key", "subject", "items")}
 
     def set_aside_action(self, action: str, pipeline_id: str, rule_id: str, note: str = "",
                          channel: str = "dashboard") -> dict:

@@ -54,6 +54,7 @@ DEFAULTS: dict = {
                 "admin_user": "admin", "admin_password": "admin", "extra_pip": ["openpyxl"]},
     "dashboard": {"port": 8099},
     "alerts": {"enabled": True, "backend": "file", "dashboard_url": None, "scan_seconds": 30,
+               "digest_time": "08:00",        # the daily digest, local time ("off": none)
                "smtp": {"host": None, "port": 587, "user": None, "from": None, "to": None}},
     "limits": {"generation_time_limit_min": 40, "heal_time_limit_min": 30, "verify_time_limit_min": 30,
                "heal_max_attempts": 2, "agent_jobs": 1},

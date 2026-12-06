@@ -1,0 +1,153 @@
+"""The daily digest: one email a day that says, in plain language and with links, what the system
+handled by itself, what it set aside, which business alerts were raised and what is waiting for a
+person's decision.
+
+  * the time is set in the workspace (workspace.yaml, alerts.digest_time, "HH:MM" local; default
+    08:00); `pa alerts digest --send` sends one on demand;
+  * the immediate emails (a treatment of "notify immediately", pipeline broke, fix staged, needs a
+    human) are another route and go on as before;
+  * no event is listed in two digests: every item has a key, and the keys a digest carried are kept
+    (state store, table digest_items). What is still waiting from an earlier digest is counted,
+    not listed again;
+  * a digest is an alert like any other for delivery: decided once (an alert intent with the text
+    in it), sent at most once by the alerter's ledger.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+
+from . import business as B
+from . import feed as F
+from . import plain as P
+from . import state as S
+
+DIGEST = "DIGEST"
+DEFAULT_TIME = "08:00"
+MAX_LISTED = 12
+
+SCHEMA = ("CREATE TABLE IF NOT EXISTS digest_items (key TEXT PRIMARY KEY, digest TEXT NOT NULL, at TEXT NOT NULL)")
+
+
+def digest_time(ws) -> dt.time | None:
+    """When the workspace's daily digest goes out (None: switched off with digest_time: off)."""
+    raw = str((ws.alerts or {}).get("digest_time", DEFAULT_TIME) or "").strip().lower()
+    if raw in ("off", "none", "false", "no"):
+        return None
+    try:
+        h, m = raw.split(":")
+        return dt.time(int(h), int(m))
+    except ValueError:
+        return dt.time(8, 0)
+
+
+def _sent(store) -> set:
+    with store.tx() as con:
+        con.execute(SCHEMA)
+    return {r["key"] for r in store.query("SELECT key FROM digest_items")}
+
+
+def collect(ws, store) -> dict:
+    """Everything a digest would say now: {section: {"new": [item], "earlier": n}} (an item:
+    {key, text, link}). "new": not in any digest yet."""
+    sent = _sent(store)
+    out = {k: {"new": [], "earlier": 0} for k in ("handled", "set_aside", "business", "waiting")}
+
+    def add(section, key, text, link):
+        if key in sent:
+            out[section]["earlier"] += 1
+        else:
+            out[section]["new"].append({"key": key, "text": text, "link": link})
+    for x in F.entries(ws.incidents_db, ws.warehouse, limit=5000):
+        if x["type"] == "quarantine":
+            add("set_aside", x["key"], f"{x['seen']} {x['effect']}", x["link"])
+        else:
+            where = ", ".join(v for v in (x["pipeline_id"], x["source_id"], x["period"]) if v and v != "-")
+            add("handled", x["key"], f"{x['title']} ({where}). {x['seen']} {x['why']} {x['effect']}", x["link"])
+    for a in B.alerts(ws.incidents_db, status="open", limit=100000):
+        add("business", f"ba:{a['alert_id']}", f"{a['rule_name']}: {a['message']}", "/business")
+    for inc in store.incidents("status<>?", (S.RESOLVED,)):
+        waits = int(inc.get("needs_human") or 0) or inc["status"] in (S.PROPOSAL_READY, S.CONTAINED)
+        if not waits or inc.get("backlog"):
+            continue
+        link = (f"/proposal/{inc['proposal_id']}" if inc["status"] == S.PROPOSAL_READY and inc.get("proposal_id")
+                else "/incidents")
+        add("waiting", f"wait:{inc['incident_id']}:{inc['occurrence']}:{inc['status']}",
+            f"{P.name(inc['check_id'])} ({inc['pipeline_id']}, {P.where(inc)}): {P.state(inc)}. {P.seen(inc)}", link)
+    return out
+
+
+TITLES = (("waiting", "Waiting for your decision",
+           "Nothing below is installed, loaded or closed until you decide."),
+          ("business", "Business alerts",
+           "Events in the real world that the data reports correctly. They are not data errors; nothing was changed."),
+          ("set_aside", "Rows that were set aside",
+           "Rows a rule you approved keeps out of a table. They are kept, with the reason."),
+          ("handled", "Handled automatically",
+           "What the system ended or only recorded without a person. Nothing here changed your data."))
+
+
+def compose(sections: dict, dashboard: str, name: str, day: str) -> tuple[str, str]:
+    """(subject, body) of a digest."""
+    counts = {k: len(v["new"]) for k, v in sections.items()}
+    subject = (f"[pipeline-agent] Daily digest for {name}, {day}: {counts['waiting']} waiting for you, "
+               f"{counts['business']} business alert(s), {counts['handled'] + counts['set_aside']} handled automatically")
+    lines = [f"This is the daily digest of {name} for {day}. Each item is listed once; the links open the evidence.", ""]
+    for key, title, lead in TITLES:
+        sec = sections[key]
+        lines += [title.upper(), lead]
+        if not sec["new"]:
+            lines.append("  Nothing new since the last digest.")
+        for it in sec["new"][:MAX_LISTED]:
+            lines += [f"  - {it['text']}", f"    {dashboard}{it['link']}"]
+        if len(sec["new"]) > MAX_LISTED:
+            more = {"waiting": "/incidents", "business": "/business", "set_aside": "/handled", "handled": "/handled"}[key]
+            lines.append(f"  ... and {len(sec['new']) - MAX_LISTED:,} more: {dashboard}{more}")
+        if sec["earlier"] and key in ("waiting", "business"):
+            lines.append(f"  {sec['earlier']:,} more from earlier digests "
+                         + ("are still waiting for you." if key == "waiting" else "are still open."))
+        lines.append("")
+    lines += [f"Everything in one place: {dashboard}/", ""]
+    return subject, "\n".join(lines)
+
+
+def empty(sections: dict) -> bool:
+    return not any(v["new"] for v in sections.values())
+
+
+def send(ws, store, dashboard: str, when: dt.datetime | None = None, on_demand: bool = False) -> dict:
+    """Decide one digest: its text is fixed now and its items are marked as carried. The alerter
+    delivers it (once). Returns {sent: bool, key, subject, items}; nothing is decided when there is
+    nothing new to say (unless asked for on demand)."""
+    when = when or dt.datetime.now()
+    sections = collect(ws, store)
+    if empty(sections) and not on_demand:
+        return {"sent": False, "why": "nothing new to report", "items": 0}
+    day = when.date().isoformat()
+    key = f"digest:{day}" + (f":{when:%H%M%S%f}" if on_demand else "")
+    subject, body = compose(sections, dashboard.rstrip("/"), ws.name, day)
+    items = [it["key"] for v in sections.values() for it in v["new"]]
+    with store.tx() as con:
+        new = store.add_alert_intent(key, 1, "digest", DIGEST, {"trigger": DIGEST, "subject": subject, "body": body})
+        if new:
+            con.executemany("INSERT OR IGNORE INTO digest_items VALUES (?,?,?)", [(k, key, S.now_iso()) for k in items])
+    return {"sent": bool(new), "key": key, "subject": subject, "body": body, "items": len(items) if new else 0}
+
+
+def due(ws, store, now: dt.datetime | None = None) -> bool:
+    """Is today's scheduled digest due and not decided yet?"""
+    t = digest_time(ws)
+    now = now or dt.datetime.now()
+    if t is None or now.time() < t:
+        return False
+    return store.meta("digest:last_day") != now.date().isoformat()
+
+
+def tick(ws, store, dashboard: str, now: dt.datetime | None = None) -> dict | None:
+    """The service's part: decide today's digest once its time has come."""
+    now = now or dt.datetime.now()
+    if not due(ws, store, now):
+        return None
+    out = send(ws, store, dashboard, now)
+    store.set_meta("digest:last_day", now.date().isoformat())
+    return out

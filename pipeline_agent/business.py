@@ -114,6 +114,8 @@ def parse_allowance(value) -> float:
             raise RuleError("the allowance cannot be negative")
         return float(value)
     text = str(value or "").strip().lower()
+    if re.fullmatch(r"\d+(\.\d+)?", text or "0"):         # a bare number: seconds
+        return float(text or 0)
     parts = re.findall(r"(\d+(?:\.\d+)?)\s*([dhms])", text)
     if not parts or "".join(a + b for a, b in parts) != text.replace(" ", ""):
         raise RuleError(f"the allowance {value!r} is not a duration: write it like 30m, 6h, 2d or 1d12h (0 for none)")
@@ -253,7 +255,7 @@ def describe(rule: dict) -> str:
 
     def other(spec):
         if "value" in spec:
-            return f"{spec['value']:,}"
+            return f"{spec['value']:,.10g}"
         return f"{spec['column']}" + (f" of {spec['table']}" if spec.get("table") else "")
     if rule["kind"] == "limit":
         return f"{rule['column']} of {t} is {rule['direction']} {other(rule['limit'])}{when}"

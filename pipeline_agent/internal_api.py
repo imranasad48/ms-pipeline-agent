@@ -134,6 +134,8 @@ class Api:
                 b = body or {}
                 return 200, svc.incident_action(str(b.get("action") or ""), str(b.get("incident_id") or ""),
                                                 str(b.get("note") or ""), channel="cli")
+            if (method, path) == ("POST", "/internal/digest/send"):
+                return 200, svc.send_digest()
             if (method, path) == ("POST", "/internal/business/close"):
                 b = body or {}
                 return 200, {"closed": svc.close_business_alerts(list(b.get("alert_ids") or []), str(b.get("rule_id") or ""),

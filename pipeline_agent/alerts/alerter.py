@@ -116,6 +116,8 @@ class Alerter:
         p = intent["payload"]
         if intent["trigger"] == "NOTICE":
             return self.compose_notice(p)
+        if intent["trigger"] == "DIGEST":                # the daily digest: its text was fixed when it was decided
+            return str(p.get("subject") or "[pipeline-agent] Daily digest"), str(p.get("body") or ""), None
         incs = p.get("incidents") or []
         trigger, stage = intent["trigger"], intent["stage"]
         pipes = sorted({i["pipeline_id"] for i in incs})

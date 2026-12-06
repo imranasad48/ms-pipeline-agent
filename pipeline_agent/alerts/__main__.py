@@ -17,8 +17,30 @@ def main(argv=None) -> int:
     sub.add_parser("test", help="send one labelled test message through the configured backend")
     ls = sub.add_parser("list", help="print the alert ledger, newest first")
     ls.add_argument("--all", action="store_true", help="include backlog-guard 'seeded' rows")
+    dg = sub.add_parser("digest", help="the daily digest: show what the next one would say, or send one now")
+    dg.add_argument("--send", action="store_true", help="send it now (what no digest has carried yet)")
     a = ap.parse_args(argv)
     ws = W.resolve(a.workspace)
+    if a.cmd == "digest":
+        from .. import digest as D
+        from ..internal_api import ApiError, Client
+        from ..state import Store
+        t = D.digest_time(ws)
+        if not a.send:
+            store = Store(ws.incidents_db)
+            url = ws.alerts.get("dashboard_url") or f"http://localhost:{ws.dashboard_port}"
+            subject, body = D.compose(D.collect(ws, store), url.rstrip("/"), ws.name, "today")
+            print(f"the daily digest goes out at {t:%H:%M}" if t else "the daily digest is switched off "
+                  "(workspace.yaml, alerts.digest_time)")
+            print(f"\nSubject: {subject}\n\n{body}")
+            return 0
+        try:
+            out = Client.for_workspace(ws, timeout=120).post("/internal/digest/send", {})
+        except (ApiError, OSError) as ex:
+            print(f"not sent: sending needs the running service (pa up): {ex}")
+            return 1
+        print(f"digest sent: {out.get('subject')}  ({out.get('items')} item(s) listed for the first time)")
+        return 0
     if a.cmd == "test":
         mailer = from_workspace(ws)
         smtp = ws.alerts.get("smtp") or {}
