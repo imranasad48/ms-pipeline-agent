@@ -230,7 +230,7 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
         for name, p in proofs["optional"].items():
             before[f"optional:{name}:unused"], after[f"optional:{name}:unused"] = PASS, PASS if p["ok"] else FAIL
     if decision == FIX and case.runtime and res["results"].get("step:load") == PASS:
-        proofs["column"] = T.column_proof(settings, case)
+        proofs["column"] = T.column_proof(settings, case, run_pipeline)
         if not proofs["column"]:
             proofs.pop("column")
         for name, p in (proofs.get("column") or {}).items():

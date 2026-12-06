@@ -192,3 +192,60 @@ def test_a_load_proposal_that_does_not_load_the_delivered_values_or_changes_the_
     assert cur["status"] == "heal_failed" and cur["needs_human"] == 1
     v = json.loads((s.svc.settings.proposals_dir / cur["proposal_id"] / "validation.json").read_text())
     assert said in v["proofs"]["column"]["rides.helmet"]["why"]
+
+
+def _zone_adder(blank: bool = False):
+    """A fake agent that carries a new dock-feed column to the table as the start dock's zone."""
+    def agent(settings, case):
+        def edit(raw):
+            docks = next(x for x in raw["sources"] if x["id"] == "dock_feed")
+            docks["expected_schema"]["zone"] = "string"
+            raw["optional_columns"] = {"dock_feed": ["zone"]}
+            next(c for c in raw["validation_checks"] if c["id"] == "table_columns")["params"]["columns"].append("start_dock_zone")
+        _contract(case, edit, "the dock feed delivers zone: loaded as the start dock's zone")
+        p = case.staging / "pipelines" / "trips" / "pipeline.py"
+        text = p.read_text()
+        for a, b in (('[["_period", "dock_id", "capacity"]]', '[["_period", "dock_id", "capacity", "zone"]]'),
+                     ('"capacity": "start_dock_capacity"}', '"capacity": "start_dock_capacity", "zone": "start_dock_zone"}'),
+                     ('"ride_date", "start_dock_capacity"]]', '"ride_date", "start_dock_capacity", "start_dock_zone"]]')):
+            assert a in text
+            text = text.replace(a, b)
+        if blank:
+            text = text.replace("    return table[[", '    table["start_dock_zone"] = None\n    return table[[')
+        p.write_text(text)
+        out = case.staging / "agent_out"
+        (out / "diagnosis.md").write_text("The dock feed added a zone column; it is loaded as delivered.\n")
+        (out / "decision.json").write_text(json.dumps(
+            {"decision": "FIX", "root_cause": "new column", "attempts": 1,
+             "files_changed": ["pipelines/trips/pipeline.py", "contracts/trips.yaml"]}))
+        return {"ok": True, "error": None}
+    return agent
+
+
+@pytest.mark.parametrize("blank", [False, True])
+def test_a_column_whose_records_do_not_reach_the_table_on_the_case_data_is_proven_with_a_probe(system, blank):
+    s = system
+    s.af.trigger("trips", "first")
+    recs = s.world.dock_records(TEST_DAY)
+    last = dict(recs[-1])                              # the same dock observed once more, later: only this
+    last["observed_at"] = last["observed_at"][:11] + "23:59:00"      # record states the new column ...
+    last["zone"] = "harbour"
+    used = {r["dock_from"] for r in s.world.ride_rows(TEST_DAY)}
+    spare = "DK-SPARE"                                 # ... on a dock no ride starts from
+    assert spare not in used
+    last["dock_id"] = spare
+    s.world.write_docks(TEST_DAY, recs + [last])
+    s.detect()
+    inc = s.inc("schema.new_column:zone")
+    s.agent = _zone_adder(blank)
+    s.client.post("/internal/incidents/action", {"action": "load_column", "incident_id": inc["incident_id"]})
+    s.work()
+    cur = s.store.incident(inc["incident_id"])
+    v = json.loads((s.svc.settings.proposals_dir / cur["proposal_id"] / "validation.json").read_text())
+    p = v["proofs"]["column"]["dock_feed.zone"]
+    if blank:                                          # a pipeline that never loads the value fails the probe too
+        assert cur["status"] == "heal_failed" and not p["ok"] and "empty although the files deliver values" in p["why"]
+        return
+    assert cur["status"] == "proposal_ready", (cur["status"], p)
+    assert p["ok"] and p["by_probe"] and p["loaded_values"] == 0 and p["added_columns"] == ["start_dock_zone"]
+    assert "no record that carries the column reaches the destination" in p["why"]

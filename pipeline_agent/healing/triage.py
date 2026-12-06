@@ -360,11 +360,18 @@ def _text(v) -> str:
     return str(v).strip()
 
 
-def column_proof(settings, case) -> dict:
+def column_proof(settings, case, run_pipeline=None) -> dict:
     """A proposal that starts loading a new column (the finding is that the column appeared) proves:
     the destination the patched pipeline builds is the one it built before, row for row, in every
     column it had; it has at least one column more; and what the added column(s) hold is what the
-    files deliver in the new column, nothing else, and not nothing. {source.column: {ok, why}}."""
+    files deliver in the new column, nothing else, and not nothing. {source.column: {ok, why}}.
+
+    The records that carry the column may not reach the destination on the case data at all (they
+    join to rows of a period outside it). Then the column is empty there whatever the pipeline
+    does, and the proof is made with a probe: the patched pipeline is run again with a delivered
+    value of the column written into every record of its source; every check must pass, the columns
+    the destination had must still be unchanged, and the added column must hold that value and no
+    other."""
     from pipeline_agent.detection.manifest import load_manifest
     from pipeline_agent.detection.readers import profile_file
     from pipeline_agent.detection.schedule import _slot
@@ -397,16 +404,40 @@ def column_proof(settings, case) -> dict:
             out[name] = {"ok": False, "why": "the columns the destination already had changed: "
                                              f"{sum((was - now).values())} row(s) lost, {sum((now - was).values())} new"}
             continue
-        delivered = set()
+        delivered, raw = set(), {}
         for rel in files_of(inc):
             path = case.scoped_root / rel
             if path.exists() and sid in specs:
                 prof = profile_file(_slot(specs[sid], case.scoped_root, rel, None, None), specs[sid], tokens)
-                delivered |= {_text(r.get(col)) for r in prof.records
-                              if r.get(col) is not None and _text(r.get(col)) not in tokens and _text(r.get(col)) != ""}
+                for r in prof.records:
+                    v = r.get(col)
+                    if v is not None and _text(v) not in tokens and _text(v) != "":
+                        delivered.add(_text(v))
+                        raw.setdefault(_text(v), v)
         idx = [new[0].index(c) for c in extra]
         loaded = {_text(r[i]) for r in new[1] for i in idx if r[i] is not None and _text(r[i]) != ""}
         ok = loaded <= delivered and (bool(loaded) or not delivered)
+        if delivered and not loaded and run_pipeline is not None:
+            probe = sorted(delivered)[0]
+            plan_path = case.work / f"column_probe_{len(out)}.json"
+            plan_path.write_text(json.dumps([{"op": "fill_column", "source": sid, "column": col, "value": raw[probe]}]))
+            tag = f"column_probe_{len(out)}"
+            r = run_pipeline(settings, case.staging, case.pipeline_id, case.steps, case.scoped_root, case.work, tag,
+                             rewrite=plan_path)
+            got = table_rows(case.work / f"{tag}_warehouse.db", table, ignore) if all_pass(r["results"]) else None
+            if got is not None and all(c in got[0] for c in new[0]):
+                gkeep = [got[0].index(c) for c in old[0]]
+                gidx = [got[0].index(c) for c in extra]
+                same_old = Counter(repr(tuple(x[i] for i in gkeep)) for x in got[1]) == was
+                filled = {_text(x[i]) for x in got[1] for i in gidx if x[i] is not None and _text(x[i]) != ""}
+                if same_old and filled == {probe}:
+                    out[name] = {"ok": True, "added_columns": extra, "delivered_values": len(delivered),
+                                 "loaded_values": 0, "by_probe": True,
+                                 "why": ("on this data no record that carries the column reaches the destination, so the "
+                                         "column is empty here; with a delivered value written into every record of the "
+                                         "source, every check passes, the columns the destination had are unchanged and "
+                                         "the added column holds exactly that value")}
+                    continue
         out[name] = {"ok": ok, "added_columns": extra, "delivered_values": len(delivered), "loaded_values": len(loaded),
                      "why": ("every column the destination had is unchanged, and the added column holds the delivered "
                              "values") if ok else
