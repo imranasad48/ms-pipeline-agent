@@ -208,6 +208,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._feed_post(form)
             if self.path in ("/policy/set", "/policy/unset", "/policy/rows"):
                 return self._policy_post(form)
+            if self.path in ("/business/rule", "/business/remove", "/business/close"):
+                return self._business_post(form)
             if self.path == "/set-aside":
                 def f(k):
                     return (form.get(k) or [""])[0].strip()
@@ -248,6 +250,37 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
                 self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+
+        def _business_post(self, form: dict):
+            """A person adds, changes or removes a business rule, or closes business alerts."""
+            from .. import business as B
+            from .. import clock as CK
+            from .business import root_of, rule_from_form
+            def f(k):
+                return (form.get(k) or [""])[0].strip()
+            decided = decision_record("dashboard", settings.actor)
+            root = root_of(paths)
+            try:
+                if self.path == "/business/rule":
+                    exists = any(r["id"] == f("id") for r in B.load(root)["rules"])
+                    out = B.add_rule(root, rule_from_form(f), paths.warehouse, CK.load(root).now(), decided, replace=exists)
+                    if service is not None:
+                        service.business_tick(force=True)
+                    return self._redirect(
+                        f"Saved rule “{out['rule']['name']}”. In the data loaded now it matches {out['rows']:,} row(s) "
+                        f"in {out['groups']:,} alert(s); those are listed as already in the data. Logged with your name.",
+                        to="/business")
+                if self.path == "/business/remove":
+                    B.remove_rule(root, f("id"), decided)
+                    return self._redirect("Rule removed; its alerts stay on record. Logged with your name.", to="/business")
+                if service is None:
+                    return self._redirect("Closing needs the running service (`pa up`), or `pa business close`.", True,
+                                          to="/business")
+                n = service.close_business_alerts([f("alert_id")] if f("alert_id") else [], f("rule_id"), f("note"),
+                                                  "dashboard")
+                return self._redirect(f"{n} business alert(s) closed. Recorded with your name.", to="/business")
+            except (B.RuleError, ValueError, SystemExit) as ex:
+                return self._redirect(f"Not saved: {ex}", True, to="/business")
 
         def _policy_post(self, form: dict):
             """A person changes the treatment policy (treatment.py): validated, versioned, logged."""

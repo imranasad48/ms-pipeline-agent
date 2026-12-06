@@ -95,6 +95,10 @@ class Service:
             setaside.watch(self.life, self.ws.warehouse, self.ws.contracts, self.ws.root)
         except Exception as ex:                                       # noqa: BLE001
             self.log(f"set-aside watch failed: {type(ex).__name__}: {ex}")
+        try:                                                          # business rules on what was loaded
+            self.business_tick()
+        except Exception as ex:                                       # noqa: BLE001
+            self.log(f"business rules: evaluation failed: {type(ex).__name__}: {ex}")
         if self.alerter is None:
             return 0
         try:
@@ -137,6 +141,45 @@ class Service:
         person closes an incident a person reported). Every one is recorded on the incident."""
         return incident_action(self.settings, self.life, action, incident_id, note, channel, log=self.log,
                                busy=bool(self.jobs.active()), trigger=self._run_after_release)
+
+    def business_tick(self, force: bool = False) -> dict | None:
+        """Evaluate the workspace's business rules (business.py) when the loaded data, the rules or
+        the clock changed since the last time. New alerts of a "notify" rule are emailed at once."""
+        from . import business as B
+        from . import clock as CK
+        from pathlib import Path
+        rules_file, wh = B.folder(self.ws.root) / B.FILE, Path(self.ws.warehouse)
+        if not rules_file.exists() or not wh.exists():
+            return None
+        now = CK.load(self.ws.root).now()
+        key = (rules_file.stat().st_mtime_ns, wh.stat().st_mtime_ns, now.date().isoformat())
+        if not force and key == getattr(self, "_business_key", None):
+            return None
+
+        def notify(a: dict) -> None:
+            where = ", ".join(f"{k} {v}" for k, v in a["entity"].items())
+            self.life.notify(f"ba:{a['alert_id']}", 1, None, "a business rule you asked to be told about at once matched",
+                             "Nothing: this is an event in the real world, not a data error. The data was loaded as "
+                             "delivered and nothing was changed.",
+                             title=f"Business alert: {a['rule_name']}", where=" ".join(x for x in (where, a["day"]) if x),
+                             seen=a["message"], can="Look at it and close it when it has been dealt with.",
+                             link="/business")
+        out = B.run(self.store, self.ws.root, wh, now, notify=notify, log=self.log)
+        self._business_key = key
+        if out["raised"] or out["existing"]:
+            self.log(f"business rules: {len(out['raised'])} new alert(s), {out['existing']} already in the data")
+        return out
+
+    def close_business_alerts(self, alert_ids, rule_id: str = "", note: str = "", channel: str = "dashboard") -> int:
+        """A person closes business alerts (some, or every open one of a rule)."""
+        from . import business as B
+        from .healing.proposals import decision_record
+        ids = list(alert_ids) or (B.open_ids(self.store, rule_id) if rule_id else [])
+        if not ids:
+            raise SystemExit("say which alert, or which rule's open alerts, to close")
+        n = B.close(self.store, ids, note, decision_record(channel, self.settings.actor))
+        self.log(f"business alerts: {n} closed via {channel}")
+        return n
 
     def set_aside_action(self, action: str, pipeline_id: str, rule_id: str, note: str = "",
                          channel: str = "dashboard") -> dict:

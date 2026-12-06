@@ -401,6 +401,16 @@ def load_feed(paths: Paths) -> list:
     return feed.entries(paths.incidents, paths.warehouse)
 
 
+def load_business(paths: Paths) -> dict:
+    """Business alerts for the Overview: counts and the newest open ones (business.py)."""
+    from .. import business as B
+    from .business import summary
+    try:
+        return {**summary(paths), "newest": B.alerts(paths.incidents, status="open", limit=3)}
+    except Exception:                                                 # noqa: BLE001  (never takes the Overview down)
+        return {"open": 0, "closed": 0, "rules": 0, "newest": []}
+
+
 def assemble(paths: Paths | None = None) -> dict:
     """Everything the page needs, as plain data."""
     if paths is None:
@@ -422,7 +432,7 @@ def assemble(paths: Paths | None = None) -> dict:
             "pipelines": load_pipelines(paths.manifests, paths.warehouse),
             "incidents": summarize_incidents(inc),
             "proposals": props, "proposal_counts": summarize_proposals(props),
-            "feed": load_feed(paths),
+            "feed": load_feed(paths), "business": load_business(paths),
             "evaluation": load_eval_summary(paths.eval_summary)}
 
 

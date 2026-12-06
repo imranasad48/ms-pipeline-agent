@@ -687,6 +687,114 @@ def cmd_secrets(a) -> int:
     return 0
 
 
+def _business_rule(a) -> dict:
+    from . import business as B
+    rule = {"id": a.id, "name": a.name, "kind": a.kind, "table": a.table, "message": a.message, "treatment": a.treatment}
+    if a.per:
+        rule["per"] = [x.strip() for x in a.per.split(",") if x.strip()]
+    if a.date:
+        rule["date"] = a.date
+    if a.when:
+        rule["when"] = [B.parse_condition(c) for c in a.when]
+    other = None
+    if a.other_column:
+        other = {"column": a.other_column}
+        if a.other_table:
+            other.update(table=a.other_table,
+                         match=dict(tuple(x.strip() for x in pair.split("=", 1)) for pair in (a.match or "").split(",")
+                                    if "=" in pair))
+    if a.kind == "limit":
+        rule.update(column=a.column, direction="below" if a.below else "above",
+                    limit={"value": a.value} if a.value is not None else other)
+    elif a.kind == "later_than":
+        rule.update(time=a.column, reference=other, allowance=a.allowance)
+    elif a.kind == "past_date":
+        rule.update(column=a.column, relative_to=a.relative_to)
+    return rule
+
+
+def cmd_business(a) -> int:
+    """Business rules and alerts (pipeline_agent/business.py)."""
+    from . import business as B
+    from . import clock as CK
+    from .healing.proposals import decision_record
+    from .internal_api import ApiError, Client
+    ws = _ws(a)
+    decided = decision_record("cli", ws.user)
+    now = CK.load(ws.root).now()
+
+    def service():
+        try:
+            c = Client.for_workspace(ws, timeout=120)
+            c.get("/internal/status")
+            return c
+        except (ApiError, OSError):
+            return None
+    try:
+        if a.action == "rules":
+            doc = B.load(ws.root)
+            print(f"business rules of {ws.name}: version {doc['version']}, {len(doc['rules'])} rule(s)")
+            for r in doc["rules"]:
+                print(f"\n{r['id']}: {r['name']}\n  alert when {B.describe(r)}\n  then: {B.TREATMENT_LABEL[r['treatment']]}")
+        elif a.action == "history":
+            for h in B.history(ws.root):
+                print(f"v{h.get('version')}  {h.get('at')}  {h.get('by')} via {h.get('via')}: {h.get('change')}")
+        elif a.action in ("add", "change", "check"):
+            rule = _business_rule(a)
+            if a.action == "check":
+                out = B.validate(rule, ws.warehouse, now)
+            else:
+                out = B.add_rule(ws.root, rule, ws.warehouse, now, decided, replace=a.action == "change")
+            r = out["rule"]
+            print(("checked, not saved" if a.action == "check" else f"rules version {out['version']}: saved")
+                  + f" {r['id']}: alert when {B.describe(r)}")
+            print(f"in the data loaded now it matches {out['rows']:,} row(s) in {out['groups']:,} alert(s)"
+                  + ("" if a.action == "check" else " (listed as already in the data; no email for those)"))
+            for m in out["examples"][:3]:
+                print("  e.g. " + B.text_for(r, m))
+            if a.action != "check" and service() is not None:
+                service().post("/internal/business/evaluate", {})
+        elif a.action == "remove":
+            for rid in a.ids or ([a.id] if a.id else []):
+                out = B.remove_rule(ws.root, rid, decided)
+                print(f"rules version {out['version']}: removed {rid}; its alerts stay on record")
+        elif a.action == "evaluate":
+            c = service()
+            if c is None:
+                from .state import Store
+                out = B.run(Store(ws.incidents_db), ws.root, ws.warehouse, now)
+                out = {"raised": len(out["raised"]), "existing": out["existing"], "errors": out["errors"]}
+            else:
+                out = c.post("/internal/business/evaluate", {})
+            print(f"{out['raised']} new alert(s), {out['existing']} already in the data when their rule was added")
+            for k, v in (out.get("errors") or {}).items():
+                print(f"  {k}: {v}")
+        elif a.action == "close":
+            c = service()
+            if not a.ids and not (a.all and a.rule):
+                print("pa business close ALERT_ID...   or   pa business close --rule RULE --all   [--note ...]")
+                return 2
+            if c is None:
+                from .state import Store
+                store = Store(ws.incidents_db)
+                n = B.close(store, a.ids or B.open_ids(store, a.rule), a.note, decided)
+            else:
+                n = c.post("/internal/business/close", {"alert_ids": a.ids, "rule_id": a.rule or "", "note": a.note})["closed"]
+            print(f"{n} business alert(s) closed by you")
+        else:
+            items = B.alerts(ws.incidents_db, status="" if a.all else "open", rule_id=a.rule or "")
+            c = B.counts(ws.incidents_db)
+            print(f"business alerts of {ws.name}: {c.get('open', 0):,} open, {c.get('closed', 0):,} closed")
+            for x in items[:200]:
+                print(f"{x['alert_id']}  {x['status']:6} {x['day'] or '-':10}  {x['rule_id']}: {x['message']}")
+            if len(items) > 200:
+                print(f"... {len(items) - 200:,} more (narrow with --rule)")
+    except (B.RuleError, ValueError, ApiError) as ex:
+        print(f"not done: {ex}")
+        return 1
+    return 0
+
+
 def cmd_policy(a) -> int:
     """The treatment policy (pipeline_agent/treatment.py): show it, or change it (validated, logged)."""
     from . import treatment as T
@@ -801,6 +909,33 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--column", default="", help="only for this column")
     p.add_argument("--max-fraction", type=float, help="quarantine: the largest share of one file's rows (0.05 = 5%%)")
     p.set_defaults(fn=cmd_policy)
+    p = sub.add_parser("business", help="business rules and alerts: real-world events in correctly loaded data")
+    p.add_argument("action", choices=["rules", "add", "change", "remove", "check", "alerts", "close", "evaluate", "history"],
+                   nargs="?", default="alerts")
+    p.add_argument("ids", nargs="*", help="remove: the rule id; close: alert ids")
+    p.add_argument("--id", help="the rule's id (short, no spaces)")
+    p.add_argument("--name", help="the rule's name, as a person will read it")
+    p.add_argument("--kind", choices=["limit", "later_than", "past_date"])
+    p.add_argument("--table", help="the loaded table the rule watches")
+    p.add_argument("--column", help="limit: the value; later_than: the time; past_date: the date")
+    p.add_argument("--above", action="store_true", help="limit: alert when the value is above the limit")
+    p.add_argument("--below", action="store_true", help="limit: alert when the value is below the limit")
+    p.add_argument("--value", type=float, help="limit: a fixed limit")
+    p.add_argument("--other-column", help="limit: the limit; later_than: the time it is compared with")
+    p.add_argument("--other-table", help="the table of --other-column, when it is not the rule's table")
+    p.add_argument("--match", help="with --other-table: the columns that match, this=that[,this=that]")
+    p.add_argument("--allowance", default="0", help="later_than: how much later is still fine (30m, 6h, 2d)")
+    p.add_argument("--relative-to", default="clock", help="past_date: clock (the workspace clock) or a date column")
+    p.add_argument("--when", action="append", default=[], metavar="COND",
+                   help="only while this holds (repeatable): status=open, qty>0, type in a|b, note empty")
+    p.add_argument("--per", help="one alert per these columns (comma separated) and day")
+    p.add_argument("--date", help="the column that says which day it happened")
+    p.add_argument("--message", help="what a person reads; {rows} {worst} {limit} {day} and the --per columns are filled in")
+    p.add_argument("--treatment", choices=["record", "notify"], default="record")
+    p.add_argument("--rule", help="alerts/close: only this rule")
+    p.add_argument("--all", action="store_true", help="alerts: closed ones too; close: every open alert of --rule")
+    p.add_argument("--note", default="", help="close: what was done about it")
+    p.set_defaults(fn=cmd_business)
     p = sub.add_parser("secrets", help="store a secret in the macOS Keychain")
     p.add_argument("action", choices=["set"])
     p.add_argument("name", choices=["smtp-password"])

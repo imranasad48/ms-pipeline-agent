@@ -134,6 +134,13 @@ class Api:
                 b = body or {}
                 return 200, svc.incident_action(str(b.get("action") or ""), str(b.get("incident_id") or ""),
                                                 str(b.get("note") or ""), channel="cli")
+            if (method, path) == ("POST", "/internal/business/close"):
+                b = body or {}
+                return 200, {"closed": svc.close_business_alerts(list(b.get("alert_ids") or []), str(b.get("rule_id") or ""),
+                                                                 str(b.get("note") or ""), channel="cli")}
+            if (method, path) == ("POST", "/internal/business/evaluate"):
+                out = svc.business_tick(force=True) or {"raised": [], "existing": 0, "errors": {}}
+                return 200, {"raised": len(out["raised"]), "existing": out["existing"], "errors": out.get("errors") or {}}
             if (method, path) == ("POST", "/internal/set-aside"):
                 b = body or {}
                 return 200, svc.set_aside_action(str(b.get("action") or ""), str(b.get("pipeline_id") or ""),

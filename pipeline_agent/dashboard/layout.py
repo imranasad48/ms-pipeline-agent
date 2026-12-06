@@ -16,7 +16,7 @@ APP_NAME = "Pipeline Agent"
 CSS = """
 :root{color-scheme:dark;
 --bg:#0f141a;--surface:#161d25;--surface-2:#1c2530;--line:#273240;--ink:#e3e8ee;--ink-2:#b4beca;--muted:#8794a3;
---link:#8bb8f0;--ok:#4cc38a;--warn:#e8b04a;--critical:#ef6b5b;--info:#6aa5f5;
+--link:#8bb8f0;--ok:#4cc38a;--warn:#e8b04a;--critical:#ef6b5b;--info:#6aa5f5;--business:#c79bf2;
 --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;
 --t-xs:12px;--t-sm:13px;--t-md:14px;--t-lg:16px;--t-xl:20px;--t-2xl:26px;
 --radius:6px;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -53,7 +53,8 @@ th,td{text-align:left;padding:var(--s1) var(--s2);border-bottom:1px solid var(--
 th{color:var(--muted);font-weight:600;font-size:var(--t-xs);white-space:nowrap}
 tr:last-child td{border-bottom:0}.num{text-align:right;font-variant-numeric:tabular-nums}.nowrap{white-space:nowrap}
 dl.kv{display:grid;grid-template-columns:max-content 1fr;gap:var(--s1) var(--s4);margin:0}dl.kv dt{color:var(--muted)}dl.kv dd{margin:0}
-.ok{color:var(--ok)}.warn{color:var(--warn)}.critical{color:var(--critical)}.info{color:var(--info)}.muted{color:var(--muted)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.critical{color:var(--critical)}.info{color:var(--info)}.muted{color:var(--muted)}.business{color:var(--business)}
+.card.business{border-left:3px solid var(--business)}
 .tag{display:inline-block;padding:0 var(--s2);border-radius:10px;font-size:var(--t-xs);border:1px solid currentColor;white-space:nowrap;line-height:18px}
 .empty{color:var(--muted);padding:var(--s3) 0;margin:0}
 .chips{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;margin:0 0 var(--s3)}
@@ -126,7 +127,7 @@ table.result td{max-width:340px;min-width:60px;white-space:nowrap;overflow:hidde
 """
 
 NAV = [("overview", "Overview"), ("handled", "Handled"), ("pipelines", "Pipelines"), ("incidents", "Incidents"),
-       ("proposals", "Proposals"), ("health", "Health"), ("policy", "Policy"), ("governance", "Governance")]
+       ("proposals", "Proposals"), ("health", "Health"), ("business", "Business"), ("policy", "Policy"), ("governance", "Governance")]
 
 
 HEALTH_PAGES = ("ingestion", "storage", "quality", "querying")
@@ -191,11 +192,14 @@ class Links:
     def handled(self) -> str:
         return "/handled" if self.live else "handled.html"
 
+    def business(self) -> str:
+        return "/business" if self.live else "business.html"
+
     def policy(self) -> str:
         return "/policy" if self.live else "policy.html"
 
     def nav(self, key: str) -> str:
-        return {"handled": self.handled, "policy": self.policy, "overview": self.overview, "pipelines": self.pipelines, "incidents": self.incidents,
+        return {"handled": self.handled, "policy": self.policy, "business": self.business, "overview": self.overview, "pipelines": self.pipelines, "incidents": self.incidents,
                 "proposals": self.proposals, "governance": self.governance, "health": self.health}[key]()
 
 

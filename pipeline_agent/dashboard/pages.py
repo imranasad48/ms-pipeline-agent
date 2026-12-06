@@ -477,6 +477,10 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         from .policy import governance_card
         return 200, render_governance(assemble_governance(paths), now, live, open_pid=_q(query, "open"),
                                       extra=governance_card(paths.root or Path(paths.manifests).parent, live))
+    if path == "/business":
+        from .business import render_business
+        pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
+        return 200, render_business(paths, pipes, query, now, live)
     if path.startswith("/quarantine/"):
         from .setaside import render_set_aside
         pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
@@ -524,7 +528,7 @@ def static_routes(paths: Paths) -> dict[str, tuple[str, dict]]:
     d = assemble(paths)
     out = {"index.html": ("/", {}), "pipelines.html": ("/pipelines", {}), "incidents.html": ("/incidents", {}),
            "proposals.html": ("/proposals", {}), "governance.html": ("/governance", {}),
-           "handled.html": ("/handled", {"show": ["all"]}), "policy.html": ("/policy", {}),
+           "handled.html": ("/handled", {"show": ["all"]}), "policy.html": ("/policy", {}), "business.html": ("/business", {"show": ["all"]}),
            "health.html": ("/health/ingestion", {}), "health-storage.html": ("/health/storage", {}),
            "health-quality.html": ("/health/quality", {}), "health-querying.html": ("/health/querying", {})}
     for p in d["pipelines"]:

@@ -19,6 +19,8 @@ Tables
     alert_intents  alerts decided by the life cycle, delivered at most once by the alerter
     meta        counters, and what a person decided about one occurrence of an incident
     feed_acks   the entries of the "handled automatically" feed a person has acknowledged
+    business_alerts  real-world events the workspace's business rules found in loaded data
+                (business.py); never incidents: not triaged, not healed, closed only by a person
 
 The offline tools (`pa detect replay`, calibration, the evaluation) keep their own per-date table
 (detection/incidents.py) in files of their own; a file of that older shape found at this path is
@@ -116,6 +118,14 @@ CREATE TABLE IF NOT EXISTS alert_intents (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS feed_acks (
     key TEXT PRIMARY KEY, at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS business_alerts (
+    alert_id TEXT PRIMARY KEY, rule_id TEXT NOT NULL, rule_name TEXT NOT NULL, kind TEXT NOT NULL,
+    table_name TEXT NOT NULL, entity_json TEXT NOT NULL, day TEXT NOT NULL, rows INTEGER NOT NULL,
+    worst REAL, limit_value REAL, first_at TEXT, last_at TEXT, message TEXT NOT NULL,
+    treatment TEXT NOT NULL, status TEXT NOT NULL, existing INTEGER NOT NULL DEFAULT 0,
+    present INTEGER NOT NULL DEFAULT 1, raised_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    closed_at TEXT, closed_by TEXT, closed_via TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS business_alerts_status ON business_alerts (status, rule_id);
 """
 
 _local = threading.local()
