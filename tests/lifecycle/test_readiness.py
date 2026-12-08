@@ -141,6 +141,89 @@ def test_a_file_that_keeps_changing_is_never_ready_and_is_once_it_stops(system):
     assert state(s, "rides", path, wall=last + 60).ready
 
 
+def test_a_file_being_written_after_its_tolerance_is_arriving_not_incomplete(system):
+    """A delivery that begins when its period is already overdue (a late file, a file put back) has
+    not had its settle time yet: that is not an incident."""
+    s = system
+    path = s.rides()
+    now = time.time()
+    os.utime(path, (now - 2, now - 2))                          # written 2 s ago, long after its tolerance
+    r = state(s, "rides", path, clock=PAST, wall=now, settle=10)
+    assert r.state == R.ARRIVING and "still changing" in r.reason
+    assert state(s, "rides", path, clock=PAST, wall=now + 8, settle=10).ready
+    # with a watcher: incomplete only once this delivery has gone on changing for longer than the tolerance
+    spec = specs_of(s)["rides"]
+    rel = str(path.relative_to(s.world.root))
+    per = next(per for r_, per in R.source_files(spec, s.world.root) if r_ == rel)
+    st = path.stat()
+    tol_s = 2 * 3600
+
+    def with_watcher(began):
+        g = R.Gate.for_workspace(s.ws, clock_now=PAST, seen={rel: {
+            "size": st.st_size, "mtime_ns": st.st_mtime_ns, "changed_at": now - 2, "value": None,
+            "unsettled_since": began}})
+        g.wall, g.settle_default = now, 10
+        return g.assess(spec, rel, R.available_at(spec, rel, per, s.world.root)).state
+    assert g_tol(s, spec) * 3600 == tol_s
+    assert with_watcher(now - 60) == R.ARRIVING and with_watcher(now - tol_s + 5) == R.ARRIVING
+    assert with_watcher(now - tol_s - 5) == R.INCOMPLETE
+
+
+def g_tol(s, spec) -> float:
+    return R.Gate.for_workspace(s.ws, seen=None).tolerance_hours(spec)
+
+
+def test_the_watcher_notes_when_a_delivery_began_and_forgets_it_once_the_file_settles(system):
+    s = system
+    s.ws.cfg["detection"] = {"settle_seconds": 10}
+    clock = [time.time()]
+    w = R.Watcher(s.ws, quiet_s=0, max_wait_s=100, now=lambda: clock[0])
+    assert w.poll() == []
+    path = s.rides()
+    rel = str(path.relative_to(s.world.root))
+    body = path.read_bytes()
+    began = None
+    for k in range(4):                                          # rewritten every 6 s: never settles
+        clock[0] += 6
+        path.write_bytes(body + b"\n" * (k + 1))
+        os.utime(path, (clock[0], clock[0]))
+        assert w.poll() == [] and rel in w.arriving
+        began = began or clock[0]
+        assert w.seen[rel]["unsettled_since"] == began == R.load_seen(s.ws.state)[rel]["unsettled_since"]
+    clock[0] += 1
+    path.write_bytes(body)
+    os.utime(path, (clock[0], clock[0]))                        # the last write; then it is left alone
+    clock[0] += 11
+    assert w.poll() == [rel] and w.seen[rel]["unsettled_since"] is None
+
+
+def test_a_missing_file_put_back_is_one_feed_entry_about_the_missing_file(system):
+    """What the person was shown was a missing file; while the file put back is being written
+    nothing else is raised, and the feed says the file arrived."""
+    from pipeline_agent import feed as F
+    s = system
+    s.detect()
+    s.ws.cfg["detection"] = {"settle_seconds": 10}
+    whole = s.rides().read_bytes()
+    s.rides().unlink()
+    CK.set_time(s.ws.root, PAST)
+    assert s.detect()["raised"] == 1
+    [inc] = rides_incidents(s)
+    assert inc["check_id"] == "freshness.missing_file" and "trips" in H.read(H.path(s.ws.state))
+    s.rides().write_bytes(whole)                                # put back this instant: inside its settle time
+    out = s.detect()
+    assert out["raised"] == 0 and rides_incidents(s) == [] and H.read(H.path(s.ws.state)) == {}
+    old = time.time() - 60
+    os.utime(s.rides(), (old, old))                             # settled
+    assert s.detect()["raised"] == 0
+    assert [i["check_id"] for i in s.store.incidents("source_id=? AND period=?", ("rides", TEST_DAY.isoformat()))] \
+        == ["freshness.missing_file"]
+    [entry] = [x for x in F.entries(s.ws.incidents_db, s.ws.warehouse) if x["source_id"] == "rides"
+               and x["period"] == TEST_DAY.isoformat()]
+    assert entry["title"] == "A file did not arrive" and entry["kind"] == "went away by itself"
+    assert entry["why"].startswith("The file arrived after all.")
+
+
 def test_the_watcher_notices_a_change_of_content_that_leaves_size_and_time_alone(system):
     s = system
     clock = [time.time()]

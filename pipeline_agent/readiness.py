@@ -15,9 +15,15 @@ A file is READY when both hold:
               declared sheet open, a database file that opens with no write in progress.
 
 Until then the file is ARRIVING: nothing reads it and nothing is raised. Once its lateness
-tolerance has passed it is no longer waited for: a file that still has not settled is INCOMPLETE
-(an incident), and a file that has settled is read as it is, so a cut-off file is reported by the
-reader as truncated or unreadable (the same incident it has always been).
+tolerance has passed it is no longer waited for: a file whose completion signal still has not come
+is INCOMPLETE (an incident), and a file that has settled is read as it is, so a cut-off file is
+reported by the reader as truncated or unreadable (the same incident it has always been).
+
+A file that is being written is never an incident by that alone. A delivery that begins after its
+tolerance has passed (a late file, a file put back, a re-send) changed less than its settle time
+ago: it is ARRIVING until it settles, whatever the clock says. Under the settle-time rule a file
+is INCOMPLETE only when it has gone on changing, without ever settling, for longer than its
+tolerance since that delivery began (wall clock; the watcher notes when it began).
 
 Time. The settle time is physical: it is measured on the wall clock, from the file's own
 modification time and from what the watcher saw (state/internal/arrivals.json, when the service
@@ -279,6 +285,11 @@ class Gate:
             settled, ready_at = quiet >= settle, (since + settle if since else None)
             why = "" if settled else f"still changing (last change {max(quiet, 0):.0f} s ago, settle time {settle:g} s)"
         if not settled:
+            if sig is None and overdue:
+                # being written right now: overdue only once this delivery has gone on changing for
+                # longer than the tolerance (the settle time is physical, the clock is not)
+                began = (self.seen or {}).get(rel, {}).get("unsettled_since") or since
+                overdue = self.wall - float(began) >= max(tol_s, settle)
             return Readiness(INCOMPLETE if overdue else ARRIVING, why, since, False)
         if overdue:
             return Readiness(READY, "", since, True, ready_at)       # no longer waited for: read as it is
@@ -395,7 +406,8 @@ class Watcher:
                 if old is None:
                     own = st.st_mtime if st.st_mtime <= now + 1 else 0.0
                     obs = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "value": value, "sha": None,
-                           "changed_at": own if first else now, "state": None, "dirty": not first}
+                           "changed_at": own if first else now, "state": None, "dirty": not first,
+                           "unsettled_since": None if first else now}
                 else:
                     obs = old
                     changed = (value != old["value"]) if value is not None else (
@@ -411,6 +423,8 @@ class Watcher:
                     obs.update(size=st.st_size, mtime_ns=st.st_mtime_ns, value=value)
                     if changed:
                         obs["changed_at"], obs["dirty"] = when, True
+                        if not obs.get("unsettled_since"):            # a delivery begins: it has not settled since
+                            obs["unsettled_since"] = when
                 self.seen[rel] = obs
                 files.append((sid, spec, rel, per))
         for rel in set(self.seen) - present:
@@ -438,6 +452,8 @@ class Watcher:
                 arriving[rel] = (sid, r)
                 self.pending.pop(rel, None)
                 obs["waited_until"] = now
+            if r.settled:
+                obs["unsettled_since"] = None                         # it settled: that delivery is over
             obs["state"] = r.state
         self.arriving = arriving
         self._publish(now)
@@ -459,7 +475,8 @@ class Watcher:
     def _publish(self, now: float) -> None:
         """What detection and the runtime need to judge the same way: files that are not ready, and
         files that changed within the last hour."""
-        keep = {rel: {k: o[k] for k in ("size", "mtime_ns", "changed_at", "value")}
+        keep = {rel: {**{k: o[k] for k in ("size", "mtime_ns", "changed_at", "value")},
+                      **({"unsettled_since": o["unsettled_since"]} if o.get("unsettled_since") else {})}
                 for rel, o in self.seen.items() if o["state"] != READY or now - (o["changed_at"] or 0) < 3600}
         doc = {"at": dt.datetime.fromtimestamp(now).isoformat(timespec="seconds"), "files": keep,
                "arriving": {rel: {"source_id": sid, **r.to_doc()} for rel, (sid, r) in sorted(self.arriving.items())}}
