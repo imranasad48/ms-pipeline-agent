@@ -165,7 +165,8 @@ class Service:
 
         def notify(a: dict) -> None:
             where = ", ".join(f"{k} {v}" for k, v in a["entity"].items())
-            self.life.notify(f"ba:{a['alert_id']}", 1, None, "a business rule you asked to be told about at once matched",
+            again = f":{a['again_after']}" if a.get("again_after") else ""      # raised again: told again, once
+            self.life.notify(f"ba:{a['alert_id']}{again}", 1, None, "a business rule you asked to be told about at once matched",
                              "Nothing: this is an event in the real world, not a data error. The data was loaded as "
                              "delivered and nothing was changed.",
                              title=f"Business alert: {a['rule_name']}", where=" ".join(x for x in (where, a["day"]) if x),

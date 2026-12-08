@@ -490,7 +490,9 @@ def text_for(rule: dict, m: dict) -> str:
 def sync(store, rules: list, found: dict, known_rules: set | None = None) -> dict:
     """Bring the alerts in line with what the rules match now. A new match is a new alert (marked
     `existing` when its rule is evaluated for the first time: found in data already loaded). An
-    alert whose rows are no longer in the data stays (only a person closes it) and says so.
+    alert whose rows are no longer in the data stays (only a person closes it) and says so. A closed
+    alert stays closed while its rows stay; when they left the data and are in it again, the event
+    has happened again and the alert is raised again.
     Returns {"raised": [alert, ...], "existing": n}."""
     now = _now()
     raised, existing = [], 0
@@ -508,6 +510,18 @@ def sync(store, rules: list, found: dict, known_rules: set | None = None) -> dic
                 aid = alert_id(rule["id"], m["entity"], m["day"])
                 now_ids.add(aid)
                 msg = text_for(rule, m)
+                if aid in have and have[aid]["status"] == "closed" and not have[aid]["present"]:
+                    # closed by a person, then no longer in the data, and now in the data again: the
+                    # event has happened again. It is a new alert (told again), not the closed one
+                    con.execute("UPDATE business_alerts SET rows=?, worst=?, limit_value=?, first_at=?, last_at=?, "
+                                "message=?, present=1, existing=0, status='open', raised_at=?, updated_at=?, rule_name=?, "
+                                "treatment=?, closed_at=NULL, closed_by=NULL, closed_via=NULL, note=NULL WHERE alert_id=?",
+                                (m["rows"], m["worst"], m["limit"], m["first_at"], m["last_at"], msg, now, now,
+                                 rule["name"], rule["treatment"], aid))
+                    raised.append({"alert_id": aid, "rule_id": rule["id"], "rule_name": rule["name"], "message": msg,
+                                   "treatment": rule["treatment"], "table": rule["table"], "entity": m["entity"],
+                                   "day": m["day"], "rows": m["rows"], "again_after": have[aid]["closed_at"] or now})
+                    continue
                 if aid in have:
                     con.execute("UPDATE business_alerts SET rows=?, worst=?, limit_value=?, first_at=?, last_at=?, "
                                 "message=?, present=1, updated_at=?, rule_name=?, treatment=? WHERE alert_id=? AND "

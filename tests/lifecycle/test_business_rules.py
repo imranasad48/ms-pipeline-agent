@@ -189,6 +189,32 @@ def test_only_a_person_closes_a_business_alert_and_it_stays_closed(system):
     assert B.alerts(s.ws.incidents_db)[0]["status"] == "closed" and B.counts(s.ws.incidents_db) == {"closed": 1}
 
 
+def test_a_closed_alert_whose_event_left_the_data_and_came_back_is_raised_and_told_again(system):
+    s = system
+    B.add_rule(s.ws.root, {**LATE, "treatment": "notify"}, s.ws.warehouse, NOW, ME)
+    s.work()
+
+    def set_returned(at):
+        con = sqlite3.connect(s.ws.warehouse)
+        con.execute("UPDATE returns SET returned_at=? WHERE ride_ref='R1'", (at,))
+        con.commit()
+        con.close()
+        return s.svc.business_tick(force=True)
+    late = f"{DAY}T12:00:00"
+    assert len(set_returned(late)["raised"]) == 1               # a new event: told at once
+    new = next(a for a in B.alerts(s.ws.incidents_db) if a["entity"] == {"ride_ref": "R1"})
+    notices = lambda: [r for r in s.store.query("SELECT * FROM alert_intents") if dict(r)["group_id"].startswith(f"notice:ba:{new['alert_id']}")]
+    assert len(notices()) == 1
+    B.close(s.store, [new["alert_id"]], "handled", ME)
+    assert set_returned(late + " ")["raised"] == [] and len(notices()) == 1        # closed, still in the data: stays closed
+    assert set_returned(f"{DAY}T10:05:00")["raised"] == []       # the data is corrected
+    [again] = set_returned(late)["raised"]                       # and the same event is in the data again
+    assert again["alert_id"] == new["alert_id"] and len(notices()) == 2
+    a = next(a for a in B.alerts(s.ws.incidents_db) if a["alert_id"] == new["alert_id"])
+    assert (a["status"], a["present"], a["existing"], a["note"], a["closed_by"]) == ("open", 1, 0, None, None)
+    assert set_returned(late)["raised"] == [] and len(notices()) == 2
+
+
 def test_the_business_page_shows_alerts_apart_from_incidents_and_takes_rules(system):
     s = system
     paths = Paths.from_workspace(s.ws)

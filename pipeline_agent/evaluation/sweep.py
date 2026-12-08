@@ -424,6 +424,8 @@ class Sweep:
         if not mine and not feed:
             return out
         ids = {r["id"] for r in mine}
+        if tg["synthetic"]:
+            wait = []           # a report is its reporter's to close from the first moment: that is not its outcome
         if loud and any(r["state"] in MOVING and not any(w["incident"] == r["id"] for w in wait) for r in loud):
             return out                                    # still on its way
         cards = [c for c in self.dash.ready() if set(c["incidents"]) & ids] if ids else []
