@@ -181,6 +181,11 @@ def feed_entries(page: str) -> list:
     return out
 
 
+def _entry(x: dict):
+    """What tells one feed entry from another: its own key (the incident and which time it happened)."""
+    return x["key"] or (x["incident"], x["kind"], x["at"])
+
+
 def business_page(page: str) -> dict:
     """{"rules": {rule id: {"name", "open"}}, "alerts": [{alert_id, rule, where, message}], "pages": n}."""
     rules = {}
@@ -405,7 +410,7 @@ class Sweep:
                     and r["pipeline"] == tg["pipeline"] and r["family"] != "person"]
         other = [r for r in rows if r not in mine and r["id"] not in base["open_ids"]]
         feed = [x for x in self.dash.feed() if x["source"] == tg["source"] and x["period"] == tg["period"]
-                and x["pipeline"] == tg["pipeline"] and (x["incident"], x["kind"], x["at"]) not in base["feed"]]
+                and x["pipeline"] == tg["pipeline"] and _entry(x) not in base["feed"]]
         quiet = {x["incident"] for x in feed}
         loud = [r for r in mine if r["id"] not in quiet]
         hold = [h for h in held if h["pipeline"] == tg["pipeline"] and h["source"] == tg["source"]
@@ -552,7 +557,7 @@ class Sweep:
                 {k: v for k, v in before.items() if k != "clean" and v}, default=str)[:800])
         rows, _, _ = self.dash.incidents()
         base = {"open_ids": {r["id"] for r in rows}, "pipeline": self.dash.pipeline(tg["pipeline"]),
-                "feed": {(x["incident"], x["kind"], x["at"]) for x in self.dash.feed()},
+                "feed": {_entry(x) for x in self.dash.feed()},
                 "emails": self.email_keys(), "rows": self.table_rows(tg["pipeline"]),
                 "business": self.dash.business() if tg["synthetic"] else None}
         injected = False
@@ -761,12 +766,11 @@ class Sweep:
             if late:
                 done.append(f"closed {len(late)} more business alert(s) after the restore")
         for x in self.dash.feed():                            # seen: the entries this case left in the feed
-            if x["key"] and x["source"] == tg["source"] and x["period"] == tg["period"] and (
-                    x["incident"], x["kind"], x["at"]) not in base["feed"]:
+            if x["key"] and x["source"] == tg["source"] and x["period"] == tg["period"] and _entry(x) not in base["feed"]:
                 self.dash.post("/feed/ack", key=x["key"], back="/handled")
         rec["feed_after_restore"] = [f"{x['title']} ({x['kind']}): {x['why']}" for x in self.dash.feed()
                                      if x["source"] == tg["source"] and x["period"] == tg["period"]
-                                     and (x["incident"], x["kind"], x["at"]) not in base["feed"]][:6]
+                                     and _entry(x) not in base["feed"]][:6]
         rec["cleanup"] = done
         self.log(f"    clean again after {rec['restore']['clean_s']} s" + (f"; {'; '.join(done)}" if done else ""))
 

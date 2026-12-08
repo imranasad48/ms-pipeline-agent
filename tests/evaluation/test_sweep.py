@@ -186,3 +186,22 @@ def test_the_pages_are_read_as_a_person_reads_them(live):
     inc = SW.incident_page(route(paths, f"/incident/{row['id']}", live=True)[1])
     assert inc["stands"] == "waiting for a person" and inc["latest"] == "policy: this check is not healed automatically"
     assert inc["seen"] == "A file that was due for this period did not arrive."
+
+
+def test_a_condition_answered_once_is_raised_again_when_it_is_delivered_again_after_being_corrected(live):
+    """The answer "nothing to change" was for one delivery. The file was corrected; the same faulty
+    file delivered again, byte for byte, is a new event a person is told about again. While the
+    faulty file simply stays, it is never raised twice."""
+    s, sw, rel = live
+    first = sw.run_case("t_reversed", 1)
+    again = sw.run_case("t_reversed", 2)
+    assert first["pass"] and again["pass"] and again["observed"] == "no change needed (triage, no agent)"
+    demo.inject("t_reversed")
+    seen = sw.wait_for(lambda: [x for x in sw.dash.feed() if x["source"] == "rides" and x["period"] == DAY
+                                and x["kind"] == "checked, nothing to change"], 30, "the third delivery")
+    n = len(sw.dash.feed())
+    time.sleep(2)                                               # several passes over the unchanged faulty file
+    assert seen and len(sw.dash.feed()) == n
+    rows = [r for r in SW.open_incidents(sw.dash.get("/incidents")) if r["source"] == "rides" and "first evaluation" not in r["state"]]
+    assert rows == []
+    assert "verified" in demo.restore()

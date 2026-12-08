@@ -428,6 +428,13 @@ class Lifecycle:
         for cid, cur in existing.items():
             if cid not in found and cur["incident_id"] in verifying:
                 continue                        # the fix removed it: the verify job resolves it as fix_verified
+            if (cid not in found and cur["status"] == S.RESOLVED and cur.get("accepted_fingerprint")
+                    and cause in ("data", "clock")):
+                # an accepted answer is about the delivery it was given for. That delivery has been
+                # replaced by one without the condition: if the condition is ever delivered again,
+                # even byte for byte, it is a new event and is raised again
+                self.store.update_incident(cur["incident_id"], accepted_fingerprint=None)
+                continue
             if cid not in found and cur["status"] != S.RESOLVED:
                 # also when it was a person's to decide: with the condition gone nothing is left to
                 # decide, and it must not wait forever; the feed says so (never quietly)
