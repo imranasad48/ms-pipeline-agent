@@ -41,6 +41,8 @@ def _incident_entry(inc: dict, acks: dict) -> dict:
     key = incident_key(inc)
     kind = {"no_change_needed": "checked, nothing to change", "condition_gone": "went away by itself",
             "recorded": "recorded only"}.get(inc.get("resolution") or "", "recorded only")
+    if inc.get("resolution") == "condition_gone" and P.WAITED in str(inc.get("reason") or ""):
+        kind = "was waiting for you, no longer present"
     return {"key": key, "type": "incident", "kind": kind, "at": inc.get("resolved_at") or inc.get("updated_at") or "",
             "pipeline_id": inc["pipeline_id"], "source_id": inc["source_id"], "period": inc["period"],
             "title": P.name(inc["check_id"]), "seen": P.seen(inc), "why": why, "effect": effect,

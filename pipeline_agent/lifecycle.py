@@ -44,7 +44,10 @@ The treatment policy (treatment.py) comes before all of this for a finding a per
 treatment for (and for a new column, which asks by default):
     record      -> resolved (recorded), shown in the "handled automatically" feed
     notify      -> the same, and a person is emailed at once
-    ask         -> stays open, marked as waiting for a person and theirs to close; the system never closes it
+    ask         -> stays open, marked as waiting for a person and theirs to decide; the system never
+                   decides it for them. When a later pass finds the condition gone there is nothing left
+                   to decide: it leaves the waiting list and is shown in the "handled automatically"
+                   feed, saying what was seen and that it is no longer present
     quarantine  -> a heal job without an agent adds the rule the finding points at to the contract;
                    validated like any containment, then installed as the policy setter's decision
     block       -> escalated, and the loads of the pipelines reading the source period are held
@@ -108,6 +111,8 @@ ASKED_REASON = "a person asked for this to be treated differently"
 NEW_COLUMN = "schema.new_column"
 ASK_NOTE = "says to ask first"                # in the reason of an incident that waits because the policy asks
 BLOCK_NOTE = "the load is blocked until a person decides"
+# appended to the reason of an incident that was a person's to decide when its condition went away
+WAITED_NOTE = "; it was waiting for a person's decision, and what was seen is no longer present"
 NOTICE = "NOTICE"                             # an alert that carries its own plain-language text
 
 
@@ -284,8 +289,6 @@ class Lifecycle:
                     if f"{r['source_id']}|{r['period']}" not in current:
                         for inc in self.store.incidents("source_id=? AND period=? AND status<>? AND check_family<>?",
                                                         (r["source_id"], r["period"], S.RESOLVED, PERSON_FAMILY)):
-                            if self.owned(inc):
-                                continue
                             self._resolve_gone(inc, "the condition is gone: the period is no longer expected")
                             out.resolved.append(inc["incident_id"])
                         con.execute("DELETE FROM units WHERE source_id=? AND period=?", (r["source_id"], r["period"]))
@@ -425,9 +428,9 @@ class Lifecycle:
         for cid, cur in existing.items():
             if cid not in found and cur["incident_id"] in verifying:
                 continue                        # the fix removed it: the verify job resolves it as fix_verified
-            if cid not in found and cur["status"] != S.RESOLVED and self.owned(cur):
-                continue                        # a person's to close: the system never does
             if cid not in found and cur["status"] != S.RESOLVED:
+                # also when it was a person's to decide: with the condition gone nothing is left to
+                # decide, and it must not wait forever; the feed says so (never quietly)
                 self._resolve_gone(cur, "the condition is gone" + {
                     "data": ": the data changed and the check passes now",
                     "clock": ": the file arrived", "verify": " after the applied fix",
@@ -442,6 +445,8 @@ class Lifecycle:
                               group_id=None, group_occurrence=None, **evidence)
 
     def _resolve_gone(self, cur: dict, reason: str) -> None:
+        if self.owned(cur):
+            reason += WAITED_NOTE
         self.store.transition(cur["incident_id"], S.RESOLVED, reason, resolution=S.GONE, needs_human=0)
 
     def _after_raise(self, raised_by_unit: dict, out: PassSummary, forced=None) -> None:

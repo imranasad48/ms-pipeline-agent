@@ -22,7 +22,8 @@ Treatments (lifecycle.py carries them out):
 
     record      record only: shown in the "handled automatically" feed, nothing else happens
     notify      notify immediately: recorded like `record`, and a person is emailed at once
-    ask         ask me first: the incident waits for a person and is never closed by the system
+    ask         ask me first: the incident waits for a person; the system never decides it (when the
+                condition is gone it moves to the "handled automatically" feed and says so)
     propose     work out a fix and ask me to approve it: checked first (closed by itself, into the
                 feed, if the load is provably not affected), then the healing agent proposes
     quarantine  set the affected rows aside: the rule the finding points at is added to the
@@ -56,7 +57,8 @@ LABEL = {RECORD: "record only", NOTIFY: "notify me immediately", ASK: "ask me fi
 MEANS = {
     RECORD: "It is written down and shown under “Handled automatically”. Nothing else happens.",
     NOTIFY: "It is written down, and you get an email at once.",
-    ASK: "It waits for you. The system never closes it by itself.",
+    ASK: "It waits for you. The system never decides it for you; if what was seen is no longer in the data, it "
+         "moves to “Handled automatically” and says so.",
     PROPOSE: "The system first checks whether the load is affected at all. If not, it closes it and shows it under "
              "“Handled automatically”. Otherwise it works out a fix and asks you to approve it.",
     QUARANTINE: "The affected rows are kept out of the table (and kept, with the reason); the good rows load. "

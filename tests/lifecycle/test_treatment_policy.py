@@ -147,7 +147,7 @@ def test_notify_immediately_records_and_emails_once_in_plain_language(system):
     assert len(s.mails()) == 1
 
 
-def test_ask_me_first_waits_for_a_person_and_the_system_never_closes_it(system):
+def test_ask_me_first_waits_for_a_person_and_the_system_never_decides_it(system):
     s = system
     T.set_treatment(s.ws.root, "value_range.out_of_bounds", "ask", ME)
     inc = _bad_fares(s)
@@ -156,10 +156,8 @@ def test_ask_me_first_waits_for_a_person_and_the_system_never_closes_it(system):
     s.work()                                                    # evidence only
     assert not s.agent_ran and s.store.incident(inc["incident_id"])["status"] == "open"
     assert H.read(H.path(s.ws.state)) == {}                     # nothing is held: the pipeline keeps loading
-    s.world.write_rides(__import__("tests.bikeshare.world", fromlist=["TEST_DAY"]).TEST_DAY)   # the data is corrected
-    s.svc.life._reconcile("trips", "rides", DAY, [], False, "data", set())
-    assert s.store.incident(inc["incident_id"])["status"] == "open"            # not closed by the system
-    _rewrite(s, lambda rs: [rs[i].update(fare_eur=round(rs[i]["fare_eur"] * 10000, 2)) for i in (4, 5, 6)])
+    assert s.detect()["resolved"] == 0                          # while the data is as it was, it waits, pass after pass
+    assert s.store.incident(inc["incident_id"])["status"] == "open"
     # the person decides: let the system work out a fix
     s.agent = lambda settings, case: _decide(case, "ESCALATE", "these may be real group bookings")
     out = s.svc.incident_action("heal_this", inc["incident_id"], channel="test")
@@ -167,6 +165,57 @@ def test_ask_me_first_waits_for_a_person_and_the_system_never_closes_it(system):
     assert s.store.incident(inc["incident_id"])["status"] == "escalated"
     s.svc.incident_action("resolve", inc["incident_id"], note="real bookings", channel="test")
     assert s.store.incident(inc["incident_id"])["resolution"] == "resolved_by_person"
+
+
+def _pages(s):
+    from pipeline_agent.dashboard.data import Paths
+    from pipeline_agent.dashboard.pages import route
+    paths = Paths.from_workspace(s.ws)
+    incidents = route(paths, "/incidents", live=True)[1]
+    waiting = incidents.split("Waiting for your decision", 1)[1].split("</section>", 1)[0] if \
+        "Waiting for your decision" in incidents else ""
+    return waiting, route(paths, "/handled", {"show": ["all"]}, live=True)[1]
+
+
+def test_what_waits_for_a_person_leaves_the_waiting_list_when_its_condition_is_gone_and_the_feed_says_so(system):
+    """Not quietly, and not forever: with the data corrected there is nothing left to decide."""
+    s = system
+    T.set_treatment(s.ws.root, "value_range.out_of_bounds", "ask", ME)
+    inc = _bad_fares(s)
+    iid = inc["incident_id"]
+    waiting, handled = _pages(s)
+    assert iid in waiting and iid not in handled
+    s.world.write_rides(__import__("tests.bikeshare.world", fromlist=["TEST_DAY"]).TEST_DAY)   # the data is corrected
+    _, gone = s.svc.life._reconcile("trips", "rides", DAY, [], False, "data", set())
+    cur = s.store.incident(iid)
+    assert gone == [iid] and (cur["status"], cur["resolution"], cur["needs_human"]) == ("resolved", "condition_gone", 0)
+    assert "it was waiting for a person's decision, and what was seen is no longer present" in cur["reason"]
+    [entry] = F.entries(s.ws.incidents_db, s.ws.warehouse)
+    assert entry["incident_id"] == iid and entry["kind"] == "was waiting for you, no longer present"
+    assert entry["seen"].startswith("Some values of fare_eur are outside the range")        # what the person was shown
+    assert entry["why"].startswith("It was waiting for your decision.") and "no longer present" in entry["why"]
+    assert entry["can_treat"] and not entry["acknowledged"]
+    waiting, handled = _pages(s)
+    assert iid not in waiting
+    assert iid in handled and "no longer present" in handled and "Treat this differently" in handled
+    # the same holds for a blocked load: the hold ends with the condition, and the feed says what happened
+    T.set_treatment(s.ws.root, "value_range.out_of_bounds", "block", ME)
+    other = _raise(s, "value_range.out_of_bounds:minutes", FARE)
+    s.svc.life.publish_holds()
+    assert other["status"] == "escalated" and "trips" in H.read(H.path(s.ws.state))
+    s.svc.life._reconcile("trips", "rides", DAY, [], False, "data", set())
+    s.svc.life.publish_holds()
+    assert s.store.incident(other["incident_id"])["resolution"] == "condition_gone" and H.read(H.path(s.ws.state)) == {}
+    assert {x["incident_id"] for x in F.entries(s.ws.incidents_db, s.ws.warehouse)} == {iid, other["incident_id"]}
+    # and for something a person sent back with an instruction whose proposal they then rejected
+    s.agent = lambda settings, case: _decide(case, "ESCALATE", "cannot be done")
+    out = s.svc.treat_differently(iid, "set these rows aside", channel="test")
+    assert out["heal_jobs"] and s.work() >= 1
+    cur = s.store.incident(iid)
+    assert cur["status"] == "escalated" and s.svc.life.owned(cur)["why"] == "instruction"
+    s.svc.life._reconcile("trips", "rides", DAY, [], False, "data", set())
+    cur = s.store.incident(iid)
+    assert (cur["status"], cur["resolution"]) == ("resolved", "condition_gone") and "no longer present" in cur["reason"]
 
 
 def test_quarantine_adds_the_rule_the_finding_points_at_as_the_policy_setters_decision(system):

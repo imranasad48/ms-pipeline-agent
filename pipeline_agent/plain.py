@@ -55,6 +55,9 @@ KINDS = {
 }
 
 
+WAITED = "it was waiting for a person's decision"      # in the reason of such an incident (lifecycle.py)
+
+
 def kind_of(check_id: str) -> str:
     return str(check_id or "").split(":", 1)[0]
 
@@ -125,6 +128,12 @@ def handled(inc: dict) -> tuple[str, str]:
                                                                      "values changed, and the check passes now.",
                "the period is no longer expected": "This period is no longer expected from the source."}
         said = next((v for k, v in why.items() if k in reason), "The condition went away by itself.")
+        if kind_of(inc.get("check_id") or "") == "freshness.missing_file" and "no longer expected" not in reason:
+            said = "The file arrived after all."
+        if WAITED in reason:        # it was a person's to decide (lifecycle.WAITED_NOTE)
+            return ("It was waiting for your decision. " + said + " What was seen is no longer present, so there is "
+                    "nothing left to decide. Nothing was changed by the system.",
+                    "The data now on record passes this check.")
         return (said + " Nothing was changed by the system.", "The data now on record passes this check.")
     return ("This kind of finding is for information: no action is taken on it.",
             "The data was loaded as delivered; nothing was changed or held back.")
