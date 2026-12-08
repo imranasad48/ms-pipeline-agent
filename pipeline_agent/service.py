@@ -369,7 +369,9 @@ class Service:
     def load_arrivals(self, result: dict) -> list:
         """After a detection pass is applied: every pipeline that consumes a source whose new or
         changed files the pass evaluated is run now, through Airflow, unless its load is held. One
-        run per pipeline per pass, however many files arrived together; none while a run that will
+        run per pipeline per pass, however many files arrived together (also when the files are back
+        to what the table holds but the latest run was started for other content of them: a
+        delivery that failed to load and was then corrected); none while a run that will
         read the same files is still queued, and none while a run this service started for exactly
         these files (the same content) is still executing. The pipeline's own schedule stays as the
         safety net."""
@@ -396,6 +398,8 @@ class Service:
                 loaded = wanted[pid + "\0"]
                 if loaded is None or any(loaded.get((s, rel)) != sha for rel, sha in ready[s].items()):
                     wanted[pid].append(s)                 # something the table was not loaded from
+                elif self._last_started_for_other(pid, s, ready[s]):
+                    wanted[pid].append(s)                 # the latest run read what is no longer there
         wanted = {pid: srcs for pid, srcs in wanted.items() if not pid.endswith("\0") and srcs}
         held = H.read(self.life.holds_path)
         now = time.time()
@@ -437,6 +441,17 @@ class Service:
             self.loads = (self.loads + out)[-100:]
         self._save_loads()
         return out
+
+    def _last_started_for_other(self, pid: str, source: str, files: dict) -> bool:
+        """Was the latest run this service started for the pipeline started for other content of
+        one of these files? The table holds what the files hold now, so that run did not load (it
+        failed, or is still going): the files were corrected since, and the pipeline is run again
+        so that its latest run is one of the data as it is. Otherwise a failed load of a delivery
+        that has been replaced would stay on record as the pipeline's state until its schedule."""
+        with self._trig_lock:
+            last = next((r for r in reversed(self.loads) if r.get("pipeline_id") == pid and r.get("run_id")), None)
+        had = ((last or {}).get("files") or {}).get(source) or {}
+        return any(rel in had and had[rel] != sha for rel, sha in files.items())
 
     def _executing_for(self, pid: str, files: dict, active: list) -> str | None:
         """The id of an executing run that this service started for exactly these files (every file

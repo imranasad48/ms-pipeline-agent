@@ -139,3 +139,24 @@ def test_no_run_is_started_for_a_disabled_pipeline_a_queued_run_or_when_switched
     s.ws.cfg.setdefault("loads", {})["on_arrival"] = False
     change()
     assert s.detect() is not None and len(_triggers(s)) == n + 1
+
+
+def test_a_delivery_that_failed_to_load_and_was_then_corrected_is_loaded_again(system):
+    """A faulty file arrives and its load fails; the file is put back as it was. The table already
+    holds that content, yet the pipeline's latest run is the failed one: it is run again, so the
+    failed load does not stay on record as the pipeline's state."""
+    s = system
+    s.detect()
+    day = TEST_DAY
+    good = s.world.path("rides", day).read_bytes()
+    stat = s.world.path("rides", day).stat()
+    rows_before = _rows(s)
+    s.world.path("rides", day).write_text(good.decode().replace("fare_eur", "fare", 1))
+    s.detect()
+    assert len(_triggers(s)) == 2 and s.af.runs[_triggers(s)[-1][2]]["state"] == "failed" and _rows(s) == rows_before
+    s.world.path("rides", day).write_bytes(good)            # corrected: byte for byte what the table was loaded from
+    os.utime(s.world.path("rides", day), ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    s.detect()
+    assert len(_triggers(s)) == 3 and s.af.runs[_triggers(s)[-1][2]]["state"] == "success" and _rows(s) == rows_before
+    s.detect()
+    assert len(_triggers(s)) == 3                           # and only once

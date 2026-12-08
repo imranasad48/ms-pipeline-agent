@@ -739,7 +739,7 @@ class Sweep:
             if not st["clean"]:
                 return None
             p = self.dash.pipeline(tg["pipeline"])
-            if p["run_status"] == "running" or self.table_rows(tg["pipeline"]) != base["rows"]:
+            if p["run_status"] in ("running", "queued", "failed") or self.table_rows(tg["pipeline"]) != base["rows"]:
                 return None
             return st
         st = self.wait_for(clean, self.clean_timeout_s, "the workspace to be clean again")
