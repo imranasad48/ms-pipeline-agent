@@ -136,6 +136,22 @@ def render_business(paths: Paths, pipelines: list, query: dict | None = None, no
                           B.TREATMENT_LABEL[r["treatment"]],
                           Raw(f'<a href="/business?rule={e(r["id"])}">{n:,} open</a>' if live else f"{n:,} open"),
                           Raw(acts)])
+    per_page = MAX_SHOWN if rule else FIRST_SHOWN
+    try:
+        pg = max(1, int(q.get("page") or 1))
+    except ValueError:
+        pg = 1
+    pages = max(1, -(-len(items) // per_page))
+    pg = min(pg, pages)
+    shown = items[(pg - 1) * per_page: pg * per_page]
+
+    def page_link(n: int, label: str) -> str:
+        return f'<a class="chip" href="/business?show={e(show)}' + (f"&rule={e(rule)}" if rule else "") + f'&page={n}">{e(label)}</a>'
+    pager = ""
+    if live and pages > 1:          # every alert can be reached, however many there are
+        pager = ('<div class="chips pager">' + (page_link(pg - 1, "← newer") if pg > 1 else "")
+                 + f'<span class="muted">page {pg} of {pages}</span>'
+                 + (page_link(pg + 1, "older →") if pg < pages else "") + "</div>")
     chips = ""
     if live:
         tail = f"&rule={e(rule)}" if rule else ""
@@ -160,11 +176,12 @@ def render_business(paths: Paths, pipelines: list, query: dict | None = None, no
                if ck else "")
             + table(["rule", "when it happens", "alerts", ""], rule_rows,
                     empty="No business rule yet. Add one below, or with `pa business add`.") + "</section>"
-            + f'<section class="card business"><h2>Alerts <span class="more muted">{min(len(items), MAX_SHOWN if rule else FIRST_SHOWN):,} of {len(items):,} shown, newest first</span></h2>{chips}'
-            + ("".join(_alert(a, live) for a in items[:MAX_SHOWN if rule else FIRST_SHOWN])
+            + f'<section class="card business"><h2>Alerts <span class="more muted">{len(shown):,} of {len(items):,} shown, newest first</span></h2>{chips}'
+            + ("".join(_alert(a, live) for a in shown)
                or '<p class="empty">No business alert here.</p>')
-            + (f'<p class="muted">{len(items) - (MAX_SHOWN if rule else FIRST_SHOWN):,} more: choose one rule in the '
-               'table above to see its alerts.</p>' if len(items) > (MAX_SHOWN if rule else FIRST_SHOWN) else "") + "</section>"
+            + pager
+            + (f'<p class="muted">{len(items) - len(shown):,} more: choose one rule in the '
+               'table above to see its alerts.</p>' if len(items) > len(shown) and not pager else "") + "</section>"
             + (_rule_form(tables) if live else "")
             + f'<section class="card"><h2>Every change to the rules</h2>{hist}</section>')
     return page("Business alerts", "business", body, links, now)

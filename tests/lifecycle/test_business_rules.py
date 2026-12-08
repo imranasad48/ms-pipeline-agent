@@ -221,6 +221,33 @@ def test_the_business_page_shows_alerts_apart_from_incidents_and_takes_rules(sys
     assert "Rule removed" in _post(s, "/business/remove", id="dock_over_limit")
 
 
+def test_every_alert_of_a_rule_can_be_reached_page_by_page(system, monkeypatch):
+    from pipeline_agent.dashboard import business as DB
+    from pipeline_agent.evaluation.sweep import business_page
+    s = system
+    con = sqlite3.connect(s.ws.warehouse)
+    con.executemany("INSERT INTO returns VALUES (?,?,?)",
+                    [(f"L{i}", f"{DAY}T10:00:00", f"{DAY}T1{2 + i % 5}:00:00") for i in range(6)])
+    con.commit()
+    con.close()
+    B.add_rule(s.ws.root, LATE, s.ws.warehouse, NOW, ME)
+    s.work()
+    assert B.counts(s.ws.incidents_db) == {"open": 7}
+    monkeypatch.setattr(DB, "MAX_SHOWN", 3)
+    paths = Paths.from_workspace(s.ws)
+    seen, pages = [], None
+    for n in (1, 2, 3):
+        html = route(paths, "/business", {"rule": ["returned_late"], "show": ["open"], "page": [str(n)]}, live=True)[1]
+        doc = business_page(html)
+        pages = doc["pages"]
+        seen += [a["alert_id"] for a in doc["alerts"]]
+        assert f"page {n} of 3" in html and ("older →" in html) == (n < 3) and ("← newer" in html) == (n > 1)
+    assert pages == 3 and len(seen) == len(set(seen)) == 7 and doc["rules"]["returned_late"]["open"] == 7
+    assert set(seen) == {a["alert_id"] for a in B.alerts(s.ws.incidents_db)}
+    last = route(paths, "/business", {"rule": ["returned_late"], "page": ["99"]}, live=True)[1]     # past the end: the last page
+    assert "page 3 of 3" in last
+
+
 def test_pa_business_adds_checks_lists_and_closes(system, capsys, monkeypatch):
     from pipeline_agent import cli
     s = system

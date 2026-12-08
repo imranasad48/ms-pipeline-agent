@@ -57,8 +57,12 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path, default=None, help="tables and evidence here (default: results/healing_eval)")
     p.add_argument("--max-agent-runs", type=int, default=None, help="stop before exceeding this many agent runs")
     p = sub.add_parser("demo", help="put one evaluated case into the current workspace's data root, and take it out")
-    p.add_argument("action", choices=["list", "inject", "restore"])
+    p.add_argument("action", choices=["list", "inject", "restore", "sweep"])
     p.add_argument("type", nargs="?", help="the failure type to inject")
+    p.add_argument("--types", default="all", help="sweep: comma list of types (default: every type of the demo list)")
+    p.add_argument("--out", type=Path, default=None, help="sweep: results here (default: results/live_sweep)")
+    p.add_argument("--max-agent-runs", type=int, default=None,
+                   help="sweep: stop before the cases run so far and the next would need more healing-agent runs")
     p = sub.add_parser("business", help="the workspace's business rules on the real-world-event scenarios: how many "
                                         "injected events raise a business alert (business_arm.py)")
     p.add_argument("--types", default="", help="comma list (default: every domain-event type of the mapping)")
@@ -100,6 +104,10 @@ def main(argv=None) -> int:
         from . import demo
         if a.action == "inject" and not a.type:
             ap.error("demo inject needs a type (see `demo list`)")
+        if a.action == "sweep":
+            from . import sweep
+            print(sweep.run(a.type or a.types, a.out, a.max_agent_runs))
+            return 0
         print({"list": demo.list_cases, "restore": demo.restore}[a.action]() if a.action != "inject"
               else demo.inject(a.type))
     elif a.cmd == "business":

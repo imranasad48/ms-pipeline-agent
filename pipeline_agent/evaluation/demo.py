@@ -13,6 +13,9 @@ raised the incident and the way the incident ended.
   restore  puts every original back with its original times and proves the data root is, file for
            file, what it was before the injection.
 
+  sweep    every type in turn through the running workspace, watched as a person watches it
+           (sweep.py).
+
 One injection at a time. Nothing here opens the answer key: the selection (`cases.json`) and the
 results table are the only evaluation outputs read, and restricted names in the data root are
 recorded by size and time only, never opened.
