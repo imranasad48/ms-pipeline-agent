@@ -267,7 +267,7 @@ def score_types(types: list, seed: int, root: Path | None = None, mapping: dict 
 
 
 def score_business(failure_type: str, seed: int, new_alerts: list, feeds: dict, mapping: dict,
-                   root: Path | None = None) -> dict:
+                   root: Path | None = None, not_raised: list | None = None) -> dict:
     """How many injected real-world events raise a business alert. ``new_alerts``: the alerts the
     scenario raises that clean data does not ({rule_id, tables, entity, day}); ``feeds``: {table:
     [source ids its pipeline reads]}. An alert is about an injection when it is on a table fed by
@@ -306,10 +306,103 @@ def score_business(failure_type: str, seed: int, new_alerts: list, feeds: dict, 
             no_alert_on_source += 1
         else:
             no_match += 1
+        if not_raised is not None:
+            not_raised.append((src, keys))
     return {"failure_type": failure_type, "injections": len(entries), "raised": by_key + by_day,
             "matched_by_record": by_key, "matched_by_day": by_day,
             "not_raised_no_alert_on_its_source": no_alert_on_source, "not_raised_alerts_are_about_other_records": no_match,
             "new_alerts_about_no_injection": len(new_alerts) - len(used)}
+
+
+def explain_not_raised(failure_type: str, seed: int, new_alerts: list, feeds: dict, mapping: dict, rules: list,
+                       warehouse, clean_warehouse, as_of, root: Path | None = None) -> dict:
+    """Why an injected real-world event raised no new business alert, from the loaded data: for each
+    such event and each rule on a table its source feeds, what the rule's own columns hold for the
+    event's records in the scenario's warehouse and in the clean one. Reasons and counts only: no
+    record is named (the answer key is read here and nowhere else).
+
+    For a rule that compares two times (later_than), per event one of:
+      not in the table           no loaded row carries one of the event's records
+      time is empty              its rows have no value in the rule's time column (the thing has not happened in the data)
+      reference is empty         its rows have no value in the reference column
+      not later than allowed     both times are there and the time is not later than the reference by more than the allowance
+      matched before too         the rule matches it, and matched the same record on the same day in the clean data:
+                                 the alert exists, it is not new
+      matches                    the rule matches it and the alert is new (then the scorer's matching missed it)
+    """
+    import sqlite3
+    from collections import Counter
+
+    from .. import business as B
+    missed: list = []
+    score_business(failure_type, seed, new_alerts, feeds, mapping, root, not_raised=missed)
+    reasons: Counter = Counter()
+    detail = []
+
+    def rows_of(db, rule, keys):
+        per = rule.get("per") or []
+        if not per or rule["kind"] != "later_than" or not isinstance(rule.get("reference"), dict) \
+                or rule["reference"].get("table"):
+            return None
+        a, b = rule["time"], rule["reference"]["column"]
+        con = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True, timeout=30)
+        try:
+            marks = ", ".join("?" * len(keys))
+            where = " OR ".join(f'CAST("{c}" AS TEXT) IN ({marks})' for c in per)
+            sql = (f'SELECT {", ".join(chr(34) + c + chr(34) for c in per)}, "{a}", "{b}", '
+                   f'(julianday("{a}") - julianday("{b}")) * 86400.0, date("{a}") FROM "{rule["table"]}" WHERE {where}')
+            return [(tuple(r[:len(per)]), r[len(per)], r[len(per) + 1], r[len(per) + 2], r[len(per) + 3])
+                    for r in con.execute(sql, sorted(keys) * len(per))]
+        except sqlite3.Error:
+            return None
+        finally:
+            con.close()
+
+    clean_ids = set()
+    found = B.evaluate(clean_warehouse, rules, as_of)
+    for rid, ms in found.items():
+        if isinstance(ms, list):
+            clean_ids |= {B.alert_id(rid, m["entity"], m["day"]) for m in ms}
+    for src, keys in missed:
+        mine = [r for r in rules if any(src in (feeds.get(t) or []) for t in ({r["table"]} | {
+            r[k]["table"] for k in ("limit", "reference") if isinstance(r.get(k), dict) and r[k].get("table")}))]
+        if not mine:
+            reasons["no rule reads a table this source feeds"] += 1
+            continue
+        said = []
+        for rule in mine:
+            got = rows_of(warehouse, rule, keys) if keys else None
+            if got is None:
+                said.append((rule["id"], "this kind of rule is not explained here", {}))
+                continue
+            allow = B.parse_allowance(rule.get("allowance", 0))
+            before = {r[0]: r for r in rows_of(clean_warehouse, rule, keys) or []}
+            if not got:
+                said.append((rule["id"], "not in the table", {}))
+                continue
+            for ent, t, ref, late, day in got:
+                was = before.get(ent)
+                d = {"seconds_late": None if late is None else round(late), "day_of_the_time": day,
+                     "in_clean_data": None if was is None else {
+                         "seconds_late": None if was[3] is None else round(was[3]), "day_of_the_time": was[4],
+                         "time_is_empty": was[1] in (None, "")}}
+                if t in (None, ""):
+                    why = "time is empty"
+                elif ref in (None, ""):
+                    why = "reference is empty"
+                elif late is None or late <= allow:
+                    why = "not later than allowed"
+                elif B.alert_id(rule["id"], dict(zip(rule["per"], ent)), day or "") in clean_ids:
+                    why = "matched before too"
+                else:
+                    why = "matches"
+                said.append((rule["id"], why, d))
+        order = ["matches", "matched before too", "not later than allowed", "reference is empty", "time is empty",
+                 "not in the table", "this kind of rule is not explained here"]
+        best = min(said, key=lambda x: order.index(x[1]))
+        reasons[f"{best[0]}: {best[1]}"] += 1
+        detail.append({"rule": best[0], "why": best[1], "records_of_the_event_in_the_table": len(said), **best[2]})
+    return {"failure_type": failure_type, "not_raised": len(missed), "reasons": dict(reasons), "detail": detail}
 
 
 def _comparable(cands: list, keys: set) -> bool:

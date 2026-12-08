@@ -138,3 +138,44 @@ def test_only_scorer_reads_the_answer_key():
     assert set(readers) <= {"scorer.py", "builder.py", "healing_arm.py"}   # builder only MOVES it; healing_arm greps transcripts for the name
     assert "read_text" not in "".join(l for l in (pkg / "builder.py").read_text().splitlines()
                                       if "error_manifest" in l)
+
+
+def test_an_event_that_raises_no_business_alert_is_explained_from_the_loaded_data(tmp_path):
+    """Three deliveries are delayed. One is now later than promised (a new alert); one is delayed and
+    still before its promise (the rule does not cover it); one was already late in the clean data
+    (its alert is not new)."""
+    import datetime as dt
+
+    from pipeline_agent import business as B
+    gt = tmp_path / "late" / "1" / "ground_truth"
+    gt.mkdir(parents=True)
+    (gt / "error_manifest.json").write_text(json.dumps({"entries": [
+        {"artifact_id": "tpl.shipments", "business_date": "2026-08-14", "affected_keys": [k]} for k in ("S1", "S2", "S3")]}))
+    rule = {"id": "late", "name": "Late", "kind": "later_than", "table": "deliveries", "time": "delivered_at",
+            "reference": {"column": "promised_at"}, "allowance": 0, "per": ["shipment_id"], "message": "late"}
+
+    def warehouse(name, rows):
+        con = sqlite3.connect(tmp_path / name)
+        con.execute("CREATE TABLE deliveries (shipment_id TEXT, promised_at TEXT, delivered_at TEXT)")
+        con.executemany("INSERT INTO deliveries VALUES (?,?,?)", rows)
+        con.commit()
+        con.close()
+        return tmp_path / name
+    clean = warehouse("clean.db", [("S1", "2026-08-16T12:00:00", "2026-08-15T09:00:00"),
+                                   ("S2", "2026-08-20T12:00:00", "2026-08-15T09:00:00"),
+                                   ("S3", "2026-08-14T12:00:00", "2026-08-15T09:00:00")])
+    scen = warehouse("scenario.db", [("S1", "2026-08-16T12:00:00", "2026-08-18T09:00:00"),
+                                     ("S2", "2026-08-20T12:00:00", "2026-08-20T05:00:00"),
+                                     ("S3", "2026-08-14T12:00:00", "2026-08-15T09:00:00")])
+    as_of = dt.datetime(2026, 9, 1)
+    was = {B.alert_id("late", m["entity"], m["day"]) for m in B.evaluate(clean, [rule], as_of)["late"]}
+    new = [{"rule_id": "late", "tables": ["deliveries"], "entity": m["entity"], "day": m["day"]}
+           for m in B.evaluate(scen, [rule], as_of)["late"] if B.alert_id("late", m["entity"], m["day"]) not in was]
+    feeds, mapping = {"deliveries": ["tpl"]}, {"types": {"late": {}}, "artifact_sources": {"tpl.shipments": "tpl"}}
+    res = scorer.score_business("late", 1, new, feeds, mapping, root=tmp_path)
+    assert (res["injections"], res["raised"], res["not_raised_alerts_are_about_other_records"]) == (3, 1, 2)
+    why = scorer.explain_not_raised("late", 1, new, feeds, mapping, [rule], scen, clean, as_of, root=tmp_path)
+    assert why["not_raised"] == 2 and why["reasons"] == {"late: not later than allowed": 1, "late: matched before too": 1}
+    d = next(x for x in why["detail"] if x["why"] == "not later than allowed")
+    assert d["seconds_late"] == -7 * 3600 and d["in_clean_data"]["seconds_late"] < d["seconds_late"]
+    assert "S2" not in json.dumps(why)                                       # reasons and counts: no record is named

@@ -28,7 +28,7 @@ from .. import clock as CK
 from ..contracts import shared as SH
 from . import settings as S
 from .healing_eval import Ctx, loaded, run_pipe
-from .scorer import load_mapping, score_business
+from .scorer import explain_not_raised, load_mapping, score_business
 
 
 def rule_tables(rule: dict) -> set:
@@ -100,6 +100,10 @@ def run(types: list, seed: int | None = None, out: Path | None = None) -> dict:
         got = flat(found, rules)
         new = {k: v for k, v in got.items() if k not in clean}
         res = score_business(t, ctx.seed, list(new.values()), {tb: sorted(v[1]) for tb, v in fd.items()}, mapping)
+        if res["injections"] > res["raised"]:               # why not: the scorer's own explanation, from the loaded data
+            why = explain_not_raised(t, ctx.seed, list(new.values()), {tb: sorted(v[1]) for tb, v in fd.items()},
+                                     mapping, rules, wh, ctx.ws.warehouse, as_of)
+            res["not_raised_why"] = {"reasons": why["reasons"], "detail": why["detail"]}
         res.update(alerts=len(got), new_alerts=len(new), gone_alerts=len([k for k in clean if k not in got]),
                    pipelines_not_loaded=failed,
                    new_per_rule={r["id"]: sum(1 for a in new.values() if a["rule_id"] == r["id"]) for r in rules})
