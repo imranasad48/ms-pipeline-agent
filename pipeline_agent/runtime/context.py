@@ -1,7 +1,8 @@
 """Where a pipeline run reads and writes: resolved by the runtime, never by generated code.
 
 A run needs five locations: the data root (read-only), the contracts folder (the pipeline's own
-contract and any contract whose sources it reads), the warehouse database, a scratch folder for
+contract and any contract whose sources it reads), the ADDRESS of the storage it loads into (a
+local warehouse file, or what names tables elsewhere: pipeline_agent/runtime/storage), a scratch folder for
 the hand-over between phases, and the restricted file-name patterns no component may open.
 
 Resolution, first match wins:
@@ -31,7 +32,7 @@ OPTIONAL_ENV = {"holds": "PA_RT_HOLDS", "rewrite": "PA_RT_REWRITE", "workspace":
 class RunLocations:
     data_root: Path
     contracts: Path
-    warehouse: Path
+    warehouse: object              # a storage address: a Path (local file) or a "<backend>://" string
     scratch: Path
     restricted: tuple = field(default=())
     holds: Path | None = None       # the held loads (runtime/holds.py); None: nothing is ever held
@@ -43,9 +44,20 @@ class RunLocations:
     def env(self) -> dict:
         """The runner environment that resolves to these locations in a child process."""
         return {ENV["data_root"]: str(self.data_root), ENV["contracts"]: str(self.contracts),
-                ENV["warehouse"]: str(self.warehouse), ENV["scratch"]: str(self.scratch),
+                ENV["warehouse"]: _address_text(self.warehouse), ENV["scratch"]: str(self.scratch),
                 ENV["restricted"]: "\n".join(self.restricted),
                 **{OPTIONAL_ENV[k]: str(getattr(self, k)) for k in OPTIONAL_ENV if getattr(self, k)}}
+
+
+def address(text):
+    """A storage address from an argument or an environment variable: a path stays a Path."""
+    from .storage import is_address
+    return text if is_address(text) else Path(text).resolve()
+
+
+def _address_text(addr) -> str:
+    from .storage import address_text
+    return address_text(addr)
 
 
 def from_env() -> RunLocations | None:
@@ -56,7 +68,7 @@ def from_env() -> RunLocations | None:
         raise RuntimeError(f"incomplete runtime environment: {', '.join(missing)} not set")
     return RunLocations(
         data_root=Path(os.environ[ENV["data_root"]]), contracts=Path(os.environ[ENV["contracts"]]),
-        warehouse=Path(os.environ[ENV["warehouse"]]), scratch=Path(os.environ[ENV["scratch"]]),
+        warehouse=address(os.environ[ENV["warehouse"]]), scratch=Path(os.environ[ENV["scratch"]]),
         restricted=tuple(p for p in os.environ.get(ENV["restricted"], "").splitlines() if p.strip()),
         **{k: Path(os.environ[v]) for k, v in OPTIONAL_ENV.items() if os.environ.get(v)})
 

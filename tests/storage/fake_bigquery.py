@@ -1,0 +1,183 @@
+"""A stand-in for BigQuery that runs in memory: the nine calls the backend makes, nothing more.
+
+It behaves like a project WITHOUT BILLING: there is no row-level statement and no streaming call to
+make at all, a load job either replaces or appends and changes nothing when it fails, every table
+expires (60 days after it was made unless moved, never further out than 60 days), and values come
+back typed the way the real client returns them (TIMESTAMP as an aware datetime, DATETIME as a
+naive one, DATE as a date). Every job is written to ``jobs`` so a test can say exactly what the
+backend asked the warehouse to do.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+import time
+
+SANDBOX_DAYS = 60
+DAY_MS = 86_400_000
+
+
+class JobFailed(RuntimeError):
+    pass
+
+
+class FakeProject:
+    def __init__(self, billing: bool = False):
+        self.billing = billing
+        self.datasets: dict = {}                 # dataset id -> {"location", "tables": {name: table}}
+        self.jobs: list = []                     # (kind, dataset, table, rows)
+        self.now_ms = int(time.time() * 1000)
+        self.clock = itertools.count(self.now_ms + 1000, 1000)
+        self.fail_next_load = None               # a message: the next load job fails with it
+
+    def tick(self) -> int:
+        self.now_ms = next(self.clock)
+        return self.now_ms
+
+    def advance_days(self, days: float) -> None:
+        self.now_ms += int(days * DAY_MS)
+        self.clock = itertools.count(self.now_ms + 1000, 1000)
+
+    def api(self, project: str, dataset: str, location: str | None):
+        return FakeApi(self, dataset, location)
+
+    def snapshot(self, dataset: str) -> dict:
+        """Everything a dataset holds, for an exact before/after comparison."""
+        d = self.datasets.get(dataset) or {"tables": {}}
+        return {n: (tuple(map(tuple, t["schema"])), tuple(t["rows"]), t["created_ms"], t["modified_ms"], t["expires_ms"])
+                for n, t in d["tables"].items()}
+
+
+def _typed(value, typ: str, column: str):
+    if value is None:
+        return None
+    try:
+        if typ == "STRING":
+            if not isinstance(value, str):
+                raise ValueError
+            return value
+        if typ == "INT64":
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError
+            return value
+        if typ == "FLOAT64":
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError
+            return float(value)
+        if typ == "BOOL":
+            if not isinstance(value, bool):
+                raise ValueError
+            return value
+        if typ == "DATE":
+            return dt.date.fromisoformat(value)
+        if typ == "DATETIME":
+            t = dt.datetime.fromisoformat(value)
+            if t.tzinfo is not None:
+                raise ValueError
+            return t
+        if typ == "TIMESTAMP":
+            t = dt.datetime.fromisoformat(value)
+            if t.tzinfo is None:
+                raise ValueError
+            return t.astimezone(dt.timezone.utc)
+    except (ValueError, TypeError):
+        raise JobFailed(f"could not read {value!r} as {typ} for column {column}") from None
+    raise JobFailed(f"unknown type {typ}")
+
+
+class FakeApi:
+    def __init__(self, project: FakeProject, dataset: str, location: str | None):
+        self.p, self.dataset_id, self.location = project, dataset, location
+
+    @property
+    def _d(self):
+        return self.p.datasets.get(self.dataset_id)
+
+    def _live(self, name: str):
+        d = self._d
+        t = d["tables"].get(name) if d else None
+        if t is not None and t["expires_ms"] is not None and t["expires_ms"] <= self.p.now_ms:
+            del d["tables"][name]                # BigQuery removes an expired table
+            return None
+        return t
+
+    def now_ms(self) -> int:
+        return self.p.now_ms
+
+    # -- dataset
+    def dataset(self):
+        d = self._d
+        return None if d is None else {"location": d["location"], "created_ms": d["created_ms"],
+                                       "default_expiration_ms": d["default_expiration_ms"]}
+
+    def create_dataset(self, description: str = ""):
+        if self._d is None:
+            self.p.datasets[self.dataset_id] = {
+                "location": self.location or "US", "tables": {}, "created_ms": self.p.tick(),
+                "default_expiration_ms": None if self.p.billing else SANDBOX_DAYS * DAY_MS}
+        return self.dataset()
+
+    def delete_dataset(self):
+        self.p.datasets.pop(self.dataset_id, None)
+
+    # -- tables
+    def list_tables(self, prefix: str = ""):
+        d = self._d
+        if d is None:
+            return []
+        return sorted(n for n in list(d["tables"]) if n.startswith(prefix) and self._live(n) is not None)
+
+    def get_table(self, name: str):
+        t = self._live(name)
+        if t is None:
+            return None
+        return {"schema": [list(c) for c in t["schema"]], "rows": len(t["rows"]),
+                "bytes": sum(len(repr(r)) for r in t["rows"]), "created_ms": t["created_ms"],
+                "modified_ms": t["modified_ms"], "expires_ms": t["expires_ms"]}
+
+    def load(self, name: str, schema: list, rows, replace: bool):
+        if self._d is None:
+            raise JobFailed(f"Not found: Dataset {self.dataset_id}")
+        typed = [tuple(_typed(v, t, c) for v, (c, t) in zip(rec, schema)) for rec in rows]
+        if self.p.fail_next_load:
+            msg, self.p.fail_next_load = self.p.fail_next_load, None
+            raise JobFailed(msg)
+        old = self._live(name)
+        now = self.p.tick()
+        if old is None:
+            exp = None if self.p.billing else now + SANDBOX_DAYS * DAY_MS
+            self._d["tables"][name] = {"schema": [tuple(c) for c in schema], "rows": typed, "created_ms": now,
+                                       "modified_ms": now, "expires_ms": exp}
+        elif replace:
+            old.update(schema=[tuple(c) for c in schema], rows=typed, modified_ms=now)   # the expiry is kept
+        else:
+            if [tuple(c) for c in schema] != list(old["schema"]):
+                raise JobFailed("the schema of the appended rows does not match the table")
+            old["rows"] = old["rows"] + typed
+            old["modified_ms"] = now
+        self.p.jobs.append(("replace" if replace else "append", self.dataset_id, name, len(typed)))
+        return {"bytes": sum(len(repr(r)) for r in typed)}
+
+    def rows(self, name: str):
+        t = self._live(name)
+        if t is None:
+            raise JobFailed(f"Not found: Table {name}")
+        yield from list(t["rows"])
+
+    def delete_table(self, name: str):
+        if self._d and self._d["tables"].pop(name, None) is not None:
+            self.p.jobs.append(("delete", self.dataset_id, name, 0))
+
+    def set_expiry(self, name: str, expires_ms):
+        t = self._live(name)
+        if t is None:
+            raise JobFailed(f"Not found: Table {name}")
+        if not self.p.billing and (expires_ms is None or expires_ms > self.p.now_ms + SANDBOX_DAYS * DAY_MS):
+            raise JobFailed("Billing has not been enabled for this project: a table cannot be kept longer than 60 days")
+        t["expires_ms"] = expires_ms
+        t["modified_ms"] = self.p.tick()
+
+    def row_level_allowed(self, name: str):
+        if self.p.billing:
+            return True, ""
+        return False, "this project has no billing: BigQuery refused a statement that needs it"

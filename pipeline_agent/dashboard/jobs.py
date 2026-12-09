@@ -295,51 +295,37 @@ def preflight_problems(cfg: GenConfig, sources: list[dict]) -> list[str]:
     """Reasons the Airflow run could not use the same warehouse as this dashboard. (Data needs no
     check: the agent and Airflow read the workspace's one data root.)"""
     errors = []
-    if cfg.airflow_warehouse and Path(cfg.warehouse).resolve() != Path(cfg.airflow_warehouse).resolve():
+    from ..runtime.storage import address_text
+    if cfg.airflow_warehouse and address_text(cfg.warehouse) != address_text(cfg.airflow_warehouse):
         errors.append(f"The dashboard's warehouse ({cfg.warehouse}) is not the file Airflow writes "
                       f"({cfg.airflow_warehouse}); regenerate the Airflow files with `pa up`.")
     return errors
 
 
 # ------------------------------------------------------------------ warehouse helpers
-def _tables(db: Path) -> set:
-    if not Path(db).exists():
-        return set()
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        return {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    finally:
-        con.close()
+def _storage(db):
+    """The storage a job loads into (the one way this module reaches a warehouse)."""
+    from ..runtime.storage import open_storage
+    return open_storage(db)
 
 
-def _count(db: Path, table: str) -> int | None:
-    if table not in _tables(db):
-        return None
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        return int(con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
-    finally:
-        con.close()
+def _tables(db) -> set:
+    return set(_storage(db).tables())
 
 
-def _columns(db: Path, table: str) -> set:
-    if table not in _tables(db):
-        return set()
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        return {r[1] for r in con.execute(f'PRAGMA table_info("{table}")')}
-    finally:
-        con.close()
+def _count(db, table: str) -> int | None:
+    info = _storage(db).info(table) if table else None
+    return int(info["rows"]) if info else None
 
 
-def _drop(db: Path, table: str) -> None:
-    if TABLE_RE.match(table or "") and table in _tables(db):
-        con = sqlite3.connect(db)
-        try:
-            con.execute(f'DROP TABLE IF EXISTS "{table}"')
-            con.commit()
-        finally:
-            con.close()
+def _columns(db, table: str) -> set:
+    info = _storage(db).info(table) if table else None
+    return {c for c, _ in info["columns"]} if info else set()
+
+
+def _drop(db, table: str) -> None:
+    if TABLE_RE.match(table or ""):
+        _storage(db).drop_table(table)
 
 
 def _claimed_tables(manifests: Path, except_pid: str) -> set:

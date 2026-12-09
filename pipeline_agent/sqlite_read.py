@@ -33,7 +33,10 @@ CONTENTION = ("readonly", "read-only", "locked", "busy", "malformed", "disk i/o 
               "schema has changed", "not a database", "unable to open")
 
 
-class WarehouseUnavailable(RuntimeError):
+from .runtime.storage import StorageUnavailable  # noqa: E402
+
+
+class WarehouseUnavailable(StorageUnavailable):
     """The database could not be read consistently within the time limit."""
 
 

@@ -74,18 +74,13 @@ def plan(incidents: list) -> list:
 # ------------------------------------------------------------------ tables
 def table_rows(db: Path, table: str, ignore=()) -> tuple[list, list] | None:
     """(columns, rows) of a destination table, the ignored columns left out; None if it is absent."""
-    if not Path(db).exists():
+    from ..runtime.storage import open_storage
+    got = open_storage(db).rows(table)
+    if got is None:
         return None
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
-        if not cols:
-            return None
-        keep = [c for c in cols if c not in ignore]
-        sel = ", ".join(f'"{c}"' for c in keep)
-        return keep, con.execute(f'SELECT {sel} FROM "{table}"').fetchall()
-    finally:
-        con.close()
+    cols, rows = got
+    keep = [i for i, c in enumerate(cols) if c not in ignore]
+    return [cols[i] for i in keep], [tuple(r[i] for i in keep) for r in rows]
 
 
 def compare(db_a: Path, db_b: Path, table: str, ignore=()) -> dict:
@@ -208,16 +203,16 @@ def expected_rows(settings, case) -> tuple[dict, list]:
 def quarantined(db: Path, pid: str) -> dict:
     """{file: {"rows": [...], "lines": [...]}} the patched run set aside."""
     out: dict = {}
-    if not Path(db).exists():
+    from ..runtime import storage as ST
+    if not ST.exists(db):
         return out
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
+
+    def q(con):
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_quarantine'").fetchone():
-            return out
-        for rel, rule, row in con.execute("SELECT source_file, rule, row FROM _pa_quarantine WHERE pipeline_id=?", (pid,)):
-            out.setdefault(rel, {}).setdefault("lines" if rule == "unparseable" else "rows", []).append(row)
-    finally:
-        con.close()
+            return []
+        return con.execute("SELECT source_file, rule, row FROM _pa_quarantine WHERE pipeline_id=?", (pid,)).fetchall()
+    for rel, rule, row in ST.read(db, q):
+        out.setdefault(rel, {}).setdefault("lines" if rule == "unparseable" else "rows", []).append(row)
     return {rel: {k: sorted(v) for k, v in d.items()} for rel, d in out.items()}
 
 

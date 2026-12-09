@@ -120,9 +120,28 @@ class Workspace:
             return "unknown"
 
     @property
-    def warehouse(self) -> Path:
+    def local_warehouse(self) -> Path:
+        """The file of the local storage's live area (pipeline_agent/runtime/storage)."""
         env = os.environ.get("PA_WAREHOUSE")
         return Path(env) if env else self._abs(self.cfg.get("warehouse") or DEFAULTS["warehouse"])
+
+    @property
+    def warehouse_dir(self) -> Path:
+        """The folder on this machine that holds the workspace's warehouse files: the local
+        storage's areas, and the companion files of a storage that lives elsewhere."""
+        return self.local_warehouse.parent
+
+    @property
+    def storage(self):
+        """The storage of the live area (the workspace's backend: workspace.yaml `storage`)."""
+        from .runtime.storage import workspace as SW
+        return SW.live(self)
+
+    @property
+    def warehouse(self):
+        """The ADDRESS of the live area's storage: the local file, or what names the workspace's
+        tables elsewhere. Only pipeline_agent/runtime/storage opens it (``open_storage``)."""
+        return self.storage.address
 
     @property
     def restricted_files(self) -> tuple:
@@ -195,7 +214,7 @@ class Workspace:
 
     def ensure_dirs(self) -> None:
         for d in (self.pipelines, self.contracts, self.learned, self.proposals, self.history.parent,
-                  self.state, self.warehouse.parent, self.logs, self.airflow_dir):
+                  self.state, self.warehouse_dir, self.logs, self.airflow_dir):
             d.mkdir(parents=True, exist_ok=True)
 
     def is_restricted(self, path) -> bool:

@@ -349,11 +349,10 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
 
 
 def _tables(db: Path | None) -> set:
-    if not db or not Path(db).exists():
+    if not db:
         return set()
-    from .. import sqlite_read
+    from ..runtime.storage import open_storage
     try:
-        return set(sqlite_read.read(Path(db), lambda con: [r[0] for r in con.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")], timeout_s=10))
+        return set(open_storage(db).tables())
     except Exception:                                  # noqa: BLE001 (an unreadable warehouse: no clash known)
         return set()

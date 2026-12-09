@@ -345,18 +345,17 @@ def explain_not_raised(failure_type: str, seed: int, new_alerts: list, feeds: di
                 or rule["reference"].get("table"):
             return None
         a, b = rule["time"], rule["reference"]["column"]
-        con = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True, timeout=30)
+        from ..runtime import storage as ST
         try:
             marks = ", ".join("?" * len(keys))
             where = " OR ".join(f'CAST("{c}" AS TEXT) IN ({marks})' for c in per)
             sql = (f'SELECT {", ".join(chr(34) + c + chr(34) for c in per)}, "{a}", "{b}", '
                    f'(julianday("{a}") - julianday("{b}")) * 86400.0, date("{a}") FROM "{rule["table"]}" WHERE {where}')
-            return [(tuple(r[:len(per)]), r[len(per)], r[len(per) + 1], r[len(per) + 2], r[len(per) + 3])
-                    for r in con.execute(sql, sorted(keys) * len(per))]
-        except sqlite3.Error:
+            return ST.read(db, lambda con: [
+                (tuple(r[:len(per)]), r[len(per)], r[len(per) + 1], r[len(per) + 2], r[len(per) + 3])
+                for r in con.execute(sql, sorted(keys) * len(per))], tables=[rule["table"]])
+        except (sqlite3.Error, ST.StorageUnavailable, FileNotFoundError):
             return None
-        finally:
-            con.close()
 
     clean_ids = set()
     found = B.evaluate(clean_warehouse, rules, as_of)

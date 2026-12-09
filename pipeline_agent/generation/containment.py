@@ -165,7 +165,7 @@ class Containment:
 
 def workspace_deny_read(ws, keep: Path | None = None) -> list:
     """The workspace folders an agent never needs to read (its own staging folder excepted)."""
-    out = [ws.pipelines, ws.contracts, ws.proposals, ws.learned, ws.warehouse.parent, ws.history.parent,
+    out = [ws.pipelines, ws.contracts, ws.proposals, ws.learned, ws.warehouse_dir, ws.history.parent,
            ws.root / "secrets.env", ws.incidents_db, ws.alerts_db, ws.proposals_work, ws.airflow_dir]
     if ws.evaluation_dir:
         out.append(ws.evaluation_dir)

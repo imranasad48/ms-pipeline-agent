@@ -382,18 +382,32 @@ def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = Non
     return out
 
 
-def _open_ro(warehouse) -> sqlite3.Connection:
-    if not warehouse or not Path(warehouse).exists():
+def _read(warehouse, fn):
+    """``fn(con)`` on the loaded tables, read through the storage layer (the address of the
+    workspace's storage, or of a scratch one)."""
+    from .runtime import storage as ST
+    if not ST.exists(warehouse):
         raise RuleError("no data has been loaded yet: a rule is checked against the loaded tables")
-    return sqlite3.connect(f"file:{Path(warehouse).as_posix()}?mode=ro", uri=True, timeout=30)
+    try:
+        return ST.read(warehouse, fn, tables=ST.ALL, timeout_s=60)
+    except ST.StorageUnavailable as ex:
+        raise RuleError(f"the loaded tables cannot be read right now: {ex}") from None
+
+
+def schema(warehouse) -> dict:
+    """{table: [columns]} of the loaded tables ({} when nothing is loaded or readable)."""
+    try:
+        return _read(warehouse, _schema)
+    except Exception:                                                 # noqa: BLE001  (no warehouse yet)
+        return {}
 
 
 def validate(rule: dict, warehouse, as_of: dt.datetime) -> dict:
     """Check one rule against the loaded data. Returns {rule, groups, rows, examples}: what it would
     raise right now. RuleError when a table or column does not exist or the query cannot run."""
     r = check_shape(rule)
-    con = _open_ro(warehouse)
-    try:
+
+    def q(con):
         schema = _schema(con)
         try:
             found = evaluate_rule(con, r, as_of, schema)
@@ -407,8 +421,8 @@ def validate(rule: dict, warehouse, as_of: dt.datetime) -> dict:
             if total and not ok:
                 raise RuleError(f"rule {r['id']}: the values of {c} in {r['table']} are not dates or times "
                                 "(they must be written like 2026-08-14 or 2026-08-14T09:30:00)")
-    finally:
-        con.close()
+        return found
+    found = _read(warehouse, q)
     return {"rule": r, "groups": len(found), "rows": sum(f["rows"] for f in found), "examples": found[:5]}
 
 
@@ -417,7 +431,7 @@ def evaluate(warehouse, rules: list, as_of: dt.datetime) -> dict:
     out: dict = {}
     if not rules:
         return out
-    from . import sqlite_read
+    from .runtime import storage as ST
 
     def q(con):
         schema = _schema(con)
@@ -428,7 +442,7 @@ def evaluate(warehouse, rules: list, as_of: dt.datetime) -> dict:
             except (RuleError, sqlite3.Error) as ex:
                 res[r["id"]] = {"error": str(ex)}
         return res
-    return sqlite_read.read(Path(warehouse), q, timeout_s=60)
+    return ST.read(warehouse, q, tables=ST.ALL, timeout_s=60)
 
 
 # ------------------------------------------------------------------ changing the rules
@@ -600,7 +614,8 @@ def run(store, workspace_root, warehouse, as_of: dt.datetime, notify=None, log=l
     except RuleError as ex:
         log(f"business rules: {ex}")
         return {"raised": [], "existing": 0, "errors": {"rules": str(ex)}}
-    if not rules or not warehouse or not Path(warehouse).exists():
+    from .runtime import storage as ST
+    if not rules or not ST.exists(warehouse):
         return {"raised": [], "existing": 0, "errors": {}}
     found = evaluate(warehouse, rules, as_of)
     errors = {k: v["error"] for k, v in found.items() if isinstance(v, dict)}

@@ -11,7 +11,7 @@ from ..stats import Stats
 @dataclass
 class Context:
     data_root: Path
-    warehouse_db: Path
+    warehouse_db: object            # the address of the storage run-health reads (runtime/storage)
     config: dict
     now: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
     stats: Stats = field(default_factory=Stats)

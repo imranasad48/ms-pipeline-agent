@@ -17,6 +17,8 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+# storage on BigQuery (pipeline_agent/runtime/storage/bigquery.py); the local storage needs nothing
+bigquery = ["google-cloud-bigquery>=3.47"]
 
 [project.scripts]
 pa = "pipeline_agent.cli:main"

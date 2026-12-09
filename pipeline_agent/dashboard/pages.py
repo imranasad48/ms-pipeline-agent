@@ -108,7 +108,7 @@ def latest_run(warehouse: Path, pid: str) -> dict | None:
     """The pipeline's latest run from the run metadata tables (runtime pipelines), or None."""
     from ..runtime import metadata as M
     try:
-        return M.latest_run(warehouse, pid) if Path(warehouse).exists() else None
+        return M.latest_run(warehouse, pid)
     except Exception:                                   # noqa: BLE001 (no metadata yet / unreadable)
         return None
 

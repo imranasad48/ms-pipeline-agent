@@ -112,15 +112,7 @@ def render_business(paths: Paths, pipelines: list, query: dict | None = None, no
     per_rule: dict = {}
     for a in B.alerts(paths.incidents, status="open", limit=100000):
         per_rule[a["rule_id"]] = per_rule.get(a["rule_id"], 0) + 1
-    tables = {}
-    try:
-        con = B._open_ro(paths.warehouse)
-        try:
-            tables = B._schema(con)
-        finally:
-            con.close()
-    except Exception:                                                 # noqa: BLE001  (no warehouse yet)
-        tables = {}
+    tables = B.schema(paths.warehouse)
     rule_rows = []
     for r in doc["rules"]:
         acts = ""

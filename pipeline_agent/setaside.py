@@ -32,11 +32,11 @@ RULE_MEANS = {
 
 
 def _read(warehouse, fn, default):
-    from . import sqlite_read
-    if not warehouse or not Path(warehouse).exists():
+    from .runtime import storage as ST
+    if not ST.exists(warehouse):
         return default
     try:
-        return sqlite_read.read(Path(warehouse), fn, timeout_s=10)
+        return ST.read(warehouse, fn, timeout_s=10)
     except Exception:                                                 # noqa: BLE001  (busy or absent: nothing now)
         return default
 

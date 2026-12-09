@@ -48,7 +48,7 @@ def compose_file(ws) -> Path:
 
 def render(ws) -> str:
     af = ws.airflow
-    wh = ws.warehouse
+    wh = ws.local_warehouse
     port = int(af.get("webserver_port", 8080))
     extra_pip = " ".join(af.get("extra_pip") or [])
     subs = {
@@ -83,7 +83,7 @@ def render(ws) -> str:
 def write(ws) -> Path:
     """(Re)generate the compose file. Creates the host folders the mounts need."""
     for d in (ws.pipelines, ws.contracts, ws.learned, ws.state, ws.runtime_scratch, ws.internal_dir,
-              ws.warehouse.parent, ws.logs / "airflow", ws.airflow_dir):
+              ws.warehouse_dir, ws.logs / "airflow", ws.airflow_dir):
         d.mkdir(parents=True, exist_ok=True)
     if not ws.thresholds.exists():
         ws.thresholds.write_text("{}\n")

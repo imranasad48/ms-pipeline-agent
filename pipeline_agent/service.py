@@ -154,12 +154,11 @@ class Service:
         the clock changed since the last time. New alerts of a "notify" rule are emailed at once."""
         from . import business as B
         from . import clock as CK
-        from pathlib import Path
-        rules_file, wh = B.folder(self.ws.root) / B.FILE, Path(self.ws.warehouse)
+        rules_file, wh = B.folder(self.ws.root) / B.FILE, self.ws.storage
         if not rules_file.exists() or not wh.exists():
             return None
         now = CK.load(self.ws.root).now()
-        key = (rules_file.stat().st_mtime_ns, wh.stat().st_mtime_ns, now.date().isoformat())
+        key = (rules_file.stat().st_mtime_ns, wh.change_key(), now.date().isoformat())
         if not force and key == getattr(self, "_business_key", None):
             return None
 

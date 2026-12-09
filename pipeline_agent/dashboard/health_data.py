@@ -192,20 +192,22 @@ def load_model(paths: Paths) -> Model:
 
 
 # ---------------------------------------------------------------- warehouse reads
-def _warehouse(paths: Paths, fn, default):
-    """fn(connection) on the last committed state of the warehouse; `default` when there is none
-    or it cannot be read right now."""
-    if not Path(paths.warehouse).is_file():
-        return default
-    from .. import sqlite_read
+def _warehouse(paths: Paths, fn, default, tables=()):
+    """fn(connection) on the last committed state of the workspace's storage (the run record, and
+    the destination tables named in ``tables``); `default` when there is none or it cannot be read
+    right now. The storage layer is the only thing that opens it."""
+    from ..runtime import storage as ST
     try:
-        return sqlite_read.read(paths.warehouse, fn, timeout_s=5)
-    except (sqlite_read.WarehouseUnavailable, sqlite3.Error):
+        if not ST.exists(paths.warehouse):
+            return default
+        return ST.read(paths.warehouse, fn, tables=tables, timeout_s=5)
+    except (ST.StorageUnavailable, sqlite3.Error, FileNotFoundError):
         return default
 
 
 def _wh_key(paths: Paths) -> tuple:
-    return _stat_key(paths.warehouse)
+    from ..runtime import storage as ST
+    return ST.open_storage(paths.warehouse).change_key()
 
 
 def _tables(con) -> set:
@@ -576,15 +578,19 @@ def storage(paths: Paths, scope: Scope) -> dict:
                                     "columns_json, warehouse_bytes FROM _pa_table_states ORDER BY recorded_at, rowid")
             return {"tables": tables, "last": last, "growth": growth, "quarantine_runs": quarantine_runs,
                     "quarantine_now": quarantine_now, "states": states, "recording": "_pa_table_states" in have}
-        return _warehouse(paths, q, None)
+        return _warehouse(paths, q, None, tables=ST.ALL)
+    from ..runtime import storage as ST
+    store = ST.open_storage(paths.warehouse)
     d = cached(("storage", _wh_key(paths)), build)
-    exists = Path(paths.warehouse).is_file()
-    size = sum(os.path.getsize(p) for p in (str(paths.warehouse), f"{paths.warehouse}-wal", f"{paths.warehouse}-journal")
-               if os.path.exists(p)) if exists else 0
-    try:
-        disk = shutil.disk_usage(Path(paths.warehouse).parent if Path(paths.warehouse).parent.exists() else Path.home())
-    except OSError:
-        disk = None
+    exists = store.exists()
+    size = (store.size_bytes() or 0) if exists else 0
+    disk = None
+    if store.capabilities.reads_in_place:                     # the tables are on this machine's disk
+        folder = Path(store.address).parent
+        try:
+            disk = shutil.disk_usage(folder if folder.exists() else Path.home())
+        except OSError:
+            disk = None
     out = {"model": model, "exists": exists, "readable": d is not None, "bytes": size, "disk": disk,
            "tables": [], "platform": [], "unowned": [], "growth": {}, "quarantine_runs": [], "quarantine_now": [],
            "states": [], "recording": False, "owner": owner}
@@ -880,7 +886,8 @@ def browser(paths: Paths) -> list:
                 out.append({"table": name, "rows": con.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0],
                             "columns": cols, "metadata": name.startswith(METADATA_PREFIX)})
             return out
-        return _warehouse(paths, q, [])
+        from ..runtime import storage as ST
+        return _warehouse(paths, q, [], tables=ST.ALL)
     return cached(("browser", _wh_key(paths)), build)
 
 

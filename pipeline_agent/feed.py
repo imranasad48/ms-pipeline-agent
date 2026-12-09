@@ -52,8 +52,8 @@ def _incident_entry(inc: dict, acks: dict) -> dict:
 
 def quarantine_runs(warehouse, limit: int = LIMIT) -> list:
     """Runs that set rows aside: [{pipeline_id, run_id, at, rules: {rule id: rows}, rows}], newest first."""
-    from . import sqlite_read
-    if not warehouse or not Path(warehouse).exists():
+    from .runtime import storage as ST
+    if not ST.exists(warehouse):
         return []
 
     def q(con):
@@ -66,7 +66,7 @@ def quarantine_runs(warehouse, limit: int = LIMIT) -> list:
             "WHERE q.rows > 0 AND r.status='succeeded' ORDER BY at DESC LIMIT 2000").fetchall()
         return [tuple(r) for r in rows]
     try:
-        rows = sqlite_read.read(Path(warehouse), q, timeout_s=10)
+        rows = ST.read(warehouse, q, timeout_s=10)
     except Exception:                                                 # noqa: BLE001  (busy or absent: no entries now)
         return []
     out: dict = {}

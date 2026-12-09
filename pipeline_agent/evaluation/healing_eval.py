@@ -412,18 +412,17 @@ def loaded(res: dict) -> bool:
 
 def tables(db: Path, load_col: str | None) -> dict:
     """{table: {columns, rows: Counter}} for every data table (bookkeeping tables left out)."""
-    if not Path(db).exists():
+    from ..runtime.storage import open_storage
+    st = open_storage(db)
+    if not st.exists():
         return {}
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     out = {}
-    for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY 1"):
+    for name in st.tables():
         if name.startswith(BOOKKEEPING):
             continue
-        cols = [r[1] for r in con.execute(f'PRAGMA table_info("{name}")')]
-        keep = [c for c in cols if c != load_col]
-        rows = con.execute("SELECT " + ", ".join(f'"{c}"' for c in keep) + f' FROM "{name}"').fetchall()
-        out[name] = {"columns": keep, "rows": Counter(rows)}
-    con.close()
+        cols, rows = st.rows(name)
+        keep = [i for i, c in enumerate(cols) if c != load_col]
+        out[name] = {"columns": [cols[i] for i in keep], "rows": Counter(tuple(r[i] for i in keep) for r in rows)}
     return out
 
 

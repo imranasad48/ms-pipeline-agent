@@ -330,9 +330,8 @@ class Worker:
                                   f"{len(units)} source period(s) re-evaluated with nothing new")
 
     def _run_record(self, pid: str, run_id: str) -> dict | None:
-        from . import sqlite_read
         try:
-            return sqlite_read.read(self.ws.warehouse, lambda con: (lambda r: dict(zip(
+            return self.ws.storage.read(lambda con: (lambda r: dict(zip(
                 ("status", "checks_total", "checks_failed"), r)) if r else None)(con.execute(
                     "SELECT status, checks_total, checks_failed FROM _pa_runs WHERE pipeline_id=? AND run_id=?",
                     (pid, run_id)).fetchone()), timeout_s=10)

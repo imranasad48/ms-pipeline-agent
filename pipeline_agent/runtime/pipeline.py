@@ -345,7 +345,8 @@ class Pipeline:
             for p in plan.periods:
                 parts[p], as_read = self._build(raw, self._alone(raw, files, p))
             cols = (state["meta"] or {}).get("columns_json")
-            why = next((w for w in (INC.fits(self._stamped(fr, ltc, "t"), cols) for fr in parts.values()) if w), "")
+            why = next((w for w in (INC.fits(self._stamped(fr, ltc, M.utc_now()), cols, loc.warehouse, ltc)
+                                    for fr in parts.values()) if w), "")
             if why:                                       # cannot be added to the table as loaded: rebuild it
                 log(f"[transform] {why}: rebuilding in full")
                 self._load_everything(loc, raw, run_id, files)
@@ -395,12 +396,8 @@ class Pipeline:
                 fr = self._stamped(self._build(raw, self._alone(raw, files, p))[0], ltc, was["load_time"])
                 INC.save_part(loc, self.id, was["signature"], was["load_time"], fr)
             if fr is None and was["rowid_lo"] is not None:
-                con = M.connect(loc.warehouse)
-                try:
-                    fr = pd.read_sql_query(f'SELECT * FROM "{raw["destination"]["table"]}" WHERE rowid BETWEEN ? AND ?',
-                                           con, params=(was["rowid_lo"], was["rowid_hi"]))
-                finally:
-                    con.close()
+                fr = M.storage(loc.warehouse).period_rows(raw["destination"]["table"], was["rowid_lo"],
+                                                          was["rowid_hi"])
             if fr is not None:
                 frames.append(fr)
         return pd.concat(frames, ignore_index=True) if frames else built["table"]
@@ -483,22 +480,20 @@ class Pipeline:
             raise ValueError(f"load mode {dest.get('mode')!r} is not supported (supported: {LOAD_MODES})")
         if plan.kind == "none":
             INC.note_load(loc.warehouse, self.id, run_id, plan)
-            con = M.connect(loc.warehouse)
-            try:
-                have = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
-                n = int(con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]) if have else 0
-            finally:
-                con.close()
+            n = int((M.storage(loc.warehouse).info(table) or {}).get("rows") or 0)
             rows = {}
             log(f"[load] nothing to load; {n} row(s) stay in {table}")
         elif plan.kind == "periods":
             n = INC.load_periods(loc.warehouse, self.id, run_id, table, built["parts"], built["sigs"], plan, files,
-                                 specs, Q.entries(files), built["load_time"], (state["meta"] or {}).get("table_check"))
+                                 specs, Q.entries(files), built["load_time"], (state["meta"] or {}).get("table_check"),
+                                 dest.get("load_time_column"))
             rows = {p: len(fr) for p, fr in built["parts"].items()}
-            log(f"[load] {sum(rows.values())} row(s) of {len(rows)} period(s) replaced; {n} row(s) now in {table}")
+            how = ("replaced" if M.storage(loc.warehouse).capabilities.row_level else
+                   "loaded (a new period is appended; a changed one replaces the table as a whole)")
+            log(f"[load] {sum(rows.values())} row(s) of {len(rows)} period(s) {how}; {n} row(s) now in {table}")
         else:
             n = INC.load_full(loc.warehouse, self.id, run_id, table, built["table"], built["parts"], built["sigs"],
-                              plan, files, Q.entries(files), built["load_time"])
+                              plan, files, Q.entries(files), built["load_time"], dest.get("load_time_column"))
             rows = {p: len(fr) for p, fr in (built["parts"] or {}).items()}
             log(f"[load] {n} row(s) now in {table}")
         if plan.kind != "none":

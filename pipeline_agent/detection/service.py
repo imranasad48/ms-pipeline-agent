@@ -33,7 +33,7 @@ def run_and_store(business_date: dt.date | str, data_root: Path | str | None = N
     manifests = load_manifests(manifests_dir, cfg)
     if not manifests:
         raise ValueError(f"no manifests in {manifests_dir}")
-    ctx = Context(root.resolve(), Path(warehouse or ws.warehouse), cfg)
+    ctx = Context(root.resolve(), warehouse or ws.warehouse, cfg)
     incidents = run_date(manifests, business_date, ctx)
     if store:
         st = IncidentStore(db or ws.replay_db)

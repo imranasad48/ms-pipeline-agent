@@ -1,4 +1,8 @@
-"""Run metadata in the warehouse: what every run read, built, checked and wrote.
+"""The run record: what every run read, built, checked and wrote.
+
+It is reached only through the storage layer (pipeline_agent/runtime/storage): every function here
+takes the ADDRESS of a storage (``db``: a local warehouse file, or the address of a storage that
+lives elsewhere) and reads or writes that storage's run record.
 
 Seven tables, created on first use, written by the runtime only (pipelines never touch them):
 
@@ -94,25 +98,23 @@ def utc_now() -> str:
     return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
 
 
-def connect(db: Path) -> sqlite3.Connection:
-    Path(db).parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(db, timeout=BUSY_MS / 1000)
-    con.execute(f"PRAGMA busy_timeout={BUSY_MS}")
-    return con
+def storage(db):
+    """The storage an address names (the one way this module reaches a warehouse)."""
+    from .storage import open_storage
+    return open_storage(db)
+
+
+def connect(db) -> sqlite3.Connection:
+    """A read-write connection to the run record of the storage at ``db``."""
+    return storage(db).connect()
 
 
 def ensure(con: sqlite3.Connection) -> None:
     con.executescript(DDL)
 
 
-def _write(db: Path, fn) -> None:
-    con = connect(db)
-    try:
-        ensure(con)
-        with con:
-            fn(con)
-    finally:
-        con.close()
+def _write(db, fn) -> None:
+    storage(db).write(fn, ddl=DDL)
 
 
 def start_run(db: Path, pid: str, run_id: str, *, contract_version, origin: str, table: str,
@@ -193,14 +195,12 @@ def replace_quarantine(db: Path, pid: str, run_id: str, entries: list) -> None:
 def record_table_state(db: Path, pid: str, run_id: str, table: str, contract_version=None) -> None:
     """The loaded table's columns and the warehouse's size, once per successful load."""
     import hashlib
-    import os
+    st = storage(db)
+    info = st.info(table) or {}
+    cols = json.dumps(info.get("columns") or [])
+    size = st.size_bytes()
 
     def w(con):
-        cols = json.dumps([[r[1], r[2] or ""] for r in con.execute(f'PRAGMA table_info("{table}")')])
-        try:
-            size = os.path.getsize(db)
-        except OSError:
-            size = None
         con.execute("INSERT OR REPLACE INTO _pa_table_states VALUES (?,?,?,?,?,?,?,?)",
                     (pid, run_id, table, utc_now(), contract_version, cols,
                      hashlib.sha1(cols.encode()).hexdigest()[:16], size))
@@ -219,10 +219,9 @@ def run_status(db: Path, pid: str, run_id: str) -> str | None:
 
 def quarantine_rows(db: Path, pid: str, limit: int | None = None) -> list:
     """The rows currently set aside for a pipeline (what the dashboard shows)."""
-    db = Path(db)
-    if not db.exists():
+    st = storage(db)
+    if not st.exists():
         return []
-    from .. import sqlite_read
 
     def q(con):
         con.row_factory = sqlite3.Row
@@ -231,16 +230,15 @@ def quarantine_rows(db: Path, pid: str, limit: int | None = None) -> list:
         sql = ("SELECT run_id, rule_id, rule, reason, source_id, source_file, period, row, original, "
                "quarantined_at FROM _pa_quarantine WHERE pipeline_id=? ORDER BY source_file, row")
         return [dict(r) for r in con.execute(sql + (f" LIMIT {int(limit)}" if limit else ""), (pid,))]
-    return sqlite_read.read(db, q, timeout_s=10)
+    return st.read(q, timeout_s=10)
 
 
 # ------------------------------------------------------------------ reading (dashboards, jobs)
 def latest_run(db: Path, pid: str) -> dict | None:
     """The latest run of a pipeline with its sources, files and checks (None if never run)."""
-    db = Path(db)
-    if not db.exists():
+    st = storage(db)
+    if not st.exists():
         return None
-    from .. import sqlite_read
 
     def q(con):
         con.row_factory = sqlite3.Row
@@ -267,4 +265,4 @@ def latest_run(db: Path, pid: str) -> dict | None:
             "_pa_run_quarantine WHERE pipeline_id=? AND run_id=? ORDER BY rule_id", key)] if (
                 "_pa_run_quarantine" in have) else []
         return run
-    return sqlite_read.read(db, q, timeout_s=10)
+    return st.read(q, timeout_s=10)

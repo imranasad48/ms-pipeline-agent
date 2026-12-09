@@ -169,7 +169,8 @@ def cmd_status(a) -> int:
     ws = _ws(a)
     print(f"workspace   {ws.name}  {ws.root}")
     print(f"data_root   {ws.data_root}  ({'ok' if ws.data_root.is_dir() else 'MISSING'})")
-    print(f"warehouse   {ws.warehouse}  ({'exists' if ws.warehouse.exists() else 'not created yet'})")
+    st = ws.storage
+    print(f"storage     {st.label}: {st.facts()['where']}  ({'in use' if st.exists() else 'nothing loaded yet'})")
     print(f"timezone    {ws.timezone}   user {ws.user}")
     print(f"contracts   {len(list(ws.contracts.glob('*.yaml')))}   pipelines {len(_pipeline_ids(ws))}")
     ctr = compose.ps(ws)
@@ -307,14 +308,13 @@ def _destination(ws, pid: str) -> str | None:
 
 
 def _rows(ws, table: str | None):
-    if not table or not ws.warehouse.exists():
+    if not table:
         return None
-    from . import sqlite_read
     try:
-        return int(sqlite_read.read(ws.warehouse, lambda con: con.execute(
-            f'SELECT COUNT(*) FROM "{table}"').fetchone()[0], timeout_s=10))
-    except (sqlite3.Error, sqlite_read.WarehouseUnavailable):
+        info = ws.storage.info(table)
+    except Exception:                                                 # noqa: BLE001  (the storage did not answer)
         return None
+    return int(info["rows"]) if info else None
 
 
 def _pipeline_job(ws, a) -> int:

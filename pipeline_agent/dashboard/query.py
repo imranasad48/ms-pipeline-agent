@@ -81,11 +81,16 @@ def run(warehouse: Path, sql: str, *, row_limit: int | None = None, time_limit_s
 
     tables: set = set()
     real: set | None = None
+
+    def set_real(names) -> None:
+        nonlocal real
+        real = names
     if not sql:
         return done(REFUSED, "No statement was given.")
     if len(sql) > MAX_SQL:
         return done(REFUSED, f"The statement is longer than {MAX_SQL:,} characters.")
-    if not Path(warehouse).is_file():
+    from ..runtime import storage as ST
+    if not ST.exists(warehouse):
         return done(FAILED, "There is no warehouse yet: no pipeline has loaded a table.")
     denied: list = []
 
@@ -100,14 +105,22 @@ def run(warehouse: Path, sql: str, *, row_limit: int | None = None, time_limit_s
 
     deadline = started + time_limit_s
     try:
-        con = sqlite3.connect(f"file:{Path(warehouse).as_posix()}?mode=ro", uri=True, timeout=2.0,
-                              check_same_thread=True)
-    except sqlite3.Error as ex:
+        # the storage layer gives a read-only view of the loaded tables (for a warehouse that lives
+        # elsewhere: its read copy, checked against the warehouse first); the statement runs on it
+        return ST.read(warehouse, lambda con: _run_on(con, sql, res, done, authorizer, denied, tables, deadline,
+                                                      row_limit, time_limit_s, set_real), tables=ST.ALL, timeout_s=10)
+    except (sqlite3.Error, ST.StorageUnavailable, FileNotFoundError) as ex:
         return done(FAILED, f"The warehouse could not be opened: {ex}")
+
+
+def _run_on(con, sql, res, done, authorizer, denied, tables, deadline, row_limit, time_limit_s, set_real) -> Result:
+    held = con.in_transaction                         # the storage layer's own read transaction
+    if held:
+        con.execute("COMMIT")                         # the statement runs alone, as the guard expects
     try:
         con.execute("PRAGMA query_only=ON")
-        real = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")} | {
-            "sqlite_master", "sqlite_schema"}
+        set_real({r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")} | {
+            "sqlite_master", "sqlite_schema"})
         con.set_authorizer(authorizer)
         con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 2000)
         try:
@@ -131,7 +144,9 @@ def run(warehouse: Path, sql: str, *, row_limit: int | None = None, time_limit_s
     finally:
         with contextlib.suppress(sqlite3.Error):
             con.set_progress_handler(None, 0)
-            con.close()
+            con.set_authorizer(None)                      # the storage layer ends the read itself
+            if held and not con.in_transaction:
+                con.execute("BEGIN")
 
 
 def _one_statement(msg: str) -> str:

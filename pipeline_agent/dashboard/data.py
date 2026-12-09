@@ -88,13 +88,13 @@ def load_pipelines(manifests_dir: Path, warehouse_db: Path) -> list[dict]:
     mans = [m for m in (read_manifest(p) for p in sorted(Path(manifests_dir).glob("*.yaml"))) if m]
     tables = [(m.get("destination") or {}).get("table", "") for m in mans]
     states: dict = {}
-    if Path(warehouse_db).exists():
-        from .. import sqlite_read
+    from ..runtime import storage as ST
+    if ST.exists(warehouse_db):
         try:
             # one consistent read, safe while a pipeline is loading the warehouse
-            states = sqlite_read.read(warehouse_db, lambda con: {
-                t: _table_state(con, t) for t in tables if t}, timeout_s=10)
-        except sqlite_read.WarehouseUnavailable:
+            states = ST.read(warehouse_db, lambda con: {
+                t: _table_state(con, t) for t in tables if t}, tables=[t for t in tables if t], timeout_s=10)
+        except ST.StorageUnavailable:
             states = {t: {"rows": None, "last_loaded_at": None, "note": "warehouse busy (loading)"}
                       for t in tables}
     out = []

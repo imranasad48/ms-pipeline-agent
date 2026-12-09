@@ -332,7 +332,7 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
 def context_for(ws, cfg=None) -> Context:
     from . import config as C
     cfg = cfg or C.load_config(workspace=ws)
-    return Context(Path(ws.data_root).resolve(), Path(ws.warehouse), cfg)
+    return Context(Path(ws.data_root).resolve(), ws.warehouse, cfg)
 
 
 def run_and_report(ws, log=print, client=None, run_id: str | None = None) -> dict:

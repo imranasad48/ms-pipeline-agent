@@ -47,7 +47,7 @@ def run(pipelines: Path, pid: str, locations, run_id: str | None = None, log=pri
         from .pipeline import PHASES
         results.update({f"step:{ph}": "fail" if i == 0 else "skipped" for i, ph in enumerate(PHASES)})
         errors["step:extract"] = f"{type(e).__name__}: {e}"
-    run_rec = M.latest_run(locations.warehouse, pid) if Path(locations.warehouse).exists() else None
+    run_rec = M.latest_run(locations.warehouse, pid)
     if run_rec and run_rec.get("run_id") != run_id:
         run_rec = None
     checks = (run_rec or {}).get("checks") or []
@@ -75,7 +75,7 @@ def main(argv=None) -> int:
     p.add_argument("--pid", required=True)
     p.add_argument("--contracts", type=Path, required=True)
     p.add_argument("--data-root", type=Path, required=True)
-    p.add_argument("--warehouse", type=Path, required=True)
+    p.add_argument("--warehouse", required=True, help="the storage to load into: a file, or a storage address")
     p.add_argument("--scratch", type=Path, required=True)
     p.add_argument("--restricted", action="append", default=[])
     p.add_argument("--holds", type=Path, help="a holds file (runtime/holds.py); default: nothing is held")
@@ -84,7 +84,8 @@ def main(argv=None) -> int:
     p.add_argument("--run-id")
     p.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
-    loc = RunLocations(a.data_root.resolve(), a.contracts.resolve(), a.warehouse.resolve(),
+    from .context import address
+    loc = RunLocations(a.data_root.resolve(), a.contracts.resolve(), address(a.warehouse),
                        a.scratch.resolve(), tuple(a.restricted),
                        holds=a.holds.resolve() if a.holds else None,
                        rewrite=a.rewrite.resolve() if a.rewrite else None,

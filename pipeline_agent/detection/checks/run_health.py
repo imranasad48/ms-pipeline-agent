@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import sys
 
-from ... import sqlite_read
+from ...runtime import storage as ST
 from ..airflow_state import airflow_dags
 from ..config import resolve_severity
 from ..incidents import Finding
@@ -79,9 +79,10 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
     def finding(kind, expected, observed):
         ctx.stats.fire(kind)
         return [Finding(sid, kind, "run_health", resolve_severity(cfg, kind),
-                        expected, observed, [str(ctx.warehouse_db.name)])]
+                        expected, observed, [store.name])]
 
-    if not ctx.warehouse_db.exists():
+    store = ST.open_storage(ctx.warehouse_db)
+    if not store.exists():
         return finding("run_health.table_missing", {"table": table},
                        {"reason": "warehouse db not found"})
 
@@ -97,9 +98,9 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
     load_col = manifest.load_time_column
     try:
         # A pipeline may be loading the warehouse right now: read the last committed state
-        # (pipeline_agent/sqlite_read.py) instead of failing on its journal or lock.
-        cols, n, latest_raw = sqlite_read.read(ctx.warehouse_db, state)
-    except sqlite_read.WarehouseUnavailable as e:
+        # through the storage layer instead of failing on its journal or lock.
+        cols, n, latest_raw = store.read(state, tables=[table])
+    except ST.StorageUnavailable as e:
         ctx.stats.evaluate("run_health.warehouse_unavailable")
         print(f"[detection] run_health skipped for {table}: {e}", file=sys.stderr)
         return []
