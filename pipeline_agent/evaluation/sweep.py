@@ -474,9 +474,52 @@ class Sweep:
                             f"{x['why']} What it means for the data: {x['effect']}")
         return out
 
+    # -- the two areas: what a case tried is in the test area, live changes only by normal loads
+    def note_scopes(self) -> None:
+        from ..runtime.storage import workspace as SWS
+        try:
+            self._scopes = getattr(self, "_scopes", set()) | set(SWS.scopes(self.ws))
+        except OSError:
+            pass
+
+    def live_state(self) -> dict:
+        """Every destination table of the live area as it is now: its identity in the warehouse,
+        the identity its last recorded load left, and which run that was."""
+        from ..runtime.storage import keep as KP
+        st = self.ws.storage
+        if not st.exists():
+            return {}
+
+        def q(con):
+            have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"_pa_load_state", "_pa_runs"} <= have:
+                return {}
+            return {r[0]: {"check": r[1], "last_run": r[2], "origin": r[3]} for r in con.execute(
+                "SELECT s.table_name, s.table_check, s.last_run_id, r.origin FROM _pa_load_state s LEFT JOIN _pa_runs r "
+                "ON r.pipeline_id = s.pipeline_id AND r.run_id = s.last_run_id")}
+        rec = st.read(q)
+        return {t: {"identity": st.identity(t), **(rec.get(t) or {"check": None, "last_run": None, "origin": None})}
+                for t in sorted(KP.destinations(self.ws.contracts))}
+
+    def areas(self, base: dict) -> dict:
+        from ..runtime.storage import workspace as SWS
+        now, was = self.live_state(), base.get("live") or {}
+        changed, unexplained = [], []
+        for t, s in now.items():
+            if s["identity"] == (was.get(t) or {}).get("identity"):
+                continue
+            changed.append(f"{t} (run {s['last_run']})")
+            if s["identity"] != s["check"] or s["origin"] != "airflow" or s["last_run"] == (was.get(t) or {}).get("last_run"):
+                unexplained.append(f"{t}: now {s['identity']}, its last recorded load ({s['last_run']}, {s['origin']}) "
+                                   f"left {s['check']}")
+        return {"storage": self.ws.storage.facts()["label"], "tries": sorted(getattr(self, "_scopes", set())),
+                "live_changed": changed, "live_changed_outside_a_normal_load": unexplained,
+                "left_in_test_area": SWS.scopes(self.ws)}
+
     def wait_for(self, fn, timeout: float, what: str):
         end = time.time() + timeout
         while True:
+            self.note_scopes()
             got = fn()
             if got:
                 return got
@@ -561,7 +604,9 @@ class Sweep:
         base = {"open_ids": {r["id"] for r in rows}, "pipeline": self.dash.pipeline(tg["pipeline"]),
                 "feed": {_entry(x) for x in self.dash.feed()},
                 "emails": self.email_keys(), "rows": self.table_rows(tg["pipeline"]),
-                "business": self.dash.business() if tg["synthetic"] else None}
+                "business": self.dash.business() if tg["synthetic"] else None,
+                "live": self.live_state()}
+        self._scopes = set()
         injected = False
         try:
             t0 = time.time()
@@ -601,7 +646,16 @@ class Sweep:
                 rec["observed"] = "nothing became visible"
         finally:
             if injected or demo._active(self.ws):
+                self.note_scopes()
                 self._clean_up(tg, base, rec)
+        try:
+            rec["areas"] = self.areas(base)
+            a = rec["areas"]
+            self.log(f"    areas ({a['storage']}): {len(a['tries'])} try/tries in the test area; live changed: "
+                     f"{', '.join(a['live_changed']) or 'nothing'}; outside a normal load: "
+                     f"{len(a['live_changed_outside_a_normal_load'])}; left in the test area: {len(a['left_in_test_area'])}")
+        except Exception as ex:                               # noqa: BLE001
+            rec["areas"] = {"error": f"{type(ex).__name__}: {ex}"}
         rec["emails"] = self.emails(base["emails"])
         self._judge(tg, exp, rec)
         self.log(f"    {'PASS' if rec['pass'] else 'FAIL'}" + ("" if rec["pass"] else ": " + "; ".join(rec["why_failed"])))
@@ -801,6 +855,17 @@ class Sweep:
                 why.append(f"load it did not reach a proposal: {(li or {}).get('outcome') or (li or {}).get('said')}")
             elif li.get("email_ok") is not True:
                 why.append(f"load it: expected one FIX STAGED email, the alert log has {li.get('email_seen') or 'none'}")
+        ar = rec.get("areas") or {}
+        proposed = "ready for approval" in str(rec.get("observed")) or "ready for approval" in str((li or {}).get("outcome"))
+        if ar.get("error"):
+            why.append(f"the two areas could not be checked: {ar['error']}")
+        else:
+            if proposed and not ar.get("tries"):
+                why.append("a proposal was made but nothing was seen in the test area")
+            if ar.get("live_changed_outside_a_normal_load"):
+                why.append("live changed outside a normal load: " + "; ".join(ar["live_changed_outside_a_normal_load"])[:400])
+            if ar.get("left_in_test_area"):
+                why.append("the test area was not clean afterwards: " + ", ".join(ar["left_in_test_area"])[:300])
         rec["pass"] = not why
 
     # -- all of them
@@ -887,6 +952,14 @@ def table_md(recs: list, order: list) -> str:
         for r in by.get(t, []):
             if not r.get("pass"):
                 out.append(f"- {t} (attempt {r['attempt']}): " + "; ".join(r.get("why_failed") or ["?"]))
+    said = [(t, by[t][-1]["areas"]) for t in order if by.get(t) and (by[t][-1].get("areas") or {}).get("storage")]
+    if said:
+        out += ["", "## The test area and the live area", ""]
+        for t, a in said:
+            out.append(f"- {t} ({a['storage']}): {len(a['tries'])} try/tries ran in the test area; live changed by a normal "
+                       f"load: {', '.join(a['live_changed']) or 'no table'}; changed any other way: "
+                       f"{'; '.join(a['live_changed_outside_a_normal_load']) or 'nothing'}; left in the test area "
+                       f"afterwards: {', '.join(a['left_in_test_area']) or 'nothing'}.")
     return "\n".join(out) + "\n"
 
 
