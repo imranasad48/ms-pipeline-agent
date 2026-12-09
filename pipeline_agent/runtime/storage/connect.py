@@ -243,7 +243,12 @@ def describe(ws) -> dict:
             left = (t["expires_ms"] - now) / DAY_MS if t.get("expires_ms") else None
             tables.append({**t, "days_left": left})
     last = last_check(ws)
+    other = None
+    if cfg["backend"] != "bigquery":
+        other = (f"connected to project {bq['project']} ({bq.get('location') or 'default location'}), not in use"
+                 if bq.get("project") else "not connected")
     return {"backend": cfg["backend"], "facts": facts, "areas": areas, "key": key, "tables": tables,
+            "bigquery_unused": other,
             "bigquery": {k: bq.get(k) for k in ("project", "location", "live_dataset", "test_dataset", "expiry_days")},
             "connected": bool(bq.get("project")), "test_scopes": SW.scopes(ws),
             "last_check": last if last and last.get("backend") == cfg["backend"] else None,
@@ -266,10 +271,8 @@ def text(doc: dict) -> list:
         out.append(f"  - {c}")
     for lim in f.get("limits") or []:
         out.append(f"  limit: {lim}")
-    b = doc["bigquery"]
-    if doc["backend"] != "bigquery":
-        out.append("BigQuery: " + (f"connected to project {b['project']} ({b['location'] or 'default location'}), "
-                                   "not in use" if doc["connected"] else "not connected"))
+    if doc["bigquery_unused"]:
+        out.append("BigQuery: " + doc["bigquery_unused"])
     if doc["key"]:
         out.append(f"  key         {doc['key']}")
     soon = [t for t in doc["tables"] if t.get("days_left") is not None]
@@ -280,3 +283,90 @@ def text(doc: dict) -> list:
     out.append(f"  last check  {lc['at']}: {'everything worked' if lc['ok'] else 'something failed'}" if lc
                else "  last check  never (run `pa storage test`)")
     return out
+
+
+# ------------------------------------------------------------------ the command line
+def command(ws, action: str, backend: str | None = None, project: str | None = None,
+            location: str | None = None, print=print) -> int:
+    """`pa storage show | connect bigquery | test | use`: what the command line does, said in plain lines."""
+    from . import credentials as CR
+    from ... import workspace as W
+    from ... import service
+    if action == "show":
+        print("\n".join(text(describe(ws))))
+        return 0
+    if action == "connect":
+        if backend != "bigquery":
+            print("usage: pa storage connect bigquery --project <id> --location <location>")
+            return 2
+        if not project or not location:
+            print("a project id and a location are needed: pa storage connect bigquery --project <id> --location <location>")
+            return 2
+        if not SW.PROJECT_RE.match(project):
+            print(f"{project!r} is not a project id (lower-case letters, digits and hyphens, 6 to 63 characters)")
+            return 2
+        cfg = SW.config(ws)["bigquery"]
+        if cfg.get("project") and cfg["project"] != project and SW.config(ws)["backend"] == "bigquery":
+            print(f"this workspace is using BigQuery project {cfg['project']}: switch to local first (pa storage use local)")
+            return 1
+        ws = SW.save(ws, bigquery={"project": project, "location": location,
+                                   "live_dataset": cfg["live_dataset"], "test_dataset": cfg["test_dataset"]})
+        cfg = SW.config(ws)["bigquery"]
+        print(f"recorded in workspace.yaml: BigQuery project {project}, location {location}")
+        print(f"  live area   dataset {cfg['live_dataset']}")
+        print(f"  test area   dataset {cfg['test_dataset']}")
+        print("No key is written there. " + ("The key for this project is in the Keychain." if CR.key_summary(project)
+              else f"There is no key for this project in the Keychain yet: {CR.HOW_TO_STORE}."))
+        print("The workspace still uses " + SW.config(ws)["backend"] + " storage. Next: pa storage test, then pa storage use bigquery")
+        return 0
+    if action == "test":
+        cfg = SW.config(ws)
+        which = [backend] if backend else ([cfg["backend"]] + (
+            ["bigquery"] if cfg["backend"] != "bigquery" and cfg["bigquery"].get("project") else []))
+        ok = True
+        for b in which:
+            print(f"{'BigQuery' if b == 'bigquery' else 'Local'} storage" + (" (in use)" if b == cfg["backend"] else " (not in use)"))
+            doc = check(ws, b, log=lambda t: print("  " + t))
+            print("  => " + ("everything a load depends on worked" if doc["ok"] else "not ready: see the lines marked FAIL"))
+            ok = ok and doc["ok"]
+            ws = W.load(ws.root)
+        return 0 if ok else 1
+    if action == "use":
+        if backend not in SW.BACKENDS:
+            print("usage: pa storage use local|bigquery")
+            return 2
+        cfg = SW.config(ws)
+        if cfg["backend"] == backend:
+            print(f"the workspace already uses {backend} storage")
+            return 0
+        svc = service.service_state(ws)
+        if svc:
+            print(f"the service is running (pid {svc['pid']}): stop it with `pa down`, switch, then start it with `pa up`. "
+                  "A switch while loads run would split them between two storages.")
+            return 1
+        if SW.scopes(ws):
+            print("the test area holds unfinished tries (" + ", ".join(SW.scopes(ws)[:5]) + "): decide the open "
+                  "proposals first, or the switch would leave them behind")
+            return 1
+        if backend == "bigquery":
+            print("checking BigQuery before the switch")
+            doc = check(ws, "bigquery", log=lambda t: print("  " + t))
+            if not doc["ok"]:
+                print("not switched: the check failed. The workspace still uses local storage.")
+                return 1
+            ws = W.load(ws.root)
+        ws = SW.save(ws, backend=backend)
+        from ...airflow import compose
+        try:
+            compose.write(ws)
+        except Exception as ex:                                # noqa: BLE001
+            print(f"note: the Airflow files were not rewritten ({type(ex).__name__}: {ex}); `pa up` writes them")
+        print(f"the workspace now uses {backend} storage")
+        print("\n".join("  " + ln for ln in text(describe(ws))[1:4]))
+        live = SW.live(ws)
+        have = [t for t in (live.tables() if live.exists() else []) if not t.startswith("_pa_")]
+        print(f"  the live area holds {len(have)} table(s) now. Each pipeline's next run loads what is missing from the "
+              "sources, through the normal path. The other storage is left as it was: switching back loses nothing.")
+        print("Start the system with `pa up`.")
+        return 0
+    return 2

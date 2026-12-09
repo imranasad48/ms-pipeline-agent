@@ -19,6 +19,11 @@
     pa profile SOURCE ... [--json] | --list  a deterministic profile of sources (catalog keys or source ids)
     pa check calibration [--from D --to D]   detection over the data history; exit 1 on any incident
     pa secrets set smtp-password     hidden prompt -> macOS Keychain
+    pa secrets set bigquery-key --from-file <path>   a service-account key file -> macOS Keychain
+    pa storage show                  which storage is in use, its two areas, its limits
+    pa storage connect bigquery --project <id> --location <loc>   record where BigQuery is (no key)
+    pa storage test                  try, in the test area, everything a load depends on
+    pa storage use local|bigquery    switch the workspace's storage (the service must be stopped)
     pa alerts test|list
     pa detect ...  pa heal ...  pa dashboard ...  pa evaluation ...
 
@@ -669,11 +674,53 @@ def cmd_profile(a) -> int:
 
 
 # -------------------------------------------------------------------- secrets
+def _store_bigquery_key(a) -> int:
+    """Read a service-account key file and put it in the Keychain. Nothing of it is printed."""
+    from .runtime.storage import StorageUnavailable
+    from .runtime.storage import credentials as CR
+    if not a.from_file:
+        print("give the key file: pa secrets set bigquery-key --from-file <path to the key file>")
+        return 2
+    path = Path(a.from_file).expanduser()
+    try:
+        text = path.read_text()
+    except OSError as ex:
+        print(f"the file could not be read: {path} ({type(ex).__name__})")
+        return 1
+    try:
+        doc = CR.check_key_text(text)
+        CR.keychain_set(doc["project_id"], text)
+    except (ValueError, StorageUnavailable) as ex:
+        print(f"nothing stored: {ex}")
+        return 1
+    print(f"stored in the macOS Keychain (service {CR.SERVICE}, account {doc['project_id']}): "
+          f"the key of {doc['client_email']}")
+    print(f"The system reads it from the Keychain only. You may now delete the file {path}.")
+    ws = W.resolve_or_none(getattr(a, "workspace", None))
+    if ws is not None:
+        from .runtime.storage import workspace as SW
+        have = SW.config(ws)["bigquery"].get("project")
+        if have and have != doc["project_id"]:
+            print(f"Note: this workspace is connected to project {have}; the key is for {doc['project_id']}.")
+        elif not have:
+            print(f"Next: pa storage connect bigquery --project {doc['project_id']} --location <location>")
+        else:
+            print("Next: pa storage test")
+    return 0
+
+
+def cmd_storage(a) -> int:
+    from .runtime.storage import connect as CN
+    return CN.command(_ws(a), a.action, a.backend, a.project, a.location)
+
+
 def cmd_secrets(a) -> int:
     from .alerts import secrets as S
+    if a.name == "bigquery-key":
+        return _store_bigquery_key(a)
     ws = _ws(a)
     if a.name != "smtp-password":
-        print("only smtp-password is supported")
+        print("only smtp-password and bigquery-key are supported")
         return 2
     pw = getpass.getpass(f"SMTP password for {ws.name} (input hidden): ")
     if not pw:
@@ -941,8 +988,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_business)
     p = sub.add_parser("secrets", help="store a secret in the macOS Keychain")
     p.add_argument("action", choices=["set"])
-    p.add_argument("name", choices=["smtp-password"])
+    p.add_argument("name", choices=["smtp-password", "bigquery-key"])
+    p.add_argument("--from-file", help="bigquery-key: the service-account key file to read (it is not kept)")
     p.set_defaults(fn=cmd_secrets)
+    p = sub.add_parser("storage", help="where the tables are kept: show, connect bigquery, test, use local|bigquery")
+    p.add_argument("action", choices=["show", "connect", "test", "use"])
+    p.add_argument("backend", nargs="?", choices=["local", "bigquery"])
+    p.add_argument("--project", help="connect: the BigQuery project id")
+    p.add_argument("--location", help="connect: the BigQuery location, for example EU or US")
+    p.set_defaults(fn=cmd_storage)
     for name in DELEGATE:
         sub.add_parser(name, add_help=False, help=f"see `pa {name} --help`")
     return ap

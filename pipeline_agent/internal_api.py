@@ -10,6 +10,9 @@ the Airflow container, and host commands run while the service is up, talk to it
     POST /internal/proposals/apply     {proposal_id, confirm_redefined: [...], force_drift}
     POST /internal/proposals/reject    {proposal_id, reason}
     POST /internal/incidents/load-anyway  {incident_id}: release the hold this incident puts on a load
+    POST /internal/storage/token       {project}: a short-lived BigQuery access token for the workspace's own
+                                       project (runtime/storage/credentials.py). The key never leaves the host
+                                       and the token is never logged
 
 Local only: the server listens on 127.0.0.1, and every call must carry the token generated into
 <workspace>/state/internal/api.json (mode 0600), which the compose file mounts read-only into the
@@ -31,6 +34,25 @@ from pathlib import Path
 HEADER = "X-PA-Token"
 MAX_BODY = 256 * 1024 * 1024
 CONTAINER_HOST = "host.docker.internal"
+
+
+def storage_token(ws, project: str) -> dict:
+    """A short-lived access token for the project this workspace is connected to, and for no other.
+    {"token", "expires_at"} or {"error"}; the key itself is never returned."""
+    from . import workspace as W
+    from .runtime.storage import StorageUnavailable
+    from .runtime.storage import credentials as CR
+    from .runtime.storage import workspace as SW
+    try:
+        want = SW.config(W.load(ws.root))["bigquery"].get("project")
+    except (ValueError, W.WorkspaceError) as ex:
+        return {"error": str(ex)}
+    if not want or project != want:
+        return {"error": "this workspace is not connected to that BigQuery project"}
+    try:
+        return CR.access_token(want)
+    except StorageUnavailable as ex:
+        return {"error": str(ex)}
 
 
 def api_file(ws) -> Path:
@@ -128,6 +150,8 @@ class Api:
             if (method, path) == ("POST", "/internal/proposals/reject"):
                 return 200, svc.reject_proposal(str((body or {}).get("proposal_id") or ""),
                                                 str((body or {}).get("reason") or ""), channel="cli")
+            if (method, path) == ("POST", "/internal/storage/token"):
+                return 200, storage_token(svc.ws, str((body or {}).get("project") or ""))
             if (method, path) == ("POST", "/internal/incidents/load-anyway"):
                 return 200, svc.load_anyway(str((body or {}).get("incident_id") or ""), channel="cli")
             if (method, path) == ("POST", "/internal/incidents/action"):

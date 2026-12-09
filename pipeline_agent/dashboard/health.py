@@ -388,6 +388,46 @@ def render_ingestion(paths: Paths, scope: HD.Scope, links: Links, now=None) -> s
 
 
 # ------------------------------------------------------------------ 2. storage
+def _storage_card(paths: Paths) -> str:
+    """Which storage the workspace uses, its two areas, what it can and cannot do, and what the last
+    `pa storage test` found: the same facts as `pa storage show`, read without the network."""
+    if not paths.root:
+        return ""
+    try:
+        from .. import workspace as W
+        from ..runtime.storage import connect as CN
+        d = CN.describe(W.load(paths.root))
+    except Exception as ex:                                   # noqa: BLE001  (a card never fails the page)
+        return _card("Storage in use", f'<p class="empty">The storage settings could not be read ({e(type(ex).__name__)}).</p>')
+    f = d["facts"]
+    kv = [("in use", f"{f['label']} ({f['where']})"), ("live area", d["areas"]["live"]), ("test area", d["areas"]["test"]),
+          ("in the test area now", ", ".join(d["test_scopes"]) if d["test_scopes"] else "nothing: it is clean")]
+    if f.get("run_record"):
+        kv.append(("run record", f["run_record"]))
+    if d["bigquery_unused"]:
+        kv.append(("BigQuery", d["bigquery_unused"]))
+    if d["key"]:
+        kv.append(("key", d["key"]))
+    soon = [t for t in d["tables"] if t.get("days_left") is not None]
+    if soon:
+        first = min(soon, key=lambda t: t["days_left"])
+        kv.append(("expiry", f"{len(soon)} table(s) expire; the first is {first['table']} in {first['days_left']:.0f} day(s)"))
+    lc = d["last_check"]
+    kv.append(("last check", f"{lc['at']}: {'everything a load depends on worked' if lc['ok'] else 'something failed'}"
+               if lc else "never (run pa storage test)"))
+    out = '<dl class="kv">' + "".join(f"<dt>{e(k)}</dt><dd>{e(v)}</dd>" for k, v in kv) + "</dl>"
+    notes = [("can", c) for c in f.get("capabilities") or []] + [("limit", x) for x in f.get("limits") or []]
+    if lc:
+        notes += [("limit", x) for x in lc.get("limits") or [] if x not in (f.get("limits") or [])]
+        notes += [("failed", ln["text"]) for ln in lc["lines"] if not ln["ok"]]
+    if notes:
+        out += "<ul>" + "".join(f"<li><b>{e(k)}</b>: {e(v)}</li>" for k, v in notes) + "</ul>"
+    out += ('<p class="chart-note">Scheduled and on-arrival loads write the live area. Everything that tries something '
+            '(a new pipeline’s test run, a proposal’s proof) writes the test area; live changes only after approval. '
+            'Changed from the command line: <code>pa storage show | connect | test | use</code>.</p>')
+    return _card("Storage in use", out, anchor="storage-in-use")
+
+
 def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str:
     st = HD.storage(paths, scope)
     model = st["model"]
@@ -485,7 +525,8 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
                  + (f'<dt>volume</dt><dd>{e(fmt_bytes(disk.total))} in all, {e(fmt_bytes(disk.used))} used, '
                     f'<b>{e(fmt_bytes(disk.free))} free</b></dd>' if disk else "<dt>volume</dt><dd>not readable</dd>")
                  + f'</dl></div><div><h3>Warehouse size after each load{_axis(WALL_AXIS)}</h3>{size_chart}</div></div>')
-    body = (_card("Destination tables", tbl + size_note + extra)
+    body = (_storage_card(paths)
+            + _card("Destination tables", tbl + size_note + extra)
             + _card("Growth: rows per table across loads", growth, WALL_AXIS)
             + _card("Schema", "<h3>Columns and types now</h3>" + schema + "<h3>History</h3>" + hist + rec_note)
             + _card("Quarantine", "<h3>Set aside now</h3>" + qn + f"<h3>Rows set aside per run{_axis(WALL_AXIS)}</h3>" + qchart,
