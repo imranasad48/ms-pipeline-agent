@@ -54,6 +54,7 @@ class Report:
     run: dict | None = None
     table: str | None = None
     lines: list = field(default_factory=list)
+    compare: dict | None = None                        # the test table beside live (storage/workspace.py compare)
 
     @property
     def ok(self) -> bool:
@@ -203,16 +204,20 @@ def contract_problems(raw, pid: str, others: dict, data_root: Path, restricted=(
 
 
 def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: str | None = None,
-               timeout: int = 1800, source_names: bool = False) -> dict:
-    """A full run through the runtime into staging/scratch/warehouse.db (a child process)."""
+               timeout: int = 1800, source_names: bool = False, trial=None) -> dict:
+    """A full run through the runtime (a child process) into ``trial``: the address of a scope of
+    the workspace's test area. Without one (no workspace), into staging/scratch/warehouse.db."""
+    from ..runtime.storage import address_text, open_storage
     scratch = Path(staging) / "scratch"
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(parents=True)
     out = scratch / "result.json"
+    trial = trial if trial is not None else scratch / "warehouse.db"
+    open_storage(trial).destroy()                      # a test load starts from nothing
     argv = [python or sys.executable, "-m", "pipeline_agent.runtime", "run",
             "--pipelines", str(Path(staging) / "pipelines"), "--pid", pid,
             "--contracts", str(Path(staging) / "contracts"), "--data-root", str(data_root),
-            "--warehouse", str(scratch / "warehouse.db"), "--scratch", str(scratch / "run"),
+            "--warehouse", address_text(trial), "--scratch", str(scratch / "run"),
             "--out", str(out)]
     for r in restricted:
         argv += ["--restricted", r]
@@ -236,9 +241,11 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
 
 def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: Path, restricted=(),
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
-                    python: str | None = None, source_names: bool = False) -> Report:
+                    python: str | None = None, source_names: bool = False, trial=None) -> Report:
     """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
-    workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out."""
+    workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out.
+    The test run loads into ``trial`` (a scope of the test area), never into ``warehouse`` (live),
+    and the report states how the table it built compares with the one in live."""
     staging = Path(staging)
     rep = Report(pid)
     errs, _ = file_set(staging, pid)
@@ -317,7 +324,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         if rep.errors and run:
             rep.lines.append("test run: not started (fix the errors above first)")
         return rep
-    res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names)
+    res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names, trial=trial)
     rep.run = res.get("run")
     for k, v in (res.get("results") or {}).items():
         if k.startswith("step:") and v != "pass":
@@ -327,7 +334,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
     rep.checks = [{"check_id": c["check_id"], "type": c["check_type"], "passed": bool(c["passed"]),
                    "rows_checked": c["rows_checked"], "failing_rows": c["failing_rows"],
                    "message": c["message"]} for c in res.get("checks") or []]
-    rep.lines.append("test run (runtime, scratch warehouse):")
+    rep.lines.append("test run (runtime, in the test area; live is not touched):")
     for k, v in (res.get("results") or {}).items():
         rep.lines.append(f"  {k:<48} {v}")
     for c in rep.checks:
@@ -345,7 +352,36 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
                                 "its own column name")
     tail = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[extract]", "[transform]"))]
     rep.lines += ["  " + ln for ln in tail[:20]]
+    if warehouse is not None and rep.table and (res.get("results") or {}).get("step:load") == "pass":
+        rep.compare = beside_live(trial if trial is not None else Path(staging) / "scratch" / "warehouse.db",
+                                  warehouse, raw or {})
+        if rep.compare:
+            rep.lines.append("beside live: " + rep.compare["text"])
     return rep
+
+
+def row_key(raw: dict) -> list:
+    """The columns that name a row of the destination, if the contract says so (a `unique` check)."""
+    for c in raw.get("validation_checks") or []:
+        if isinstance(c, dict) and c.get("type") == "unique":
+            p = c.get("params") or {}
+            cols = p.get("columns") or ([p["column"]] if p.get("column") else [])
+            if cols:
+                return [str(x) for x in cols]
+    return []
+
+
+def beside_live(trial, live, raw: dict) -> dict | None:
+    """How the table a test load built compares with the same table in live (None if it cannot be read)."""
+    from ..runtime.storage import open_storage
+    from ..runtime.storage import workspace as SW
+    dest = raw.get("destination") or {}
+    try:
+        return SW.compare(open_storage(trial), open_storage(live), dest.get("table"),
+                          ignore=tuple(c for c in [dest.get("load_time_column")] if c), key=row_key(raw))
+    except Exception as e:                             # noqa: BLE001  (the comparison is evidence, not a gate)
+        return {"identical": False, "text": f"The test table could not be compared with live ({type(e).__name__}: "
+                                            f"{str(e)[:200]})."}
 
 
 def _tables(db: Path | None) -> set:

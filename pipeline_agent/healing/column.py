@@ -100,9 +100,12 @@ def ignore(settings: Settings, lifecycle, incident_id: str, decided: dict) -> di
             f"(incident {incident_id})")
     (st / "contracts" / f"{pid}.yaml").write_text(with_ignored(live.read_text(), sid, col, line))
     SH.copy_into(live.parent, st / "contracts")
+    from .checks import clean_trials, trial
     rep = validate_staged(st, pid, live.parent, settings.data_root, settings.restricted_files,
-                          warehouse=settings.warehouse_db, replacing=pid, python=settings.python)
+                          warehouse=settings.warehouse_db, replacing=pid, python=settings.python,
+                          trial=trial(settings, rec / "work", "load") if settings.workspace_root else None)
     (rec / "validation.txt").write_text(rep.text())
+    clean_trials(settings, rec.name)                  # the try is over: what it proved is in validation.txt
     doc = {"incident_id": incident_id, "pipeline_id": pid, "source_id": sid, "column": col, **decided,
            "ok": rep.ok, "errors": rep.errors[:10]}
     (rec / "decision.json").write_text(json.dumps(doc, indent=1, default=str))

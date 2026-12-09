@@ -9,7 +9,8 @@ import anyio
 
 from . import agent as agent_mod
 from .case import Case, assemble_case, sha256
-from .checks import detection_failures, run_pipeline
+from .checks import clean_trials, detection_failures, run_pipeline
+from .checks import trial as _trial
 from . import redefined as R
 from .proposals import (manifest_policy, render_proposal, unified_diff, update_index,
                         changed_files)
@@ -155,6 +156,60 @@ def run_baseline(settings: Settings, case: Case) -> dict:
     return baseline
 
 
+def test_area_evidence(settings: Settings, case: Case, verdict: str) -> list:
+    """What this proposal did in the workspace's test area, in plain sentences: the test loads it
+    ran there, and (for a proposal a person can approve) the proposed pipeline loaded from ALL the
+    files, compared with the table in live. Nothing here writes to live. [] outside a workspace."""
+    if not case.runtime or not getattr(settings, "workspace_root", None):
+        return []
+    from ..generation.validate import validate_staged
+    from ..runtime.storage import open_storage
+    try:
+        table, _ = T.destination(case.originals / case.contract_rel)
+    except (OSError, KeyError, TypeError):
+        return []
+    lines = ["Every test load of this proposal ran in the workspace's test area, each in its own scope; "
+             "nothing was written to the live area."]
+    said = []
+    for tag, what in (("baseline", "the pipeline as it is"), ("patched", "the proposed pipeline")):
+        try:
+            info = open_storage(_trial(settings, case.work, tag)).info(table)
+        except Exception:                                     # noqa: BLE001  (evidence, not a gate)
+            info = None
+        said.append(f"{what} loaded {info['rows']:,} row(s)" if info else f"{what} loaded no table")
+    lines.append(f"On the incident's files (other incidents' files left out): {said[0]}; {said[1]}.")
+    if verdict != READY:
+        return lines
+    stage = case.work / "preview_staging"
+    shutil.rmtree(stage, ignore_errors=True)
+    try:
+        shutil.copytree(case.staging / "pipelines" / case.pipeline_id, stage / "pipelines" / case.pipeline_id,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(case.staging / "contracts", stage / "contracts")
+        contracts = settings.contracts_dir or settings.live_path(case.contract_rel).parent
+        rep = validate_staged(stage, case.pipeline_id, contracts, settings.data_root, settings.restricted_files,
+                              warehouse=settings.warehouse_db, replacing=case.pipeline_id, python=settings.python,
+                              trial=_trial(settings, case.work, "preview"))
+    except Exception as ex:                                   # noqa: BLE001
+        lines.append(f"The proposed pipeline could not be loaded from all the files in the test area "
+                     f"({type(ex).__name__}: {str(ex)[:200]}).")
+        return lines
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    if rep.compare:
+        lines.append("The proposed pipeline was then loaded from ALL the files, as live would be loaded after "
+                     "approval. " + rep.compare["text"])
+        (case.root / "preview_compare.json").write_text(json.dumps(rep.compare, indent=1, default=str))
+    if not rep.ok:
+        lines.append("That full test load did not pass (" + "; ".join(rep.errors[:3])[:400] + "). Approving runs the "
+                     "same load again and refuses the change while it fails.")
+    else:
+        lines.append("Approving applies the change and loads live through the normal path; live is then compared "
+                     "with this test table, and the test area is cleaned. Rejecting cleans the test area and "
+                     "leaves live exactly as it is.")
+    return lines
+
+
 def output_checks(settings: Settings, case: Case, tag: str) -> dict:
     """{output:<source>:<check>: pass|fail}: each target finding re-evaluated on the destination
     table of run `tag` (only where its row rule can be evaluated on that table)."""
@@ -167,7 +222,7 @@ def output_checks(settings: Settings, case: Case, tag: str) -> dict:
     tokens = tuple(settings.detection_config()["nulls"]["null_tokens"])
     out = {}
     for t in case.targets or [case.incident]:
-        st = T.output_status(t, case.work / f"{tag}_warehouse.db", table, tokens)
+        st = T.output_status(t, _trial(settings, case.work, tag), table, tokens)
         if st is not None:
             out[f"output:{t['source_id']}:{t['check_id']}"] = st
     return out
@@ -317,6 +372,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     if not agent and not can_triage:
         record_triage(settings, case, {"outcome": "not_triaged", "why": "no counterfactual read exists"})
         shutil.rmtree(case.root, ignore_errors=True)
+        clean_trials(settings, case.proposal_id)
         print(f"[5/5] verdict: {POLICY} (no triage possible, no agent by policy)")
         return case, POLICY
     baseline = run_baseline(settings, case)
@@ -329,6 +385,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
             {"outcome": "not_triaged", "why": "the incident was reported by a person: triage does not apply"}, indent=1))
         if not agent:
             shutil.rmtree(case.root, ignore_errors=True)
+            clean_trials(settings, case.proposal_id)
             print(f"[5/5] verdict: {POLICY} (reported by a person, no agent by policy)")
             return case, POLICY
     elif case.runtime:
@@ -340,6 +397,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         if (rec["outcome"] == "no_change" and not instructed) or not agent:
             verdict = NO_CHANGE if rec["outcome"] == "no_change" else POLICY
             shutil.rmtree(case.root, ignore_errors=True)        # no agent, no proposal
+            clean_trials(settings, case.proposal_id)
             print(f"[5/5] verdict: {verdict}")
             return case, verdict
 
@@ -394,8 +452,11 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
             verdict = FAILED
             notes.append(f"Agent said {decision['decision']} but staged files are identical to live.")
     red = (validation or {}).get("redefined") or (redefined_by(case) if diff.strip() else {})
-    proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes, red)
+    area = test_area_evidence(settings, case, verdict)
+    proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes, red, test_area=area)
     (case.root / "proposal.md").write_text(proposal)
+    if verdict != READY:                        # nothing here can be approved: its tries are over
+        clean_trials(settings, case.proposal_id)
     (case.root / "redefined.json").write_text(json.dumps(red, indent=1))
     update_index(settings, case.proposal_id, incident_id=incident_id,
                  incident_ids=[t["incident_id"] for t in case.targets],

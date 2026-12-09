@@ -153,9 +153,12 @@ def remove_rules(settings: Settings, lifecycle, pid: str, ids: list, note: str, 
     (st / "contracts" / f"{pid}.yaml").write_text(without_rules(live.read_text(), ids, line))
     from ..contracts import shared as SH
     SH.copy_into(live.parent, st / "contracts")
+    from .checks import clean_trials, trial
     rep = validate_staged(st, pid, live.parent, settings.data_root, settings.restricted_files,
-                          warehouse=settings.warehouse_db, replacing=pid, python=settings.python)
+                          warehouse=settings.warehouse_db, replacing=pid, python=settings.python,
+                          trial=trial(settings, rec / "work", "release") if settings.workspace_root else None)
     (rec / "validation.txt").write_text(rep.text())
+    clean_trials(settings, rec.name)                  # the try is over: what it proved is in validation.txt
     doc = {"incident_id": incident_id, "proposal_id": prop, "pipeline_id": pid, "rules": ids, "note": note,
            **decided, "ok": rep.ok, "errors": rep.errors[:10]}
     (rec / "release.json").write_text(json.dumps(doc, indent=1, default=str))

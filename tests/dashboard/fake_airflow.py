@@ -103,7 +103,7 @@ class FakeAirflow:
         self._rec("trigger", dag_id, run_id)
         if self.outcome == "success":
             try:
-                self._execute(dag_id)
+                self._execute(dag_id, run_id)
             except Exception as ex:                       # the task fails, as it would in Airflow
                 self.runs[run_id] = {"state": "failed", "tasks": [{"task_id": "load", "state": "failed", "start": "1"}]}
                 self.logs[(run_id, "load")] = f"ERROR Task failed with exception\n{type(ex).__name__}: {ex}"
@@ -125,7 +125,7 @@ class FakeAirflow:
     def task_log_tail(self, dag_id, run_id, task_id, lines=40):
         return self.logs.get((run_id, task_id), "(no log)")
 
-    def _execute(self, dag_id):
+    def _execute(self, dag_id, run_id=None):
         """What the Airflow run does: the pipeline's steps, against the data Airflow reads (a runtime
         pipeline through the runtime's phases, as make_dag's tasks would)."""
         import yaml
@@ -145,7 +145,9 @@ class FakeAirflow:
                 sys.modules.pop(m, None)
             path = list(sys.path)
             try:
-                res = run(Path(self.repo_root) / "pipelines", dag_id, loc, log=lambda *_: None)
+                from pipeline_agent.runtime.context import for_run
+                res = run(Path(self.repo_root) / "pipelines", dag_id, for_run(loc, run_id), run_id,
+                          log=lambda *_: None)
             finally:
                 sys.path[:] = path
                 for m in (dag_id, f"{dag_id}.pipeline"):

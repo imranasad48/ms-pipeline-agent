@@ -122,7 +122,7 @@ class Pipeline:
                   origin: str = "airflow", log=print):
         if phase not in PHASES:
             raise ValueError(f"unknown phase {phase!r}")
-        loc = C.resolve(locations)
+        loc = C.for_run(C.resolve(locations), run_id)
         raw = self.contract(loc)
         table = raw["destination"]["table"]
         if phase == "extract":

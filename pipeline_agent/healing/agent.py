@@ -171,7 +171,7 @@ def selftest_command(settings: Settings, case: Case) -> str:
     only place the agent's sandboxed shell may write."""
     from .checks import REPO
     argv = runner_argv(settings, Path("."), case.pipeline_id, case.steps, Path("case/data_root"),
-                       Path("agent_out/work"), "agent", Path("agent_out/selftest.json"))
+                       Path("agent_out/work"), "agent", Path("agent_out/selftest.json"), own_files=True)
     # The case's data root is a scoped copy that holds no restricted file, and the agent's shell
     # refuses any command that names a restricted pattern: the self-test does not name them.
     while "--restricted" in argv:

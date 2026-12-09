@@ -306,28 +306,53 @@ class Worker:
         if res["outcome"] == "cancelled":
             raise Interrupted()
         if not res["ok"]:
-            self.life.verify_finished(job, False, f"Airflow run {run_id}: {res['error']}")
+            self._verify_failed(job, proposal, f"Airflow run {run_id}: {res['error']}")
             return
         run = self._run_record(pid, run_id)
         if run and (run.get("status") != "succeeded" or run.get("checks_failed")):
-            self.life.verify_finished(job, False, f"Airflow run {run_id} ended {run.get('status')} with "
+            self._verify_failed(job, proposal, f"Airflow run {run_id} ended {run.get('status')} with "
                                                   f"{run.get('checks_failed')} failing check(s)")
             return
         units = {(s, per) for s, per in p.get("units") or []}
         result = self.detect_fn(units)
         if result.get("errors"):
-            self.life.verify_finished(job, False, "the periods could not be re-evaluated: " + "; ".join(result["errors"][:3]))
+            self._verify_failed(job, proposal, "the periods could not be re-evaluated: " + "; ".join(result["errors"][:3]))
             return
         summary = self.life.apply_pass(result, verifying=set(ids))
         new = [self.store.incident(i) for i in summary.raised]
         new = [i for i in new if i and i["pipeline_id"] == pid]
         if new:
-            self.life.verify_finished(job, False, "the re-evaluated periods are not clean: "
+            self._verify_failed(job, proposal, "the re-evaluated periods are not clean: "
                                       + ", ".join(f"{i['source_id']} {i['period']} {i['check_id']}" for i in new[:5]))
             return
         checks = f"{run['checks_total']} validation checks passed" if run else "the run succeeded"
+        proven = self._proven(proposal, pid)
         self.life.verify_finished(job, True, f"Airflow run {run_id} succeeded ({checks}); "
-                                  f"{len(units)} source period(s) re-evaluated with nothing new")
+                                  f"{len(units)} source period(s) re-evaluated with nothing new"
+                                  + (f"; {proven}" if proven else ""))
+
+    def _verify_failed(self, job: dict, proposal: str | None, why: str) -> None:
+        """The verification did not hold: say so, and leave nothing of the proposal in the test area."""
+        settings = getattr(self.life, "settings", None)
+        if proposal and settings is not None:
+            try:
+                from .healing.checks import clean_trials
+                clean_trials(settings, proposal)
+            except Exception as ex:                                   # noqa: BLE001
+                self.log(f"verify {proposal}: test area: {type(ex).__name__}: {ex}")
+        self.life.verify_finished(job, False, why)
+
+    def _proven(self, proposal: str | None, pid: str) -> str:
+        """Live beside the table the approval proved in the test area; the test area is then cleaned."""
+        settings = getattr(self.life, "settings", None)
+        if not proposal or settings is None or not getattr(settings, "workspace_root", None):
+            return ""
+        try:
+            from .healing.proposals import proven_beside_live
+            return proven_beside_live(settings, proposal, pid)
+        except Exception as ex:                                       # noqa: BLE001  (evidence never fails a verify)
+            self.log(f"verify {proposal}: test area: {type(ex).__name__}: {ex}")
+            return ""
 
     def _run_record(self, pid: str, run_id: str) -> dict | None:
         try:

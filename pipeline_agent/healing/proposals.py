@@ -123,7 +123,8 @@ def manifest_policy(root: Path, pipeline_id: str, rel: str | None = None) -> dic
 
 # ------------------------------------------------------------ proposal.md
 def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
-                    diff: str, validation: dict | None, notes: list, redefined: dict | None = None) -> str:
+                    diff: str, validation: dict | None, notes: list, redefined: dict | None = None,
+                    test_area: list | None = None) -> str:
     from . import redefined as R
     inc = case.incident
     targets = case.targets or [inc]
@@ -176,6 +177,8 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
         L += ["_Scope note: the case runs on one source period's files with other incidents' "
               "files removed. Checks that also fail on a control run without this incident's "
               "files are marked 'scope artifact' and do not block approval._", ""]
+    if test_area:
+        L += ["## In the test area", ""] + [f"- {ln}" for ln in test_area] + [""]
     L += ["## Decision", ""]
     if verdict == READY and (decision or {}).get("decision") == "CONTAIN_PENDING":
         L += ["**Contain pending confirmation.** Approving sets the rows aside. The incident then stays open "
@@ -262,9 +265,13 @@ def install_runtime_proposal(settings: Settings, root: Path, pid: str) -> list:
     from ..generation import job as G
     from ..generation.validate import validate_staged
     contracts = settings.contracts_dir or settings.live_path(f"contracts/{pid}.yaml").parent
+    from .checks import trial
     rep = validate_staged(root / "staging", pid, contracts, settings.data_root, settings.restricted_files,
-                          warehouse=settings.warehouse_db, replacing=pid, python=settings.python)
+                          warehouse=settings.warehouse_db, replacing=pid, python=settings.python,
+                          trial=trial(settings, root / "work", "apply") if settings.workspace_root else None)
     (root / "apply_validation.txt").write_text(rep.text())
+    if rep.compare:
+        (root / "apply_compare.json").write_text(json.dumps(rep.compare, indent=1, default=str))
     if not rep.ok:
         raise SystemExit("the staged pipeline does not pass validation on the live data; nothing was "
                          "applied:\n  " + "\n  ".join(rep.errors[:10]))
@@ -287,9 +294,34 @@ def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: 
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(root), str(dest))
     update_index(settings, proposal_id, status=status, reject_reason=reason, **rec)
+    from .checks import clean_trials
+    clean_trials(settings, proposal_id)               # live was never touched; the test area is cleaned
     if lifecycle is not None and status == REJECTED:
         lifecycle.rejected(proposal_id, reason)
     return dest
+
+
+def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str) -> str:
+    """After an approved change was loaded into live: is live now the table the approval's test
+    load built? One plain sentence; then the proposal's scopes of the test area are removed."""
+    from ..generation.validate import beside_live
+    from ..contracts import shared as SH
+    from .checks import clean_trials, trial
+    text = ""
+    try:
+        root = proposal_dir(settings, proposal_id)
+        raw = SH.load(settings.live_path(f"contracts/{pipeline_id}.yaml"))
+        cmp_ = beside_live(trial(settings, root / "work", "apply"), settings.warehouse_db, raw)
+        if cmp_ and cmp_.get("test_rows") is not None:
+            text = ("live now holds exactly the table that was proven in the test area" if cmp_.get("identical")
+                    else "live differs from the table proven in the test area (files may have arrived since): "
+                         + cmp_["text"])
+            (root / "live_after_apply.json").write_text(json.dumps(cmp_, indent=1, default=str))
+    except (SystemExit, OSError, ValueError, KeyError) as ex:
+        text = f"live could not be compared with the proven table ({type(ex).__name__})"
+    finally:
+        clean_trials(settings, proposal_id)
+    return text
 
 
 def supersede_proposal(settings: Settings, proposal_id: str, reason: str) -> Path | None:

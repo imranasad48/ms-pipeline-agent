@@ -89,6 +89,32 @@ def prepare(job_dir: Path, req: dict, workspace_root: Path, data_root: Path, res
     return st
 
 
+def test_scope(workspace_root: Path, job_dir: Path, what: str):
+    """The address of this job's scope of the workspace's test area for one test load (None when
+    the folder is not a workspace: the load then goes to a file in the job's own scratch folder)."""
+    from .. import workspace as W
+    from ..runtime.storage import workspace as SW
+    try:
+        ws = W.load(workspace_root)
+    except W.WorkspaceError:
+        return None
+    return SW.test(ws, f"job_{Path(job_dir).name}__{what}").address
+
+
+def clean_test_scopes(workspace_root: Path, job_dir: Path) -> list:
+    """Remove what a job left in the test area (when it ends, however it ends)."""
+    from .. import workspace as W
+    from ..runtime.storage import workspace as SW
+    try:
+        ws = W.load(workspace_root)
+    except W.WorkspaceError:
+        return []
+    mine = [s for s in SW.scopes(ws) if s.startswith(SW.scope_name(f"job_{Path(job_dir).name}") + "__")]
+    for s in mine:
+        SW.clean(ws, s)
+    return mine
+
+
 def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=(), warehouse: Path | None = None,
              run: bool = True, python: str | None = None):
     """validate.validate_staged against the live workspace, plus the replace rule (same table)."""
@@ -99,7 +125,8 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
     # a source that is declared already is referenced, never declared again (contracts/shared.py)
     reused = SH.reuse(staging_dir(job_dir) / "contracts" / f"{pid}.yaml", Path(workspace_root) / "contracts", replacing)
     rep = validate_staged(staging_dir(job_dir), pid, Path(workspace_root) / "contracts", data_root, restricted,
-                          warehouse=warehouse, replacing=replacing, run=run, python=python, source_names=True)
+                          warehouse=warehouse, replacing=replacing, run=run, python=python, source_names=True,
+                          trial=test_scope(workspace_root, job_dir, "validate"))
     rep.lines[:0] = [f"shared sources: {ln}" for ln in reused]
     prev = req.get("previous_table")
     if replacing and prev and rep.table and rep.table != prev:

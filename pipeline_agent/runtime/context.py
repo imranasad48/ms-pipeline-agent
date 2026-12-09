@@ -92,3 +92,34 @@ def cache_dir(ws) -> Path:
 
 def resolve(explicit: RunLocations | None = None) -> RunLocations:
     return explicit or from_env() or from_workspace()
+
+
+# A run can be told to load into the workspace's TEST AREA by its id alone: "test~<scope>~<rest>".
+# That is how a try goes through Airflow (a generation job's first run) without any other channel:
+# the tasks of that run resolve their storage to the scope, and nothing they do touches live.
+TEST_RUN = "test~"
+
+
+def test_run_id(scope: str, run_id: str) -> str:
+    return f"{TEST_RUN}{scope}~{run_id}"
+
+
+def test_scope_of(run_id: str | None) -> str | None:
+    if not run_id or not str(run_id).startswith(TEST_RUN):
+        return None
+    scope = str(run_id)[len(TEST_RUN):].split("~", 1)[0]
+    return scope or None
+
+
+def for_run(loc: RunLocations, run_id: str | None) -> RunLocations:
+    """The locations of this run: as given, except that a test run of a workspace loads into its
+    scope of the test area (and is neither held nor asked to reprocess: it is a try)."""
+    scope = test_scope_of(run_id)
+    if not scope or not loc.workspace:
+        return loc
+    import dataclasses
+
+    from .. import workspace as W
+    from .storage import workspace as SW
+    return dataclasses.replace(loc, warehouse=SW.test(W.load(loc.workspace), scope).address, holds=None,
+                               requests=None)

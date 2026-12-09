@@ -636,3 +636,37 @@ def test_cli_apply_refused_while_generating(tmp_path):
     job.update(status="succeeded", pid=os.getpid())
     (d / "job.json").write_text(json.dumps(job))
     refuse_if_generating(tmp_path / "jobs")                          # no exception
+
+
+# ------------------------------------------------------------------ the test area (a workspace)
+def test_in_a_workspace_the_first_run_loads_the_test_area_before_live_and_leaves_it_clean(gw, tmp_path):
+    from pipeline_agent import workspace as W
+    from pipeline_agent.runtime.storage import workspace as SW
+    ws = W.init(tmp_path / "ws", gw.data, name="shop", timezone="UTC", git=False,
+                restricted_files=["error_manifest.*"], extra={"detection": {"settle_seconds": 0}})
+    cfg = GenConfig(repo_root=ws.root, data_root=gw.data, warehouse=ws.warehouse, jobs_dir=tmp_path / "wjobs",
+                    history=tmp_path / "whistory.jsonl", generator=gen("ok"), time_limit_s=60, kill_grace_s=1,
+                    airflow_warehouse=ws.warehouse, airflow_poll_s=0.02, restricted_files=("error_manifest.*",))
+    af = FakeAirflow(ws.root, gw.data, ws.warehouse)
+    seen = {}
+    real = af._execute
+
+    def execute(dag_id, run_id=None):
+        real(dag_id, run_id)
+        if str(run_id).startswith("test~"):              # after the try, before the live load
+            seen["live_tables"] = tables(ws.local_warehouse) if ws.local_warehouse.exists() else set()
+            seen["scopes"] = SW.scopes(ws)
+    af._execute = execute
+    m = JobManager(cfg, af)
+    jid = m.submit(form())
+    job = m.wait(jid, 60)
+    assert job["status"] == "succeeded", (job["error"], af.logs)
+    runs = [c[2] for c in af.calls if c[0] == "trigger"]
+    assert len(runs) == 2 and runs[0].startswith("test~job_") and runs[1] == f"dashboard__{jid}"
+    assert "customers_daily_t" not in seen["live_tables"]            # the try wrote nothing to live
+    assert any(s.endswith("__first") for s in seen["scopes"])
+    assert job["test_area"]["test_rows"] == 12 and job["test_area"]["live_rows"] is None
+    assert "customers_daily_t" in tables(ws.local_warehouse) and job["rows_loaded"] == 12
+    assert SW.scopes(ws) == []                                       # and nothing stays in the test area
+    log = m.read_log(jid, 0, whole_lines=False)[0]
+    assert log.index("in the test area (live is not touched)") < log.index("now loads the live area")

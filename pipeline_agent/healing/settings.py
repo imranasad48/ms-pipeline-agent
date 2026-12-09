@@ -43,6 +43,9 @@ class Settings:
     # runs execute proposed code, so nothing they write is ever read by a real pipeline run
     parse_cache: Path | None = None
     actor: str | None = None
+    # the workspace whose TEST AREA every test load of a proposal goes to (runtime/storage/workspace.py).
+    # None (a bare repository, a unit test): test loads go to files in the proposal's own work folder
+    workspace_root: Path | None = None
 
     @classmethod
     def from_workspace(cls, ws, **over) -> "Settings":
@@ -52,7 +55,7 @@ class Settings:
                   thresholds=ws.thresholds, learned=ws.learned,
                   airflow_snapshot=ws.airflow_snapshot,
                   restricted_files=ws.restricted_files, actor=ws.user,
-                  parse_cache=ws.state / "test_run_cache")
+                  parse_cache=ws.state / "test_run_cache", workspace_root=ws.root)
         kw.update(over)
         return cls(**kw)
 

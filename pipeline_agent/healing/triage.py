@@ -41,6 +41,7 @@ from pathlib import Path
 
 from ..contracts import rowrules as RR
 from ..contracts import shared as SH
+from .checks import trial as _trial
 from .verdict import FAIL, PASS
 
 COUNTERFACTUAL = ("layout", "arrival", "extra_column", "order", "repeat", "misfiled", "null", "orphan",
@@ -129,7 +130,7 @@ def triage(settings, case, baseline: dict, run_pipeline) -> dict:
         return {**rec, "why": "the counterfactual run does not pass: "
                 + "; ".join(f"{k}: {v}" for k, v in list((res.get("errors") or {}).items())[:3])}
     table, ignore = destination(case.originals / case.contract_rel)
-    cmp_ = compare(case.work / "baseline_warehouse.db", case.work / "counterfactual_warehouse.db", table, ignore)
+    cmp_ = compare(_trial(settings, case.work, "baseline"), _trial(settings, case.work, "counterfactual"), table, ignore)
     rec["comparison"] = {"table": table, "ignored_columns": list(ignore), **cmp_}
     if not cmp_["equal"]:
         return {**rec, "why": "the destination differs from what the pipeline builds without the deviation: "
@@ -221,7 +222,7 @@ def containment_proof(settings, case, run_pipeline) -> dict:
     the findings select, and (b) the patched table equals what the UNPATCHED pipeline builds from
     the same files without those rows (so the good rows load and nothing else changed)."""
     want, unselectable = expected_rows(settings, case)
-    got = quarantined(case.work / "patched_warehouse.db", case.pipeline_id)
+    got = quarantined(_trial(settings, case.work, "patched"), case.pipeline_id)
     rec = {"expected": want, "quarantined": got, "exact": bool(want) and want == got,
            "unselectable": unselectable}
     if not want:
@@ -246,7 +247,7 @@ def containment_proof(settings, case, run_pipeline) -> dict:
         return {**rec, "ok": False, "why": "the unpatched pipeline does not pass even without the selected rows: "
                                            "containing them does not make the load good"}
     table, ignore = destination(case.originals / case.contract_rel)
-    cmp_ = compare(case.work / "patched_warehouse.db", case.work / "without_rows_warehouse.db", table, ignore)
+    cmp_ = compare(_trial(settings, case.work, "patched"), _trial(settings, case.work, "without_rows"), table, ignore)
     rec["comparison"] = {"table": table, **cmp_}
     return {**rec, "ok": cmp_["equal"],
             "why": ("exactly the selected rows are set aside and the rest of the table is unchanged" if cmp_["equal"]
@@ -380,8 +381,8 @@ def column_proof(settings, case, run_pipeline=None) -> dict:
     tokens = tuple(cfg["nulls"]["null_tokens"])
     specs = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
     table, ignore = destination(case.staging / case.contract_rel)
-    old = table_rows(case.work / "baseline_warehouse.db", table, ignore)
-    new = table_rows(case.work / "patched_warehouse.db", table, ignore)
+    old = table_rows(_trial(settings, case.work, "baseline"), table, ignore)
+    new = table_rows(_trial(settings, case.work, "patched"), table, ignore)
     out = {}
     for sid, col, inc in wanted:
         name = f"{sid}.{col}"
@@ -419,7 +420,7 @@ def column_proof(settings, case, run_pipeline=None) -> dict:
             tag = f"column_probe_{len(out)}"
             r = run_pipeline(settings, case.staging, case.pipeline_id, case.steps, case.scoped_root, case.work, tag,
                              rewrite=plan_path)
-            got = table_rows(case.work / f"{tag}_warehouse.db", table, ignore) if all_pass(r["results"]) else None
+            got = table_rows(_trial(settings, case.work, tag), table, ignore) if all_pass(r["results"]) else None
             if got is not None and all(c in got[0] for c in new[0]):
                 gkeep = [got[0].index(c) for c in old[0]]
                 gidx = [got[0].index(c) for c in extra]
@@ -475,7 +476,7 @@ def optional_proof(settings, case, run_pipeline) -> dict:
             bad = sorted(k for r in runs.values() for k, v in r["results"].items() if v != PASS)
             out[f"{sid}.{col}"] = {"ok": False, "why": "a check or phase depends on the column: " + ", ".join(bad[:4])}
             continue
-        cmp_ = compare(case.work / "optional_absent_warehouse.db", case.work / "optional_present_warehouse.db",
+        cmp_ = compare(_trial(settings, case.work, "optional_absent"), _trial(settings, case.work, "optional_present"),
                        table, ignore)
         out[f"{sid}.{col}"] = {"ok": cmp_["equal"], **cmp_,
                                "why": "no destination column and no check uses it (the table is the same with "

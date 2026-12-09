@@ -695,7 +695,7 @@ class JobManager:
             self._update(job_id, installed=True, created_table=None if existed else table)
             self._log(job_id, "installed into the workspace: " + ", ".join(written))
             self._update(job_id, status="orchestrating")
-            status, error, warnings = self._airflow_run(job_id, pid, table, deadline)
+            status, error, warnings = self._airflow_run(job_id, pid, table, deadline, prove_first=True)
         except Exception as ex:                                    # never leave a job "running"
             error = f"internal error: {type(ex).__name__}: {ex}"
         finally:
@@ -720,14 +720,54 @@ class JobManager:
         self._log(job_id, "the agent finished; its files are in staging/")
         return ""
 
-    def _airflow_run(self, job_id: str, pid: str, table: str, deadline: float) -> tuple[str, str, list]:
-        """The Airflow sequence for job_id; (status, error, warnings)."""
+    def _first_run_in_test(self, job_id: str, pid: str, table: str, deadline: float) -> tuple | None:
+        """A new pipeline's first run through Airflow loads into the TEST AREA (the run's id says so:
+        runtime/context.py). Only when it succeeded there does the job go on to load live. Returns
+        (status, error, warnings) when the job stops here, None when the first run held."""
+        from ..generation.validate import beside_live
+        from ..runtime.context import test_run_id
+        job = self.get(job_id)
+        trial = G.test_scope(self.cfg.repo_root, self.job_dir(job_id), "first")
+        if trial is None:                                   # not a workspace: there is no test area
+            return None
+        scope = f"job_{self.job_dir(job_id).name}__first"
+        run_id = test_run_id(scope, job["airflow_run_id"])
+        self._log(job_id, f"first run through Airflow, in the test area (live is not touched): run {run_id}")
+        res = afl.orchestrate(self.airflow, pid, run_id, deadline, log=lambda t: self._log(job_id, t),
+                              cancelled=lambda: job_id in self._cancel, poll_s=self.cfg.airflow_poll_s,
+                              on_unpaused=lambda: self._update(job_id, dag_enabled=True))
+        if not res["ok"]:
+            self._update(job_id, airflow_state=res["state"], airflow_failed_task=res["failed_task"],
+                         airflow_log_tail=res["log_tail"], dag_enabled=False)
+            if res["log_tail"]:
+                self._log(job_id, "airflow log tail" + (f" (task {res['failed_task']})" if res["failed_task"] else "")
+                          + ":\n" + res["log_tail"])
+            if res["outcome"] == "cancelled":
+                return "cancelled", "Cancelled by the user; the DAG was paused again.", []
+            if res["outcome"] == "timeout":
+                return "failed", (f"Time limit reached ({self.cfg.time_limit_s / 60:g} min) while the Airflow run "
+                                  "was not finished; the DAG was paused again."), []
+            return "failed", "The first run, in the test area, failed: " + str(res["error"]), []
+        cmp_ = beside_live(trial, self.cfg.warehouse, read_manifest(self.cfg.manifests / f"{pid}.yaml") or {})
+        self._update(job_id, test_area=cmp_)
+        self._log(job_id, "the first run succeeded in the test area. " + ((cmp_ or {}).get("text") or ""))
+        self._log(job_id, "the same pipeline now loads the live area through the normal path")
+        return None
+
+    def _airflow_run(self, job_id: str, pid: str, table: str, deadline: float,
+                     prove_first: bool = False) -> tuple[str, str, list]:
+        """The Airflow sequence for job_id; (status, error, warnings). ``prove_first``: a pipeline
+        that is new or replaced runs once into the test area before it may load live."""
         job = self.get(job_id)
         used = [s for s in build_catalog(self.cfg.data_root, self.cfg.manifests, self.cfg.restricted_files)
                 if s["key"] in set(job["sources"])]
         problems = preflight_problems(self.cfg, used)          # re-checked: data may change during generation
         if problems:
             return "failed", " ".join(problems), []
+        if prove_first:
+            stopped = self._first_run_in_test(job_id, pid, table, deadline)
+            if stopped:
+                return stopped
         self._log(job_id, f"orchestrating through Airflow: the run reads {job['airflow_data']} and writes "
                           f"table '{table}' in {self.cfg.airflow_warehouse}")
         res = afl.orchestrate(self.airflow, pid, job["airflow_run_id"], deadline,
@@ -807,6 +847,10 @@ class JobManager:
                 self._undo(job_id)
         except Exception as ex:
             error = (error + " | " if error else "") + f"cleanup error: {type(ex).__name__}: {ex}"
+        try:                                              # however the job ended: nothing stays in the test area
+            G.clean_test_scopes(self.cfg.repo_root, self.job_dir(job_id))
+        except Exception as ex:                           # noqa: BLE001
+            self._log(job_id, f"test area: could not be cleaned ({type(ex).__name__}: {ex})")
         if error:
             self._log(job_id, f"{status.upper()}: {error}")
         job = self._update(job_id, status=status, error=error, warnings=warnings, finished_at=now_iso(), pid=None)
