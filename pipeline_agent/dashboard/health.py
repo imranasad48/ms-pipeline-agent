@@ -416,7 +416,7 @@ def _storage_card(paths: Paths) -> str:
     kv.append(("last check", f"{lc['at']}: {'everything a load depends on worked' if lc['ok'] else 'something failed'}"
                if lc else "never (run pa storage test)"))
     out = '<dl class="kv">' + "".join(f"<dt>{e(k)}</dt><dd>{e(v)}</dd>" for k, v in kv) + "</dl>"
-    notes = [("can", c) for c in f.get("capabilities") or []] + [("limit", x) for x in f.get("limits") or []]
+    notes = [("how it works", c) for c in f.get("capabilities") or []] + [("limit", x) for x in f.get("limits") or []]
     if lc:
         notes += [("limit", x) for x in lc.get("limits") or [] if x not in (f.get("limits") or [])]
         notes += [("failed", ln["text"]) for ln in lc["lines"] if not ln["ok"]]

@@ -558,6 +558,21 @@ class BigQueryStorage(Storage):
                 "SELECT at, table_name, event, detail FROM _pa_storage_log ORDER BY rowid DESC LIMIT ?", (limit,))]
         return self.copy.read(q, timeout_s=10)
 
+    def being_restored(self, table: str, within_s: float = 1800) -> bool:
+        if not self.capabilities.tables_expire:
+            return False
+        for x in self.log(50):                               # newest first
+            if x["table"] != table:
+                continue
+            if x["event"] not in ("gone", "rebuild requested"):
+                return False                                  # back already, or its pipeline cannot be started
+            try:
+                at = dt.datetime.fromisoformat(x["at"])
+            except ValueError:
+                return False
+            return (dt.datetime.now(dt.timezone.utc) - at).total_seconds() < within_s
+        return False
+
     def facts(self) -> dict:
         limits = []
         if self.expiry_days:

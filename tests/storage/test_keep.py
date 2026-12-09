@@ -48,6 +48,8 @@ def test_an_expired_table_is_said_plainly_rebuilt_by_its_pipeline_and_recorded(o
     assert doc["tables"]["trips"]["rows"] == rows
 
     project.advance_days(61)                                            # past what the project keeps
+    assert s.ws.storage.rows("trips") is None                           # the first reader notices
+    assert s.ws.storage.being_restored("trips")                         # in hand: no "table missing" alarm yet
     s.af.paused["trips"] = True                                         # its pipeline cannot run yet
     doc = keep.tick(s.ws, s.af)
     assert doc["missing"]["trips"]["waiting"] == "the pipeline is not enabled in Airflow"
@@ -58,6 +60,7 @@ def test_an_expired_table_is_said_plainly_rebuilt_by_its_pipeline_and_recorded(o
     keep.tick(s.ws, s.af)
     assert events(s.ws) == ["gone", "rebuild waiting"]                  # said once, not at every look
 
+    assert not s.ws.storage.being_restored("trips")                     # it cannot be started: a person is told
     s.af.paused["trips"] = False
     doc = keep.tick(s.ws, s.af, now=__import__("time").time() + keep.RETRY_SECONDS + 1)
     run_id = doc["missing"]["trips"]["run_id"]

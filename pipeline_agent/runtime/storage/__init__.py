@@ -194,6 +194,11 @@ class Storage:
     def note(self, table: str | None, event: str, detail: str = "") -> None:
         """One line in the storage's log, where it keeps one."""
 
+    def being_restored(self, table: str, within_s: float = 1800) -> bool:
+        """True while this storage knows the table has gone and its reload is in hand (a storage
+        whose tables expire); a caller then need not tell a person the table is missing."""
+        return False
+
     def usage(self) -> list:
         """What this system sent to and read from the storage, per day, where that is counted:
         [{"day", "kind", "n", "bytes", "rows"}]."""
