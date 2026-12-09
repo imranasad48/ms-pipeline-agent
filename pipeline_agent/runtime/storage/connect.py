@@ -167,6 +167,10 @@ def _check_bigquery(ws, bq: dict, say, limits: list) -> tuple:
         import pandas as pd
         store.replace_table("limits", pd.DataFrame({"n": pd.Series([1], dtype="int64")}))
         allowed, why = store.api.row_level_allowed(store._name("limits"))
+        try:                                                  # the one query this system ever sends, counted
+            SW.live(ws).used("query", 0, 0)                   # (it matches no row and reads no data: 0 bytes)
+        except Exception:                                     # noqa: BLE001
+            pass
         if not allowed:
             limits.append("Row-level statements (INSERT, UPDATE, DELETE, MERGE) and streaming are unavailable: "
                           f"{why}. The system does not need them: it loads with batch jobs and replaces whole tables.")
@@ -243,16 +247,52 @@ def describe(ws) -> dict:
             left = (t["expires_ms"] - now) / DAY_MS if t.get("expires_ms") else None
             tables.append({**t, "days_left": left})
     last = last_check(ws)
+    from . import keep as KP
+    kept = KP.read(ws) if live is not None and live.capabilities.tables_expire else {}
     other = None
     if cfg["backend"] != "bigquery":
         other = (f"connected to project {bq['project']} ({bq.get('location') or 'default location'}), not in use"
                  if bq.get("project") else "not connected")
     return {"backend": cfg["backend"], "facts": facts, "areas": areas, "key": key, "tables": tables,
-            "bigquery_unused": other,
+            "bigquery_unused": other, "keep": kept,
+            "usage": live.usage() if live is not None and live.exists() else [],
             "bigquery": {k: bq.get(k) for k in ("project", "location", "live_dataset", "test_dataset", "expiry_days")},
             "connected": bool(bq.get("project")), "test_scopes": SW.scopes(ws),
             "last_check": last if last and last.get("backend") == cfg["backend"] else None,
             "log": live.log(20) if live is not None and hasattr(live, "log") and live.exists() else []}
+
+
+def missing_text(table: str, m: dict) -> str:
+    """One plain sentence about a table that expired or was removed."""
+    s = f"{table} is not in the warehouse since {m.get('since')}: it expired or was removed. "
+    if m.get("run_id") and not m.get("waiting"):
+        return s + f"Pipeline {m['pipeline_id']} was started to load it again from the sources (run {m['run_id']})."
+    return s + (f"Pipeline {m['pipeline_id']} loads it again from the sources as soon as it can be started "
+                f"({m.get('waiting') or 'not started yet'}).")
+
+
+def usage_text(doc: dict) -> list:
+    """What this system sent to and read from the warehouse, in plain lines (where it is counted)."""
+    use = doc.get("usage") or []
+    if not use:
+        return []
+    from .bigquery import FREE_QUERY_BYTES_PER_MONTH, FREE_STORAGE_BYTES
+    month = max(u["day"] for u in use)[:7]
+    tot = {}
+    for u in use:
+        if u["day"].startswith(month):
+            k = tot.setdefault(u["kind"], {"n": 0, "bytes": 0, "rows": 0})
+            for f in ("n", "bytes", "rows"):
+                k[f] += u[f]
+    ld, ls, q = tot.get("load job", {}), tot.get("rows listed", {}), tot.get("query", {})
+    held = sum(t.get("bytes") or 0 for t in doc.get("tables") or [])
+    return [f"In {month}: {ld.get('n', 0):,} load job(s) wrote {ld.get('rows', 0):,} row(s) "
+            f"({ld.get('bytes', 0) / 1e6:.1f} MB sent, compressed); load jobs are free and are not counted as queries.",
+            f"{ls.get('n', 0):,} table(s) were read back through the row-listing API ({ls.get('rows', 0):,} row(s)); "
+            "that API is free and is not counted as a query.",
+            f"Queries: {q.get('n', 0):,}, reading {q.get('bytes', 0):,} bytes of the {FREE_QUERY_BYTES_PER_MONTH / 1024 ** 4:g} "
+            "TiB a month that are free.",
+            f"Stored now: {held / 1e6:.1f} MB of the {FREE_STORAGE_BYTES / 1024 ** 3:g} GiB that are free."]
 
 
 def text(doc: dict) -> list:
@@ -279,9 +319,12 @@ def text(doc: dict) -> list:
     if soon:
         first = min(soon, key=lambda t: t["days_left"])
         out.append(f"  expiry      {len(soon)} table(s) expire; the first is {first['table']} in {first['days_left']:.0f} day(s)")
+    for t, m in sorted((doc["keep"].get("missing") or {}).items()):
+        out.append("  MISSING     " + missing_text(t, m))
     lc = doc["last_check"]
     out.append(f"  last check  {lc['at']}: {'everything worked' if lc['ok'] else 'something failed'}" if lc
                else "  last check  never (run `pa storage test`)")
+    out += ["  use         " + ln for ln in usage_text(doc)]
     return out
 
 

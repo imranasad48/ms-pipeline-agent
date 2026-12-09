@@ -422,6 +422,26 @@ def _storage_card(paths: Paths) -> str:
         notes += [("failed", ln["text"]) for ln in lc["lines"] if not ln["ok"]]
     if notes:
         out += "<ul>" + "".join(f"<li><b>{e(k)}</b>: {e(v)}</li>" for k, v in notes) + "</ul>"
+    keep = d.get("keep") or {}
+    if keep.get("missing"):
+        out += ('<h3>Tables that are missing</h3><ul>' + "".join(
+            f"<li><b>missing</b>: {e(CN.missing_text(t, m))}</li>" for t, m in sorted(keep["missing"].items())) + "</ul>")
+    if soon:
+        rows = [[code(t["table"]), fmt_int(t.get("rows") or 0),
+                 Raw(f'<b>{t["days_left"]:.0f} day(s)</b> (soon)') if t["days_left"] < 7 else f'{t["days_left"]:.0f} day(s)']
+                for t in sorted(soon, key=lambda t: t["days_left"])]
+        out += ("<details><summary>Time left before each table expires</summary>"
+                + table(["table", "rows", "expires in"], rows, num={1})
+                + '<p class="chart-note">Every load of a table moves its expiry out to the full period again. A table '
+                  "that does expire is loaded again from the sources by its pipeline, and that is written below.</p></details>")
+    use = CN.usage_text(d)
+    if use:
+        out += "<h3>What the system has used</h3><ul>" + "".join(f"<li>{e(u)}</li>" for u in use) + "</ul>"
+    if d.get("log"):
+        out += ("<details><summary>Storage log: tables that went missing and came back</summary>" + table(
+            ["when (UTC)", "table", "what", "detail"],
+            [[str(x["at"])[:19].replace("T", " "), code(x["table"] or ""), x["event"], x["detail"]] for x in d["log"]])
+            + "</details>")
     out += ('<p class="chart-note">Scheduled and on-arrival loads write the live area. Everything that tries something '
             '(a new pipeline’s test run, a proposal’s proof) writes the test area; live changes only after approval. '
             'Changed from the command line: <code>pa storage show | connect | test | use</code>.</p>')

@@ -178,6 +178,27 @@ class Storage:
         """Remove everything stored here (a scope of the test area, when it is cleaned)."""
         raise NotImplementedError
 
+    def presence(self, tables) -> dict:
+        """Asked now, without reading any row: {table: {"present", "rows", "expires_ms" (None: kept)}}."""
+        out = {}
+        for t in tables:
+            i = self.info(t)
+            out[t] = {"present": i is not None, "rows": (i or {}).get("rows"), "expires_ms": None}
+        return out
+
+    def now_ms(self) -> int:
+        """The storage's own clock (what an expiry is measured against)."""
+        import time
+        return int(time.time() * 1000)
+
+    def note(self, table: str | None, event: str, detail: str = "") -> None:
+        """One line in the storage's log, where it keeps one."""
+
+    def usage(self) -> list:
+        """What this system sent to and read from the storage, per day, where that is counted:
+        [{"day", "kind", "n", "bytes", "rows"}]."""
+        return []
+
     def facts(self) -> dict:
         """What a person is shown about this storage (the Storage card, `pa storage show`)."""
         raise NotImplementedError

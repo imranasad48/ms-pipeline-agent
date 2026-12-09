@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS _pa_copy_state (
   expires_ms INTEGER, columns_json TEXT);
 CREATE TABLE IF NOT EXISTS _pa_storage_log (
   at TEXT NOT NULL, table_name TEXT, event TEXT NOT NULL, detail TEXT);
+CREATE TABLE IF NOT EXISTS _pa_storage_use (
+  day TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL, bytes INTEGER NOT NULL, rows INTEGER NOT NULL,
+  PRIMARY KEY (day, kind));
 """
 
 
@@ -306,6 +309,41 @@ class BigQueryStorage(Storage):
         self.copy.write(lambda con: con.execute("INSERT INTO _pa_storage_log VALUES (?,?,?,?)",
                                                 (at, table, event, detail[:500])), ddl=COPY_DDL)
 
+    def now_ms(self) -> int:
+        return self.api.now_ms()
+
+    def presence(self, tables) -> dict:
+        names = list(tables)
+        try:
+            self.refresh(names, max_age=0)
+        except StorageUnavailable:
+            raise
+        except Exception as e:                                # noqa: BLE001
+            raise StorageUnavailable(f"BigQuery could not be asked about {self.dataset}: {plain_error(e)}") from None
+        state = self._state()
+        return {t: {"present": t in state, "rows": (state.get(t) or {}).get("rows"),
+                    "expires_ms": (state.get(t) or {}).get("expires_ms")} for t in names}
+
+    def _used(self, con, kind: str, rows: int = 0, size: int = 0) -> None:
+        """Count one use of BigQuery (a load job, a listing of rows, a query) on today's line."""
+        day = dt.datetime.now(dt.timezone.utc).date().isoformat()
+        con.execute("INSERT INTO _pa_storage_use VALUES (?,?,1,?,?) ON CONFLICT(day, kind) DO UPDATE SET "
+                    "n=n+1, bytes=bytes+excluded.bytes, rows=rows+excluded.rows", (day, kind, int(size), int(rows)))
+
+    def used(self, kind: str, rows: int = 0, size: int = 0) -> None:
+        self.copy.write(lambda con: self._used(con, kind, rows, size), ddl=COPY_DDL)
+
+    def usage(self) -> list:
+        if not self.companion.exists():
+            return []
+
+        def q(con):
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_storage_use'").fetchone():
+                return []
+            return [{"day": r[0], "kind": r[1], "n": r[2], "bytes": r[3], "rows": r[4]} for r in con.execute(
+                "SELECT day, kind, n, bytes, rows FROM _pa_storage_use ORDER BY day, kind")]
+        return self.copy.read(q, timeout_s=10)
+
     def refresh(self, tables=ALL, max_age: float | None = None) -> dict:
         """Bring the read copy of these tables in step with BigQuery. A table checked less than
         ``max_age`` seconds ago is taken as it is. Returns {table: "same"|"fetched"|"gone"}."""
@@ -354,7 +392,10 @@ class BigQueryStorage(Storage):
         con = self.copy.connect()
         try:
             con.executescript(COPY_DDL)
-            build_and_swap(con, table, defs, cols, frame, None, lambda c, _r: self._set_state(c, table, info))
+            def after(c, _r):
+                self._set_state(c, table, info)
+                self._used(c, "rows listed", len(rows), int(info.get("bytes") or 0))
+            build_and_swap(con, table, defs, cols, frame, None, after)
         finally:
             con.close()
 
@@ -395,7 +436,7 @@ class BigQueryStorage(Storage):
         schema = [[c, T.BIGQUERY[k]] for c, k in kinds]
         name = self._name(table)
         frames = [frame] if parts is None else [parts[p] for p in sorted(parts)]
-        self.api.load(name, schema, self._upload_rows(frames, ks), replace=True)
+        sent = self.api.load(name, schema, self._upload_rows(frames, ks), replace=True)
         self._renew(name)
         info = self.api.get_table(name)
         ident = identity_of(info)
@@ -403,6 +444,7 @@ class BigQueryStorage(Storage):
 
         def after(con, ranges):
             self._set_state(con, table, info)
+            self._used(con, "load job", int(info["rows"]), int((sent or {}).get("bytes") or 0))
             if record:
                 record(con, ranges, ident)
         con = self.copy.connect()
@@ -428,7 +470,8 @@ class BigQueryStorage(Storage):
         new = [parts[p] for p in sorted(parts)]
         gone = [tuple(old[p][:2]) for p in sorted(parts) if old.get(p) and old[p][0] is not None]
         if not gone:
-            self.api.load(name, info["schema"], self._upload_rows(new, ks), replace=False)
+            sent = self.api.load(name, info["schema"], self._upload_rows(new, ks), replace=False)
+            sent_rows = sum(len(f) for f in new)
         else:
             where = " AND ".join("NOT (rowid BETWEEN ? AND ?)" for _ in gone)
             args = [v for lo_hi in gone for v in lo_hi]
@@ -439,7 +482,8 @@ class BigQueryStorage(Storage):
                 for rec in kept:
                     yield tuple(T.to_bigquery(v, k) for v, k in zip(rec, ks))
                 yield from self._upload_rows(new, ks)
-            self.api.load(name, info["schema"], rows(), replace=True)
+            sent = self.api.load(name, info["schema"], rows(), replace=True)
+            sent_rows = len(kept) + sum(len(f) for f in new)
         self._renew(name)
         info2 = self.api.get_table(name)
         ident = identity_of(info2)
@@ -451,6 +495,7 @@ class BigQueryStorage(Storage):
 
         def after(con, ranges):
             self._set_state(con, table, info2)
+            self._used(con, "load job", sent_rows, int((sent or {}).get("bytes") or 0))
             if record:
                 record(con, ranges, ident)
         con = self.copy.connect()

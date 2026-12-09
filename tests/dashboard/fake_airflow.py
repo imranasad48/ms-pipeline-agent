@@ -125,6 +125,16 @@ class FakeAirflow:
     def task_log_tail(self, dag_id, run_id, task_id, lines=40):
         return self.logs.get((run_id, task_id), "(no log)")
 
+    def _warehouse(self):
+        """The address the run writes: a file, or what names the tables elsewhere (kept as it is)."""
+        from pipeline_agent.runtime.storage import is_address
+        w = self.warehouse
+        return w if isinstance(w, str) and is_address(w) and "://" in w else Path(w)
+
+    def _local_dir(self) -> Path:
+        w = self._warehouse()
+        return w.parent if isinstance(w, Path) else Path(self.repo_root) / "warehouse"
+
     def _execute(self, dag_id, run_id=None):
         """What the Airflow run does: the pipeline's steps, against the data Airflow reads (a runtime
         pipeline through the runtime's phases, as make_dag's tasks would)."""
@@ -135,7 +145,7 @@ class FakeAirflow:
             from pipeline_agent.runtime.__main__ import run
             from pipeline_agent.runtime.context import RunLocations
             loc = RunLocations(data_root=Path(self.data_root), contracts=contract.parent,
-                               warehouse=Path(self.warehouse), scratch=Path(self.warehouse).parent / "rt_scratch",
+                               warehouse=self._warehouse(), scratch=self._local_dir() / "rt_scratch",
                                restricted=self.restricted,
                                holds=Path(self.repo_root) / "state" / "internal" / "holds.json",
                                workspace=(Path(self.repo_root) if (Path(self.repo_root) / "workspace.yaml").is_file()

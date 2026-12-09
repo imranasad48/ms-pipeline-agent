@@ -545,6 +545,12 @@ class Service:
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}"))
         self.deliver_alerts()
 
+    def keep_storage(self) -> dict | None:
+        """A table the storage removed (it expired) is loaded again by its pipeline (storage/keep.py)."""
+        from .runtime import holds as H
+        from .runtime.storage import keep
+        return keep.tick(self.ws, self.airflow, log=self.log, held=H.read(self.life.holds_path))
+
     def _every(self, name: str, seconds: float, fn, first: float = 0.0) -> None:
         def loop():
             self._stop.wait(first)
@@ -575,6 +581,8 @@ class Service:
             self._every("airflow-poller", float(self.ws.airflow.get("poll_seconds", 30)), self.poll_airflow)
             threading.Thread(target=self._watch_loop, name="file-watcher", daemon=True).start()
             self._every("alerts", float(self.ws.alerts.get("scan_seconds") or 30), self.deliver_alerts, first=2.0)
+            self._every("storage-keeper", float((self.ws.cfg.get("storage") or {}).get("keep_seconds") or 300),
+                        self.keep_storage, first=20.0)
         else:
             self.worker.recover()
         info = {"pid": os.getpid(), "port": self.port, "workspace": str(self.ws.root), "started_at": self.started_at}
