@@ -64,4 +64,4 @@ validation_checks:
   - {id: start_dock_observed, type: foreign_key, params: {column: dock_from, source: dock_feed, source_column: dock_id}}
   - {id: capacity_known_when_dock_observed_that_day, type: custom,
      description: a ride whose start dock was observed on its day carries that dock's capacity}
-destination: {type: sqlite, table: trips, path: "${WAREHOUSE_DB}", load_time_column: ingested_at, mode: full_refresh}
+destination: {table: trips, load_time_column: ingested_at, mode: full_refresh}

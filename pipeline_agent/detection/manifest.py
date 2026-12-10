@@ -112,7 +112,7 @@ class Manifest:
     pipeline_id: str
     sources: tuple
     dest_table: str
-    dest_path: str
+    dest_path: str                  # unused since the destination is storage-neutral (kept: positional callers)
     path: Path | None = None
     references: tuple = ()          # Reference, as declared in this contract
     load_time_column: str | None = None   # destination column holding each row's load time
@@ -181,7 +181,7 @@ def build_manifest(raw: dict, path: Path | None = None) -> Manifest:
                            tuple((p["source"], p["column"]) for p in r["parent"]))
                  for r in raw.get("references") or [])
     return Manifest(raw["pipeline_id"], tuple(compile_source(s) for s in raw["sources"]),
-                    dest["table"], dest["path"], Path(path) if path else None, refs,
+                    dest["table"], "", Path(path) if path else None, refs,
                     dest.get("load_time_column"),
                     {k: tuple(v) for k, v in (raw.get("optional_columns") or {}).items()},
                     {k: tuple(v) for k, v in (raw.get("ignored_columns") or {}).items()})

@@ -177,9 +177,7 @@ validation_checks:
     column: timestamp
     pattern: YYYY-MM-DDTHH:MM:SS
 destination:
-  type: sqlite
   table: sensor_readings
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

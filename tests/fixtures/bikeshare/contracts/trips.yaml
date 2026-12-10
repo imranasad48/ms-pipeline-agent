@@ -48,4 +48,4 @@ references:
   - child: {source: rides, column: dock_from}
     parent: [{source: dock_feed, column: dock_id}]
     description: every ride starts at an observed dock
-destination: {type: sqlite, table: trips, path: "${WAREHOUSE_DB}", load_time_column: ingested_at}
+destination: {table: trips, load_time_column: ingested_at}

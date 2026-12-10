@@ -352,12 +352,14 @@ class Sweep:
     def __init__(self, ws, out: Path, log=print, poll_s: float = 2.0, visible_timeout_s: float = 900,
                  outcome_timeout_s: float = 600, agent_timeout_s: float = 4200, clean_timeout_s: float = 1200,
                  email_wait_s: float = 100, max_agent_runs: int | None = None, base_url: str | None = None,
-                 screenshots: bool = True, quiet_email_wait_s: float = 45, run_wait_s: float = 180):
+                 screenshots: bool = True, quiet_email_wait_s: float = 45, run_wait_s: float = 180,
+                 reason: str | None = None):
         from ..alerts.ledger import Ledger
         self.ws, self.out, self.log = ws, Path(out), log
         self.poll_s, self.visible_timeout_s, self.outcome_timeout_s = poll_s, visible_timeout_s, outcome_timeout_s
         self.agent_timeout_s, self.clean_timeout_s, self.email_wait_s = agent_timeout_s, clean_timeout_s, email_wait_s
         self.max_agent_runs = max_agent_runs
+        self.reason = reason or REASON                    # the reason given with every rejection and closing
         self.screenshots, self.quiet_email_wait_s, self.run_wait_s = screenshots, quiet_email_wait_s, run_wait_s
         self.dash = Dash(base_url or f"http://127.0.0.1:{ws.dashboard_port}")
         self.ledger = Ledger(ws.alerts_db)                # the alert log `pa alerts list` prints
@@ -758,7 +760,7 @@ class Sweep:
     def _clean_up(self, tg: dict, base: dict, rec: dict) -> None:
         done = []
         for c in self.dash.ready():                           # never approved: every proposal is rejected
-            ok, msg = self.dash.post("/reject", proposal_id=c["proposal"], reason=REASON)
+            ok, msg = self.dash.post("/reject", proposal_id=c["proposal"], reason=self.reason)
             done.append(f"rejected {c['proposal']}: {msg}" if ok else f"could NOT reject {c['proposal']}: {msg}")
         rows, _, wait = self.dash.incidents()
         for r in rows:                                        # the report the sweep filed: its reporter closes it
@@ -769,12 +771,12 @@ class Sweep:
                     return me is None or me["state"] not in MOVING[1:]
                 self.wait_for(closable, self.agent_timeout_s, "the report to stop being examined")
                 ok, msg = self.dash.post("/incident-action", incident_id=r["id"], action="resolve",
-                                         note=f"{REASON}: the report was filed by the sweep")
+                                         note=f"{self.reason}: the report was filed by the sweep")
                 done.append(f"closed the report {r['id']}: {msg}" if ok else f"could NOT close {r['id']}: {msg}")
         if base["business"] is not None:                      # the business alerts the event raised
             now = self.dash.business()
             fresh = [k for k in now["alerts"] if k not in base["business"]["alerts"]]
-            closed = sum(self.dash.post("/business/close", alert_id=k, note=f"{REASON}: raised by an injected event")[0]
+            closed = sum(self.dash.post("/business/close", alert_id=k, note=f"{self.reason}: raised by an injected event")[0]
                          for k in fresh)
             if fresh:
                 done.append(f"closed {closed} of {len(fresh)} business alert(s)")
@@ -791,7 +793,7 @@ class Sweep:
         def clean():
             st = self.clean_state()
             for c in st["ready"]:                             # a proposal that became ready meanwhile
-                self.dash.post("/reject", proposal_id=c["proposal"], reason=REASON)
+                self.dash.post("/reject", proposal_id=c["proposal"], reason=self.reason)
             if not st["clean"]:
                 return None
             p = self.dash.pipeline(tg["pipeline"])
@@ -808,7 +810,7 @@ class Sweep:
             for w in left["waiting"]:                         # what a person can still close from the page
                 if "resolve" in w["actions"]:
                     ok, msg = self.dash.post("/incident-action", incident_id=w["incident"], action="resolve",
-                                             note=f"{REASON}: restored, no longer present")
+                                             note=f"{self.reason}: restored, no longer present")
                     done.append(f"had to close {w['incident']} by hand: {msg}")
             again = self.wait_for(clean, 300, "the workspace to be clean after closing by hand")
             if not again:
@@ -818,7 +820,7 @@ class Sweep:
             now = self.dash.business()
             late = [k for k in now["alerts"] if k not in base["business"]["alerts"]]
             for k in late:
-                self.dash.post("/business/close", alert_id=k, note=f"{REASON}: raised by an injected event")
+                self.dash.post("/business/close", alert_id=k, note=f"{self.reason}: raised by an injected event")
             if late:
                 done.append(f"closed {len(late)} more business alert(s) after the restore")
         for x in self.dash.feed():                            # seen: the entries this case left in the feed
@@ -963,14 +965,15 @@ def table_md(recs: list, order: list) -> str:
     return "\n".join(out) + "\n"
 
 
-def run(types: str = "all", out: Path | None = None, max_agent_runs: int | None = None, log=print) -> str:
+def run(types: str = "all", out: Path | None = None, max_agent_runs: int | None = None, log=print,
+        reason: str | None = None) -> str:
     from .. import workspace as W
     from ..service import service_state
     ws = W.resolve()
     if service_state(ws) is None:
         raise SystemExit("sweep: the workspace is not running; start it with `pa up --detach`")
     out = Path(out) if out else S.require("RESULTS_DIR") / "live_sweep"
-    sw = Sweep(ws, out, log=log, max_agent_runs=max_agent_runs)
+    sw = Sweep(ws, out, log=log, max_agent_runs=max_agent_runs, reason=reason)
     order = [t for t in sw.cases if sw.cases[t].get("mode")]
     chosen = order if types in ("", "all") else [t.strip() for t in types.split(",") if t.strip()]
     unknown = [t for t in chosen if t not in sw.cases]

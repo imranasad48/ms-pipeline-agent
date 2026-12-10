@@ -329,12 +329,12 @@ def test_load_mode_is_switched_only_when_the_test_passes(tmp_path):
 
 
 def test_set_mode_text_handles_every_way_a_destination_is_written():
-    inline = "a: 1\ndestination: {type: sqlite, table: t, path: p}\nb: 2\n"
-    assert "path: p, mode: incremental}" in LM.set_mode_text(inline, "incremental")
-    block = "destination:\n  type: sqlite\n  table: t\n  path: p\nb: 2\n"
+    inline = "a: 1\ndestination: {table: t, load_time_column: p}\nb: 2\n"
+    assert "load_time_column: p, mode: incremental}" in LM.set_mode_text(inline, "incremental")
+    block = "destination:\n  table: t\n  load_time_column: p\nb: 2\n"
     assert yaml.safe_load(LM.set_mode_text(block, "incremental")) == {
-        "destination": {"type": "sqlite", "table": "t", "path": "p", "mode": "incremental"}, "b": 2}
-    assert yaml.safe_load(LM.set_mode_text(block.replace("path: p", "mode: full_refresh"), "incremental"))[
+        "destination": {"table": "t", "load_time_column": "p", "mode": "incremental"}, "b": 2}
+    assert yaml.safe_load(LM.set_mode_text(block.replace("load_time_column: p", "mode: full_refresh"), "incremental"))[
         "destination"]["mode"] == "incremental"
 
 

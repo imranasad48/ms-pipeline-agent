@@ -15,6 +15,7 @@
     pa pipelines load-mode --all                 the independence test of every pipeline (changes nothing)
     pa pipelines backfill ID [--periods P ...]   reprocess periods (default: all) in the pipeline's next run, now
     pa contracts validate [--all | ID]       contracts against the schema and the data; exit 1 on errors
+    pa contracts migrate [--dry-run]         rewrite contracts of an older format (deterministic, validated, logged)
     pa learn [--source ID ...]               learn every value detection needs from the data history
     pa profile SOURCE ... [--json] | --list  a deterministic profile of sources (catalog keys or source ids)
     pa check calibration [--from D --to D]   detection over the data history; exit 1 on any incident
@@ -617,6 +618,22 @@ def cmd_contracts(a) -> int:
         return _shared_sources(ws)
     if a.action == "share":
         return _share(ws, a.dry_run)
+    if a.action == "migrate":
+        from .contracts import migrate as MG
+        recs = MG.migrate(ws.contracts, ws.root / "history" / "contract_migrations.jsonl", actor=ws.user,
+                          check=a.dry_run)
+        for r in recs:
+            print(f"  {r['file']:<34} " + ("would be rewritten" if a.dry_run and not r["why_not"] else
+                                             "rewritten" if r["done"] else f"NOT rewritten: {r['why_not']}"))
+        bad = [r for r in recs if r["why_not"]]
+        if not recs:
+            print("every contract's destination is storage-neutral already: nothing to do")
+        else:
+            n = sum(1 for r in recs if (r["after"] if a.dry_run else r["done"]))
+            print(f"{n} contract(s) {'would be ' if a.dry_run else ''}rewritten: destination.type and destination.path "
+                  "removed (the workspace's storage setting decides where a table is kept); nothing else changed."
+                  + ("" if a.dry_run else " Recorded in history/contract_migrations.jsonl."))
+        return 1 if bad else 0
     if not a.all and not a.id:
         print("name a contract or source id, or pass --all")
         return 2
@@ -928,10 +945,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=1800, help="seconds for the whole enable run")
     p.set_defaults(fn=cmd_pipelines)
     p = sub.add_parser("contracts", help="validate contracts against the schema and the data")
-    p.add_argument("action", choices=["validate", "shared", "share"],
+    p.add_argument("action", choices=["validate", "shared", "share", "migrate"],
                    help="validate; shared: the shared sources and who reads them (report only); share: "
-                        "move every source declared more than once into shared/sources.yaml (deterministic)")
-    p.add_argument("--dry-run", action="store_true", help="share: show what would move, write nothing")
+                        "move every source declared more than once into shared/sources.yaml (deterministic); "
+                        "migrate: rewrite contracts of an older format (the destination becomes storage-neutral)")
+    p.add_argument("--dry-run", action="store_true", help="share, migrate: show what would change, write nothing")
     p.add_argument("id", nargs="?", help="a pipeline (contract) id or a source id")
     p.add_argument("--all", action="store_true")
     p.set_defaults(fn=cmd_contracts)

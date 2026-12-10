@@ -29,6 +29,8 @@ class FakeProject:
         self.now_ms = int(time.time() * 1000)
         self.clock = itertools.count(self.now_ms + 1000, 1000)
         self.fail_next_load = None               # a message: the next load job fails with it
+        self.drops: list = []                    # the connection drops on the next loads: "before" the job is
+                                                 # accepted, or "after" (the job ran, its answer never arrived)
 
     def tick(self) -> int:
         self.now_ms = next(self.clock)
@@ -142,6 +144,9 @@ class FakeApi:
         if self.p.fail_next_load:
             msg, self.p.fail_next_load = self.p.fail_next_load, None
             raise JobFailed(msg)
+        drop = self.p.drops.pop(0) if self.p.drops else None
+        if drop == "before":
+            raise ConnectionError("Connection aborted: remote end closed connection without response")
         old = self._live(name)
         now = self.p.tick()
         if old is None:
@@ -156,6 +161,8 @@ class FakeApi:
             old["rows"] = old["rows"] + typed
             old["modified_ms"] = now
         self.p.jobs.append(("replace" if replace else "append", self.dataset_id, name, len(typed)))
+        if drop == "after":
+            raise ConnectionError("Connection aborted: remote end closed connection without response")
         return {"bytes": sum(len(repr(r)) for r in typed)}
 
     def rows(self, name: str):

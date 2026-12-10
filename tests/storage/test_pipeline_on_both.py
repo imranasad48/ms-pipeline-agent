@@ -98,3 +98,43 @@ def test_a_table_changed_outside_the_system_is_fetched_again(tmp_path, fake_proj
     res = rig.run()                                                     # and the next run puts the table right
     assert res["ok"] and any("not as the last load left it" in line for line in rig.log)
     assert same_as_local_rebuild(rig) and len(bq.rows(rig.pid)[1]) == n
+
+
+def test_a_connection_that_drops_during_a_load_is_tried_again_and_no_row_is_loaded_twice(tmp_path, fake_project,
+                                                                                           monkeypatch):
+    monkeypatch.setattr(BQ, "RETRY_WAITS", (0.0, 0.0, 0.0))
+    rig, bq = rig_on_bigquery(tmp_path)
+    fake_project.drops[:] = ["before", "before"]                       # the first load: dropped twice, then through
+    res = rig.run()
+    assert res["ok"], res["errors"]
+    assert [j[0] for j in fake_project.jobs] == ["replace"] and same_as_local_rebuild(rig)
+
+    fake_project.jobs.clear()                                           # a new day: the append arrives, its answer
+    rig.arrive(D(HISTORY_DAYS))                                         # does not; the rows are not sent again
+    fake_project.drops[:] = ["after"]
+    res = rig.run()
+    assert res["ok"], res["errors"]
+    assert [j[0] for j in fake_project.jobs] == ["append"] and same_as_local_rebuild(rig)
+
+    fake_project.jobs.clear()                                           # a replacement whose answer is lost is
+    rig.rewrite_rides(D(3), lambda rows: rows.pop())                    # simply sent again: the same table
+    fake_project.drops[:] = ["after"]
+    res = rig.run()
+    assert res["ok"], res["errors"]
+    assert [j[0] for j in fake_project.jobs] == ["replace", "replace"] and same_as_local_rebuild(rig)
+
+
+def test_a_connection_that_stays_down_fails_the_load_and_the_next_run_loads_it(tmp_path, fake_project, monkeypatch):
+    monkeypatch.setattr(BQ, "RETRY_WAITS", (0.0, 0.0, 0.0))
+    rig, bq = rig_on_bigquery(tmp_path)
+    fake_project.drops[:] = ["before"] * 4
+    res = rig.run()
+    assert not res["ok"] and "ConnectionError" in str(res["errors"]) and fake_project.jobs == []
+    res = rig.run()
+    assert res["ok"], res["errors"]
+    assert same_as_local_rebuild(rig)
+
+
+def test_what_was_asked_wrongly_is_not_tried_again(fake_project):
+    assert BQ.is_transient(ConnectionError("x")) and BQ.is_transient(TimeoutError())
+    assert not BQ.is_transient(ValueError("x")) and not BQ.is_transient(RuntimeError("Not found: Table t"))

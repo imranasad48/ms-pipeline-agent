@@ -76,7 +76,7 @@ MANIFEST = {
         {"child": {"source": "tpl_shipment_events_json", "column": "sales_order_id"},
          "parent": [{"source": "crm_sales_orders_csv", "column": "order_id"}]},
     ],
-    "destination": {"type": "sqlite", "table": "t", "path": "${WAREHOUSE_DB}",
+    "destination": {"table": "t",
                     "load_time_column": "loaded_at"},
 }
 ORPHAN = "referential.orphan:sales_order_id->crm_sales_orders_csv.order_id"

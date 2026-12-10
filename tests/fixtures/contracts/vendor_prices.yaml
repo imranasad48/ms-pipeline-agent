@@ -210,9 +210,7 @@ validation_checks:
     pattern: YYYY-MM-DDTHH:MM:SS+00:00
     distinct_values: 1
 destination:
-  type: sqlite
   table: vendor_prices
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

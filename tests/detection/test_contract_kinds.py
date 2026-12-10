@@ -38,7 +38,7 @@ CUST = {
         "delivery": "snapshot", "max_unchanged_periods": 3,
         "expected_schema": {"customer_id": "string", "customer_name": "string"},
         "unique": [["customer_id"]]}],
-    "destination": {"type": "sqlite", "table": "t", "path": "${WAREHOUSE_DB}"},
+    "destination": {"table": "t"},
 }
 CUST_ROWS = [["C1", "Alpha"], ["C2", "Beta"], ["C3", "Gamma"]]
 

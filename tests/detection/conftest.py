@@ -54,7 +54,7 @@ MANIFEST = {
          "expected_schema": {"product_id": "string", "sku": "string", "is_cold_chain": "int64"},
          "critical_columns": ["product_id", "sku", "is_cold_chain"]},
     ],
-    "destination": {"type": "sqlite", "table": "sales_orders", "path": "${WAREHOUSE_DB}",
+    "destination": {"table": "sales_orders",
                     "load_time_column": "loaded_at"},
 }
 

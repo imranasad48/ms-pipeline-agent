@@ -40,4 +40,4 @@ references:
     parent: [{source: fleet_register, column: bike_ref}]
   - child: {source: repairs, column: bike_ref}
     parent: [{source: fleet_register, column: bike_ref}]
-destination: {type: sqlite, table: fleet_health, path: "${WAREHOUSE_DB}", load_time_column: ingested_at}
+destination: {table: fleet_health, load_time_column: ingested_at}

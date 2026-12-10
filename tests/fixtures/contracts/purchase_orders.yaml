@@ -219,9 +219,7 @@ validation_checks:
     format: iso8601_utc_offset
     distinct_values: 1
 destination:
-  type: sqlite
   table: purchase_order_lines
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

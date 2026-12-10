@@ -349,7 +349,7 @@ def main(argv=None) -> int:
         checks = [c for c in m.get("validation_checks", []) if c.get("type") != "referential_integrity"]
         if checks:
             out["validation_checks"] = checks
-        dest = dict(m["destination"])
+        dest = {k: v for k, v in m["destination"].items() if k not in ("type", "path")}   # storage-neutral
         dest["load_time_column"] = "loaded_at"
         out["destination"] = dest
         if "build" in m:

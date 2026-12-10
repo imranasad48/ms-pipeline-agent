@@ -307,9 +307,7 @@ validation_checks:
     expected: crm_total_rows
     build_value: 10082
 destination:
-  type: sqlite
   table: delivery_performance
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

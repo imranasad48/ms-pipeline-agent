@@ -145,9 +145,7 @@ validation_checks:
     column: order_date
     file_regex: sales_orders_(\d{4}-\d{2}-\d{2})\.csv$
 destination:
-  type: sqlite
   table: sales_orders
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

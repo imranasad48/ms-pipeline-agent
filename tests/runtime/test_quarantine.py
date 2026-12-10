@@ -40,7 +40,7 @@ def _pings_contract() -> dict:
     return {"contract_version": 2, "pipeline_id": "pings", "version": 1, "sources": [tel],
             "orchestration": {"schedule": "@daily", "start_date": "2027-03-01"},
             "validation_checks": [{"id": "every_ping", "type": "row_count", "params": {"equals_rows_of": "telemetry"}}],
-            "destination": {"type": "sqlite", "table": "pings", "path": "${WAREHOUSE_DB}",
+            "destination": {"table": "pings",
                             "load_time_column": "ingested_at", "mode": "full_refresh"}}
 
 

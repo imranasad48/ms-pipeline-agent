@@ -166,9 +166,7 @@ validation_checks:
     regex: ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+00:00$
     distinct_values: 1
 destination:
-  type: sqlite
   table: batches
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

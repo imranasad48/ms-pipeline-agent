@@ -110,7 +110,7 @@ orchestration:
   start_date: "2026-11-01"    # a past date; catch-up is always off
   retries: 1                  # optional, default 1
   retry_delay_minutes: 2      # optional, default 2
-destination: {type: sqlite, table: trips, path: "${WAREHOUSE_DB}", load_time_column: loaded_at, mode: full_refresh}
+destination: {table: trips, load_time_column: loaded_at, mode: full_refresh}
 validation_checks:
   - {id: ride_ref_unique, type: unique, description: one row per ride, params: {columns: [ride_ref]}}
 ```

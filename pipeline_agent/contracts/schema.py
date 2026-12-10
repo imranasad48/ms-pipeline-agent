@@ -55,7 +55,8 @@ REF_KEYS = {"child", "parent", "description"}
 REF_SIDE_KEYS = {"source", "column"}
 STEP_KEYS = {"id", "file", "function", "description"}
 CHECK_KEYS = {"id", "type", "description", "params"}
-DEST_KEYS = {"type", "table", "path", "load_time_column", "mode"}
+DEST_KEYS = {"table", "load_time_column", "mode"}
+DEST_GONE = ("type", "path")        # where a table is kept is the workspace's storage setting, not the contract's
 LOAD_MODES = ("full_refresh", "incremental")
 ORCH_KEYS = {"schedule", "start_date", "retries", "retry_delay_minutes"}
 SCHEDULE_PRESETS = ("@once", "@hourly", "@daily", "@weekly", "@monthly", "@yearly")
@@ -423,9 +424,15 @@ def validate_contract(raw) -> list:
         if "params" in c and not isinstance(c["params"], dict):
             e.at(f"{w}.params", "must be a mapping")
     d = raw.get("destination")
-    if e.keys("destination", d, DEST_KEYS, {"type", "table", "path"}):
-        if d.get("type") != "sqlite":
-            e.at("destination.type", "must be sqlite")
+    if isinstance(d, dict):
+        for k in DEST_GONE:
+            if k in d:
+                e.at(f"destination.{k}", "is no longer part of a contract: the workspace's storage setting decides "
+                                         "where the table is kept (rewrite older contracts with `pa contracts migrate`)")
+        d = {k: v for k, v in d.items() if k not in DEST_GONE}
+    if e.keys("destination", d, DEST_KEYS, {"table"}):
+        if not isinstance(d.get("table"), str) or not d["table"]:
+            e.at("destination.table", "must be a table name")
         if "load_time_column" in d and (not isinstance(d["load_time_column"], str)
                                         or not d["load_time_column"]):
             e.at("destination.load_time_column", "must be a column name")

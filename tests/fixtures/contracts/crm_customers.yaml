@@ -166,9 +166,7 @@ validation_checks:
     column: registered_on
     format: '%Y-%m-%d'
 destination:
-  type: sqlite
   table: dim_customers
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

@@ -85,6 +85,64 @@ def plain_error(e: Exception) -> str:
     return text[:300]
 
 
+# ------------------------------------------------------------------- a connection that drops
+RETRY_WAITS = (2.0, 8.0, 20.0)                  # seconds before the 2nd, 3rd and 4th try of one call
+TRANSIENT = ("ConnectionError", "ConnectionResetError", "ConnectionAbortedError", "RemoteDisconnected", "Timeout",
+             "TimeoutError", "ReadTimeout", "ConnectTimeout", "ChunkedEncodingError", "ProtocolError", "SSLError",
+             "TransportError", "ServiceUnavailable", "InternalServerError", "BadGateway", "GatewayTimeout",
+             "TooManyRequests", "RetryError")
+
+
+def is_transient(e: BaseException) -> bool:
+    """A failure of the connection or of the service for a moment, not of what was asked: the
+    network dropped, the request timed out, the warehouse said "try again"."""
+    return isinstance(e, (ConnectionError, TimeoutError)) or any(
+        k.__name__ in TRANSIENT for k in type(e).__mro__)
+
+
+class Steady:
+    """The API with every call tried again when the connection drops (``RETRY_WAITS``). A call
+    that changes nothing or replaces something is simply sent again. An APPEND that failed this
+    way may have arrived: the table is looked at before the rows are sent a second time, and if
+    it changed, the append is taken as done (were it not, the planner sees a table that is not as
+    the load left it and rebuilds it: rows are never added twice)."""
+
+    def __init__(self, api):
+        self._inner = api
+
+    def __getattr__(self, name):
+        fn = getattr(self._inner, name)
+        if not callable(fn) or name in ("rows", "now_ms"):
+            return fn
+
+        def call(*a, **k):
+            return self._again(lambda: fn(*a, **k))
+        return call
+
+    def _again(self, fn, landed=None):
+        for wait in (*RETRY_WAITS, None):
+            try:
+                return fn()
+            except Exception as e:                            # noqa: BLE001
+                if wait is None or not is_transient(e):
+                    raise
+                time.sleep(wait)
+                if landed is not None:
+                    done = landed()
+                    if done is not None:
+                        return done
+
+    def load(self, name: str, schema: list, rows, replace: bool) -> dict:
+        rows = list(rows)                                     # sent again as they are
+        before = None if replace else identity_of(self.get_table(name))
+
+        def landed():
+            if replace:
+                return None
+            return {"bytes": 0} if identity_of(self.get_table(name)) != before else None
+        return self._again(lambda: self._inner.load(name, schema, rows, replace), landed)
+
+
 # ---------------------------------------------------------------------------------------- the API
 class GoogleApi:
     """The calls this backend makes, on google-cloud-bigquery. One instance per dataset."""
@@ -195,9 +253,9 @@ class GoogleApi:
 
 def api_for(project: str, dataset: str, location: str | None):
     if API_FACTORY is not None:
-        return API_FACTORY(project, dataset, location)
+        return Steady(API_FACTORY(project, dataset, location))
     try:
-        return GoogleApi(project, dataset, location)
+        return Steady(GoogleApi(project, dataset, location))
     except ImportError as e:
         raise StorageUnavailable("the BigQuery library is not installed here (google-cloud-bigquery): "
                                  f"{e}") from None

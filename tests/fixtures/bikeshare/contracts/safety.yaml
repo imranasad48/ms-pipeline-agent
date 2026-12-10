@@ -17,4 +17,4 @@ sources:
 references:
   - child: {source: safety_reports, column: bike_ref}      # crosses into the fleet pipeline
     parent: [{source: fleet_register, column: bike_ref}]
-destination: {type: sqlite, table: safety_log, path: "${WAREHOUSE_DB}", load_time_column: ingested_at}
+destination: {table: safety_log, load_time_column: ingested_at}

@@ -47,7 +47,7 @@ references:
   - child: {source: rentals_ledger, column: bike_ref}
     parent: [{source: bike_fleet, column: bike_ref}]
     description: every rental names a known bike
-destination: {type: sqlite, table: rentals, path: "${WAREHOUSE_DB}", load_time_column: loaded_at}
+destination: {table: rentals, load_time_column: loaded_at}
 ```
 
 ## Top level
@@ -57,7 +57,7 @@ destination: {type: sqlite, table: rentals, path: "${WAREHOUSE_DB}", load_time_c
 | `contract_version` | yes | `2` |
 | `pipeline_id` | yes | identifier; the contract file is `<pipeline_id>.yaml` |
 | `sources` | yes | list of sources (below) |
-| `destination` | yes | `{type: sqlite, table, path, load_time_column?, mode?}`. `load_time_column`: the column holding each row's load time, which run-health uses to judge whether the table is fresh; without it that check does not apply. `mode` (runtime contracts only): `full_refresh` (the default) or `incremental` (by source period). `incremental` is written by `pa pipelines load-mode <id> incremental` after the independence test passed, not by hand (docs/runtime.md, "Load modes") |
+| `destination` | yes | `{table, load_time_column?, mode?}`: the table this pipeline loads. Where the table is kept (a local file, a cloud warehouse) is NOT in the contract: the workspace's storage setting decides (`pa storage show`), so the same contract loads either. Contracts written before this (with `type` and `path`) are rewritten by `pa contracts migrate`. `load_time_column`: the column holding each row's load time, which run-health uses to judge whether the table is fresh; without it that check does not apply. `mode` (runtime contracts only): `full_refresh` (the default) or `incremental` (by source period). `incremental` is written by `pa pipelines load-mode <id> incremental` after the independence test passed, not by hand (docs/runtime.md, "Load modes") |
 | `orchestration` | runtime pipelines | `{schedule, start_date, retries?, retry_delay_minutes?}`: makes this a **runtime contract** ([docs/runtime.md](runtime.md)): the DAG is built from it, `steps` are not allowed and `validation_checks` must use the typed check types |
 | `references` | no | referential pairs (below) |
 | `brief`, `created`, `version`, `change_log` | no | provenance. Healing requires that a changed contract raises `version` and adds a `change_log` entry |

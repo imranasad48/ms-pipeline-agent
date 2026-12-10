@@ -207,9 +207,7 @@ validation_checks:
     column: loaded_at
     format: '%Y-%m-%dT%H:%M:%SZ'
 destination:
-  type: sqlite
   table: inventory_movements
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

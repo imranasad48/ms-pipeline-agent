@@ -45,7 +45,7 @@ sources:
 validation_checks:
   - {{id: has_rows, type: row_count, description: "table not empty", params: {{min: 1}}}}
   - {{id: id_unique, type: unique, description: "one row per id", params: {{columns: [id]}}}}
-{extra}destination: {{type: sqlite, table: {table}, path: "${{WAREHOUSE_DB}}", load_time_column: loaded_at, mode: full_refresh}}
+{extra}destination: {{table: {table}, load_time_column: loaded_at, mode: full_refresh}}
 '''
 
 

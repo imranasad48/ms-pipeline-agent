@@ -70,7 +70,7 @@ MANIFEST = {
     "sources": [_source("toy_csv", "toy"), _source("toyb_csv", "toyb")],
     "steps": [{"id": s, "file": "dags/toy/pipeline.py", "function": s, "description": s}
               for s in ("extract", "transform", "load", "validate")],
-    "destination": {"type": "sqlite", "table": "toy", "path": "${WAREHOUSE_DB}",
+    "destination": {"table": "toy",
                     "load_time_column": "loaded_at"},
 }
 

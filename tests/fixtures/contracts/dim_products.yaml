@@ -156,9 +156,7 @@ validation_checks:
     expected: source_sum_is_cold_chain
     build_value: 42
 destination:
-  type: sqlite
   table: dim_products
-  path: ${WAREHOUSE_DB}
   load_time_column: loaded_at
 build:
   test_db: ./warehouse/test_build.db

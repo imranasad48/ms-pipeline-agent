@@ -36,8 +36,10 @@ WHAT IS YOURS TO DECIDE (the judgement the platform cannot make)
     critical columns, ranges, closed sets, ordering, series, null tolerances, delivery
     (incremental or snapshot with max_unchanged_periods), the schedule and reader options;
   - references between sources (by source id, also into sources of other contracts);
-  - the destination table name and its load-time column, and `orchestration` (schedule,
-    start_date in the past, retries).
+  - the destination: `{table, load_time_column, mode?}` and nothing else. Do NOT write where the
+    table is kept (no `type`, no `path`, no file or warehouse name): the workspace's storage
+    setting decides that, and the same contract loads into any storage. Also `orchestration`
+    (schedule, start_date in the past, retries).
 
 DECIDE FROM THE PROFILE, NOT FROM GUESSES
 The SOURCE PROFILE below was measured from the files. Use it:

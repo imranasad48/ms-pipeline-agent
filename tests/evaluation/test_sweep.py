@@ -196,12 +196,29 @@ def test_a_condition_answered_once_is_raised_again_when_it_is_delivered_again_af
     first = sw.run_case("t_reversed", 1)
     again = sw.run_case("t_reversed", 2)
     assert first["pass"] and again["pass"] and again["observed"] == "no change needed (triage, no agent)"
+    # The second delivery's entry was acknowledged by the clean-up and stays listed (without a key).
+    # The third delivery is a NEW entry, one a person has not seen yet: wait for that one, not for
+    # any entry of this kind (the old one is on the page before the third delivery is even noticed,
+    # and it leaves the page for a moment while the incident is open again and being checked).
+    # A delivery is "again" only if the corrected file was seen in between: the case's clean-up does
+    # not wait for a pass (the incident was closed before the restore), so one is made here.
+    s.detect()
     demo.inject("t_reversed")
-    seen = sw.wait_for(lambda: [x for x in sw.dash.feed() if x["source"] == "rides" and x["period"] == DAY
-                                and x["kind"] == "checked, nothing to change"], 30, "the third delivery")
-    n = len(sw.dash.feed())
-    time.sleep(2)                                               # several passes over the unchanged faulty file
-    assert seen and len(sw.dash.feed()) == n
+
+    def third():
+        return [x for x in sw.dash.feed() if x["source"] == "rides" and x["period"] == DAY and x["key"]
+                and x["kind"] == "checked, nothing to change"]
+    seen = sw.wait_for(third, 30, "the third delivery")
+    assert seen and len(seen) == 1
+    [inc] = s.store.incidents("source_id='rides' AND period=? AND check_id LIKE 'ordering.%'", (DAY,))
+    assert (inc["occurrence"], inc["status"]) == (3, "resolved")
+    events = len(s.store.events(inc["incident_id"]))
+    for _ in range(5):                                          # five more passes over the unchanged faulty file,
+        s.detect()                                              # made here (not waited for): never raised twice
+        s.work()
+    assert third() == seen
+    [now] = s.store.incidents("incident_id=?", (inc["incident_id"],))
+    assert (now["occurrence"], now["status"]) == (3, "resolved") and len(s.store.events(inc["incident_id"])) == events
     rows = [r for r in SW.open_incidents(sw.dash.get("/incidents")) if r["source"] == "rides" and "first evaluation" not in r["state"]]
     assert rows == []
     assert "verified" in demo.restore()
