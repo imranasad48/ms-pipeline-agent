@@ -201,3 +201,65 @@ def test_a_read_copy_that_lost_a_table_fetches_it_again(tmp_path, fake_project):
     con.close()
     assert st.read(lambda c: c.execute('SELECT COUNT(*) FROM "t"').fetchone()[0], tables=["t"]) == 3
     assert st.presence(["t"])["t"]["present"]
+
+
+def test_a_copy_fetched_again_is_not_trusted_for_its_row_numbers(tmp_path, fake_project):
+    """A fetch numbers the copy's rows anew; the place a load recorded for each period then points
+    at other rows. The next load of one period left the period's old rows beside the new ones (a
+    live table that grew with every run). The table's identity now says the rows were renumbered:
+    a load of periods refuses, and the plan, seeing another identity, builds the whole table."""
+    import sqlite3
+    from pipeline_agent.runtime.storage import Changed
+    from pipeline_agent.runtime.storage import bigquery as BQ
+    st = SW.live(cloud(tmp_path))
+    seen = {}
+    st.replace_table("t", pd.concat([frame(), frame()]), lambda con, ranges, ident: seen.update(r=dict(ranges), i=ident),
+                     {"p1": frame(), "p2": frame()})
+    assert st.identity("t") == seen["i"]
+    con = sqlite3.connect(st.companion)
+    con.execute('DROP TABLE "t"')
+    con.commit()
+    con.close()
+    BQ._CHECKED.clear()
+    assert st.refresh(["t"], max_age=0) == {"t": "fetched"}
+    assert st.identity("t") != seen["i"] and st.identity("t").startswith(seen["i"])
+    BQ._CHECKED.clear()
+    assert st.refresh(["t"], max_age=0) == {"t": "same"}                # and it is not fetched over and over
+    with pytest.raises(Changed):
+        st.replace_periods("t", {"p1": frame()}, {p: v[:2] for p, v in seen["r"].items()}, seen["i"])
+    assert len(st.rows("t")[1]) == 6
+    st.replace_table("t", pd.concat([frame(), frame()]), lambda con, ranges, ident: seen.update(r=dict(ranges), i=ident),
+                     {"p1": frame(), "p2": frame()})
+    assert st.identity("t") == seen["i"]                                # a whole load is trusted again
+    st.replace_periods("t", {"p1": frame()}, {p: v[:2] for p, v in seen["r"].items()}, seen["i"])
+    assert len(st.rows("t")[1]) == 6
+
+
+def test_a_reader_does_not_fetch_a_table_a_load_is_still_writing(tmp_path, fake_project, monkeypatch):
+    """The load has written BigQuery and not yet its copy: to a reader that looks exactly like a
+    copy that is behind. It fetched, renumbering the rows under the load. A load holds the turn
+    from its first write to its last; the reader waits, looks again, and otherwise uses the copy."""
+    import threading
+    from pipeline_agent.runtime.storage import bigquery as BQ
+    ws = cloud(tmp_path)
+    st, reader = SW.live(ws), SW.live(ws)
+    st.replace_table("t", frame())
+    monkeypatch.setattr(BQ, "BUSY_WAIT_S", 0.2)
+    fetched = []
+    monkeypatch.setattr(type(reader), "_fetch_into_copy", lambda self, t, info: fetched.append(t))
+    real, got = st.api.get_table, []
+    state = {"n": 0}
+
+    def get_table(name):                                                 # the load's look at what it wrote
+        state["n"] += 1
+        if state["n"] == 1:                                              # BigQuery is written, the copy is not yet
+            BQ._CHECKED.clear()
+            t = threading.Thread(target=lambda: got.append(reader.refresh(["t"], max_age=0)))
+            t.start(); t.join()
+        return real(name)
+    monkeypatch.setattr(st.api, "get_table", get_table)
+    st.replace_table("t", frame(5))
+    assert got == [{"t": "busy"}] and fetched == []
+    BQ._CHECKED.clear()
+    assert reader.refresh(["t"], max_age=0) == {"t": "same"} and fetched == []
+    assert len(reader.rows("t")[1]) == 5

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import hashlib
 import html as H
 import json
 import re
@@ -348,6 +349,19 @@ READY_LABEL = {"FIX": "FIX", "CONTAIN": "CONTAIN", "CONTAIN_PENDING": "CONTAIN p
 
 
 # ------------------------------------------------------------------ the sweep
+def content_of(fetched, load_time_column=None):
+    """One digest of a table's rows whatever their order, without the load-time column."""
+    if fetched is None:
+        return None
+    cols, rows = fetched
+    keep = [i for i, c in enumerate(cols) if c != load_time_column]
+    h = hashlib.sha256()
+    for line in sorted(json.dumps([r[i] for i in keep], ensure_ascii=False, default=str) for r in rows):
+        h.update(line.encode())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
 class Sweep:
     def __init__(self, ws, out: Path, log=print, poll_s: float = 2.0, visible_timeout_s: float = 900,
                  outcome_timeout_s: float = 600, agent_timeout_s: float = 4200, clean_timeout_s: float = 1200,
@@ -568,6 +582,17 @@ class Sweep:
         return {"state": what, "held": p["held"], "rows_before": was, "rows": rows, "run_id": p["run_id"],
                 "run_status": p["run_status"], "error": p["run_error"][:300]}
 
+    def content(self, pid: str):
+        """What the pipeline's live table holds, read from the warehouse itself (not from a page or
+        a copy): one digest of its rows in any order, the load time left out. None without a table."""
+        from ..contracts import shared as SH
+        for path in sorted(self.ws.contracts.glob("*.yaml")):
+            raw = SH.load(path) or {}
+            d = raw.get("destination") or {}
+            if raw.get("pipeline_id") == pid and d.get("table"):
+                return content_of(self.ws.storage.fetch(d["table"]), d.get("load_time_column"))
+        return None
+
     def table_rows(self, pid: str):
         dest = self.dest.get(pid)
         if not dest:
@@ -606,6 +631,7 @@ class Sweep:
         base = {"open_ids": {r["id"] for r in rows}, "pipeline": self.dash.pipeline(tg["pipeline"]),
                 "feed": {_entry(x) for x in self.dash.feed()},
                 "emails": self.email_keys(), "rows": self.table_rows(tg["pipeline"]),
+                "content": self.content(tg["pipeline"]),
                 "business": self.dash.business() if tg["synthetic"] else None,
                 "live": self.live_state()}
         self._scopes = set()
@@ -816,6 +842,13 @@ class Sweep:
             if not again:
                 rec["cleanup"] = done
                 raise Stop(f"the workspace is not clean after restoring {tg['type']}: " + json.dumps(rec["restore"]["left"])[:900])
+        if base.get("content") is not None:                   # the same number of rows is not the same rows
+            same = self.content(tg["pipeline"]) == base["content"]
+            rec["restore"]["content_same"] = same
+            if not same:
+                rec["cleanup"] = done
+                raise Stop(f"after restoring {tg['type']} the live table of {tg['pipeline']} has the row count it had "
+                           "before the injection and other content")
         if base["business"] is not None:                      # an alert raised while the clean data loaded again
             now = self.dash.business()
             late = [k for k in now["alerts"] if k not in base["business"]["alerts"]]

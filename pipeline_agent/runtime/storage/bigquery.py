@@ -66,6 +66,13 @@ CREATE TABLE IF NOT EXISTS _pa_storage_use (
 """
 
 
+# A copy fetched from BigQuery holds the same rows under other row numbers than the load that wrote
+# them recorded. Its identity says so, so that the next load does not trust those numbers (it would
+# leave a period's old rows in place beside the new ones) and builds the whole table again.
+RENUMBERED = "~rows renumbered"
+BUSY_WAIT_S = 20.0                              # how long a read waits for a load before using the copy as it is
+
+
 def identity_of(info: dict | None) -> str:
     if info is None:
         return "absent"
@@ -89,7 +96,7 @@ def plain_error(e: Exception) -> str:
 
 # ------------------------------------------------------------------- one writer at a time
 TURN_WAIT_S = 120.0                             # how long a writer waits for its turn
-TURN_STALE_S = 300.0                            # a turn older than this was left by a writer that died
+TURN_STALE_S = 900.0                            # a turn older than this was left by a writer that died
 _HELD = threading.local()
 
 
@@ -104,8 +111,9 @@ class Turn:
     share, so that is the turn: ``<companion>.turn``, removed when the writer is done. A turn left
     by a writer that died is taken over after ``TURN_STALE_S``."""
 
-    def __init__(self, companion):
+    def __init__(self, companion, wait_s: float | None = None):
         self.path = Path(f"{companion}.turn")
+        self.wait_s = wait_s
 
     def __enter__(self):
         held = getattr(_HELD, "paths", None)
@@ -115,7 +123,8 @@ class Turn:
         held[key] = held.get(key, 0) + 1
         if held[key] > 1:                                     # this thread already has the turn
             return self
-        deadline = time.monotonic() + TURN_WAIT_S
+        wait = TURN_WAIT_S if self.wait_s is None else self.wait_s
+        deadline = time.monotonic() + wait
         self.path.parent.mkdir(parents=True, exist_ok=True)
         while True:
             try:
@@ -133,7 +142,7 @@ class Turn:
                 if time.monotonic() >= deadline:
                     held[key] -= 1
                     raise StorageUnavailable(f"{self.path.name}: another writer has held the read copy for over "
-                                             f"{TURN_WAIT_S:.0f} s")
+                                             f"{wait:.0f} s")
                 time.sleep(0.05)
 
     def __exit__(self, *exc):
@@ -383,8 +392,8 @@ class BigQueryStorage(Storage):
     def connect(self):
         return self.copy.connect()
 
-    def turn(self) -> Turn:
-        return Turn(self.companion)
+    def turn(self, wait_s: float | None = None) -> Turn:
+        return Turn(self.companion, wait_s)
 
     def write(self, fn, ddl: str = "") -> None:
         with self.turn():
@@ -420,12 +429,12 @@ class BigQueryStorage(Storage):
         return self.copy.read(q, timeout_s=10)
 
     @staticmethod
-    def _set_state(con, table: str, info: dict | None) -> None:
+    def _set_state(con, table: str, info: dict | None, renumbered: bool = False) -> None:
         if info is None:
             con.execute("DELETE FROM _pa_copy_state WHERE table_name=?", (table,))
             return
         con.execute("INSERT OR REPLACE INTO _pa_copy_state VALUES (?,?,?,?,?,?,?)",
-                    (table, identity_of(info), time.time(), info.get("rows"), info.get("bytes"),
+                    (table, identity_of(info) + (RENUMBERED if renumbered else ""), time.time(), info.get("rows"), info.get("bytes"),
                      info.get("expires_ms"), json.dumps(info.get("schema") or [])))
 
     def note(self, table: str | None, event: str, detail: str = "") -> None:
@@ -497,12 +506,34 @@ class BigQueryStorage(Storage):
                         self.copy.write(lambda con, t=t: self._set_state(con, t, None), ddl=COPY_DDL)
                     self.note(t, "gone", "the table is no longer in BigQuery (it expired or was removed)")
                 out[t] = "gone"
-            elif was and was["identity"] == identity_of(info) and t in self._copied():
+            elif self._in_step(was, info, t):
                 out[t] = "same"                        # a read that finds nothing new writes nothing
             else:
-                self._fetch_into_copy(t, info)
-                out[t] = "fetched"
+                out[t] = self._fetch_if_still_behind(t)
+                if out[t] == "busy":
+                    _CHECKED.pop((key, t), None)
         return out
+
+    def _in_step(self, was, info, table) -> bool:
+        return bool(was) and was["identity"].removesuffix(RENUMBERED) == identity_of(info) and table in self._copied()
+
+    def _fetch_if_still_behind(self, table: str) -> str:
+        """Fetch the table into the copy, unless a load brought the copy in step meanwhile. What
+        this reader saw may be a moment old: a load that had written BigQuery and not yet its copy
+        looks exactly like a copy that is behind. So it waits for its turn (a load holds the turn
+        from its first write to its last) and looks again; while a long load holds the turn, the
+        copy is used as it is and compared again at the next read."""
+        try:
+            with self.turn(BUSY_WAIT_S):
+                info = self.api.get_table(self._name(table))
+                if info is None:
+                    return "gone"                              # handled at the next comparison
+                if self._in_step(self._state().get(table), info, table):
+                    return "same"
+                self._fetch_into_copy(table, info)
+                return "fetched"
+        except StorageUnavailable:
+            return "busy"
 
     def _canonical_rows(self, table: str, info: dict) -> tuple:
         cols = [c for c, _ in info["schema"]]
@@ -520,7 +551,7 @@ class BigQueryStorage(Storage):
             try:
                 con.executescript(COPY_DDL)
                 def after(c, _r):
-                    self._set_state(c, table, info)
+                    self._set_state(c, table, info, renumbered=True)
                     self._used(c, "rows listed", len(rows), int(info.get("bytes") or 0))
                 build_and_swap(con, table, defs, cols, frame, None, after, shared=True)
             finally:
@@ -547,7 +578,9 @@ class BigQueryStorage(Storage):
                 "expires": i["expires_ms"]}
 
     def identity(self, table: str) -> str:
-        return identity_of(self.api.get_table(self._name(table)))
+        ident = identity_of(self.api.get_table(self._name(table)))
+        was = self._state().get(table)
+        return was["identity"] if was and was["identity"] == ident + RENUMBERED else ident
 
     def _upload_rows(self, frames, ks: list):
         for fr in frames:
@@ -564,6 +597,10 @@ class BigQueryStorage(Storage):
             pass
 
     def replace_table(self, table, frame, record=None, parts=None, load_time_column=None) -> int:
+        with self.turn():
+            return self._replace_table(table, frame, record, parts, load_time_column)
+
+    def _replace_table(self, table, frame, record, parts, load_time_column) -> int:
         cols = [str(c) for c in frame.columns]
         check_names(table, cols)
         kinds = T.kinds(frame, load_time_column)
@@ -592,6 +629,10 @@ class BigQueryStorage(Storage):
         return int(info["rows"])
 
     def replace_periods(self, table, parts, old, expect, record=None, load_time_column=None) -> int:
+        with self.turn():
+            return self._replace_periods(table, parts, old, expect, record, load_time_column)
+
+    def _replace_periods(self, table, parts, old, expect, record, load_time_column) -> int:
         name = self._name(table)
         info = self.api.get_table(name)
         was = self._state().get(table)

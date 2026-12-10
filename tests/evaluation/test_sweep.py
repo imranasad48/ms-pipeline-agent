@@ -222,3 +222,14 @@ def test_a_condition_answered_once_is_raised_again_when_it_is_delivered_again_af
     rows = [r for r in SW.open_incidents(sw.dash.get("/incidents")) if r["source"] == "rides" and "first evaluation" not in r["state"]]
     assert rows == []
     assert "verified" in demo.restore()
+
+
+def test_the_same_number_of_rows_is_not_the_same_table():
+    """A period replaced by the wrong rows left the row count as it was; the sweep compared counts."""
+    from pipeline_agent.evaluation.sweep import content_of
+    cols = ["k", "v", "loaded_at"]
+    a = content_of((cols, [(1, "a", "t1"), (2, "b", "t1")]), "loaded_at")
+    assert a == content_of((cols, [(2, "b", "t9"), (1, "a", "t8")]), "loaded_at")        # order and load time aside
+    assert a != content_of((cols, [(1, "a", "t1"), (2, "a", "t1")]), "loaded_at")
+    assert a != content_of((cols, [(1, "a", "t1"), (2, "b", "t1")]), None)
+    assert content_of(None) is None
