@@ -286,3 +286,20 @@ def test_a_padded_rule_sets_aside_the_rows_whose_value_has_whitespace_around_it(
     bad = yaml.safe_load((rt.contracts / "trips.yaml").read_text())
     bad["quarantine"][0]["column"] = "no_such"
     assert any("must be a column of the source's expected_schema" in e for e in validate_contract(bad))
+
+
+def test_a_pipeline_on_trial_is_held_until_the_trial_ends_or_runs_out(tmp_path):
+    """While a new pipeline's first run is being proven in the test area, its other runs are held;
+    a trial whose job died runs out by itself."""
+    import time
+    holds = tmp_path / "internal" / "holds.json"
+    assert H.on_trial(holds, "p") is None and H.on_trial(None, "p") is None
+    H.set_trial(holds, "p", "g-1", 600)
+    t = H.on_trial(holds, "p")
+    assert t["job"] == "g-1" and "g-1" in H.trial_reason(t) and "test area" in H.trial_reason(t)
+    assert H.on_trial(holds, "other") is None
+    assert H.on_trial(holds, "p", now=time.time() + 601) is None          # the job died: the trial ran out
+    H.set_trial(holds, "q", "g-2", 600)
+    H.clear_trial(holds, "p")
+    assert H.on_trial(holds, "p") is None and H.on_trial(holds, "q")["job"] == "g-2"
+    assert H.read(holds) == {}                                             # the held loads are another file

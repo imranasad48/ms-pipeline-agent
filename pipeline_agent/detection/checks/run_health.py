@@ -89,17 +89,24 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
     def state(con):
         cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
         if not cols:
-            return cols, None, None
+            return cols, None, None, None
         n = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
         latest = (con.execute(f'SELECT MAX("{load_col}") FROM "{table}"').fetchone()[0]
                   if n and load_col in cols else None)
-        return cols, n, latest
+        # A run that succeeded brought the table up to date with its sources, also when it found
+        # nothing new to load: an incremental load then writes no row, and the newest row's load
+        # time stays where it was.
+        ran = None
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_pa_runs'").fetchone():
+            ran = con.execute("SELECT MAX(finished_at) FROM _pa_runs WHERE pipeline_id=? AND destination_table=? "
+                              "AND status='succeeded'", (manifest.pipeline_id, table)).fetchone()[0]
+        return cols, n, latest, ran
 
     load_col = manifest.load_time_column
     try:
         # A pipeline may be loading the warehouse right now: read the last committed state
         # through the storage layer instead of failing on its journal or lock.
-        cols, n, latest_raw = store.read(state, tables=[table])
+        cols, n, latest_raw, ran_raw = store.read(state, tables=[table])
     except ST.StorageUnavailable as e:
         ctx.stats.evaluate("run_health.warehouse_unavailable")
         print(f"[detection] run_health skipped for {table}: {e}", file=sys.stderr)
@@ -116,7 +123,9 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
         return finding("run_health.table_empty", {"min_rows": 1}, {"rows": 0})
     if not load_col or load_col not in cols:
         return []
-    latest = _parse_ts(latest_raw)
+    newest_row = _parse_ts(latest_raw)
+    ran = _parse_ts(ran_raw)
+    latest = max((t for t in (newest_row, ran) if t), default=None)
     ctx.stats.evaluate("run_health.load_stale")
     day_end = dt.datetime.combine(business_date + dt.timedelta(days=1), dt.time.min,
                                   tzinfo=dt.timezone.utc)
@@ -126,6 +135,8 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
     if lag_h > max_lag:
         return finding("run_health.load_stale", {"max_lag_hours": max_lag},
                        {"latest_loaded_at": latest.isoformat() if latest else None,
+                        "newest_row_loaded_at": newest_row.isoformat() if newest_row else None,
+                        "last_successful_run": ran.isoformat() if ran else None,
                         "lag_hours": round(lag_h, 1)})
     return []
 

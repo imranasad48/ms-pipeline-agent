@@ -51,7 +51,11 @@ def main(argv=None) -> int:
                         "'' = the live workspace files)")
     p = sub.add_parser("healing", help="one case per type through the production healing path, "
                                        "judged by ground truth (healing_eval.py)"); common(p)
-    p.add_argument("--stage", default="all", choices=["all", "select", "prepare", "heal", "judge", "report"])
+    p.add_argument("--stage", default="all", choices=["all", "select", "prepare", "heal", "judge", "report", "clean"],
+                   help="clean: remove what the scratch workspaces keep in a cloud warehouse (their own datasets)")
+    p.add_argument("--storage", default=None, choices=["local", "bigquery"],
+                   help="the scratch workspaces' storage (default: the kind the workspace uses; each scratch "
+                        "workspace has its own two areas, never the workspace's)")
     p.add_argument("--cases", type=Path, default=None, help="reuse this selection (cases.json) instead of selecting")
     p.add_argument("--scratch", type=Path, default=None, help="scratch workspaces here (default: results/healing_eval/work)")
     p.add_argument("--out", type=Path, default=None, help="tables and evidence here (default: results/healing_eval)")
@@ -98,7 +102,7 @@ def main(argv=None) -> int:
             run_healing(t, a.seed, a.repeats, a.no_manifest, **({} if a.pipeline_ref is None else {"pipeline_ref": a.pipeline_ref}))
     elif a.cmd == "healing":
         from .healing_eval import run
-        text = run(_types(a), a.seed, a.stage, a.scratch, a.cases, a.out, a.max_agent_runs)
+        text = run(_types(a), a.seed, a.stage, a.scratch, a.cases, a.out, a.max_agent_runs, storage=a.storage)
         if text:
             print(text)
     elif a.cmd == "demo":

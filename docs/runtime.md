@@ -169,6 +169,12 @@ reason in `error`, its Airflow tasks are skipped, and the destination keeps its 
 The hold ends when the incident resolves or a person chooses "load anyway" (dashboard, or
 `pa heal load-anyway <incident id>`); the next run loads.
 
+A run is held in the same way while the pipeline is **on trial**: a new or replaced pipeline's
+first run through Airflow loads the test area, and Airflow runs a DAG on its schedule from the
+moment it is told to run it at all. Until that first run has succeeded, every other run of the
+pipeline is held (`state/internal/trials.json`, written by the generation job with the time after
+which it no longer counts), so live is loaded only by a pipeline that was proven.
+
 ## Test runs with a counterfactual read
 
 `python -m pipeline_agent.runtime run ... --rewrite plan.json` applies a plan to the files as read,

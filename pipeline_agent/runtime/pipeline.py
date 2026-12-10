@@ -130,8 +130,9 @@ class Pipeline:
                         origin=origin, table=table,
                         load_mode=raw["destination"].get("mode", "full_refresh"))
             held = H.of(loc.holds, self.id)
-            if held:
-                why = H.reason(held)
+            trial = H.on_trial(loc.holds, self.id)
+            if held or trial:
+                why = H.reason(held) if held else H.trial_reason(trial)
                 M.update_run(loc.warehouse, self.id, run_id, status="held", phase="extract",
                              finished_at=M.utc_now(), error=why[:2000])
                 log(f"[extract] {why}; nothing is read, {table} keeps its last good state")

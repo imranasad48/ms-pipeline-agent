@@ -652,10 +652,18 @@ def test_in_a_workspace_the_first_run_loads_the_test_area_before_live_and_leaves
     real = af._execute
 
     def execute(dag_id, run_id=None):
+        if str(run_id).startswith("test~"):
+            # Airflow was just told to run the DAG, so it also starts the run its schedule says is
+            # due, at the same moment as the try: that run must not load live
+            try:
+                real(dag_id, "scheduled__2026-01-01T00:00:00+00:00")
+            except Exception as ex:                       # noqa: BLE001  (a held run is skipped, not failed)
+                seen["scheduled_error"] = repr(ex)
         real(dag_id, run_id)
         if str(run_id).startswith("test~"):              # after the try, before the live load
             seen["live_tables"] = tables(ws.local_warehouse) if ws.local_warehouse.exists() else set()
             seen["scopes"] = SW.scopes(ws)
+            seen["trial"] = (ws.state / "internal" / "trials.json").read_text()
     af._execute = execute
     m = JobManager(cfg, af)
     jid = m.submit(form())
@@ -664,6 +672,10 @@ def test_in_a_workspace_the_first_run_loads_the_test_area_before_live_and_leaves
     runs = [c[2] for c in af.calls if c[0] == "trigger"]
     assert len(runs) == 2 and runs[0].startswith("test~job_") and runs[1] == f"dashboard__{jid}"
     assert "customers_daily_t" not in seen["live_tables"]            # the try wrote nothing to live
+    from pipeline_agent.runtime import metadata as M
+    assert M.run_status(ws.warehouse, "customers_daily", "scheduled__2026-01-01T00:00:00+00:00") == "held"
+    assert jid in seen["trial"]                                      # while the try ran, the pipeline was on trial
+    assert json.loads((ws.state / "internal" / "trials.json").read_text()) == {}     # and is not any more
     assert any(s.endswith("__first") for s in seen["scopes"])
     assert job["test_area"]["test_rows"] == 12 and job["test_area"]["live_rows"] is None
     assert "customers_daily_t" in tables(ws.local_warehouse) and job["rows_loaded"] == 12

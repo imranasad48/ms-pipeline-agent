@@ -51,6 +51,7 @@ from .catalog import build_catalog
 from .data import read_manifest
 
 from ..generation import job as G
+from ..runtime import holds as H
 from ..workspace import is_restricted, mentions_restricted
 
 PKG = Path(__file__).resolve().parent.parent
@@ -733,9 +734,16 @@ class JobManager:
         scope = f"job_{self.job_dir(job_id).name}__first"
         run_id = test_run_id(scope, job["airflow_run_id"])
         self._log(job_id, f"first run through Airflow, in the test area (live is not touched): run {run_id}")
-        res = afl.orchestrate(self.airflow, pid, run_id, deadline, log=lambda t: self._log(job_id, t),
-                              cancelled=lambda: job_id in self._cancel, poll_s=self.cfg.airflow_poll_s,
-                              on_unpaused=lambda: self._update(job_id, dag_enabled=True))
+        # Airflow runs the DAG on its schedule from the moment it is told to run it at all: until
+        # the first run has succeeded in the test area, every other run of this pipeline is held.
+        holds = self._holds_file()
+        H.set_trial(holds, pid, job_id, max(deadline - time.monotonic(), 1.0) + 60)
+        try:
+            res = afl.orchestrate(self.airflow, pid, run_id, deadline, log=lambda t: self._log(job_id, t),
+                                  cancelled=lambda: job_id in self._cancel, poll_s=self.cfg.airflow_poll_s,
+                                  on_unpaused=lambda: self._update(job_id, dag_enabled=True))
+        finally:
+            H.clear_trial(holds, pid)
         if not res["ok"]:
             self._update(job_id, airflow_state=res["state"], airflow_failed_task=res["failed_task"],
                          airflow_log_tail=res["log_tail"], dag_enabled=False)
@@ -753,6 +761,11 @@ class JobManager:
         self._log(job_id, "the first run succeeded in the test area. " + ((cmp_ or {}).get("text") or ""))
         self._log(job_id, "the same pipeline now loads the live area through the normal path")
         return None
+
+    def _holds_file(self) -> Path:
+        """Where the workspace's held loads are published (the runtime reads the trials beside it)."""
+        from .. import workspace as W
+        return H.path(W.load(self.cfg.repo_root).state)
 
     def _airflow_run(self, job_id: str, pid: str, table: str, deadline: float,
                      prove_first: bool = False) -> tuple[str, str, list]:

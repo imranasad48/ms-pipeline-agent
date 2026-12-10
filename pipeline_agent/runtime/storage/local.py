@@ -54,12 +54,18 @@ def insert(con, table: str, cols: list, frame, first: int) -> tuple:
     return first, first + len(rows) - 1
 
 
-def build_and_swap(con, table: str, defs: str, cols: list, frame, parts, after) -> None:
+def build_and_swap(con, table: str, defs: str, cols: list, frame, parts, after, shared: bool = False) -> None:
     """The full load on an open connection: build aside, then swap in one IMMEDIATE transaction in
-    which ``after(con, ranges)`` runs."""
+    which ``after(con, ranges)`` runs.
+
+    ``shared``: other processes may build the same table in this file at the same moment (a read
+    copy that every reader brings up to date). The build then happens INSIDE the swap's
+    transaction, so two builders take turns and neither ever swaps in, or drops, the other's
+    half-built table."""
     build = table + BUILD_SUFFIX
     ranges = {}
-    with con:
+
+    def fill():
         con.execute(f'DROP TABLE IF EXISTS "{build}"')
         con.execute(f'CREATE TABLE "{build}" ({defs})')
         if parts is None:
@@ -70,9 +76,14 @@ def build_and_swap(con, table: str, defs: str, cols: list, frame, parts, after) 
                 lo, hi = insert(con, build, cols, parts[p], nxt)
                 ranges[p] = (lo, hi, len(parts[p]))
                 nxt += len(parts[p])
+    if not shared:
+        with con:
+            fill()
     con.isolation_level = None
     con.execute("BEGIN IMMEDIATE")
     try:
+        if shared:
+            fill()
         con.execute(f'DROP TABLE IF EXISTS "{table}"')
         con.execute(f'ALTER TABLE "{build}" RENAME TO "{table}"')
         after(con, ranges)
@@ -250,6 +261,15 @@ class LocalStorage(Storage):
             except OSError:
                 out.append((p, None, None))
         return tuple(out)
+
+    def clone_to(self, other) -> bool:
+        import shutil
+        if type(other) is not type(self) or not self.path.exists():      # one file copied to another
+            return False
+        other.destroy()
+        other.path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.path, other.path)
+        return True
 
     def destroy(self) -> None:
         for p in (self.path, Path(f"{self.path}-wal"), Path(f"{self.path}-journal")):

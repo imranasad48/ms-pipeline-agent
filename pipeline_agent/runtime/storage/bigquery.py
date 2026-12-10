@@ -36,6 +36,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -83,6 +85,64 @@ def plain_error(e: Exception) -> str:
     if "invalid_grant" in low or "invalid jwt" in low or "unauthenticated" in low:
         return "BigQuery did not accept the key"
     return text[:300]
+
+
+# ------------------------------------------------------------------- one writer at a time
+TURN_WAIT_S = 120.0                             # how long a writer waits for its turn
+TURN_STALE_S = 300.0                            # a turn older than this was left by a writer that died
+_HELD = threading.local()
+
+
+class Turn:
+    """One writer of a companion file at a time, on whichever machine it runs.
+
+    The companion is written by the service on this machine (a read copy brought up to date, a
+    note, the usage counters) and by the loads inside the Airflow containers, through a folder
+    shared with them. SQLite's own locks are not seen across that share: two writers could both
+    believe they hold the file, and one's pages overwrite the other's (a table gone from the copy
+    while its record says it is there). Creating a file that must not exist IS atomic across the
+    share, so that is the turn: ``<companion>.turn``, removed when the writer is done. A turn left
+    by a writer that died is taken over after ``TURN_STALE_S``."""
+
+    def __init__(self, companion):
+        self.path = Path(f"{companion}.turn")
+
+    def __enter__(self):
+        held = getattr(_HELD, "paths", None)
+        if held is None:
+            held = _HELD.paths = {}
+        key = str(self.path)
+        held[key] = held.get(key, 0) + 1
+        if held[key] > 1:                                     # this thread already has the turn
+            return self
+        deadline = time.monotonic() + TURN_WAIT_S
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        while True:
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+                os.write(fd, f"{os.getpid()} {time.time():.0f}".encode())
+                os.close(fd)
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > TURN_STALE_S:
+                        self.path.unlink(missing_ok=True)     # its writer died: the turn is free
+                        continue
+                except FileNotFoundError:
+                    continue
+                if time.monotonic() >= deadline:
+                    held[key] -= 1
+                    raise StorageUnavailable(f"{self.path.name}: another writer has held the read copy for over "
+                                             f"{TURN_WAIT_S:.0f} s")
+                time.sleep(0.05)
+
+    def __exit__(self, *exc):
+        held = _HELD.paths
+        key = str(self.path)
+        held[key] -= 1
+        if held[key] == 0:
+            self.path.unlink(missing_ok=True)
+        return False
 
 
 # ------------------------------------------------------------------- a connection that drops
@@ -323,6 +383,13 @@ class BigQueryStorage(Storage):
     def connect(self):
         return self.copy.connect()
 
+    def turn(self) -> Turn:
+        return Turn(self.companion)
+
+    def write(self, fn, ddl: str = "") -> None:
+        with self.turn():
+            self.copy.write(fn, ddl=ddl)
+
     def read(self, fn, tables=(), timeout_s: float = 30.0):
         if tables:
             try:
@@ -364,7 +431,7 @@ class BigQueryStorage(Storage):
     def note(self, table: str | None, event: str, detail: str = "") -> None:
         """One line in the storage log (what the Storage page tells a person happened)."""
         at = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
-        self.copy.write(lambda con: con.execute("INSERT INTO _pa_storage_log VALUES (?,?,?,?)",
+        self.write(lambda con: con.execute("INSERT INTO _pa_storage_log VALUES (?,?,?,?)",
                                                 (at, table, event, detail[:500])), ddl=COPY_DDL)
 
     def now_ms(self) -> int:
@@ -389,7 +456,7 @@ class BigQueryStorage(Storage):
                     "n=n+1, bytes=bytes+excluded.bytes, rows=rows+excluded.rows", (day, kind, int(size), int(rows)))
 
     def used(self, kind: str, rows: int = 0, size: int = 0) -> None:
-        self.copy.write(lambda con: self._used(con, kind, rows, size), ddl=COPY_DDL)
+        self.write(lambda con: self._used(con, kind, rows, size), ddl=COPY_DDL)
 
     def usage(self) -> list:
         if not self.companion.exists():
@@ -425,11 +492,12 @@ class BigQueryStorage(Storage):
             _CHECKED[(key, t)] = now
             if info is None:
                 if was:
-                    self.copy.drop_table(t)
-                    self.copy.write(lambda con, t=t: self._set_state(con, t, None), ddl=COPY_DDL)
+                    with self.turn():
+                        self.copy.drop_table(t)
+                        self.copy.write(lambda con, t=t: self._set_state(con, t, None), ddl=COPY_DDL)
                     self.note(t, "gone", "the table is no longer in BigQuery (it expired or was removed)")
                 out[t] = "gone"
-            elif was and was["identity"] == identity_of(info):
+            elif was and was["identity"] == identity_of(info) and t in self._copied():
                 out[t] = "same"                        # a read that finds nothing new writes nothing
             else:
                 self._fetch_into_copy(t, info)
@@ -447,15 +515,24 @@ class BigQueryStorage(Storage):
         cols, ks, rows = self._canonical_rows(table, info)
         frame = pd.DataFrame(rows, columns=cols, dtype=object)
         defs = ", ".join(f'"{c}" {T.LOCAL[k]}' for c, k in zip(cols, ks))
-        con = self.copy.connect()
-        try:
-            con.executescript(COPY_DDL)
-            def after(c, _r):
-                self._set_state(c, table, info)
-                self._used(c, "rows listed", len(rows), int(info.get("bytes") or 0))
-            build_and_swap(con, table, defs, cols, frame, None, after)
-        finally:
-            con.close()
+        with self.turn():
+            con = self.copy.connect()
+            try:
+                con.executescript(COPY_DDL)
+                def after(c, _r):
+                    self._set_state(c, table, info)
+                    self._used(c, "rows listed", len(rows), int(info.get("bytes") or 0))
+                build_and_swap(con, table, defs, cols, frame, None, after, shared=True)
+            finally:
+                con.close()
+
+    def _copied(self) -> set:
+        """The tables the read copy really holds (its record of them is not taken on trust: a copy
+        that lost a table is fetched again instead of answering "no such table" for ever)."""
+        if not self.companion.exists():
+            return set()
+        return set(self.copy.read(lambda con: [r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")], timeout_s=10))
 
     # ---------------------------------------------------------------- destination tables
     def tables(self) -> list:
@@ -505,12 +582,13 @@ class BigQueryStorage(Storage):
             self._used(con, "load job", int(info["rows"]), int((sent or {}).get("bytes") or 0))
             if record:
                 record(con, ranges, ident)
-        con = self.copy.connect()
-        try:
-            con.executescript(COPY_DDL)
-            build_and_swap(con, table, defs, cols, frame, parts, after)
-        finally:
-            con.close()
+        with self.turn():
+            con = self.copy.connect()
+            try:
+                con.executescript(COPY_DDL)
+                build_and_swap(con, table, defs, cols, frame, parts, after, shared=True)
+            finally:
+                con.close()
         return int(info["rows"])
 
     def replace_periods(self, table, parts, old, expect, record=None, load_time_column=None) -> int:
@@ -556,12 +634,13 @@ class BigQueryStorage(Storage):
             self._used(con, "load job", sent_rows, int((sent or {}).get("bytes") or 0))
             if record:
                 record(con, ranges, ident)
-        con = self.copy.connect()
-        try:
-            con.executescript(COPY_DDL)
-            swap_periods(con, table, parts, old, verify, after)
-        finally:
-            con.close()
+        with self.turn():
+            con = self.copy.connect()
+            try:
+                con.executescript(COPY_DDL)
+                swap_periods(con, table, parts, old, verify, after)
+            finally:
+                con.close()
         return int(info2["rows"])
 
     def period_rows(self, table, lo, hi):
@@ -578,8 +657,9 @@ class BigQueryStorage(Storage):
         self.api.delete_table(self._name(table))
         self.api.delete_table(self._name(table) + BUILD_SUFFIX)
         if self.companion.exists():
-            self.copy.drop_table(table)
-            self.copy.write(lambda con: self._set_state(con, table, None), ddl=COPY_DDL)
+            with self.turn():
+                self.copy.drop_table(table)
+                self.copy.write(lambda con: self._set_state(con, table, None), ddl=COPY_DDL)
 
     def size_bytes(self):
         st = self._state()

@@ -186,6 +186,33 @@ def test_warehouse_load_stale(world):
     # (the day-5 CSV is also missing, so only assert the run-health member here)
 
 
+def test_a_run_that_succeeded_and_found_nothing_new_keeps_the_table_fresh(world):
+    """An incremental load writes no row when nothing new arrived: the newest row's load time stays
+    old although every run succeeded. The table is as fresh as its last successful run."""
+    import sqlite3
+    late = DAY + dt.timedelta(days=5)
+    assert "run_health.load_stale" in world.check_ids(late)
+    con = sqlite3.connect(world.warehouse)
+    con.execute("CREATE TABLE _pa_runs (pipeline_id TEXT, run_id TEXT, status TEXT, finished_at TEXT, destination_table TEXT)")
+    ran = dt.datetime.combine(late, dt.time(3), tzinfo=dt.timezone.utc).isoformat()
+    con.execute("INSERT INTO _pa_runs VALUES ('p1', 'r1', 'failed', ?, 'sales_orders')", (ran,))
+    con.execute("INSERT INTO _pa_runs VALUES ('another', 'r2', 'succeeded', ?, 'other_table')", (ran,))
+    con.commit()
+    assert "run_health.load_stale" in world.check_ids(late)            # a failed run, another pipeline's run: still stale
+    con.execute("UPDATE _pa_runs SET status='succeeded' WHERE run_id='r1'")
+    con.commit()
+    con.close()
+    assert "run_health.load_stale" not in world.check_ids(late)
+    old = dt.datetime.combine(DAY, dt.time(3), tzinfo=dt.timezone.utc).isoformat()
+    con = sqlite3.connect(world.warehouse)
+    con.execute("UPDATE _pa_runs SET finished_at=?", (old,))            # the last success is itself too long ago
+    con.commit()
+    con.close()
+    [f] = [i for i in world.incidents(late) if i.check_id == "run_health.load_stale"]
+    seen = json.loads(f.observed_json)
+    assert seen["last_successful_run"] == old and seen["newest_row_loaded_at"]
+
+
 def test_warehouse_fresh_load_is_quiet(world):
     world.write_warehouse(loaded_at="2026-08-14T23:00:00Z")
     assert world.check_ids() == set()

@@ -50,6 +50,63 @@ def reason(holds: list) -> str:
         f" and {len(holds) - 5} more" if len(holds) > 5 else "")
 
 
+# ------------------------------------------------------------------ a pipeline on trial
+# A new or replaced pipeline's first run goes into the test area. Airflow has to be told to run
+# the DAG for that, and from that moment it also runs it on its schedule. Until the first run has
+# succeeded, any other run of the pipeline is held: live is loaded only by a pipeline that was
+# proven. The job that proves it publishes the trial beside the holds, with the time after which
+# it no longer counts (a job that died cannot hold a pipeline for ever).
+def trials_path(holds_path) -> Path:
+    return Path(holds_path).with_name("trials.json")
+
+
+def _trials(holds_path) -> dict:
+    try:
+        doc = json.loads(trials_path(holds_path).read_text())
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def on_trial(holds_path, pipeline_id: str, now: float | None = None) -> dict | None:
+    """The trial this pipeline is on, if it is and the trial has not run out."""
+    import time
+    if not holds_path:
+        return None
+    t = _trials(holds_path).get(pipeline_id)
+    if not isinstance(t, dict) or float(t.get("until") or 0) <= (time.time() if now is None else now):
+        return None
+    return t
+
+
+def _write_trials(holds_path, doc: dict) -> None:
+    p = trials_path(holds_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".trials_")
+    with os.fdopen(fd, "w") as fh:
+        json.dump(doc, fh, indent=1, sort_keys=True)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+
+
+def set_trial(holds_path, pipeline_id: str, job: str, seconds: float) -> None:
+    import time
+    doc = _trials(holds_path)
+    doc[pipeline_id] = {"job": job, "since": time.time(), "until": time.time() + max(float(seconds), 1.0)}
+    _write_trials(holds_path, doc)
+
+
+def clear_trial(holds_path, pipeline_id: str) -> None:
+    doc = _trials(holds_path)
+    if doc.pop(pipeline_id, None) is not None:
+        _write_trials(holds_path, doc)
+
+
+def trial_reason(trial: dict) -> str:
+    return (f"held: this pipeline's first run is being proven in the test area (job {trial.get('job')}); "
+            "live is loaded when that run has succeeded")
+
+
 def write(path, pipelines: dict, updated_at: str) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

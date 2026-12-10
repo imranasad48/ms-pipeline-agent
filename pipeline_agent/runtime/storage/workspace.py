@@ -136,6 +136,59 @@ def clean_all(ws) -> list:
     return done
 
 
+# ------------------------------------------------------------------ scratch workspaces
+def beside(ws, path, scope: str) -> Storage:
+    """The storage a scratch warehouse file stands for under this workspace's backend: the file
+    itself (local), or a scope of the workspace's test area whose companion is beside that file."""
+    cfg = config(ws)
+    if cfg["backend"] == "bigquery":
+        from .bigquery import BigQueryStorage
+        bq = cfg["bigquery"]
+        return BigQueryStorage(bq["project"], bq["test_dataset"], Path(path).with_suffix(".bq.db"),
+                               bq.get("location"), f"{scope_name(scope)}__", bq.get("expiry_days"))
+    return open_storage(Path(path))
+
+
+def scratch_settings(ws_cfg: dict, backend: str | None = None) -> dict:
+    """The storage block for a scratch copy of a workspace: the same backend (or the one asked
+    for) and project, and NO dataset names, so the copy's areas are named after the copy and never
+    are the original's."""
+    raw = dict(ws_cfg.get("storage") or {})
+    out = {"backend": backend or str(raw.get("backend") or "local")}
+    bq = {k: v for k, v in (raw.get("bigquery") or {}).items() if k not in ("live_dataset", "test_dataset")}
+    if out["backend"] == "bigquery" and not bq.get("project"):
+        raise ValueError("the workspace is not connected to a BigQuery project (`pa storage connect bigquery`)")
+    if bq:
+        out["bigquery"] = bq
+    return out
+
+
+def ensure_areas(ws) -> None:
+    """Make the workspace's two areas exist (BigQuery: its datasets; local: nothing to make)."""
+    cfg = config(ws)
+    if cfg["backend"] == "bigquery":
+        live(ws).ensure_dataset()
+        storage(ws, TEST, "x").ensure_dataset()
+
+
+def remove_areas(ws, original) -> list:
+    """Remove BOTH areas of a scratch workspace for good (BigQuery: its two datasets with
+    everything in them). Refused when an area is one of ``original``'s: a scratch copy is removed,
+    the workspace it was copied from never is. Returns what was removed."""
+    cfg, own = config(ws), config(original)
+    if cfg["backend"] != "bigquery":
+        return []
+    bq, keep = cfg["bigquery"], {own["bigquery"].get("live_dataset"), own["bigquery"].get("test_dataset")}
+    gone = []
+    for st, name in ((live(ws), bq["live_dataset"]), (storage(ws, TEST, "x"), bq["test_dataset"])):
+        if name in keep:
+            raise RuntimeError(f"{name} belongs to the workspace this was copied from: not removed")
+        if st.api.dataset() is not None:
+            st.api.delete_dataset()
+            gone.append(name)
+    return gone
+
+
 # ------------------------------------------------------------------ changing workspace.yaml
 def _write_block(ws, block: dict) -> None:
     """Replace the top-level ``storage:`` block of workspace.yaml, leaving every other line as it is."""

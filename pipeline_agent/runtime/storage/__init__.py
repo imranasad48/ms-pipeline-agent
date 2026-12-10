@@ -174,6 +174,11 @@ class Storage:
     def size_bytes(self) -> int | None:
         raise NotImplementedError
 
+    def clone_to(self, other: "Storage") -> bool:
+        """Make ``other`` an exact copy of this storage, tables and run record, if this backend can
+        do that in one step; False when it cannot (the caller then loads ``other`` the normal way)."""
+        return False
+
     def destroy(self) -> None:
         """Remove everything stored here (a scope of the test area, when it is cleaned)."""
         raise NotImplementedError

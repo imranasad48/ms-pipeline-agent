@@ -86,7 +86,7 @@ class Ctx:
     """Where one evaluation run reads and writes."""
 
     def __init__(self, seed: int | None = None, scratch: Path | None = None, out: Path | None = None,
-                 cases: Path | None = None, mapping: dict | None = None):
+                 cases: Path | None = None, mapping: dict | None = None, storage: str | None = None):
         from .. import workspace as W
         self.seed = seed or S.DEFAULT_SEED
         self.ws_root = S.require("WORKSPACE")
@@ -99,6 +99,19 @@ class Ctx:
         self.restricted = list(self.ws.restricted_files or [])
         self.env = {**os.environ, "PYTHONPATH": str(PKG_PARENT), "PYTHONDONTWRITEBYTECODE": "1"}
         self.env.pop("PA_WORKSPACE", None)
+        self.storage = storage            # None: the scratch workspaces use the workspace's own kind of storage
+
+    def wh(self, work: Path, tag: str):
+        """The scratch warehouse ``<work>/<tag>.db`` in the storage of the scratch workspace beside
+        ``work`` (<case>/gt and _base/ref are beside <case>/ws and _base/ws)."""
+        from .. import workspace as W
+        from ..runtime.storage import workspace as SWS
+        key = str(work.parent)
+        if key not in self._owners:
+            self._owners[key] = W.load(work.parent / "ws")
+        return SWS.beside(self._owners[key], work / f"{tag}.db", f"{work.name}_{tag}")
+
+    _owners: dict = {}
 
     def cases(self) -> dict:
         return json.loads(self.cases_path.read_text())
@@ -177,15 +190,22 @@ def _make_ws(ctx: Ctx, root: Path, data: Path, name: str) -> None:
     cfg = yaml.safe_load((ctx.ws_root / "workspace.yaml").read_text())
     cfg.update(data_root=str(data), name=name, alerts={"enabled": False})
     cfg.pop("evaluation_dir", None)
+    from ..runtime.storage import workspace as SWS
+    try:
+        cfg["storage"] = SWS.scratch_settings(cfg, ctx.storage)
+    except ValueError as e:
+        raise SystemExit(f"healing evaluation: {e}") from None
     (root / "workspace.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
 
 
 def _life(ws):
     from ..healing.settings import Settings
     from ..lifecycle import Lifecycle, Policy
+    from ..runtime.storage import workspace as SWS
     from ..state import Store
     ws.apply_timezone()
     ws.ensure_dirs()
+    SWS.ensure_areas(ws)
     store = Store(ws.incidents_db)
     settings = Settings.from_workspace(ws)
     return store, Lifecycle(store, ws.contracts, Policy.from_workspace(ws), healing_settings=settings), settings
@@ -264,7 +284,7 @@ def prepare(ctx: Ctx, t: str) -> dict:
     shutil.copytree(ctx.base / "ws", root / "ws")
     cfgp = root / "ws" / "workspace.yaml"
     cfg = yaml.safe_load(cfgp.read_text())
-    cfg.update(data_root=str(root / "data"), name="heal_eval_" + t)
+    cfg.update(data_root=str(root / "data"), name="heal_eval_" + t)       # its own name: its own two areas
     cfgp.write_text(yaml.safe_dump(cfg, sort_keys=False))
     sdata = ctx.scenario_data(t)
     dated = _spec(ctx, c["source_id"]).dated
@@ -379,15 +399,16 @@ def heal(ctx: Ctx, t: str) -> dict:
 # ------------------------------------------------------------------ ground truth
 def run_pipe(ctx: Ctx, pipe_root: Path, pid: str, data: Path, work: Path, tag: str, warehouse: Path | None = None,
              holds: Path | None = None, rewrite: Path | None = None) -> dict:
+    from ..runtime.storage import address_text
     work.mkdir(parents=True, exist_ok=True)
-    wh = warehouse or work / f"{tag}.db"
+    wh = warehouse or ctx.wh(work, tag)
     if warehouse is None:
-        wh.unlink(missing_ok=True)
+        wh.destroy()
     out = work / f"{tag}_result.json"
     out.unlink(missing_ok=True)
     argv = [sys.executable, "-m", "pipeline_agent.runtime", "run", "--pipelines", str(pipe_root / "pipelines"),
             "--pid", pid, "--contracts", str(pipe_root / "contracts"), "--data-root", str(data),
-            "--warehouse", str(wh), "--scratch", str(work / f"{tag}_stage"), "--out", str(out)]
+            "--warehouse", str(wh.address), "--scratch", str(work / f"{tag}_stage"), "--out", str(out)]
     for r in ctx.restricted:
         argv += ["--restricted", r]
     if holds and Path(holds).exists():
@@ -396,7 +417,7 @@ def run_pipe(ctx: Ctx, pipe_root: Path, pid: str, data: Path, work: Path, tag: s
         argv += ["--rewrite", str(rewrite)]
     p = subprocess.run(argv, capture_output=True, text=True, env=ctx.env, timeout=1800)
     res = json.loads(out.read_text()) if out.exists() else {"results": {}, "errors": {"runner": p.stderr[-600:]}}
-    res["warehouse"] = str(wh)
+    res["warehouse"] = address_text(wh.address)
     shutil.rmtree(work / f"{tag}_stage", ignore_errors=True)
     return res
 
@@ -410,7 +431,7 @@ def loaded(res: dict) -> bool:
     return (res.get("results") or {}).get("step:load") == "pass"
 
 
-def tables(db: Path, load_col: str | None) -> dict:
+def tables(db, load_col: str | None) -> dict:
     """{table: {columns, rows: Counter}} for every data table (bookkeeping tables left out)."""
     from ..runtime.storage import open_storage
     st = open_storage(db)
@@ -509,9 +530,9 @@ def file_diff(ctx: Ctx, c: dict, case_data: Path, swapped: list) -> dict | None:
     return out
 
 
-def quarantine(db: Path, pid: str) -> dict:
+def quarantine(db, pid: str) -> dict:
     from ..runtime.metadata import quarantine_rows
-    rows = quarantine_rows(db, pid)
+    rows = quarantine_rows(db.address, pid)
     recs, lines = Counter(), 0
     for r in rows:
         if r["rule"] == "unparseable":
@@ -547,12 +568,18 @@ def judge(ctx: Ctx, t: str) -> dict:
     if not (refdir / f"{pid}_result.json").exists():
         run_pipe(ctx, base_ws, pid, clean, refdir, pid)
     ref_res = json.loads((refdir / f"{pid}_result.json").read_text())
-    ref = tables(refdir / f"{pid}.db", load_col)
+    ref_wh = ctx.wh(refdir, pid)
+    ref = tables(ref_wh, load_col)
     out["reference"] = {"passed": passed(ref_res), "rows": {k: sum(v["rows"].values()) for k, v in ref.items()}}
 
     def on_case(tag, pipe_root, holds=None, data=case_data):
-        wh = work / f"{tag}.db"
-        shutil.copy2(refdir / f"{pid}.db", wh)      # the warehouse holds the clean tables before the run
+        wh = ctx.wh(work, tag)
+        wh.destroy()
+        if not ref_wh.clone_to(wh):                 # the warehouse holds the clean tables before the run:
+            seeded = run_pipe(ctx, base_ws, pid, clean, work, f"{tag}_clean_first", warehouse=wh)   # copied, or loaded
+            if not passed(seeded):
+                raise SystemExit(f"healing evaluation: the clean tables could not be loaded before {tag}: "
+                                 f"{seeded.get('errors')}")
         r = run_pipe(ctx, pipe_root, pid, data, work, tag, warehouse=wh, holds=holds)
         got = tables(wh, load_col)
         return r, got, {"results": r["results"], "errors": r.get("errors"), "status": (r.get("run") or {}).get("status"),
@@ -586,7 +613,7 @@ def judge(ctx: Ctx, t: str) -> dict:
     r_op, t_op, out["as_operated"] = on_case("operated", ws_root, holds=holds)
     out["as_operated"]["held"] = out["as_operated"]["status"] == "held"
     out["as_operated"]["loaded"] = loaded(r_op)
-    q = quarantine(work / "operated.db", pid)
+    q = quarantine(ctx.wh(work, "operated"), pid)
     out["quarantine"] = {k: q[k] for k in ("rows", "unparseable", "by_rule")}
 
     diff = file_diff(ctx, c, case_data, [s["file"] for s in plan["swapped"]]) if len(plan["swapped"]) <= 4 else None
@@ -598,13 +625,13 @@ def judge(ctx: Ctx, t: str) -> dict:
     if applied:
         r3 = run_pipe(ctx, ws_root, pid, clean, work, "patched_clean")
         out["patched_on_clean"] = {"passed": passed(r3), "failed": sorted(k for k, v in r3["results"].items() if v != "pass"),
-                                   "vs_clean": compare(ref, tables(work / "patched_clean.db", load_col))}
+                                   "vs_clean": compare(ref, tables(ctx.wh(work, "patched_clean"), load_col))}
     # CONTAIN ground truth: the clean table minus exactly the damaged records; the quarantine holds them
     if q["rows"] and diff is not None:
         planp = work / "minus_damaged.json"
         planp.write_text(json.dumps([{"op": "drop_rows", "source": c["source_id"], "rows": diff["clean"]}]))
         r4 = run_pipe(ctx, base_ws, pid, clean, work, "clean_minus_damaged", rewrite=planp)
-        want = tables(work / "clean_minus_damaged.db", load_col)
+        want = tables(ctx.wh(work, "clean_minus_damaged"), load_col)
         out["contain"] = {
             "clean_minus_damaged_run_passed": passed(r4),
             "table_vs_clean_minus_damaged": compare(want, t_op),
@@ -625,7 +652,7 @@ def judge(ctx: Ctx, t: str) -> dict:
             value = 987654 if dtype.startswith(("int", "float", "number", "decimal")) else PROBE
             planp.write_text(json.dumps([{"op": "fill_column", "source": c["source_id"], "column": col, "value": value}]))
             r5 = run_pipe(ctx, base_ws, pid, clean, work, f"probe_{col}", rewrite=planp)
-            used[col] = not (passed(r5) and same(compare(ref, tables(work / f"probe_{col}.db", load_col))))
+            used[col] = not (passed(r5) and same(compare(ref, tables(ctx.wh(work, f"probe_{col}"), load_col))))
         out["missing_column_used"] = used
     # (b) what ended without a person is in the feed and in the digest
     out["quiet"] = quiet_visibility(ws_root, plan)
@@ -726,6 +753,10 @@ def new_column_decisions(ctx: Ctx, t: str, c: dict, plan: dict, root: Path, ref:
         dst = root / name
         shutil.rmtree(dst, ignore_errors=True)
         shutil.copytree(root / "ws", dst, ignore=shutil.ignore_patterns("__pycache__"))
+        cfgp = dst / "workspace.yaml"                    # its own name: its own two areas, not the case's
+        cfg = yaml.safe_load(cfgp.read_text())
+        cfg["name"] = f"heal_eval_{t}_{name[3:]}"
+        cfgp.write_text(yaml.safe_dump(cfg, sort_keys=False))
         return dst
     # ---- ignore it
     ign = copy("ws_ignore")
@@ -776,7 +807,7 @@ def new_column_decisions(ctx: Ctx, t: str, c: dict, plan: dict, root: Path, ref:
             vals = sum((p["values"] for p in plus.values()), Counter())
             added = sorted({a for p in plus.values() for a in p["added"]})
             r2 = run_pipe(ctx, ld, pid, clean, root / "gt", "loaded_column_clean")
-            plus_clean = _plus_column(ref, tables(root / "gt" / "loaded_column_clean.db", load_col))
+            plus_clean = _plus_column(ref, tables(ctx.wh(root / "gt", "loaded_column_clean"), load_col))
             doc.update(loads=loaded(r), added_columns=added,
                        old_columns_identical_to_clean=all(p["same_in_old_columns"] for p in plus.values()),
                        delivered_values=sum(delivered.values()), loaded_values=sum(vals.values()),
@@ -814,18 +845,18 @@ def business_on_case(ctx: Ctx, c: dict, plan: dict, case_data: Path, work: Path,
         return {**doc, "new_alerts": 0, "on_tables_of_the_source": 0, "ok": not flagged and not doc["altered"]}
     as_of = CK.load(ctx.ws_root).now()
     need = sorted({fd[tb][0] for r in rules for tb in rule_tables(r) if tb in fd})
-    wh = work / "business.db"
-    wh.unlink(missing_ok=True)
+    wh = ctx.wh(work, "business")
+    wh.destroy()
     for pid in need:
         run_pipe(ctx, ctx.base / "ws", pid, case_data, work, f"business_{pid}", warehouse=wh)
     clean = flat(B.evaluate(ctx.ws.warehouse, rules, as_of), rules)
-    got = flat(B.evaluate(wh, rules, as_of), rules)
+    got = flat(B.evaluate(wh.address, rules, as_of), rules)
     new = [a for k, a in got.items() if k not in clean]
     mine = [a for a in new if any(c["source_id"] in fd.get(tb, ("", set()))[1] for tb in a["tables"])]
     doc.update(new_alerts=len(new), on_tables_of_the_source=len(mine), examples=[a["message"] for a in mine[:3]],
                rules_raising=sorted({a["rule_id"] for a in mine}))
     doc["ok"] = bool(mine) and not flagged and not doc["altered"]
-    wh.unlink(missing_ok=True)
+    wh.destroy()
     return doc
 
 
@@ -1027,9 +1058,25 @@ def agent_runs(ctx: Ctx) -> int:
     return n
 
 
+def remove_scratch_storage(ctx: Ctx) -> list:
+    """Remove what the scratch workspaces keep outside this machine (their two areas in a cloud
+    warehouse). The workspace under evaluation is never touched: its areas are refused by name."""
+    from .. import workspace as W
+    from ..runtime.storage import workspace as SWS
+    gone = []
+    for f in sorted(ctx.scratch.glob("*/ws*/workspace.yaml")):
+        gone += SWS.remove_areas(W.load(f.parent), ctx.ws)
+    return gone
+
+
 def run(types: list, seed: int | None = None, stage: str = "all", scratch: Path | None = None,
-        cases: Path | None = None, out: Path | None = None, max_agent_runs: int | None = None) -> str | None:
-    ctx = Ctx(seed, scratch, out, cases)
+        cases: Path | None = None, out: Path | None = None, max_agent_runs: int | None = None,
+        storage: str | None = None) -> str | None:
+    ctx = Ctx(seed, scratch, out, cases, storage=storage)
+    if stage == "clean":
+        gone = remove_scratch_storage(ctx)
+        print(f"[healing] scratch storage removed: {', '.join(gone) or 'nothing was kept outside this machine'}")
+        return None
     if stage in ("all", "select") and (cases is None or not ctx.cases_path.exists()):
         select(ctx, types)
     if stage == "select":
