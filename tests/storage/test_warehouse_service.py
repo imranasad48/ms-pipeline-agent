@@ -186,3 +186,33 @@ def test_a_reload_asked_while_nothing_ran_is_started_once(system):
     assert pid == "trips" and rid.startswith("reprocess__") and s.af.runs[rid]["state"] == "success"
     assert SV.pending_requests(s.ws) == {}                                       # the run answered it
     assert s.svc.start_waiting_requests() == [] and set(s.af.runs) == before | {rid}
+
+
+def _forget_expectations(s):
+    s.ws.storage.execute([["DELETE FROM _pa_table_expect", []]])
+    assert WC.expectations(s.ws.storage) == {}
+
+
+def test_a_table_loaded_before_the_checks_began_is_watched_from_the_first_look(system):
+    """An upgraded workspace: the loads recorded what they wrote, but no expectation. The first look
+    reads the table back; equal to what the loads wrote, it is watched from then on."""
+    s = system
+    _forget_expectations(s)
+    doc = s.svc.warehouse_tick()
+    assert doc["tables"]["trips"]["state"].startswith("as its loads left it") and not open_wh(s)
+    assert "trips" in WC.expectations(s.ws.storage)
+    tamper(s, lambda r: r[:-1])                                               # watched now: a change is found
+    s.svc.warehouse_tick()
+    assert {i["check_id"] for i in open_wh(s)} >= {"warehouse.changed_outside_load", "warehouse.content_differs"}
+
+
+def test_a_table_changed_before_the_checks_began_is_a_finding_not_the_new_normal(system):
+    s = system
+    _forget_expectations(s)
+    tamper(s, lambda r: r[:-1])
+    s.svc.warehouse_tick()
+    assert [i["check_id"] for i in open_wh(s)] == ["warehouse.content_differs"]
+    assert "trips" not in WC.expectations(s.ws.storage)                       # never adopted as it is
+    s.svc.warehouse_tick()
+    [inc] = open_wh(s)
+    assert inc["occurrence"] == 1                                             # the same finding, not a new one

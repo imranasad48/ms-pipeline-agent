@@ -372,6 +372,16 @@ when; per source period, the multiset of its rows' content keys (`_pa_period_row
 the load (a schedule, an arrival, a backfill, an approved proposal's load, a rebuild) the record is
 the one the load itself wrote.
 
+A table loaded before the checks began has the record of its periods but no expectation. The first
+look reads it back in full: when it holds exactly the rows its loads wrote, that becomes what it is
+expected to be; when it does not, the difference is a finding (content differs) and nothing is
+adopted until a load writes it again.
+
+A reload a person asked for (a rebuild, `pa pipelines backfill`) while Airflow or the service was
+down is started by the service at its next check pass, once, unless a run of the pipeline has
+begun since it was asked. A run whose task was killed (it never writes its end) stops counting as
+a load in flight once Airflow, asked a minute or more after it began, shows no run under way.
+
 **Two tiers.**
 
 * *Cheap*, every `warehouse_checks.every_minutes` (default 5) and right before every load of the

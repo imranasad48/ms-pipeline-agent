@@ -75,6 +75,40 @@ def record_expect(con, table: str, columns: list, identity: str, expires_ms=None
                  dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(), expires_ms))
 
 
+def adopt(st, table: str) -> tuple:
+    """A table loaded before the checks began has no expectation, yet the record keeps the content
+    of every period its loads wrote. On the first look it is read back in full: when its rows are
+    exactly those, what it is now becomes what it is expected to be. When they are not, the
+    expectation stands for what the loads wrote, so the difference is a finding, and nothing is
+    recorded until a load writes the table again. Returns (expectation or None, recorded, calls,
+    the read-back when it differs)."""
+    periods = st.periods(table)
+    if not periods:
+        return None, False, 0, None                 # the record does not say what the loads wrote
+    info, ident, calls = st.look_at(table)
+    if info is None:
+        return None, False, calls, None             # nothing to look at: its next load builds it
+    keys = [k for p in periods.values() for k in p["keys"]]
+
+    def when(con):
+        names = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+        if not {"_pa_load_state", "_pa_load_periods"} <= names:
+            return None
+        r = con.execute("SELECT MAX(p.loaded_at) FROM _pa_load_periods p JOIN _pa_load_state s "
+                        "ON s.pipeline_id=p.pipeline_id WHERE s.table_name=?", (table,)).fetchone()
+        return r[0] if r else None
+    exp = {"columns": [list(c) for c in info["columns"]], "rows": len(keys), "fingerprint": RK.fingerprint(keys),
+           "identity": ident, "loaded_at": st.read(when, timeout_s=30), "expires_ms": info.get("expires")}
+    deep = full(st, table, exp, periods, ident)
+    calls += deep["calls"]
+    if not (deep.get("comparable") and deep.get("same")):
+        return exp, False, calls, deep
+    st.execute([["INSERT OR IGNORE INTO _pa_table_expect VALUES (?,?,?,?,?,?,?)",
+                 [table, json.dumps(exp["columns"]), exp["rows"], exp["fingerprint"], ident, exp["loaded_at"],
+                  exp["expires_ms"]]]], ddl=EXPECT_DDL)
+    return exp, True, calls, None
+
+
 def expectations(st) -> dict:
     """{table: {"columns", "rows", "fingerprint", "identity", "loaded_at", "expires_ms"}} as the loads
     recorded them ({} before the first load)."""
@@ -339,6 +373,17 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
             continue
         at = dt.datetime.fromtimestamp(now).isoformat(timespec="seconds")
         exp = expects.get(table)
+        first = None                                   # the first look's read-back of a table not yet expected
+        if exp is None and not running(st, pid, airflow):
+            exp, adopted, calls, first = adopt(st, table)
+            out["calls"] += calls
+            if adopted:
+                tables[table] = {"pipeline_id": pid, "at": at, "tier": "full", "calls": calls,
+                                 "state": "as its loads left it (first look: every row read back)",
+                                 "suspicious": [], "rows": exp["rows"],
+                                 "full_at": dt.datetime.fromtimestamp(now).isoformat(timespec="seconds")}
+                last_full[table] = now
+                continue
         if exp is None:
             tables[table] = {"pipeline_id": pid, "at": at, "state": "not loaded since the checks began"}
             continue
@@ -349,7 +394,10 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
         out["calls"] += lk["calls"]
         due = table in full_now or (interval and now - float(last_full.get(table) or 0) >= conf["full_every_hours"] * 3600)
         deep = None
-        if lk["present"] and (lk["suspicious"] or due):
+        if first is not None:
+            deep = first
+            last_full[table] = now
+        elif lk["present"] and (lk["suspicious"] or due):
             deep = full(st, table, exp, st.periods(table), lk.get("identity"))
             out["calls"] += deep["calls"]
             last_full[table] = now
@@ -358,7 +406,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
                     st.used("rows listed", int(deep.get("rows") or 0), 0)
                 except Exception:                                 # noqa: BLE001  (counting never stops a check)
                     pass
-        if expectations(st).get(table) != exp or running(st, pid, airflow):
+        if expectations(st).get(table) != (None if first is not None else exp) or running(st, pid, airflow):
             tables[table] = {"pipeline_id": pid, "at": at, "state": "a load landed while it was looked at: looked at "
                                                                    "next time"}
             continue
