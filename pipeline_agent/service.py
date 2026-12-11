@@ -277,9 +277,11 @@ class Service:
         with self._warehouse_lock:
             af = self.airflow_status.get()
             seen = (af["dags"], time.time() - af["age_s"]) if af.get("dags") is not None else None
-            doc = W.look(self.ws, full_now=full_now, only=only, interval=interval, airflow=seen)
+            confirm = {i["source_id"].split(".", 1)[1] for i in self.store.incidents(
+                "check_family=? AND status<>? AND check_id IN (?,?)", (W.FAMILY, "resolved", W.CONTENT, W.COPY))}
+            doc = W.look(self.ws, full_now=full_now, only=only, interval=interval, airflow=seen, confirm=confirm)
             for pid, p in sorted(doc["pipelines"].items()):
-                out = self.life.apply_warehouse(pid, p["findings"], p["sources"])
+                out = self.life.apply_warehouse(pid, p["findings"], p["sources"], p.get("unchecked"))
                 for inc in out.rebuild:
                     decided = json.loads(self.store.meta(f"rebuild:{inc['incident_id']}:{inc['occurrence']}") or "{}")
                     run_id = start_rebuild(self.ws.root, pid, decided, trigger=self._run_rebuild)
@@ -314,6 +316,8 @@ class Service:
                 self.log(f"loads: {pid} not started for the reload asked at {doc.get('requested_at')} "
                          f"({type(ex).__name__}: {ex}); its next run does it")
                 continue
+            from .runtime import incremental as INC
+            INC.mark_started(self.ws.state / "internal" / "backfill", pid, doc["id"], run_id)
             started.append((pid, run_id))
             self.log(f"loads: {pid} run {run_id} started for the reload asked at {doc.get('requested_at')} "
                      f"by {doc.get('by') or 'a person'}")
@@ -759,7 +763,7 @@ def pending_requests(ws) -> dict:
             doc = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(doc, dict) and doc.get("id") and doc.get("requested_at"):
+        if isinstance(doc, dict) and doc.get("id") and doc.get("requested_at") and not doc.get("started_run"):
             asked[f.stem] = doc
     if not asked:
         return {}
@@ -794,8 +798,12 @@ def start_rebuild(ws_root, pipeline_id: str, decided: dict, trigger=None) -> str
     if ws_root is None:
         raise ValueError("no workspace: a rebuild is asked for in the workspace's state folder")
     by = f"{decided.get('decided_by', 'unknown')} via {decided.get('decided_via', 'unknown')}: rebuild from the sources"
-    INC.write_request(Path(ws_root) / "state" / "internal" / "backfill", pipeline_id, None, by=by)
-    return trigger(pipeline_id) if trigger else None
+    folder = Path(ws_root) / "state" / "internal" / "backfill"
+    doc = INC.write_request(folder, pipeline_id, None, by=by)
+    run_id = trigger(pipeline_id) if trigger else None
+    if run_id:
+        INC.mark_started(folder, pipeline_id, doc["id"], run_id)
+    return run_id
 
 
 def incident_action(settings, life, action: str, incident_id: str, note: str = "", channel: str = "cli",

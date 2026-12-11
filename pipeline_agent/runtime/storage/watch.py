@@ -75,6 +75,12 @@ def record_expect(con, table: str, columns: list, identity: str, expires_ms=None
                  dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(), expires_ms))
 
 
+def _load_of(exp: dict) -> str:
+    """Which load an expectation is of. A rebuild may leave the same identity, time and content (the
+    same rows, the same ids, within a second); every load writes its expectation anew (a new row)."""
+    return f"{exp.get('written')}|{exp.get('identity')}|{exp.get('loaded_at')}"
+
+
 def adopt(st, table: str) -> tuple:
     """A table loaded before the checks began has no expectation, yet the record keeps the content
     of every period its loads wrote. On the first look it is read back in full: when its rows are
@@ -116,9 +122,9 @@ def expectations(st) -> dict:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_table_expect'").fetchone():
             return {}
         return {r[0]: {"columns": json.loads(r[1]), "rows": r[2], "fingerprint": r[3], "identity": r[4],
-                       "loaded_at": r[5], "expires_ms": r[6]}
+                       "loaded_at": r[5], "expires_ms": r[6], "written": r[7]}
                 for r in con.execute("SELECT table_name, columns_json, rows, fingerprint, identity, loaded_at, "
-                                     "expires_ms FROM _pa_table_expect")}
+                                     "expires_ms, rowid FROM _pa_table_expect")}
     try:
         return st.read(q, timeout_s=30)
     except FileNotFoundError:
@@ -346,7 +352,8 @@ def _write_state(ws, doc: dict) -> None:
         pass
 
 
-def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = True, airflow=None) -> dict:
+def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = True, airflow=None,
+         confirm=()) -> dict:
     """One pass of the checks over the live tables (``only``: these tables). ``full_now``: tables
     read back in full whatever the interval says; ``interval=False``: in full only what the cheap
     tier finds suspicious (the look a load asks for before it starts). Returns {"at", "tables": {table: what was seen},
@@ -362,6 +369,8 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
     dests = KP.destinations(ws.contracts)
     old = read_state(ws)
     last_full = dict(old.get("last_full") or {})
+    full_seen = dict(old.get("full_seen") or {})      # {table: the load identity its last read-back saw}
+    confirm = set(confirm)
     tables = dict(old.get("tables") or {}) if only else {}
     out = {"pipelines": {}, "calls": 0}
     if not st.exists():
@@ -393,6 +402,9 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
         lk = cheap(st, table, exp)
         out["calls"] += lk["calls"]
         due = table in full_now or (interval and now - float(last_full.get(table) or 0) >= conf["full_every_hours"] * 3600)
+        # a table with an open finding only a read-back can see is read back again once a load has
+        # written it since the last read-back (a rebuild): that is how its end is known
+        due = due or (table in confirm and full_seen.get(table) != _load_of(exp))
         deep = None
         if first is not None:
             deep = first
@@ -413,9 +425,15 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
         expired = bool(not lk["present"] and st.capabilities.tables_expire and exp.get("expires_ms")
                        and st.now_ms() >= int(exp["expires_ms"]) - EXPIRY_MARGIN_MS)
         fs = findings(table, pid, exp, lk, deep, expired)
-        p = out["pipelines"].setdefault(pid, {"findings": [], "sources": []})
+        p = out["pipelines"].setdefault(pid, {"findings": [], "sources": [], "unchecked": {}})
         p["findings"] += fs
         p["sources"].append(source_of(table))
+        if deep is None or not deep.get("comparable"):
+            p["unchecked"][source_of(table)] = [CONTENT] + ([] if deep is not None else [COPY])
+        elif "copy" not in deep:
+            p["unchecked"][source_of(table)] = [COPY]
+        if deep is not None and deep.get("comparable"):
+            full_seen[table] = _load_of(exp)
         tables[table] = {"pipeline_id": pid, "at": at, "tier": "full" if deep else "cheap",
                          "seconds": round(lk["seconds"] + (deep or {}).get("seconds", 0), 3),
                          "calls": lk["calls"] + (deep or {}).get("calls", 0),
@@ -428,5 +446,5 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
     out["at"] = dt.datetime.fromtimestamp(now).isoformat(timespec="seconds")
     out["tables"] = tables
     _write_state(ws, {"at": out["at"], "seconds": out["seconds"], "calls": out["calls"], "tables": tables,
-                      "last_full": last_full, "settings": conf})
+                      "last_full": last_full, "full_seen": full_seen, "settings": conf})
     return out

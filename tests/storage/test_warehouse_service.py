@@ -216,3 +216,50 @@ def test_a_table_changed_before_the_checks_began_is_a_finding_not_the_new_normal
     s.svc.warehouse_tick()
     [inc] = open_wh(s)
     assert inc["occurrence"] == 1                                             # the same finding, not a new one
+
+
+def test_a_look_that_reads_no_row_never_ends_a_content_finding(system):
+    """A value changed in place, the count and (locally) the row ids kept: only a read-back sees it.
+    The look before a load reads no row and must not call it gone; once a rebuild has written the
+    table, the next pass reads it back and only then ends it."""
+    s = system
+    clean = snapshot(s)
+
+    def one_value(rows):
+        r = list(rows[0])
+        r[1] = "changed outside"
+        return [tuple(r)] + rows[1:]
+    if s.backend == "local":                                                  # in place: same count, same row ids
+        con = sqlite3.connect(s.ws.storage.path)
+        with con:
+            col = [r[1] for r in con.execute('PRAGMA table_info("trips")')][1]
+            con.execute(f'UPDATE "trips" SET "{col}"=? WHERE rowid=(SELECT MIN(rowid) FROM "trips")',
+                        ("changed outside",))
+        con.close()
+    else:                                                                     # BigQuery: any write is a new table version
+        tamper(s, one_value)
+    s.svc.warehouse_tick(full_now=["trips"])
+    [inc] = [i for i in open_wh(s) if i["check_id"] == WC.CONTENT]
+    for _ in range(2):
+        doc = s.svc.warehouse_tick(only=["trips"], interval=False)             # as a load's look is
+        assert doc["tables"]["trips"]["tier"] == ("cheap" if s.backend == "local" else "full")
+        assert s.store.incident(inc["incident_id"])["status"] != "resolved"
+    out = s.svc.incident_action("rebuild_table", inc["incident_id"], channel="test")
+    assert s.af.runs[out["run_id"]]["state"] == "success" and snapshot(s) == clean
+    doc = s.svc.warehouse_tick(only=["trips"], interval=False)                 # a load since: read back
+    assert doc["tables"]["trips"]["tier"] == "full"
+    assert s.store.incident(inc["incident_id"])["resolution"] == "fix_verified" and open_wh(s) == []
+    doc = s.svc.warehouse_tick(only=["trips"], interval=False)
+    assert doc["tables"]["trips"]["tier"] == "cheap"                           # and not again and again
+
+
+def test_a_rebuild_started_at_once_is_not_started_again(system):
+    """Between a rebuild's start and its run being recorded the service may look: the request
+    says a run was started for it, so no second run is started."""
+    from pipeline_agent import service as SV
+    s = system
+    s.svc.airflow_status.put({"trips": {"last_run_state": "success"}})           # a status from before the start
+    rid = SV.start_rebuild(s.ws.root, "trips", {"decided_by": "a person", "decided_via": "test"},
+                           trigger=lambda pid: "rebuild__not_yet_recorded")
+    assert rid == "rebuild__not_yet_recorded"
+    assert SV.pending_requests(s.ws) == {} and s.svc.start_waiting_requests() == []

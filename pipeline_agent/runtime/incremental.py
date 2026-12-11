@@ -235,6 +235,21 @@ def write_request(folder: Path, pid: str, periods: list | None, by: str = "") ->
     return doc
 
 
+def mark_started(folder: Path, pid: str, request_id: str, run_id: str) -> None:
+    """A run was started for this request: nobody needs to start another for it."""
+    f = Path(folder) / f"{pid}.json"
+    try:
+        doc = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(doc, dict) or doc.get("id") != request_id:
+        return                                              # a newer request replaced it
+    doc["started_run"] = run_id
+    tmp = Path(folder) / f".{pid}.json.tmp"
+    tmp.write_text(json.dumps(doc, indent=1))
+    os.replace(tmp, f)
+
+
 # ------------------------------------------------------------------ the plan of a run
 @dataclass
 class Plan:

@@ -463,6 +463,7 @@ def _backfill(ws, a, ids) -> int:
         # (not "backfill__...": Airflow reads a run id's prefix as its type, and its scheduler
         # never starts a run of type backfill)
         af.trigger(pid, f"reprocess__{doc['id']}")
+        INC.mark_started(ws.state / "internal" / "backfill", pid, doc["id"], f"reprocess__{doc['id']}")
         print(f"  run reprocess__{doc['id']} started in Airflow")
     except afl.AirflowError as ex:
         print(f"  no run could be started now: {ex}")

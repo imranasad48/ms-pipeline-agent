@@ -390,8 +390,9 @@ class Lifecycle:
         return out
 
     def _reconcile(self, pid: str, src: str, period: str, findings: list, backlog: bool, cause: str,
-                   verifying: set) -> tuple[list, list]:
-        """Bring the incidents of one pipeline and source period in line with what was found."""
+                   verifying: set, unchecked=()) -> tuple[list, list]:
+        """Bring the incidents of one pipeline and source period in line with what was found.
+        ``unchecked``: checks not evaluated this time; their incidents are left as they are."""
         raised, gone = [], []
         existing = {i["check_id"]: i for i in self.store.incidents(
             "pipeline_id=? AND source_id=? AND period=?", (pid, src, period)) if not by_person(i)}
@@ -432,6 +433,8 @@ class Lifecycle:
                 self.store.update_incident(iid, fingerprint=fp, **evidence)
         found = {f["check_id"] for f in findings}
         for cid, cur in existing.items():
+            if cid not in found and cid in unchecked:
+                continue                        # not looked at this time: nothing is known of it
             if cid not in found and cur["incident_id"] in verifying:
                 continue                        # the fix removed it: the verify job resolves it as fix_verified
             if (cid not in found and cur["status"] == S.RESOLVED and cur.get("accepted_fingerprint")
@@ -1086,20 +1089,24 @@ class Lifecycle:
         return {"incident": self.store.incident(incident_id), "heal_jobs": out.heal_jobs}
 
     # ================================================================== the warehouse checks
-    def apply_warehouse(self, pipeline_id: str, findings: list, sources=()) -> PassSummary:
+    def apply_warehouse(self, pipeline_id: str, findings: list, sources=(), unchecked=()) -> PassSummary:
         """What the warehouse checks found for one pipeline's table (runtime/storage/watch.py).
         ``sources``: the tables that were looked at this time (a table not looked at -- a load of
         it in flight -- keeps its incidents as they are). Never healed, never backlog: a finding is
         told at once and waits for a person (the default), or is rebuilt from the sources when the
-        workspace's policy says so. While one is open, the pipeline's loads are held."""
+        workspace's policy says so. While one is open, the pipeline's loads are held. ``unchecked``:
+        {table source: checks this look did not make} (a look that read no row says nothing of the
+        content): their incidents stay as they are."""
         out = PassSummary()
+        unchecked = dict(unchecked or {})
         rebuild: list = []
         with self.store.tx() as con:
             by_src: dict = {}
             for f in findings:
                 by_src.setdefault(f["source_id"], []).append(f)
             for src in sorted(set(sources) | set(by_src)):
-                raised, gone = self._reconcile(pipeline_id, src, "-", by_src.get(src, []), False, "warehouse", set())
+                raised, gone = self._reconcile(pipeline_id, src, "-", by_src.get(src, []), False, "warehouse", set(),
+                                               unchecked=frozenset(unchecked.get(src) or ()))
                 for iid in gone:
                     self._warehouse_gone(self.store.incident(iid))
                 out.resolved += gone
