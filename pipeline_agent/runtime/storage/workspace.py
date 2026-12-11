@@ -10,6 +10,19 @@ workspace.yaml records the choice and where the tables are, never a key:
         live_dataset: pa_<workspace>_live
         test_dataset: pa_<workspace>_test
         expiry_days: 60                 # found by `pa storage test`; absent when tables are kept
+        raw_live_dataset: pa_<workspace>_raw_live          # the layers of dbt pipelines (docs/dbt.md);
+        raw_test_dataset: pa_<workspace>_raw_test          # these four names are the defaults
+        cleaned_live_dataset: pa_<workspace>_cleaned_live
+        cleaned_test_dataset: pa_<workspace>_cleaned_test
+
+THREE LAYERS, each with a live and a test area: ``raw`` (each source as delivered), ``cleaned`` (one
+typed table per source) and ``ready`` (the tables people use, the tables of Python pipelines, and
+the run record). ``ready`` is what a workspace always had: its live and test areas are the ones
+below. ``raw`` and ``cleaned`` are storages of their own beside it, made when a dbt pipeline first
+loads them:
+  local      <workspace>/warehouse/raw.db, cleaned.db; a test scope: test/<scope>.raw.db, .cleaned.db
+  bigquery   the four datasets above; companions bigquery_raw_live.db, bigquery_cleaned_live.db, and
+             test/<scope>.raw.bq.db, test/<scope>.cleaned.bq.db
 
 THE LIVE AREA is what scheduled and on-arrival loads write, and what every page and check reads.
   local      <workspace>/warehouse/warehouse.db
@@ -35,6 +48,10 @@ from . import Storage, open_storage
 
 BACKENDS = ("local", "bigquery")
 LIVE, TEST = "live", "test"
+RAW, CLEANED, READY = "raw", "cleaned", "ready"
+LAYERS = (RAW, CLEANED, READY)
+LAYER_TEXT = {RAW: "each source as it was delivered", CLEANED: "one typed table per source",
+              READY: "the tables people use, and the run record"}
 PROJECT_RE = re.compile(r"^[a-z][a-z0-9\-]{4,61}[a-z0-9]$")
 SCOPE_RE = re.compile(r"[^A-Za-z0-9_]+")
 
@@ -53,7 +70,32 @@ def config(ws) -> dict:
     slug = _slug(ws.name)
     bq.setdefault("live_dataset", f"pa_{slug}_live")
     bq.setdefault("test_dataset", f"pa_{slug}_test")
-    return {"backend": backend, "bigquery": bq}
+    warn = raw.get("query_warn_fraction", 0.5)
+    try:
+        warn = min(1.0, max(0.0, float(warn)))
+    except (TypeError, ValueError):
+        raise ValueError("workspace.yaml storage.query_warn_fraction must be a number between 0 and 1") from None
+    return {"backend": backend, "bigquery": bq, "query_warn_fraction": warn}
+
+
+def _layer(layer: str | None) -> str:
+    layer = layer or READY
+    if layer not in LAYERS:
+        raise ValueError(f"no such layer: {layer} (layers: {', '.join(LAYERS)})")
+    return layer
+
+
+def dataset_of(bq: dict, area: str, layer: str) -> str:
+    """The dataset of a layer's area: the one the settings name, else the ready area's name with
+    the layer in it (pa_<workspace>_live -> pa_<workspace>_raw_live)."""
+    ready = bq[f"{area}_dataset"]
+    if layer == READY:
+        return ready
+    named = bq.get(f"{layer}_{area}_dataset")
+    if named:
+        return str(named)
+    tail = f"_{area}"
+    return f"{ready[:-len(tail)]}_{layer}{tail}" if ready.endswith(tail) else f"{ready}_{layer}"
 
 
 def scope_name(scope: str) -> str:
@@ -63,40 +105,90 @@ def scope_name(scope: str) -> str:
     return s[:120]
 
 
-def _bigquery(ws, bq: dict, area: str, scope: str | None) -> Storage:
+def _bigquery(ws, bq: dict, area: str, scope: str | None, layer: str = READY) -> Storage:
     from .bigquery import BigQueryStorage
     if not bq.get("project"):
         raise ValueError("workspace.yaml names no BigQuery project: run `pa storage connect bigquery --project "
                          "<id> --location <location>` first")
+    mid = "" if layer == READY else f"{layer}_"
+    dot = "" if layer == READY else f".{layer}"
     if area == LIVE:
-        return BigQueryStorage(bq["project"], bq["live_dataset"], ws.warehouse_dir / "bigquery_live.db",
+        return BigQueryStorage(bq["project"], dataset_of(bq, LIVE, layer), ws.warehouse_dir / f"bigquery_{mid}live.db",
                                bq.get("location"), "", bq.get("expiry_days"))
     s = scope_name(scope)
-    return BigQueryStorage(bq["project"], bq["test_dataset"], ws.warehouse_dir / TEST / f"{s}.bq.db",
+    return BigQueryStorage(bq["project"], dataset_of(bq, TEST, layer), ws.warehouse_dir / TEST / f"{s}{dot}.bq.db",
                            bq.get("location"), f"{s}__", bq.get("expiry_days"))
 
 
-def storage(ws, area: str = LIVE, scope: str | None = None, backend: str | None = None) -> Storage:
-    """The storage of one area of the workspace (``scope`` names a try in the test area)."""
+def storage(ws, area: str = LIVE, scope: str | None = None, backend: str | None = None,
+            layer: str | None = None) -> Storage:
+    """The storage of one area of one layer of the workspace (``scope`` names a try in the test
+    area; ``layer`` defaults to ready, the layer a workspace always had)."""
     cfg = config(ws)
     backend = backend or cfg["backend"]
+    layer = _layer(layer)
     if area not in (LIVE, TEST):
         raise ValueError(f"no such area: {area}")
     if area == TEST and not scope:
         raise ValueError("the test area is used one scope at a time")
     if backend == "bigquery":
-        return _bigquery(ws, cfg["bigquery"], area, scope)
+        return _bigquery(ws, cfg["bigquery"], area, scope, layer)
     if area == LIVE:
-        return open_storage(ws.local_warehouse)
-    return open_storage(ws.warehouse_dir / TEST / f"{scope_name(scope)}.db")
+        return open_storage(ws.local_warehouse if layer == READY else ws.warehouse_dir / f"{layer}.db")
+    dot = "" if layer == READY else f".{layer}"
+    return open_storage(ws.warehouse_dir / TEST / f"{scope_name(scope)}{dot}.db")
 
 
-def live(ws) -> Storage:
-    return storage(ws, LIVE)
+def live(ws, layer: str | None = None) -> Storage:
+    return storage(ws, LIVE, layer=layer)
 
 
-def test(ws, scope: str) -> Storage:
-    return storage(ws, TEST, scope)
+def test(ws, scope: str, layer: str | None = None) -> Storage:
+    return storage(ws, TEST, scope, layer=layer)
+
+
+def live_layers(ws, used_only: bool = True) -> dict:
+    """{layer: its live storage}; with ``used_only`` only the layers that hold something (ready is
+    always one: it holds the run record)."""
+    out = {}
+    for layer in LAYERS:
+        st = live(ws, layer)
+        if layer == READY or not used_only or st.exists():
+            out[layer] = st
+    return out
+
+
+def sibling(st: Storage, ws, layer: str) -> Storage:
+    """The storage of another layer in the same area as ``st`` (the same test scope, or live)."""
+    area, scope, _ = locate(ws, st)
+    return storage(ws, area, scope, layer=layer)
+
+
+def locate(ws, st: Storage) -> tuple:
+    """(area, scope, layer) of a storage of this workspace, from its record file's name."""
+    f = Path(st.record_file)
+    for layer in LAYERS:
+        if Path(live(ws, layer).record_file).resolve() == f.resolve():
+            return LIVE, None, layer
+    if f.parent.name != TEST:
+        raise ValueError(f"{f.name} is not a storage of this workspace")
+    scope, layer = _scope_file(f.name)
+    return TEST, scope, layer
+
+
+def _scope_file(name: str) -> tuple:
+    """(scope, layer) a file of the test area belongs to; (None, None) for any other file."""
+    for suffix in ("-journal", "-wal", "-shm"):
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+    for end in (".bq.db", ".db"):
+        if name.endswith(end):
+            stem = name[:-len(end)]
+            for layer in (RAW, CLEANED):
+                if stem.endswith(f".{layer}"):
+                    return stem[:-len(layer) - 1], layer
+            return (stem, READY) if "." not in stem else (None, None)
+    return None, None
 
 
 def scopes(ws) -> list:
@@ -106,14 +198,9 @@ def scopes(ws) -> list:
         return []
     out = set()
     for p in folder.iterdir():
-        name = p.name
-        for suffix in ("-journal", "-wal"):
-            if name.endswith(suffix):
-                name = name[:-len(suffix)]
-        if name.endswith(".bq.db"):
-            out.add(name[:-6])
-        elif name.endswith(".db"):
-            out.add(name[:-3])
+        scope, _layer_ = _scope_file(p.name)
+        if scope:
+            out.add(scope)
     return sorted(out)
 
 
@@ -121,12 +208,14 @@ def clean(ws, scope: str) -> None:
     """Remove a scope of the test area, on whichever backend holds something for it."""
     s = scope_name(scope)
     folder = ws.warehouse_dir / TEST
-    if (folder / f"{s}.bq.db").exists() or config(ws)["backend"] == "bigquery":
-        try:
-            storage(ws, TEST, s, "bigquery").destroy()
-        except ValueError:                                    # no project connected: nothing can be there
-            pass
-    open_storage(folder / f"{s}.db").destroy()
+    for layer in LAYERS:
+        dot = "" if layer == READY else f".{layer}"
+        if (folder / f"{s}{dot}.bq.db").exists() or (layer == READY and config(ws)["backend"] == "bigquery"):
+            try:
+                storage(ws, TEST, s, "bigquery", layer).destroy()
+            except ValueError:                                # no project connected: nothing can be there
+                pass
+        open_storage(folder / f"{s}{dot}.db").destroy()
 
 
 def clean_all(ws) -> list:
@@ -155,7 +244,7 @@ def scratch_settings(ws_cfg: dict, backend: str | None = None) -> dict:
     are the original's."""
     raw = dict(ws_cfg.get("storage") or {})
     out = {"backend": backend or str(raw.get("backend") or "local")}
-    bq = {k: v for k, v in (raw.get("bigquery") or {}).items() if k not in ("live_dataset", "test_dataset")}
+    bq = {k: v for k, v in (raw.get("bigquery") or {}).items() if not k.endswith("_dataset")}
     if out["backend"] == "bigquery" and not bq.get("project"):
         raise ValueError("the workspace is not connected to a BigQuery project (`pa storage connect bigquery`)")
     if bq:
@@ -178,9 +267,12 @@ def remove_areas(ws, original) -> list:
     cfg, own = config(ws), config(original)
     if cfg["backend"] != "bigquery":
         return []
-    bq, keep = cfg["bigquery"], {own["bigquery"].get("live_dataset"), own["bigquery"].get("test_dataset")}
+    bq = cfg["bigquery"]
+    keep = {dataset_of(own["bigquery"], area, layer) for layer in LAYERS for area in (LIVE, TEST)}
     gone = []
-    for st, name in ((live(ws), bq["live_dataset"]), (storage(ws, TEST, "x"), bq["test_dataset"])):
+    areas = [(storage(ws, area, "x" if area == TEST else None, layer=layer), dataset_of(bq, area, layer))
+             for layer in LAYERS for area in (LIVE, TEST)]
+    for st, name in areas:
         if name in keep:
             raise RuntimeError(f"{name} belongs to the workspace this was copied from: not removed")
         if st.api.dataset() is not None:
@@ -215,7 +307,8 @@ def save(ws, backend: str | None = None, bigquery: dict | None = None):
     from ... import workspace as W
     cfg = config(ws)
     raw = dict(ws.cfg.get("storage") or {})
-    block = {"backend": backend or cfg["backend"]}
+    block = {**{k: v for k, v in raw.items() if k not in ("backend", "bigquery")},
+             "backend": backend or cfg["backend"]}
     bq = {**(raw.get("bigquery") or {}), **(bigquery or {})}
     bq = {k: v for k, v in bq.items() if v is not None}
     if bq:

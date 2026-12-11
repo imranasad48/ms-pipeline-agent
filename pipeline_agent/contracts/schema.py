@@ -23,7 +23,9 @@ ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "sources",
             "references", "steps", "validation_checks", "destination", "build", "change_log",
-            "orchestration", "quarantine", "optional_columns", "ignored_columns"}
+            "orchestration", "quarantine", "optional_columns", "ignored_columns", "kind", "models"}
+KINDS = ("python", "dbt")                      # contracts/kinds.py
+MODEL_LAYERS = ("cleaned", "ready")
 QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded")
 QUARANTINE_KEYS = {"id", "source", "rule", "column", "columns", "min", "max", "min_exclusive",
                    "max_exclusive", "parent", "min_run", "max_fraction", "description"}
@@ -440,6 +442,7 @@ def validate_contract(raw) -> list:
             e.at("destination.mode", f"must be one of {', '.join(LOAD_MODES)} (the default)")
         if "mode" in d and not runtime:
             e.at("destination.mode", "only for runtime contracts (with `orchestration`)")
+    _kind(e, raw, runtime)
     if "build" in raw:
         e.keys("build", raw["build"], BUILD_KEYS)
     if any(k in raw for k in ("quarantine", "optional_columns", "ignored_columns")) and not runtime:
@@ -450,6 +453,49 @@ def validate_contract(raw) -> list:
     if "change_log" in raw and not isinstance(raw["change_log"], list):
         e.at("change_log", "must be a list (one entry per contract version)")
     return e
+
+
+def _kind(e: _Errors, raw: dict, runtime: bool) -> None:
+    """`kind` (which kind of pipeline builds the table) and, for a dbt pipeline, `models` (the
+    tables it keeps in the cleaned and the ready layer)."""
+    kind = raw.get("kind", "python")
+    if "kind" in raw:
+        if not runtime:
+            e.at("kind", "only for runtime contracts (with `orchestration`)")
+        if kind not in KINDS:
+            e.at("kind", f"must be one of {', '.join(KINDS)} (python is the default)")
+    if "models" not in raw:
+        return
+    if kind != "dbt":
+        e.at("models", "only for a dbt pipeline (`kind: dbt`)")
+        return
+    models = raw["models"]
+    if not isinstance(models, dict):
+        e.at("models", "must be a mapping {cleaned: [table, ...], ready: [table, ...]}")
+        return
+    for k in models:
+        if k not in MODEL_LAYERS:
+            e.at(f"models.{k}", f"unknown layer (allowed: {', '.join(MODEL_LAYERS)}; raw holds one table per source)")
+    seen = set()
+    for layer in MODEL_LAYERS:
+        names = models.get(layer)
+        if names is None:
+            continue
+        if not isinstance(names, list) or not names:
+            e.at(f"models.{layer}", "must be a non-empty list of table names")
+            continue
+        for i, n in enumerate(names):
+            if not isinstance(n, str) or not ID_RE.match(n):
+                e.at(f"models.{layer}[{i}]", "must be a table name (letters, digits and underscores)")
+            elif n in seen:
+                e.at(f"models.{layer}[{i}]", f"{n!r} is named twice")
+            else:
+                seen.add(n)
+    d = raw.get("destination")
+    table = d.get("table") if isinstance(d, dict) else None
+    ready = models.get("ready")
+    if isinstance(ready, list) and ready and table not in ready:
+        e.at("models.ready", f"must name the destination table ({table!r})")
 
 
 def _containment(e: _Errors, raw: dict) -> None:

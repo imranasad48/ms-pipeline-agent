@@ -87,10 +87,11 @@ def is_live_file(root: Path, record_file) -> bool:
     from ... import workspace as W
     from . import workspace as SW
     try:
-        live = SW.live(W.load(root))
+        ws = W.load(root)
+        files = [Path(SW.live(ws, layer).record_file).resolve() for layer in SW.LAYERS]
     except Exception:                                         # noqa: BLE001
         return False
-    return Path(live.record_file).resolve() == Path(record_file).resolve()
+    return Path(record_file).resolve() in files
 
 
 def writes_here(storage) -> bool:

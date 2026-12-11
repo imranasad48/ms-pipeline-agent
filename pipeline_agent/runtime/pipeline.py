@@ -156,6 +156,16 @@ class Pipeline:
                 drop_build_table(loc.warehouse, table)
             raise
 
+    # what a run plans from and adds to its checks; a landing (runtime/landing.py) states its own
+    def _fingerprint(self, loc) -> str:
+        return INC.fingerprint(self, loc)
+
+    def _request(self, loc):
+        return INC.request_of(loc, self.id)
+
+    def _file_checks(self, raw, files) -> list:
+        return Q.check_results(raw, files)
+
     @staticmethod
     def _gate(loc):
         """The readiness rule of the workspace the run belongs to (none outside a workspace)."""
@@ -186,7 +196,7 @@ class Pipeline:
         # what this run reads (runtime/incremental.py)
         files = {sid: list_source(spec, loc.data_root, loc.restricted, gate) for sid, spec in specs.items()}
         state = INC.read_state(loc.warehouse, self.id)
-        plan = INC.make_plan(raw, specs, files, state, INC.fingerprint(self, loc), INC.request_of(loc, self.id),
+        plan = INC.make_plan(raw, specs, files, state, self._fingerprint(loc), self._request(loc),
                              INC.current_check(loc.warehouse, raw["destination"]["table"]), bool(loc.rewrite))
         for sid, fl in files.items():
             spec = specs[sid]
@@ -435,7 +445,7 @@ class Pipeline:
                                    loader=loader), files,
                            raw["destination"].get("load_time_column"), self.custom_checks)
         declared = list(raw.get("validation_checks") or [])
-        results = CK.run_all(declared, table, ctx, whole, INC.WHOLE_TABLE) + Q.check_results(raw, files)
+        results = CK.run_all(declared, table, ctx, whole, INC.WHOLE_TABLE) + self._file_checks(raw, files)
         undeclared = sorted(set(self.custom_checks) - {c["id"] for c in declared})
         for r in results:
             log(CK.format_line(r))

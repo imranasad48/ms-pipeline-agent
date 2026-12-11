@@ -69,16 +69,17 @@ def storage_for(ws, rel: str):
     the live area's, or a scope of the test area. Anything else is refused."""
     from .runtime.storage import workspace as SW
     rel = str(rel or "")
-    live = SW.live(ws)
-    if rel == live.record_file.name:
-        return live
+    for layer in SW.LAYERS:
+        live = SW.live(ws, layer)
+        if rel == live.record_file.name:
+            return live
     if rel.startswith("test/") and "/" not in rel[5:] and ".." not in rel:
         name = rel[5:]
-        for suffix in (".bq.db", ".db"):
-            if name.endswith(suffix):
-                st = SW.test(ws, name[:-len(suffix)])
-                if st.record_file.name == name:
-                    return st
+        scope, layer = SW._scope_file(name)
+        if scope:
+            st = SW.test(ws, scope, layer)
+            if st.record_file.name == name:
+                return st
     raise ValueError(f"{rel!r} is not a record file of this workspace")
 
 
@@ -203,9 +204,12 @@ class Api:
             if (method, path) == ("POST", "/internal/warehouse/look"):
                 b = body or {}
                 from .runtime.storage import workspace as SW
-                if str(b.get("file") or "") != SW.live(svc.ws).record_file.name:
+                layer = next((ly for ly in SW.LAYERS
+                              if str(b.get("file") or "") == SW.live(svc.ws, ly).record_file.name), None)
+                if layer is None:
                     return 200, {"findings": 0, "looked": False}          # only the live area is watched
-                t = str(b.get("table") or "")
+                from .runtime.storage import watch as WC
+                t = WC.key_of(layer, str(b.get("table") or ""))
                 doc = svc.warehouse_tick(only=[t], interval=False, full_now=[t] if b.get("full") else ())
                 return 200, {"looked": True, "findings": sum(len(p["findings"]) for p in doc["pipelines"].values())}
             if (method, path) == ("POST", "/internal/incidents/load-anyway"):

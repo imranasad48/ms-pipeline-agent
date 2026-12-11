@@ -59,6 +59,45 @@ def source_of(table: str) -> str:
     return f"table.{table}"
 
 
+def key_of(layer: str, table: str) -> str:
+    """The name a watched table goes by: its own in the ready layer (the layer a workspace always
+    had), ``<layer>.<table>`` in the others."""
+    return table if layer == "ready" else f"{layer}.{table}"
+
+
+def watched(ws) -> list:
+    """[(name, table, pipeline id, the live storage of its layer)] of every table the workspace's
+    pipelines keep, from the contracts as written: a Python pipeline's destination table, and a dbt
+    pipeline's raw, cleaned and ready tables. A table several pipelines keep (the raw and cleaned
+    table of a source they share) is listed once, under the first of them by id."""
+    from pathlib import Path
+
+    import yaml
+
+    from ...contracts import kinds as K
+    from ...contracts import shared as SH
+    from . import workspace as SW
+    out, seen, layers = [], set(), {}
+    for p in sorted(Path(ws.contracts).glob("*.yaml")):
+        try:
+            raw = SH.load(p) or {}
+        except (OSError, yaml.YAMLError, SH.SharedError):
+            continue
+        if "orchestration" not in raw:
+            continue
+        pid = str(raw.get("pipeline_id") or p.stem)
+        for layer, names in K.tables(raw).items():
+            for table in names:
+                name = key_of(layer, table)
+                if name in seen:
+                    continue
+                seen.add(name)
+                if layer not in layers:
+                    layers[layer] = SW.live(ws, layer)
+                out.append((name, table, pid, layers[layer]))
+    return sorted(out, key=lambda t: t[0])
+
+
 def table_of(source_id: str) -> str:
     return source_id.split(".", 1)[1] if source_id.startswith("table.") else ""
 
@@ -361,30 +400,29 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
     Storage page, in <workspace>/state/warehouse_checks.json."""
     import datetime as dt
 
-    from . import keep as KP
     now = time.time() if now is None else now
     t0 = time.monotonic()
     conf = settings(ws)
-    st = ws.storage
-    dests = KP.destinations(ws.contracts)
+    record = ws.storage                                # the run record: which runs are in flight
+    targets = watched(ws)
     old = read_state(ws)
     last_full = dict(old.get("last_full") or {})
     full_seen = dict(old.get("full_seen") or {})      # {table: the load identity its last read-back saw}
     confirm = set(confirm)
     tables = dict(old.get("tables") or {}) if only else {}
     out = {"pipelines": {}, "calls": 0}
-    if not st.exists():
-        expects = {}
-    else:
-        expects = expectations(st)
-    for table, pid in sorted(dests.items()):
-        if only is not None and table not in only:
+    expects_of = {}                                    # one read of each layer's expectations per pass
+    for name, real, pid, st in targets:
+        if only is not None and name not in only:
             continue
+        if id(st) not in expects_of:
+            expects_of[id(st)] = expectations(st) if st.exists() else {}
         at = dt.datetime.fromtimestamp(now).isoformat(timespec="seconds")
-        exp = expects.get(table)
+        exp = expects_of[id(st)].get(real)
         first = None                                   # the first look's read-back of a table not yet expected
-        if exp is None and not running(st, pid, airflow):
-            exp, adopted, calls, first = adopt(st, table)
+        table = name                                   # what the table is called in what a person reads
+        if exp is None and not running(record, pid, airflow):
+            exp, adopted, calls, first = adopt(st, real)
             out["calls"] += calls
             if adopted:
                 tables[table] = {"pipeline_id": pid, "at": at, "tier": "full", "calls": calls,
@@ -396,10 +434,10 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
         if exp is None:
             tables[table] = {"pipeline_id": pid, "at": at, "state": "not loaded since the checks began"}
             continue
-        if running(st, pid, airflow):
+        if running(record, pid, airflow):
             tables[table] = {"pipeline_id": pid, "at": at, "state": "a load is in flight: looked at next time"}
             continue
-        lk = cheap(st, table, exp)
+        lk = cheap(st, real, exp)
         out["calls"] += lk["calls"]
         due = table in full_now or (interval and now - float(last_full.get(table) or 0) >= conf["full_every_hours"] * 3600)
         # a table with an open finding only a read-back can see is read back again once a load has
@@ -410,7 +448,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
             deep = first
             last_full[table] = now
         elif lk["present"] and (lk["suspicious"] or due):
-            deep = full(st, table, exp, st.periods(table), lk.get("identity"))
+            deep = full(st, real, exp, st.periods(real), lk.get("identity"))
             out["calls"] += deep["calls"]
             last_full[table] = now
             if hasattr(st, "used"):
@@ -418,7 +456,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
                     st.used("rows listed", int(deep.get("rows") or 0), 0)
                 except Exception:                                 # noqa: BLE001  (counting never stops a check)
                     pass
-        if expectations(st).get(table) != (None if first is not None else exp) or running(st, pid, airflow):
+        if expectations(st).get(real) != (None if first is not None else exp) or running(record, pid, airflow):
             tables[table] = {"pipeline_id": pid, "at": at, "state": "a load landed while it was looked at: looked at "
                                                                    "next time"}
             continue

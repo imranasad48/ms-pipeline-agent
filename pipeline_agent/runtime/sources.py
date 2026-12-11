@@ -49,6 +49,54 @@ class SourceError(RuntimeError):
     """A source cannot be read as its contract declares."""
 
 
+# ------------------------------------------------------------------ a source as delivered (the raw layer)
+ROW, DELIVERY, UNPARSED = "_row", "_delivery", "_unparsed"
+RAW_META = (SOURCE_FILE, PERIOD, ROW, DELIVERY)
+
+
+def raw_text(v):
+    """One delivered value as the raw layer keeps it: its text, nothing interpreted. A null stays
+    null; text stays exactly as written (a null token too); a number, a truth value or a nested
+    value of a typed format is written the one way every reader of the raw table can rely on."""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        if math.isnan(v):
+            return None
+        return str(int(v)) if v.is_integer() and abs(v) < 1e15 else repr(v)
+    if isinstance(v, (dict, list)):
+        import json
+        return json.dumps(v, ensure_ascii=False, default=str)
+    return str(v)
+
+
+def raw_name(column) -> str:
+    """The name a delivered column has in the raw table: itself when it is an identifier, else its
+    letters and digits with every other character as an underscore."""
+    import re
+    name = re.sub(r"[^A-Za-z0-9_]", "_", str(column))
+    if not name or name[0].isdigit():
+        name = "c_" + name
+    return "c" + name if name.startswith("_") else name
+
+
+def raw_names(columns) -> dict:
+    """{delivered column: its raw name}; SourceError when two columns would share one (the raw
+    table cannot keep both under names that differ only in case or punctuation)."""
+    out, seen = {}, {}
+    for c in columns:
+        n = raw_name(c)
+        if n.lower() in seen:
+            raise SourceError(f"columns {seen[n.lower()]!r} and {c!r} would both be the raw column {n!r}")
+        seen[n.lower()] = c
+        out[c] = n
+    return out
+
+
 @dataclass
 class FileRead:
     """One file of a source as the reader saw it."""
@@ -282,6 +330,66 @@ class Sources:
             raise SourceError(f"unknown source {source_id!r}: this pipeline's contract declares "
                               f"{', '.join(self._specs) or 'none'}")
         return self._specs[source_id]
+
+    def as_delivered(self, source_id: str) -> pd.DataFrame:
+        """Every row of every ready file of the source exactly as it was delivered, for the raw
+        layer: every delivered column as text (``raw_text``), declared columns first, a declared
+        column no file delivered left out, nothing typed, cleaned or dropped; plus the file the row
+        came from, the period its name states, the row's place in the file and the file's content
+        digest (which delivery it is). A line a reader could not parse is a row too, with its text
+        in ``_unparsed`` and every other column empty (formats read line by line)."""
+        spec = self._spec(source_id)
+        if self._loader is not None and any(f.deferred for f in self._files.get(source_id, [])):
+            self._loader(source_id)
+        declared = list(spec.expected_schema)
+        files = []
+        for f in self._files.get(source_id, []):
+            if f.status in NOT_READY or f.status == REMOVED:
+                continue
+            if f.status not in ("ok", "empty"):
+                raise SourceError(f"{source_id}: {f.rel} is {f.status}" + (f" ({f.detail})" if f.detail else "")
+                                  + "; nothing of it can be landed as delivered")
+            files.append(f)
+        seen = []
+        for f in files:
+            for c in f.columns:
+                if c not in seen:
+                    seen.append(c)
+        cols = [c for c in declared if c in seen] + [c for c in seen if c not in declared]
+        names = raw_names(cols)
+        lines = spec.format == "jsonl"
+        data = {names[c]: [] for c in cols}
+        meta = {k: [] for k in RAW_META}
+        unparsed = []
+        for f in files:
+            for i, rec in enumerate(f.records):
+                for c in cols:
+                    data[names[c]].append(raw_text(rec.get(c)))
+                meta[SOURCE_FILE].append(f.rel), meta[PERIOD].append(f.period), meta[ROW].append(i)
+                meta[DELIVERY].append(f.digest)
+                unparsed.append(None)
+            for n, text in (f.corrupt if lines else []):
+                for c in cols:
+                    data[names[c]].append(None)
+                meta[SOURCE_FILE].append(f.rel), meta[PERIOD].append(f.period), meta[ROW].append(int(n))
+                meta[DELIVERY].append(f.digest)
+                unparsed.append(text)
+        clash = [n for n in data if n in RAW_META or n == UNPARSED]
+        if clash:
+            raise SourceError(f"{source_id}: delivered column(s) {clash} have a name the raw table keeps for itself")
+        frame = pd.DataFrame({**{k: pd.Series(v, dtype="string") for k, v in data.items()},
+                              SOURCE_FILE: pd.Series(meta[SOURCE_FILE], dtype="string"),
+                              PERIOD: pd.Series(meta[PERIOD], dtype="string"),
+                              ROW: pd.Series(meta[ROW], dtype="Int64"),
+                              DELIVERY: pd.Series(meta[DELIVERY], dtype="string")})
+        if lines:
+            frame[UNPARSED] = pd.Series(unparsed, dtype="string")
+        return frame
+
+    def delivered_columns(self, source_id: str) -> list:
+        """[(file, [columns it delivered])] of the ready files of a source that hold rows."""
+        return [(f.rel, list(f.columns)) for f in self._files.get(source_id, [])
+                if f.status == "ok" and f.records]
 
     def read_as_transform(self, source_id: str) -> pd.DataFrame:
         """The source as the transform last read it (same aliases and skip_unreadable), untyped:

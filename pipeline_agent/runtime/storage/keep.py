@@ -57,19 +57,29 @@ def _iso(t: float) -> str:
 def tick(ws, airflow=None, log=None, held=None, now: float | None = None) -> dict | None:
     """One look at the workspace's live tables. None when its storage keeps tables (nothing to do)."""
     from .. import incremental as INC
-    store = ws.storage
-    if not store.capabilities.tables_expire:
+    from . import watch as W
+    if not ws.storage.capabilities.tables_expire:
         return None
     log = log or (lambda *_: None)
     now = time.time() if now is None else now
-    dest = destinations(ws.contracts)
-    seen = store.presence(sorted(dest))                       # {table: {"present", "rows", "expires_ms"}}
-    now_ms = store.now_ms()
+    targets = W.watched(ws)                                   # every layer's tables, each with its storage
+    by_store: dict = {}
+    for name, real, pid, st in targets:
+        by_store.setdefault(id(st), (st, []))[1].append((name, real))
+    seen, expects = {}, {}
+    for st, names in by_store.values():
+        if len(names) and not st.exists() and st is not ws.storage:
+            continue                                          # a layer nothing was loaded into yet
+        got = st.presence(sorted(r for _, r in names))        # {table: {"present", "rows", "expires_ms"}}
+        exp = W.expectations(st)
+        for name, real in names:
+            seen[name], expects[name] = got.get(real), exp.get(real)
+    now_ms = ws.storage.now_ms()
     old = read(ws).get("missing") or {}
-    from . import watch as W
-    expects = W.expectations(store)
     missing, tables = {}, {}
-    for table, pid in sorted(dest.items()):
+    for table, real, pid, store in targets:
+        if table not in seen:
+            continue
         s = seen.get(table) or {"present": False}
         if s["present"]:
             left = (s["expires_ms"] - now_ms) / DAY_MS if s.get("expires_ms") else None
@@ -80,9 +90,9 @@ def tick(ws, airflow=None, log=None, held=None, now: float | None = None) -> dic
                            f"the sources by pipeline {pid}" + (f" (run {was['run_id']})" if was.get("run_id") else ""))
                 log(f"storage: {table} is back ({s.get('rows')} rows)")
             continue
-        if INC.loaded_digests(ws.warehouse, pid) is None and table not in old:
-            continue                                          # never loaded: nothing is missing
         exp = expects.get(table)
+        if exp is None and INC.loaded_digests(ws.warehouse, pid) is None and table not in old:
+            continue                                          # never loaded: nothing is missing
         if exp is not None and table not in old and not (exp.get("expires_ms") and now_ms >= int(exp["expires_ms"])
                                                          - W.EXPIRY_MARGIN_MS):
             continue                                          # removed before its expiry: the warehouse checks tell a person

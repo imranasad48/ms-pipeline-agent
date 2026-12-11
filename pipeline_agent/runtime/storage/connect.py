@@ -117,6 +117,9 @@ def check(ws, backend: str | None = None, log=None) -> dict:
         say(True, f"The tables are kept in a file on this machine: {ws.local_warehouse}.")
         ok = _probe_loads(store, say)
     writers = _writers(ws, backend, cfg, say) if ok else None
+    if ok and backend == cfg["backend"]:
+        for ln in layers_text(layers(ws)):
+            say(True, "Layer " + ln.strip() if not ln.startswith(" ") else "  " + ln.strip())
     doc = {"ok": bool(ok), "backend": backend, "at": dt.datetime.now().isoformat(timespec="seconds"),
            "lines": lines, "limits": limits, "expiry_days": expiry_days, "writers": writers}
     try:
@@ -237,6 +240,45 @@ def last_check(ws) -> dict | None:
         return None
 
 
+def layers(ws) -> list:
+    """The three layers of the workspace's storage, without using the network:
+    [{"layer", "holds", "live", "test", "used", "tables"}]."""
+    cfg = SW.config(ws)
+    bq = cfg["bigquery"]
+    out = []
+    for layer in SW.LAYERS:
+        if cfg["backend"] == "bigquery":
+            where = {a: f"dataset {bq.get('project')}.{SW.dataset_of(bq, a, layer)}" for a in (SW.LIVE, SW.TEST)}
+        else:
+            dot = "" if layer == SW.READY else f".{layer}"
+            where = {SW.LIVE: str(ws.local_warehouse if layer == SW.READY else ws.warehouse_dir / f"{layer}.db"),
+                     SW.TEST: str(ws.warehouse_dir / SW.TEST) + f"/<scope>{dot}.db"}
+        used, n = False, None
+        try:
+            st = SW.live(ws, layer)
+            used = st.exists()
+            if used:
+                from . import watch as W
+                n = len(W.expectations(st))
+        except Exception:                                     # noqa: BLE001  (not connected: nothing is used)
+            pass
+        out.append({"layer": layer, "holds": SW.LAYER_TEXT[layer], "live": where[SW.LIVE], "test": where[SW.TEST],
+                    "used": used, "tables": n})
+    return out
+
+
+def layers_text(rows: list) -> list:
+    out = []
+    for r in rows:
+        state = (f"{r['tables']} table(s) loaded" if r["used"] and r["tables"] is not None else
+                 "in use" if r["used"] else "nothing loaded yet" if r["layer"] == SW.READY else
+                 "not used yet (made when a dbt pipeline first loads it)")
+        out.append(f"{r['layer']:<8}{r['holds']}; {state}")
+        out.append(f"        live {r['live']}")
+        out.append(f"        test {r['test']}")
+    return out
+
+
 def describe(ws) -> dict:
     """What a person is shown about the workspace's storage, without using the network."""
     cfg = SW.config(ws)
@@ -272,6 +314,7 @@ def describe(ws) -> dict:
         other = (f"connected to project {bq['project']} ({bq.get('location') or 'default location'}), not in use"
                  if bq.get("project") else "not connected")
     return {"backend": cfg["backend"], "facts": facts, "areas": areas, "key": key, "tables": tables,
+            "layers": layers(ws), "query_warn_fraction": cfg["query_warn_fraction"],
             "bigquery_unused": other, "keep": kept,
             "usage": live.usage() if live is not None and live.exists() else [],
             "bigquery": {k: bq.get(k) for k in ("project", "location", "live_dataset", "test_dataset", "expiry_days")},
@@ -330,6 +373,7 @@ def text(doc: dict) -> list:
         out.append(f"  in the test area now: {', '.join(doc['test_scopes'])}")
     else:
         out.append("  the test area is clean")
+    out += ["  layer       " + ln for ln in layers_text(doc.get("layers") or [])]
     if f.get("run_record"):
         out.append(f"  run record  {f['run_record']}")
     for c in f.get("capabilities") or []:

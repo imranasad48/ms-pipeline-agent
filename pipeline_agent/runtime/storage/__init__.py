@@ -133,6 +133,10 @@ class Storage:
         """Has anything been stored here (is there a run record to read)?"""
         raise NotImplementedError
 
+    def ensure(self) -> None:
+        """Make the place this storage keeps its tables exist, where that has to be made (a
+        dataset); nothing to do where the first load makes it (a file)."""
+
     @property
     def name(self) -> str:
         """A short name for evidence and messages (never a secret)."""

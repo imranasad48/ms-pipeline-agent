@@ -776,6 +776,9 @@ class BigQueryStorage(Storage):
             d = self.api.create_dataset("pipeline-agent workspace tables")
         return d
 
+    def ensure(self) -> None:
+        self.ensure_dataset()
+
     def table_states(self) -> list:
         """What the read copy last knew of each table: [{table, rows, bytes, expires_ms, checked_at}]."""
         return [{"table": t, **{k: s[k] for k in ("rows", "bytes", "expires_ms", "checked_at")}}
