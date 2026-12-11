@@ -1,0 +1,116 @@
+"""What a row IS, independent of where it sits: the key of a row's content.
+
+A period's rows are found again by their content, never by their position in a table or a copy:
+re-fetching, reordering or rebuilding a copy cannot make a load keep a period's old rows or take
+away another period's. The storage records, for every period it loads (or for the whole table when
+it is not loaded by period), the multiset of its rows' keys (``_pa_period_rows``):
+
+    key          the first 8 bytes of BLAKE2b over the row's canonical values as JSON (the values
+                 every reader sees, storage/types.py, read under the column's stored type), as a
+                 signed 64-bit integer
+    keys         a period's keys, sorted, packed (8 bytes each) and compressed
+    fingerprint  BLAKE2b over the sorted keys: the same rows give the same fingerprint in any order
+
+Two rows with the same values have the same key. That is what a multiset is for: a period that
+loaded two equal rows owns two of them, and taking that period out removes exactly two.
+
+The whole-table fingerprint, and everything the warehouse checks compare, is derived from these.
+"""
+from __future__ import annotations
+
+import array
+import collections
+import hashlib
+import json
+import math
+import sys
+import zlib
+
+WHOLE = ""                                     # the "period" of a table that is not loaded by period
+
+
+def canon(value, local_type: str):
+    """A value as the local storage keeps it under ``local_type`` (TEXT, INTEGER, REAL)."""
+    if value is None:
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    t = (local_type or "").upper()
+    if t == "INTEGER":
+        if isinstance(value, bool):
+            return int(value)
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        return value
+    if t == "REAL":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        return value
+    if t == "TEXT":
+        if isinstance(value, bool):
+            return str(int(value))
+        return value if isinstance(value, str) else str(value)
+    return value
+
+
+def canon_row(row, types) -> tuple:
+    return tuple(canon(v, t) for v, t in zip(row, types))
+
+
+def key(row) -> int:
+    """The key of one canonical row."""
+    text = json.dumps(list(row), ensure_ascii=False, separators=(",", ":"), default=str)
+    return int.from_bytes(hashlib.blake2b(text.encode("utf-8"), digest_size=8).digest(), "big", signed=True)
+
+
+def keys_of(rows, types) -> list:
+    return [key(canon_row(r, types)) for r in rows]
+
+
+def pack(keys) -> bytes:
+    a = array.array("q", sorted(keys))
+    if sys.byteorder != "little":
+        a.byteswap()
+    return zlib.compress(a.tobytes(), 6)
+
+
+def unpack(blob) -> list:
+    if not blob:
+        return []
+    a = array.array("q")
+    a.frombytes(zlib.decompress(blob))
+    if sys.byteorder != "little":
+        a.byteswap()
+    return a.tolist()
+
+
+def fingerprint(keys) -> str:
+    """Order-independent: the same multiset of rows gives the same text."""
+    a = array.array("q", sorted(keys))
+    if sys.byteorder != "little":
+        a.byteswap()
+    return hashlib.blake2b(a.tobytes(), digest_size=16).hexdigest()
+
+
+def take(have: dict, wanted) -> list:
+    """Take the keys ``wanted`` (a multiset) out of ``have`` ({key: [positions]}) and return their
+    positions; ``KeyError`` naming how many were not there when the table does not hold them all."""
+    out, missing = [], 0
+    for k, n in collections.Counter(wanted).items():
+        got = have.get(k) or []
+        if len(got) < n:
+            missing += n - len(got)
+            continue
+        out.extend(got[:n])
+        have[k] = got[n:]
+    if missing:
+        raise KeyError(missing)
+    return out
+
+
+def index(rows_with_pos, types) -> dict:
+    """{key: [position, ...]} of (position, *values) rows."""
+    out: dict = {}
+    for r in rows_with_pos:
+        out.setdefault(key(canon_row(r[1:], types)), []).append(r[0])
+    return out

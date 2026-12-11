@@ -48,7 +48,8 @@ Seven tables, created on first use, written by the runtime only (pipelines never
 
 Dashboards read "the latest run of a pipeline" as the _pa_runs row with the greatest started_at
 for that pipeline_id, and join the other three tables on (pipeline_id, run_id). Every write is a
-short transaction with a busy timeout, so concurrent pipelines can record at the same time.
+short transaction of statements, applied by the one process that writes the record file
+(runtime/storage/owner.py): a pipeline task in the Airflow containers sends its statements there.
 """
 from __future__ import annotations
 
@@ -105,7 +106,8 @@ def storage(db):
 
 
 def connect(db) -> sqlite3.Connection:
-    """A read-write connection to the run record of the storage at ``db``."""
+    """A read-write connection to the run record of the storage at ``db`` (its writer only:
+    storage/owner.py)."""
     return storage(db).connect()
 
 
@@ -113,83 +115,70 @@ def ensure(con: sqlite3.Connection) -> None:
     con.executescript(DDL)
 
 
-def _write(db, fn) -> None:
-    storage(db).write(fn, ddl=DDL)
+def _exec(db, statements: list) -> None:
+    """Statements on the run record, in one transaction, by the process that writes it."""
+    storage(db).execute(statements, ddl=DDL)
 
 
 def start_run(db: Path, pid: str, run_id: str, *, contract_version, origin: str, table: str,
               load_mode: str = "full_refresh") -> None:
-    def w(con):
-        con.execute("DELETE FROM _pa_runs WHERE pipeline_id=? AND run_id=?", (pid, run_id))
-        con.execute("INSERT INTO _pa_runs (pipeline_id, run_id, contract_version, origin, status, phase, "
-                    "started_at, destination_table, load_mode) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (pid, run_id, contract_version, origin, "running", "extract", utc_now(), table,
-                     load_mode))
-        for t in TABLES[1:]:
-            con.execute(f"DELETE FROM {t} WHERE pipeline_id=? AND run_id=?", (pid, run_id))
-    _write(db, w)
+    st = [["DELETE FROM _pa_runs WHERE pipeline_id=? AND run_id=?", [pid, run_id]],
+          ["INSERT INTO _pa_runs (pipeline_id, run_id, contract_version, origin, status, phase, "
+           "started_at, destination_table, load_mode) VALUES (?,?,?,?,?,?,?,?,?)",
+           [pid, run_id, contract_version, origin, "running", "extract", utc_now(), table, load_mode]]]
+    st += [[f"DELETE FROM {t} WHERE pipeline_id=? AND run_id=?", [pid, run_id]] for t in TABLES[1:]]
+    _exec(db, st)
 
 
 def update_run(db: Path, pid: str, run_id: str, **fields) -> None:
     if not fields:
         return
     cols = ", ".join(f"{k}=?" for k in fields)
-
-    def w(con):
-        con.execute(f"UPDATE _pa_runs SET {cols} WHERE pipeline_id=? AND run_id=?",
-                    (*fields.values(), pid, run_id))
-    _write(db, w)
+    _exec(db, [[f"UPDATE _pa_runs SET {cols} WHERE pipeline_id=? AND run_id=?", [*fields.values(), pid, run_id]]])
 
 
 def record_reads(db: Path, pid: str, run_id: str, files: dict) -> int:
     """files: source_id -> [FileRead]. Returns total rows read."""
     total = sum(f.rows for fl in files.values() for f in fl)
-
-    def w(con):
-        con.execute("DELETE FROM _pa_run_sources WHERE pipeline_id=? AND run_id=?", (pid, run_id))
-        con.execute("DELETE FROM _pa_run_files WHERE pipeline_id=? AND run_id=?", (pid, run_id))
-        for sid, fl in files.items():
-            con.execute("INSERT INTO _pa_run_sources VALUES (?,?,?,?,?,?)",
-                        (pid, run_id, sid, len(fl), sum(f.rows for f in fl),
-                         sum(f.status not in ("ok", "empty") for f in fl)))
-            con.executemany("INSERT OR REPLACE INTO _pa_run_files VALUES (?,?,?,?,?,?,?,?)",
-                            [(pid, run_id, sid, f.rel, f.period, f.status, f.rows, f.size) for f in fl])
-        con.execute("UPDATE _pa_runs SET rows_read=? WHERE pipeline_id=? AND run_id=?", (total, pid, run_id))
-    _write(db, w)
+    st = [["DELETE FROM _pa_run_sources WHERE pipeline_id=? AND run_id=?", [pid, run_id]],
+          ["DELETE FROM _pa_run_files WHERE pipeline_id=? AND run_id=?", [pid, run_id]]]
+    for sid, fl in files.items():
+        st.append(["INSERT INTO _pa_run_sources VALUES (?,?,?,?,?,?)",
+                   [pid, run_id, sid, len(fl), sum(f.rows for f in fl), sum(f.status not in ("ok", "empty") for f in fl)]])
+        st.append(["INSERT OR REPLACE INTO _pa_run_files VALUES (?,?,?,?,?,?,?,?)",
+                   [[pid, run_id, sid, f.rel, f.period, f.status, f.rows, f.size] for f in fl], "many"])
+    st.append(["UPDATE _pa_runs SET rows_read=? WHERE pipeline_id=? AND run_id=?", [total, pid, run_id]])
+    _exec(db, st)
     return total
 
 
 def record_checks(db: Path, pid: str, run_id: str, results: list) -> None:
-    def w(con):
-        con.execute("DELETE FROM _pa_check_results WHERE pipeline_id=? AND run_id=?", (pid, run_id))
-        con.executemany("INSERT INTO _pa_check_results VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        [(pid, run_id, r.id, r.type, int(r.passed), r.rows_checked, r.failing_rows,
-                          json.dumps(r.sample, default=str), r.message, r.description) for r in results])
-        con.execute("UPDATE _pa_runs SET checks_total=?, checks_failed=? WHERE pipeline_id=? AND run_id=?",
-                    (len(results), sum(not r.passed for r in results), pid, run_id))
-    _write(db, w)
+    _exec(db, [
+        ["DELETE FROM _pa_check_results WHERE pipeline_id=? AND run_id=?", [pid, run_id]],
+        ["INSERT INTO _pa_check_results VALUES (?,?,?,?,?,?,?,?,?,?)",
+         [[pid, run_id, r.id, r.type, int(r.passed), r.rows_checked, r.failing_rows,
+           json.dumps(r.sample, default=str), r.message, r.description] for r in results], "many"],
+        ["UPDATE _pa_runs SET checks_total=?, checks_failed=? WHERE pipeline_id=? AND run_id=?",
+         [len(results), sum(not r.passed for r in results), pid, run_id]]])
 
 
 def record_quarantine(db: Path, pid: str, run_id: str, outcomes: list) -> None:
     """Rows set aside per rule in this run (runtime/quarantine.py `outcomes`)."""
-    def w(con):
-        con.execute("DELETE FROM _pa_run_quarantine WHERE pipeline_id=? AND run_id=?", (pid, run_id))
-        con.executemany("INSERT INTO _pa_run_quarantine VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        [(pid, run_id, o["rule_id"], o["rule"], o["source_id"], o["rows"], o["files"],
-                          o["worst_fraction"], o["max_fraction"], int(o["within_bound"])) for o in outcomes])
-    _write(db, w)
+    _exec(db, [
+        ["DELETE FROM _pa_run_quarantine WHERE pipeline_id=? AND run_id=?", [pid, run_id]],
+        ["INSERT INTO _pa_run_quarantine VALUES (?,?,?,?,?,?,?,?,?,?)",
+         [[pid, run_id, o["rule_id"], o["rule"], o["source_id"], o["rows"], o["files"],
+           o["worst_fraction"], o["max_fraction"], int(o["within_bound"])] for o in outcomes], "many"]])
 
 
 def replace_quarantine(db: Path, pid: str, run_id: str, entries: list) -> None:
     """The pipeline's quarantine rows become those of the run that just loaded (full refresh)."""
     at = utc_now()
-
-    def w(con):
-        con.execute("DELETE FROM _pa_quarantine WHERE pipeline_id=?", (pid,))
-        con.executemany("INSERT INTO _pa_quarantine VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        [(pid, run_id, q["rule_id"], q["rule"], q["reason"], q["source_id"], q["source_file"],
-                          q["period"], q["row"], q["original"], at) for q in entries])
-    _write(db, w)
+    _exec(db, [
+        ["DELETE FROM _pa_quarantine WHERE pipeline_id=?", [pid]],
+        ["INSERT INTO _pa_quarantine VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+         [[pid, run_id, q["rule_id"], q["rule"], q["reason"], q["source_id"], q["source_file"],
+           q["period"], q["row"], q["original"], at] for q in entries], "many"]])
 
 
 def record_table_state(db: Path, pid: str, run_id: str, table: str, contract_version=None) -> None:
@@ -199,22 +188,22 @@ def record_table_state(db: Path, pid: str, run_id: str, table: str, contract_ver
     info = st.info(table) or {}
     cols = json.dumps(info.get("columns") or [])
     size = st.size_bytes()
-
-    def w(con):
-        con.execute("INSERT OR REPLACE INTO _pa_table_states VALUES (?,?,?,?,?,?,?,?)",
-                    (pid, run_id, table, utc_now(), contract_version, cols,
-                     hashlib.sha1(cols.encode()).hexdigest()[:16], size))
-    _write(db, w)
+    _exec(db, [["INSERT OR REPLACE INTO _pa_table_states VALUES (?,?,?,?,?,?,?,?)",
+                [pid, run_id, table, utc_now(), contract_version, cols, hashlib.sha1(cols.encode()).hexdigest()[:16],
+                 size]]])
 
 
 def run_status(db: Path, pid: str, run_id: str) -> str | None:
-    con = connect(db)
-    try:
-        ensure(con)
+    st = storage(db)
+    if not st.exists():
+        return None
+
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_runs'").fetchone():
+            return None
         r = con.execute("SELECT status FROM _pa_runs WHERE pipeline_id=? AND run_id=?", (pid, run_id)).fetchone()
         return r[0] if r else None
-    finally:
-        con.close()
+    return st.read(q, timeout_s=30)
 
 
 def quarantine_rows(db: Path, pid: str, limit: int | None = None) -> list:

@@ -53,6 +53,50 @@ class StorageUnavailable(RuntimeError):
     """The storage could not be reached or read; the message says why in plain words."""
 
 
+CHECK = "\u0000the table's identity after the load\u0000"   # a statement parameter: filled in by the writer
+
+
+def check_statement(sql: str) -> None:
+    """A statement sent for the run record may only change the record's own tables."""
+    import re
+    m = re.match(r"\s*(INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS|"
+                 r"CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON)\s+\"?(\w+)", sql or "", re.I)
+    if not m or not m.group(2).startswith("_pa_"):
+        raise ValueError(f"not a statement on the run record: {str(sql)[:80]!r}")
+
+
+def run_statements(con, statements: list, check: str | None = None) -> None:
+    def fill(params):
+        return [check if p == CHECK else p for p in params]
+    for s in statements:
+        if len(s) > 2 and s[2] == "many":
+            con.executemany(s[0], [fill(p) for p in s[1]])
+        else:
+            con.execute(s[0], fill(s[1] if len(s) > 1 else []))
+
+
+def canonical_parts(frame, parts, kinds) -> list:
+    """[[period, rows]] of canonical values under the stored types of ``kinds`` (storage/types.py);
+    a table not loaded by period is one part, period ""."""
+    from . import rowkeys as RK
+    from . import types as T
+    local = [T.LOCAL[k] for _, k in kinds]
+
+    def rows(fr):
+        return [list(RK.canon_row(tuple(T.cell(v) for v in rec), local))
+                for rec in fr.itertuples(index=False, name=None)]
+    if parts is None:
+        return [[RK.WHOLE, rows(frame)]]
+    names = [c for c, _ in kinds]
+    out = []
+    for p in sorted(parts):
+        fr = parts[p]
+        if [str(c) for c in fr.columns] != names:
+            raise Changed(f"period {p} has other columns than the table")
+        out.append([p, rows(fr)])
+    return out
+
+
 @dataclass(frozen=True)
 class Capabilities:
     row_level: bool
@@ -95,12 +139,29 @@ class Storage:
         return str(self.address)
 
     # ---------------------------------------------------------------- the run record
-    def connect(self) -> sqlite3.Connection:
-        """A read-write connection to the run record (created when absent)."""
+    @property
+    def record_file(self) -> Path:
+        """The file on this machine that holds the run record (storage/owner.py: one writer)."""
         raise NotImplementedError
 
+    def connect(self) -> sqlite3.Connection:
+        """A read-write connection to the run record (created when absent). Only its writer uses
+        one (storage/owner.py); everyone else reads with ``read``."""
+        raise NotImplementedError
+
+    def writes_here(self) -> bool:
+        from . import owner
+        return owner.writes_here(self)
+
     def write(self, fn, ddl: str = "") -> None:
-        """``fn(con)`` in one short transaction on the run record (``ddl`` is ensured first)."""
+        """``fn(con)`` in one short transaction on the run record (``ddl`` is ensured first). Only
+        in the process that writes the record file; everyone else uses ``execute``."""
+        if not self.writes_here():
+            from .owner import Reported
+            raise Reported(f"this process does not write {self.record_file.name}: send statements with execute()")
+        self._write_here(fn, ddl)
+
+    def _write_here(self, fn, ddl: str = "") -> None:
         con = self.connect()
         try:
             if ddl:
@@ -109,6 +170,19 @@ class Storage:
                 fn(con)
         finally:
             con.close()
+
+    def execute(self, statements: list, ddl: str = "") -> None:
+        """Statements on the run record's ``_pa_`` tables, in one transaction: here when this
+        process writes the record file, else sent to the process that does (storage/owner.py).
+        A statement is [sql, params] or [sql, [params, ...], "many"]."""
+        statements = [list(s) for s in statements]
+        for s in statements:
+            check_statement(s[0])
+        if self.writes_here():
+            self._write_here(lambda con: run_statements(con, statements), ddl)
+        else:
+            from . import owner
+            owner.send(self, "write", {"ddl": ddl, "statements": statements})
 
     def read(self, fn, tables=(), timeout_s: float = 30.0):
         """``fn(con)`` on a consistent read-only view of the run record and of the destination
@@ -135,20 +209,86 @@ class Storage:
     def replace_table(self, table: str, frame, record=None, parts: dict | None = None,
                       load_time_column: str | None = None) -> int:
         """Swap the whole table in; a failure leaves the table as it was. With ``parts`` (period ->
-        frame, together the same rows as ``frame``) the rows are stored period by period.
-        ``record(con, ranges, identity)`` writes the caller's load state: ``ranges`` is
-        {period: (first row, last row, rows)}. Returns the rows now in the table."""
-        raise NotImplementedError
+        frame, together the same rows as ``frame``) the storage records which rows each period
+        loaded, by their content (storage/rowkeys.py). ``record`` is the caller's load state,
+        written with the table: statements (``execute``) in which the parameter ``CHECK`` stands
+        for the table's identity after the load, or, in the process that writes the record file,
+        ``record(con, periods, identity)`` with periods {period: {"rows", "fingerprint"}}.
+        Returns the rows now in the table."""
+        from . import types as T
+        cols = [str(c) for c in frame.columns]
+        from .local import check_names
+        check_names(table, cols)
+        kinds = T.kinds(frame, load_time_column)
+        doc = {"op": "table", "table": table, "columns": [list(k) for k in kinds],
+               "parts": canonical_parts(frame, parts, kinds)}
+        doc["warehouse"] = self._send_table(table, frame, parts, kinds)
+        return self._land_or_send(doc, record)
 
-    def replace_periods(self, table: str, parts: dict, old: dict, expect: str, record=None,
+    def replace_periods(self, table: str, parts: dict, expect: str, record=None,
                         load_time_column: str | None = None) -> int:
-        """Replace exactly these periods' rows (``old``: period -> (first row, last row) of the
-        rows it holds now) and leave every other row alone. ``Changed`` when the table's identity
-        is not ``expect``. ``record`` as for ``replace_table``."""
+        """Replace exactly these periods' rows -- found by their content, as the loads of those
+        periods recorded it -- and leave every other row alone. ``Changed`` when the table's
+        identity is not ``expect``, or when it does not hold the rows a period was loaded with.
+        ``record`` as for ``replace_table``."""
+        kinds = self._kinds_of(table, parts)
+        doc = {"op": "periods", "table": table, "expect": expect, "columns": [list(k) for k in kinds],
+               "parts": canonical_parts(None, parts, kinds)}
+        doc["warehouse"] = self._send_periods(table, parts, expect, kinds)
+        return self._land_or_send(doc, record)
+
+    def _kinds_of(self, table, parts) -> list:
+        """[(column, contract type)] of the table as stored (for a load of periods into it);
+        ``Changed`` when it is not there."""
         raise NotImplementedError
 
-    def period_rows(self, table: str, lo: int, hi: int):
-        """The rows a period holds, as a DataFrame (the range a load recorded for it)."""
+    def _send_table(self, table, frame, parts, kinds) -> dict:
+        """What a full load does to the warehouse itself, before its record file is written:
+        nothing where the record file IS the warehouse; a load job elsewhere. Returns what the
+        writer of the record file needs to know about it."""
+        return {}
+
+    def _send_periods(self, table, parts, expect, kinds) -> dict:
+        """As ``_send_table`` for a load of periods."""
+        return {}
+
+    def _land_or_send(self, doc: dict, record) -> int:
+        if callable(record):
+            if not self.writes_here():
+                raise TypeError("a load state given as a function can only be written by the record file's writer")
+            doc["record"] = []
+            return self.land(doc, record)
+        doc["record"] = [list(s) for s in (record or [])]
+        for s in doc["record"]:
+            check_statement(s[0])
+        if self.writes_here():
+            return self.land(doc)
+        from . import owner
+        return owner.send(self, "land", {"doc": doc})
+
+    def land(self, doc: dict, record_fn=None) -> int:
+        """Write what a load did into the record file (run by its writer only): the table or its
+        copy, which rows each period holds, and the load state, in one transaction."""
+        raise NotImplementedError
+
+    def periods(self, table: str) -> dict:
+        """What the loads recorded the table holds: {period: {"rows", "fingerprint", "keys"}}
+        (period "" for a table not loaded by period); {} when nothing is recorded."""
+        from . import rowkeys as RK
+
+        def q(con):
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_period_rows'").fetchone():
+                return {}
+            return {r[0]: {"rows": r[1], "fingerprint": r[2], "keys": RK.unpack(r[3])} for r in con.execute(
+                "SELECT period, rows, fingerprint, keys FROM _pa_period_rows WHERE table_name=?", (table,))}
+        try:
+            return self.read(q, timeout_s=30)
+        except FileNotFoundError:
+            return {}
+
+    def period_rows(self, table: str, period: str):
+        """The rows a period holds now, as a DataFrame, found by their content; None when the
+        table does not hold them all (the caller builds them again)."""
         raise NotImplementedError
 
     def fetch(self, table: str) -> tuple | None:

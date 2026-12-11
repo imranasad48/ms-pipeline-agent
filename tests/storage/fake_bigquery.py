@@ -43,6 +43,16 @@ class FakeProject:
     def api(self, project: str, dataset: str, location: str | None):
         return FakeApi(self, dataset, location)
 
+    def tamper(self, dataset: str, name: str, rows_fn=None, schema_fn=None) -> None:
+        """A change made to a table from outside the system (a person, another tool): its rows
+        (as the warehouse holds them, typed) and/or its schema, through ``fn(old) -> new``."""
+        t = self.datasets[dataset]["tables"][name]
+        if schema_fn is not None:
+            t["schema"], t["rows"] = schema_fn([tuple(c) for c in t["schema"]], list(t["rows"]))
+        if rows_fn is not None:
+            t["rows"] = [tuple(r) for r in rows_fn(list(t["rows"]))]
+        t["modified_ms"] = self.tick()
+
     def snapshot(self, dataset: str) -> dict:
         """Everything a dataset holds, for an exact before/after comparison."""
         d = self.datasets.get(dataset) or {"tables": {}}

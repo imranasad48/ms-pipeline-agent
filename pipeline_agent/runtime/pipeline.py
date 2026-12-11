@@ -379,7 +379,7 @@ class Pipeline:
     def _whole(self, loc, raw, files, built, state, loader):
         """The table as it will be after an incremental load: the periods left alone as they were
         built (kept beside the parse cache; else built again from the same files; else read back
-        from the destination) and the periods this run built."""
+        from the destination, found there by their content) and the periods this run built."""
         specs = self._specs(raw)
         ltc = raw["destination"].get("load_time_column")
         fp = (state["meta"] or {}).get("fingerprint") or ""
@@ -396,9 +396,8 @@ class Pipeline:
                         loader(sid)
                 fr = self._stamped(self._build(raw, self._alone(raw, files, p))[0], ltc, was["load_time"])
                 INC.save_part(loc, self.id, was["signature"], was["load_time"], fr)
-            if fr is None and was["rowid_lo"] is not None:
-                fr = M.storage(loc.warehouse).period_rows(raw["destination"]["table"], was["rowid_lo"],
-                                                          was["rowid_hi"])
+            if fr is None:                                    # the rows it holds, found by their content
+                fr = M.storage(loc.warehouse).period_rows(raw["destination"]["table"], p)
             if fr is not None:
                 frames.append(fr)
         return pd.concat(frames, ignore_index=True) if frames else built["table"]

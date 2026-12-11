@@ -53,8 +53,7 @@ def _probe_loads(store, say) -> bool:
                       key=repr)
     state = {}
 
-    def record(con, ranges, check):
-        state["ranges"] = {**state.get("ranges", {}), **ranges}
+    def record(con, periods, check):
         state["check"] = check
     ok = True
     try:
@@ -65,13 +64,13 @@ def _probe_loads(store, say) -> bool:
             if good else "A table was loaded but did not read back as it was written.")
         ok &= good
         b = frame(range(10, 14))
-        store.replace_periods("probe", {"p2": b}, state["ranges"], state["check"], record, "loaded_at")
+        store.replace_periods("probe", {"p2": b}, state["check"], record, "loaded_at")
         good = stored() == want(a, b)
         say(good, "New rows can be added to a table without touching the rows already there."
             if good else "Adding rows to a table did not leave the expected rows.")
         ok &= good
         c = frame(range(20, 22))
-        store.replace_periods("probe", {"p1": c}, state["ranges"], state["check"], record, "loaded_at")
+        store.replace_periods("probe", {"p1": c}, state["check"], record, "loaded_at")
         good = stored() == want(b, c)
         say(good, "Part of a table can be replaced and the rest stays as it was"
             + ("." if store.capabilities.row_level else " (done here by replacing the whole table in one step).")

@@ -136,57 +136,50 @@ def cloud(tmp_path, name="cloud"):
 
 
 def test_one_writer_of_the_read_copy_at_a_time_also_across_a_shared_folder(tmp_path, fake_project, monkeypatch):
-    """SQLite's locks are not seen between this machine and the Airflow containers; the turn is a
-    file that must not exist, which is."""
+    """SQLite's locks are not seen between this machine and the Airflow containers, so the two
+    sides must never both write the companion. Inside a container nothing writes it: a load runs
+    its BigQuery job and SENDS what it did; the service applies it. No lock or turn file exists."""
     import os
-    import threading
-    import time
-    from pipeline_agent.runtime.storage import StorageUnavailable
-    from pipeline_agent.runtime.storage import bigquery as BQ
-    st = SW.live(cloud(tmp_path))
-    inside, overlaps = [], []
+    from pipeline_agent import internal_api as IA
+    from pipeline_agent.runtime.storage import CHECK, owner
+    ws = cloud(tmp_path)
+    st = SW.live(ws)
+    st.replace_table("t", frame())                                      # this machine, no service: it writes
+    sent = []
+    apply = IA.storage_call
 
-    def writer(n):
-        for _ in range(20):
-            with BQ.Turn(st.companion):
-                inside.append(n)
-                if len(inside) > 1:
-                    overlaps.append(tuple(inside))
-                time.sleep(0.002)
-                inside.remove(n)
-    threads = [threading.Thread(target=writer, args=(n,)) for n in range(5)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert overlaps == [] and not BQ.Turn(st.companion).path.exists()
+    class Service:                                                      # the service's side of the internal API
+        def post(self, path, body):
+            sent.append((path, body["file"]))
+            os.environ.pop("PA_IN_CONTAINER", None)                     # (it runs on this machine)
+            try:
+                return apply(ws, path.rsplit("/", 1)[1], body)
+            finally:
+                os.environ["PA_IN_CONTAINER"] = "1"
+    monkeypatch.setenv("PA_IN_CONTAINER", "1")
+    monkeypatch.setattr(owner, "_client", lambda storage: Service())
+    real_connect, opened = type(st.copy).connect, []
 
-    with st.turn():                                                     # the same writer may take it again
-        with st.turn():
-            st.note("t", "seen", "nested")
-        assert st.turn().path.exists()
-    assert not st.turn().path.exists()
-
-    left = st.turn().path                                               # a writer that died left its turn behind
-    left.write_text("gone")
-    monkeypatch.setattr(BQ, "TURN_WAIT_S", 0.3)
-    got = []
-    t = threading.Thread(target=lambda: got.append(_try(st)))
-    t.start(); t.join()
-    assert got == ["unavailable"] and left.exists()                     # a live writer's turn is respected
-    old = time.time() - BQ.TURN_STALE_S - 5
-    os.utime(left, (old, old))
-    st.replace_table("t", frame())                                      # an old one is taken over
-    assert not left.exists() and len(st.rows("t")[1]) == 3
-
-
-def _try(st):
-    from pipeline_agent.runtime.storage import StorageUnavailable
-    try:
-        st.note("t", "seen", "x")
-        return "written"
-    except StorageUnavailable:
-        return "unavailable"
+    def connect(self):                                                  # who opens the file to write it
+        opened.append(os.environ.get("PA_IN_CONTAINER"))
+        return real_connect(self)
+    monkeypatch.setattr(type(st.copy), "connect", connect)
+    in_container = SW.live(ws)
+    assert not in_container.writes_here()
+    in_container.execute([], ddl="CREATE TABLE IF NOT EXISTS _pa_x (a)")
+    in_container.replace_table("t", frame(5), [["INSERT INTO _pa_x VALUES (?)", [CHECK]]])
+    in_container.note("t", "seen", "from a container")
+    with pytest.raises(Exception):
+        in_container.write(lambda con: None)                            # no direct write at all
+    assert [p for p, _ in sent] == ["/internal/storage/write", "/internal/storage/land", "/internal/storage/write"]
+    assert {f for _, f in sent} == {"bigquery_live.db"}
+    assert opened and set(opened) == {None}                             # only the service's side opened it
+    monkeypatch.delenv("PA_IN_CONTAINER")
+    assert len(st.rows("t")[1]) == 5
+    assert st.read(lambda con: con.execute("SELECT a FROM _pa_x").fetchone()[0]) == st.identity("t")
+    assert not list(tmp_path.rglob("*.turn"))
+    with pytest.raises(ValueError):                                     # only this workspace's record files
+        IA.storage_for(ws, "../../elsewhere.db")
 
 
 def test_a_read_copy_that_lost_a_table_fetches_it_again(tmp_path, fake_project):
@@ -203,63 +196,66 @@ def test_a_read_copy_that_lost_a_table_fetches_it_again(tmp_path, fake_project):
     assert st.presence(["t"])["t"]["present"]
 
 
-def test_a_copy_fetched_again_is_not_trusted_for_its_row_numbers(tmp_path, fake_project):
-    """A fetch numbers the copy's rows anew; the place a load recorded for each period then points
-    at other rows. The next load of one period left the period's old rows beside the new ones (a
-    live table that grew with every run). The table's identity now says the rows were renumbered:
-    a load of periods refuses, and the plan, seeing another identity, builds the whole table."""
+def test_a_copy_fetched_again_is_still_right_for_every_period(tmp_path, fake_project):
+    """A fetch numbers the copy's rows anew. A load used to find a period at the place it had
+    recorded, which then held other rows: it kept the period's old rows beside the new ones (a
+    live table that grew with every run). A period is now found by what its rows are, so a load
+    after a fetch replaces exactly that period's rows."""
     import sqlite3
-    from pipeline_agent.runtime.storage import Changed
     from pipeline_agent.runtime.storage import bigquery as BQ
     st = SW.live(cloud(tmp_path))
     seen = {}
-    st.replace_table("t", pd.concat([frame(), frame()]), lambda con, ranges, ident: seen.update(r=dict(ranges), i=ident),
-                     {"p1": frame(), "p2": frame()})
-    assert st.identity("t") == seen["i"]
+    p1, p2 = frame(), frame().assign(v=["a", "b", "c"])
+    st.replace_table("t", pd.concat([p1, p2]), lambda con, periods, ident: seen.update(i=ident), {"p1": p1, "p2": p2})
     con = sqlite3.connect(st.companion)
     con.execute('DROP TABLE "t"')
     con.commit()
     con.close()
     BQ._CHECKED.clear()
     assert st.refresh(["t"], max_age=0) == {"t": "fetched"}
-    assert st.identity("t") != seen["i"] and st.identity("t").startswith(seen["i"])
+    assert st.identity("t") == seen["i"]                                 # the same table: nothing to rebuild
     BQ._CHECKED.clear()
     assert st.refresh(["t"], max_age=0) == {"t": "same"}                # and it is not fetched over and over
-    with pytest.raises(Changed):
-        st.replace_periods("t", {"p1": frame()}, {p: v[:2] for p, v in seen["r"].items()}, seen["i"])
-    assert len(st.rows("t")[1]) == 6
-    st.replace_table("t", pd.concat([frame(), frame()]), lambda con, ranges, ident: seen.update(r=dict(ranges), i=ident),
-                     {"p1": frame(), "p2": frame()})
-    assert st.identity("t") == seen["i"]                                # a whole load is trusted again
-    st.replace_periods("t", {"p1": frame()}, {p: v[:2] for p, v in seen["r"].items()}, seen["i"])
-    assert len(st.rows("t")[1]) == 6
+    new = frame().assign(v=["x", "y", "z"])
+    st.replace_periods("t", {"p1": new}, seen["i"], lambda con, periods, ident: seen.update(i=ident))
+    assert sorted(r[1] for r in st.rows("t")[1]) == ["a", "b", "c", "x", "y", "z"]
+    assert sorted(r[1] for r in st.fetch("t")[1]) == ["a", "b", "c", "x", "y", "z"]
 
 
-def test_a_reader_does_not_fetch_a_table_a_load_is_still_writing(tmp_path, fake_project, monkeypatch):
-    """The load has written BigQuery and not yet its copy: to a reader that looks exactly like a
-    copy that is behind. It fetched, renumbering the rows under the load. A load holds the turn
-    from its first write to its last; the reader waits, looks again, and otherwise uses the copy."""
+def test_a_reader_that_fetches_while_a_load_is_between_its_two_writes_changes_nothing(tmp_path, fake_project,
+                                                                                      monkeypatch):
+    """W2's interleaving: the load had written BigQuery and not yet its copy, a reader fetched the
+    table into the copy, and the next load of a period then kept the period's old rows. The reader
+    still fetches (it is a copy); the load lands after it, and the next load is still exact."""
     import threading
+    import tests.storage.fake_bigquery as FB
     from pipeline_agent.runtime.storage import bigquery as BQ
+    from tests.storage.test_storage_contract import frame
     ws = cloud(tmp_path)
     st, reader = SW.live(ws), SW.live(ws)
-    st.replace_table("t", frame())
-    monkeypatch.setattr(BQ, "BUSY_WAIT_S", 0.2)
-    fetched = []
-    monkeypatch.setattr(type(reader), "_fetch_into_copy", lambda self, t, info: fetched.append(t))
-    real, got = st.api.get_table, []
-    state = {"n": 0}
+    state = {}
 
-    def get_table(name):                                                 # the load's look at what it wrote
-        state["n"] += 1
-        if state["n"] == 1:                                              # BigQuery is written, the copy is not yet
+    def record(con, periods, ident):
+        state["i"] = ident
+    parts = {"p1": frame(2, 0), "p2": frame(3, 2), "p3": frame(2, 5)}
+    st.replace_table("t", pd.concat(list(parts.values()), ignore_index=True), record, parts)
+    real_rows = FB.FakeApi.rows
+    monkeypatch.setattr(FB.FakeApi, "rows", lambda self, name: iter(list(real_rows(self, name))[::-1]))
+    real, got, jobs = st.api.get_table, [], fake_project.jobs
+
+    def get_table(name):
+        if jobs and jobs[-1][0] == "replace" and not got:               # BigQuery is written, the copy is not yet
             BQ._CHECKED.clear()
             t = threading.Thread(target=lambda: got.append(reader.refresh(["t"], max_age=0)))
             t.start(); t.join()
         return real(name)
     monkeypatch.setattr(st.api, "get_table", get_table)
-    st.replace_table("t", frame(5))
-    assert got == [{"t": "busy"}] and fetched == []
+    jobs.clear()
+    st.replace_periods("t", {"p1": frame(3, 20)}, state["i"], record)
+    monkeypatch.setattr(st.api, "get_table", real)
+    assert got == [{"t": "fetched"}]
+    st.replace_periods("t", {"p1": frame(1, 30)}, st.identity("t"), record)
+    want = sorted(["r30", "r2", "r3", "r4", "r5", "r6"])
+    assert sorted(r[0] for r in st.fetch("t")[1]) == want
     BQ._CHECKED.clear()
-    assert reader.refresh(["t"], max_age=0) == {"t": "same"} and fetched == []
-    assert len(reader.rows("t")[1]) == 5
+    assert sorted(r[0] for r in reader.rows("t")[1]) == want

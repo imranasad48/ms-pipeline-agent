@@ -36,9 +36,12 @@ x-airflow-common: &airflow-common
       source: @@DATA_ROOT@@
       target: /opt/pa/data
       read_only: true
+    # The warehouse folder is read-only here: the service on the host is the one process that
+    # writes its files; a pipeline task sends what it loaded (runtime/storage/owner.py).
     - type: bind
       source: @@WAREHOUSE_DIR@@
       target: /opt/pa/warehouse
+      read_only: true
     - type: bind
       source: @@WS_YAML@@
       target: /opt/pa/workspace/workspace.yaml

@@ -238,7 +238,8 @@ histories begin with the first load after this table existed.
 |---|---|---|
 | `_pa_load_state` | pipeline | load mode, fingerprint of code and contract, `proof` (`ok` or what differed), the table's columns and identity as loaded, the last backfill request answered, the last full rebuild |
 | `_pa_load_files` | file the table is loaded from | source, file, period, content digest, status, rows, when it was ready |
-| `_pa_load_periods` | loaded period (incremental) | rowid range, rows, the run that loaded it, its load time |
+| `_pa_load_periods` | loaded period (incremental) | rows, the run that loaded it, its load time |
+| `_pa_period_rows` | period of a table (period `""` for a table not loaded by period) | the rows' count, an order-independent fingerprint of their content, and the multiset of their content keys (`runtime/storage/rowkeys.py`) |
 | `_pa_run_plans` | run | `kind` (`full`, `periods`, `none`, `together`), the reason, periods processed and left, new files, files not ready, files parsed and taken from the cache, seconds from the newest new file being ready to its rows being loaded |
 | `_pa_run_periods` | period a run processed | rows, why (`<file> is new`, `changed`, `backfill requested`), when its newest file was ready |
 
@@ -279,8 +280,8 @@ states (a day, an hour, an ISO week). In incremental mode the table is the union
 period produces when its files are processed alone, with every undated source read whole:
 
 * a run builds only the periods with a ready file that is new or changed, replaces exactly those
-  periods' rows in the destination in **one transaction** (each period's rows are one range of
-  rowids, `_pa_load_periods`), and records what it processed and how many periods it left
+  periods' rows in the destination in **one transaction** and records what it processed and how
+  many periods it left
   (`_pa_run_plans`, `_pa_run_periods`). With nothing new it reads nothing and changes nothing;
 * a corrected file reprocesses its period. A file that was loaded and is not ready any more is left
   out, and its period is rebuilt without it, exactly as a full rebuild leaves it out;
@@ -288,9 +289,25 @@ period produces when its files are processed alone, with every undated source re
   (`pa pipelines backfill <id> --periods <period>`) or the table is rebuilt in full;
 * the table is **rebuilt in full** on the first load, when the pipeline's code or its contract
   changed (so every applied proposal and every replaced pipeline), when a source that is not
-  dated changed, when the destination is not as the last load left it (rows and rowids are
+  dated changed, when the destination is not as the last load left it (its identity is
   checked), when a period's frame does not fit the table as loaded (other columns or types), and
   on request (`pa pipelines backfill <id>`).
+
+**A period's rows are found by what they are, never by where they sit.** Every load records, with
+the table and in the same transaction, a content key of each row of each period (8 bytes of a
+BLAKE2b hash of the row's canonical values) in `_pa_period_rows`. Replacing a period takes out
+exactly those rows, as a multiset, wherever they are: a table that was rebuilt, reordered, copied
+or fetched again is still replaced period by period correctly. A table that no longer holds the
+rows a period was loaded with is not loaded into at all (`Changed`): the next run rebuilds it.
+
+**One writer per record file.** The run record and, on a remote warehouse, the read copy live in
+one SQLite file per area (`warehouse/<backend>_live.db`, `warehouse/test/<scope>.db`). Exactly one
+process writes each: the service for the live area while it runs, otherwise the process that uses
+it. Airflow's containers mount the warehouse folder read-only and never open these files for
+writing: a load in a container does its warehouse part (the load job) itself and sends what is to
+be recorded -- the period keys, the load state, the run's rows -- to the service's internal API
+(`/internal/storage/land`, `/write`, `/refresh`), which writes it in one transaction. No lock or
+turn file crosses the Docker file share.
 
 **Incremental is granted by proof, never declared.** `pa pipelines load-mode <id> incremental` runs
 the independence test on the workspace's whole history: the table built from all files together

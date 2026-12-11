@@ -14,8 +14,9 @@ every period produces when its files are processed ALONE (with every undated sou
   * a run processes only the periods with a ready file that is new or changed (or that lost a
     loaded file to "not ready": the file is left out, exactly as a full rebuild leaves it out),
     replaces exactly those periods' rows in the destination in ONE transaction, and leaves every
-    other row alone. Each period's rows occupy one range of rowids, recorded in
-    ``_pa_load_periods``;
+    other row alone. A period's rows are found by their content: the storage records the keys of
+    the rows each period loaded (runtime/storage/rowkeys.py), so no copy, reordering or rebuild
+    of the table can make a load keep a period's old rows or take another period's;
   * a removed file changes nothing by itself: its period is not reprocessed until something else
     asks for it (a changed file of the period, a backfill, a full rebuild);
   * a FULL REBUILD happens on the first load, when the pipeline's code or contract changed, when a
@@ -63,7 +64,8 @@ from .storage.local import table_check  # noqa: F401  (the local storage's ident
 from .sources import NOT_READY, REMOVED, FileRead
 
 FULL, INCREMENTAL = "full_refresh", "incremental"
-ENGINE = "1"                                   # a change to how periods are stored forces a full rebuild
+ENGINE = "2"                                   # a change to how periods are stored forces a full rebuild
+                                               # (2: periods found by content, not by row number)
 WHOLE_TABLE = ("row_count", "unique", "custom")
 NAMED = 5                                      # periods named when the proof fails
 
@@ -163,24 +165,26 @@ def signature(fp: str, period: str, files: dict, specs: dict) -> str:
 def read_state(db: Path, pid: str) -> dict:
     """{"meta": row or None, "periods": {period: row}, "files": {(source_id, file): row}}"""
     out = {"meta": None, "periods": {}, "files": {}}
-    if not M.storage(db).exists():
+    st = M.storage(db)
+    if not st.exists():
         return out
     import sqlite3
-    con = M.connect(db)
-    try:
+
+    def q(con):
         con.row_factory = sqlite3.Row
         have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "_pa_load_state" not in have:
             return out
         r = con.execute("SELECT * FROM _pa_load_state WHERE pipeline_id=?", (pid,)).fetchone()
-        out["meta"] = dict(r) if r else None
-        out["periods"] = {r["period"]: dict(r) for r in con.execute(
-            "SELECT * FROM _pa_load_periods WHERE pipeline_id=?", (pid,))}
-        out["files"] = {(r["source_id"], r["file"]): dict(r) for r in con.execute(
-            "SELECT * FROM _pa_load_files WHERE pipeline_id=?", (pid,))}
+        return {"meta": dict(r) if r else None,
+                "periods": {r["period"]: dict(r) for r in con.execute(
+                    "SELECT * FROM _pa_load_periods WHERE pipeline_id=?", (pid,))},
+                "files": {(r["source_id"], r["file"]): dict(r) for r in con.execute(
+                    "SELECT * FROM _pa_load_files WHERE pipeline_id=?", (pid,))}}
+    try:
+        return st.read(q, timeout_s=60)
+    except FileNotFoundError:
         return out
-    finally:
-        con.close()
 
 
 def loaded_digests(db: Path, pid: str) -> dict | None:
@@ -514,101 +518,95 @@ def _file_rows(pid: str, run_id: str, files: dict, at: str, only_periods=None, s
     return out
 
 
-def _state_row(con, pid, table, mode, plan: Plan, columns_json, run_id, at, full: bool, check: str) -> None:
-    old = con.execute("SELECT request_id, full_run_id, full_at FROM _pa_load_state WHERE pipeline_id=?",
-                      (pid,)).fetchone() or (None, None, None)
-    con.execute("INSERT OR REPLACE INTO _pa_load_state VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, table, mode, plan.fingerprint, plan.proof, columns_json, check,
-                 plan.request_id or old[0], run_id if full else old[1], at if full else old[2], run_id, at))
+def _state_statement(pid, table, mode, plan: Plan, columns_json, run_id, at, full: bool) -> list:
+    """The load state row; the table's identity is filled in by the writer (storage ``CHECK``)."""
+    from .storage import CHECK
+    old = "(SELECT {} FROM _pa_load_state WHERE pipeline_id=?)"
+    cols = "?" if full else old.format("columns_json")
+    frun = "?" if full else old.format("full_run_id")
+    fat = "?" if full else old.format("full_at")
+    sql = (f"INSERT OR REPLACE INTO _pa_load_state VALUES (?,?,?,?,?,{cols},?,COALESCE(?, {old.format('request_id')}),"
+           f"{frun},{fat},?,?)")
+    params = [pid, table, mode, plan.fingerprint, plan.proof]
+    params += [columns_json] if full else [pid]
+    params += [CHECK, plan.request_id, pid]
+    params += [run_id, at] if full else [pid, pid]
+    params += [run_id, at]
+    return [sql, params]
 
 
-def _quarantine(con, pid: str, run_id: str, entries: list, at: str, periods=None) -> None:
-    if periods is None:
-        con.execute("DELETE FROM _pa_quarantine WHERE pipeline_id=?", (pid,))
-    else:
-        con.executemany("DELETE FROM _pa_quarantine WHERE pipeline_id=? AND period=?", [(pid, p) for p in periods])
-    con.executemany("INSERT INTO _pa_quarantine VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    [(pid, run_id, q["rule_id"], q["rule"], q["reason"], q["source_id"], q["source_file"],
-                      q["period"], q["row"], q["original"], at) for q in entries])
+def _quarantine(pid: str, run_id: str, entries: list, at: str, periods=None) -> list:
+    st = ([["DELETE FROM _pa_quarantine WHERE pipeline_id=?", [pid]]] if periods is None else
+          [["DELETE FROM _pa_quarantine WHERE pipeline_id=? AND period=?", [[pid, p] for p in periods], "many"]])
+    st.append(["INSERT INTO _pa_quarantine VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               [[pid, run_id, q["rule_id"], q["rule"], q["reason"], q["source_id"], q["source_file"],
+                 q["period"], q["row"], q["original"], at] for q in entries], "many"])
+    return st
 
 
 def load_full(db, pid: str, run_id: str, table: str, together: pd.DataFrame, parts: dict | None,
               sigs: dict, plan: Plan, files: dict, entries: list, load_time: str | None,
               load_time_column: str | None = None) -> int:
     """Swap the whole table in, through the storage at ``db``. With ``parts`` (the proof held) the
-    rows are stored period by period, each period in one range of rows; without, the table built
-    from all files together is stored as it is. The storage writes the load state and the
-    quarantine with the table: in the same transaction where it can (``atomic_run_record``), right
-    after the load where it cannot."""
+    storage records which rows each period holds; without, the table built from all files
+    together is stored as it is. The load state and the quarantine are written with the table: in
+    the same transaction where the storage can (``atomic_run_record``), right after the load where
+    it cannot."""
     st = M.storage(db)
     at = M.utc_now()
-    st.write(lambda con: None, ddl=M.DDL + DDL)
     columns_json = json.dumps(_columns(together, st, load_time_column))
-
-    def record(con, ranges, check):
-        con.execute("DELETE FROM _pa_load_periods WHERE pipeline_id=?", (pid,))
-        con.executemany("INSERT INTO _pa_load_periods VALUES (?,?,?,?,?,?,?,?,?)",
-                        [(pid, p, sigs.get(p), lo, hi, n, run_id, at, load_time) for p, (lo, hi, n) in ranges.items()])
-        con.execute("DELETE FROM _pa_load_files WHERE pipeline_id=?", (pid,))
-        con.executemany("INSERT OR REPLACE INTO _pa_load_files VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        _file_rows(pid, run_id, files, at))
-        _quarantine(con, pid, run_id, entries, at)
-        _state_row(con, pid, table, plan.mode, plan, columns_json, run_id, at, True, check)
+    record = [["DELETE FROM _pa_load_periods WHERE pipeline_id=?", [pid]],
+              ["INSERT INTO _pa_load_periods VALUES (?,?,?,?,?,?,?,?,?)",
+               [[pid, p, sigs.get(p), None, None, len(fr), run_id, at, load_time] for p, fr in sorted((parts or {}).items())],
+               "many"],
+              ["DELETE FROM _pa_load_files WHERE pipeline_id=?", [pid]],
+              ["INSERT OR REPLACE INTO _pa_load_files VALUES (?,?,?,?,?,?,?,?,?,?)",
+               [list(r) for r in _file_rows(pid, run_id, files, at)], "many"]]
+    record += _quarantine(pid, run_id, entries, at)
+    record.append(_state_statement(pid, table, plan.mode, plan, columns_json, run_id, at, True))
+    st.execute([], ddl=M.DDL + DDL)
     return st.replace_table(table, together, record, parts, load_time_column)
 
 
 def load_periods(db, pid: str, run_id: str, table: str, parts: dict, sigs: dict, plan: Plan,
                  files: dict, specs: dict, entries: list, load_time: str | None, expect_check: str,
                  load_time_column: str | None = None) -> int:
-    """Replace exactly the processed periods' rows, through the storage at ``db``, with the load
-    state. ``Changed`` when the table is not as the plan saw it."""
+    """Replace exactly the processed periods' rows (found by their content), through the storage
+    at ``db``, with the load state. ``Changed`` when the table is not as the plan saw it."""
     st = M.storage(db)
     at = M.utc_now()
-    st.write(lambda con: None, ddl=M.DDL + DDL)
-    con = st.connect()
-    try:
-        old = {r[0]: (r[1], r[2]) for r in con.execute(
-            "SELECT period, rowid_lo, rowid_hi FROM _pa_load_periods WHERE pipeline_id=?", (pid,))}
-    finally:
-        con.close()
-
-    def record(con, ranges, check):
-        for p, (lo, hi, n) in ranges.items():
-            con.execute("INSERT OR REPLACE INTO _pa_load_periods VALUES (?,?,?,?,?,?,?,?,?)",
-                        (pid, p, sigs.get(p), lo, hi, n, run_id, at, load_time))
-            con.execute("DELETE FROM _pa_load_files WHERE pipeline_id=? AND period=?", (pid, p))
-        con.executemany("INSERT OR REPLACE INTO _pa_load_files VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        _file_rows(pid, run_id, files, at, set(parts), specs))
-        _quarantine(con, pid, run_id, entries, at, sorted(parts))
-        cj = con.execute("SELECT columns_json FROM _pa_load_state WHERE pipeline_id=?", (pid,)).fetchone()
-        _state_row(con, pid, table, plan.mode, plan, cj[0] if cj else None, run_id, at, False, check)
-    return st.replace_periods(table, parts, old, expect_check, record, load_time_column)
+    record = [["INSERT OR REPLACE INTO _pa_load_periods VALUES (?,?,?,?,?,?,?,?,?)",
+               [[pid, p, sigs.get(p), None, None, len(fr), run_id, at, load_time] for p, fr in sorted(parts.items())],
+               "many"],
+              ["DELETE FROM _pa_load_files WHERE pipeline_id=? AND period=?", [[pid, p] for p in sorted(parts)], "many"],
+              ["INSERT OR REPLACE INTO _pa_load_files VALUES (?,?,?,?,?,?,?,?,?,?)",
+               [list(r) for r in _file_rows(pid, run_id, files, at, set(parts), specs)], "many"]]
+    record += _quarantine(pid, run_id, entries, at, sorted(parts))
+    record.append(_state_statement(pid, table, plan.mode, plan, None, run_id, at, False))
+    st.execute([], ddl=M.DDL + DDL)
+    return st.replace_periods(table, parts, expect_check, record, load_time_column)
 
 
 def note_load(db: Path, pid: str, run_id: str, plan: Plan) -> None:
     """A run that had nothing to load still answers a request and keeps the state current."""
-    def w(con):
-        con.executescript(DDL)
-        if plan.request_id:
-            con.execute("UPDATE _pa_load_state SET request_id=? WHERE pipeline_id=?", (plan.request_id, pid))
-        con.execute("UPDATE _pa_load_state SET last_run_id=?, last_at=? WHERE pipeline_id=?",
-                    (run_id, M.utc_now(), pid))
-    M._write(db, w)
+    st = []
+    if plan.request_id:
+        st.append(["UPDATE _pa_load_state SET request_id=? WHERE pipeline_id=?", [plan.request_id, pid]])
+    st.append(["UPDATE _pa_load_state SET last_run_id=?, last_at=? WHERE pipeline_id=?", [run_id, M.utc_now(), pid]])
+    M.storage(db).execute(st, ddl=M.DDL + DDL)
 
 
 # ------------------------------------------------------------------ what a run did (dashboards)
 def record_plan(db: Path, pid: str, run_id: str, plan: Plan, files: dict, cache=None) -> None:
     not_ready = sum(f.status in NOT_READY for fl in files.values() for f in fl)
-
-    def w(con):
-        con.executescript(DDL)
-        con.execute("DELETE FROM _pa_run_periods WHERE pipeline_id=? AND run_id=?", (pid, run_id))
-        con.execute("INSERT OR REPLACE INTO _pa_run_plans (pipeline_id, run_id, load_mode, kind, reason, "
-                    "periods_processed, periods_skipped, files_new, files_not_ready, parse_hits, parse_misses) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (pid, run_id, plan.mode, plan.kind, plan.reason[:500], len(plan.periods), plan.skipped,
-                     len(plan.new_files), not_ready, getattr(cache, "hits", None), getattr(cache, "misses", None)))
-    M._write(db, w)
+    M.storage(db).execute([
+        ["DELETE FROM _pa_run_periods WHERE pipeline_id=? AND run_id=?", [pid, run_id]],
+        ["INSERT OR REPLACE INTO _pa_run_plans (pipeline_id, run_id, load_mode, kind, reason, "
+         "periods_processed, periods_skipped, files_new, files_not_ready, parse_hits, parse_misses) "
+         "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+         [pid, run_id, plan.mode, plan.kind, plan.reason[:500], len(plan.periods), plan.skipped,
+          len(plan.new_files), not_ready, getattr(cache, "hits", None), getattr(cache, "misses", None)]]],
+        ddl=M.DDL + DDL)
 
 
 def record_done(db: Path, pid: str, run_id: str, plan: Plan, files: dict, specs: dict, rows: dict) -> None:
@@ -630,12 +628,9 @@ def record_done(db: Path, pid: str, run_id: str, plan: Plan, files: dict, specs:
         except ValueError:
             after = None
     shown = sorted(plan.periods)[-RECORDED_PERIODS:]
-
-    def w(con):
-        con.executescript(DDL)
-        con.executemany("INSERT OR REPLACE INTO _pa_run_periods VALUES (?,?,?,?,?,?,?)",
-                        [(pid, run_id, p, "processed", rows.get(p), plan.why.get(p, plan.reason)[:300],
-                          ready.get(p)) for p in shown])
-        con.execute("UPDATE _pa_run_plans SET newest_ready_at=?, loaded_at=?, seconds_after_ready=? "
-                    "WHERE pipeline_id=? AND run_id=?", (newest, at, after, pid, run_id))
-    M._write(db, w)
+    M.storage(db).execute([
+        ["INSERT OR REPLACE INTO _pa_run_periods VALUES (?,?,?,?,?,?,?)",
+         [[pid, run_id, p, "processed", rows.get(p), plan.why.get(p, plan.reason)[:300], ready.get(p)] for p in shown],
+         "many"],
+        ["UPDATE _pa_run_plans SET newest_ready_at=?, loaded_at=?, seconds_after_ready=? "
+         "WHERE pipeline_id=? AND run_id=?", [newest, at, after, pid, run_id]]], ddl=M.DDL + DDL)

@@ -52,6 +52,8 @@ class Service:
         self.worker = Worker(ws, self.store, self.life, self.settings, jobs=self.jobs, airflow=self.airflow,
                              heal_fn=heal_fn, detect_fn=detect_fn, log=log)
         self.api = internal_api.Api(self, internal_api.ensure(ws, self.port)["token"])
+        from .runtime.storage import owner
+        owner.i_am_the_service(ws.root)                # the one writer of the workspace's record files
         self.alerter = None
         self.alerts_note = "off (alerts.enabled: false in workspace.yaml)"
         if ws.alerts.get("enabled", True):

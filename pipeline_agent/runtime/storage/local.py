@@ -54,28 +54,59 @@ def insert(con, table: str, cols: list, frame, first: int) -> tuple:
     return first, first + len(rows) - 1
 
 
+PERIOD_DDL = """
+CREATE TABLE IF NOT EXISTS _pa_period_rows (
+  table_name TEXT NOT NULL, period TEXT NOT NULL, rows INTEGER NOT NULL, fingerprint TEXT NOT NULL, keys BLOB,
+  PRIMARY KEY (table_name, period));
+"""
+
+
+def insert_rows(con, table: str, cols: list, rows: list) -> None:
+    """Insert canonical rows (lists of values in ``cols`` order)."""
+    if not rows:
+        return
+    names = ", ".join(f'"{c}"' for c in cols)
+    con.executemany(f'INSERT INTO "{table}" ({names}) VALUES ({",".join("?" * len(cols))})', rows)
+
+
+def record_periods(con, table: str, parts: list, types: list, replace_all: bool) -> dict:
+    """Which rows each period holds, by content: {period: {"rows", "fingerprint"}}. Inside the
+    load's transaction (``PERIOD_DDL`` is made before it)."""
+    from . import rowkeys as RK
+    if replace_all:
+        con.execute("DELETE FROM _pa_period_rows WHERE table_name=?", (table,))
+    out = {}
+    for p, rows in parts:
+        keys = RK.keys_of(rows, types)
+        fp = RK.fingerprint(keys)
+        con.execute("INSERT OR REPLACE INTO _pa_period_rows VALUES (?,?,?,?,?)", (table, p, len(keys), fp, RK.pack(keys)))
+        out[p] = {"rows": len(keys), "fingerprint": fp}
+    return out
+
+
 def build_and_swap(con, table: str, defs: str, cols: list, frame, parts, after, shared: bool = False) -> None:
     """The full load on an open connection: build aside, then swap in one IMMEDIATE transaction in
-    which ``after(con, ranges)`` runs.
+    which ``after(con, ranges)`` runs. ``frame`` (or ``parts``: {period: frame}) holds the rows;
+    ``rows_of`` canonical lists may be given instead as ``frame=None, parts=[[period, rows]]``.
 
-    ``shared``: other processes may build the same table in this file at the same moment (a read
-    copy that every reader brings up to date). The build then happens INSIDE the swap's
+    ``shared``: other connections may build the same table in this file at the same moment (two
+    threads of the writer bring one copy up to date). The build then happens INSIDE the swap's
     transaction, so two builders take turns and neither ever swaps in, or drops, the other's
     half-built table."""
     build = table + BUILD_SUFFIX
-    ranges = {}
+    if parts is None and frame is not None:
+        chunks = [[None, [[T.cell(v) for v in rec] for rec in frame.itertuples(index=False, name=None)]]]
+    elif isinstance(parts, dict):
+        chunks = [[p, [[T.cell(v) for v in rec] for rec in parts[p].itertuples(index=False, name=None)]]
+                  for p in sorted(parts)]
+    else:
+        chunks = parts or []
 
     def fill():
         con.execute(f'DROP TABLE IF EXISTS "{build}"')
         con.execute(f'CREATE TABLE "{build}" ({defs})')
-        if parts is None:
-            insert(con, build, cols, frame, 1)
-        else:
-            nxt = 1
-            for p in sorted(parts):
-                lo, hi = insert(con, build, cols, parts[p], nxt)
-                ranges[p] = (lo, hi, len(parts[p]))
-                nxt += len(parts[p])
+        for _, rows in chunks:
+            insert_rows(con, build, cols, rows)
     if not shared:
         with con:
             fill()
@@ -86,36 +117,75 @@ def build_and_swap(con, table: str, defs: str, cols: list, frame, parts, after, 
             fill()
         con.execute(f'DROP TABLE IF EXISTS "{table}"')
         con.execute(f'ALTER TABLE "{build}" RENAME TO "{table}"')
-        after(con, ranges)
+        after(con, {})
         con.execute("COMMIT")
     except Exception:
         con.execute("ROLLBACK")
         raise
 
 
-def swap_periods(con, table: str, parts: dict, old: dict, verify, after) -> None:
+def take_periods(con, table: str, periods: list, types: list) -> int:
+    """Delete the rows these periods hold, found by their content; ``Changed`` (and nothing
+    deleted) when the table does not hold them all. Returns the rows deleted."""
+    from . import rowkeys as RK
+    old = {r[0]: RK.unpack(r[1]) for r in con.execute(
+        f"SELECT period, keys FROM _pa_period_rows WHERE table_name=? AND period IN ({','.join('?' * len(periods))})",
+        (table, *periods))} if periods else {}
+    if not any(old.values()):
+        return 0
+    have = RK.index(con.execute(f'SELECT rowid, * FROM "{table}"'), types)
+    gone = []
+    for p in sorted(old):
+        try:
+            gone.extend(RK.take(have, old[p]))
+        except KeyError as e:
+            raise Changed(f"{table} does not hold the {e.args[0]} row(s) period {p} was loaded with (it was changed "
+                          "outside a load); nothing was loaded and the next run rebuilds it") from None
+    con.executemany(f'DELETE FROM "{table}" WHERE rowid=?', [(r,) for r in gone])
+    return len(gone)
+
+
+def swap_periods(con, table: str, parts: list, verify, after) -> dict:
     """The incremental load on an open connection, in one IMMEDIATE transaction: ``verify(con)``
-    first, then each period's old rows out and its new rows in, then ``after(con, ranges)``."""
+    first, then each period's old rows out (by content) and its new rows in, then
+    ``after(con, periods)``."""
     con.isolation_level = None
     con.execute("BEGIN IMMEDIATE")
     try:
         verify(con)
-        cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
-        ranges = {}
-        for p in sorted(parts):
-            if [str(c) for c in parts[p].columns] != cols:
+        info = list(con.execute(f'PRAGMA table_info("{table}")'))
+        cols, types = [r[1] for r in info], [r[2] or "" for r in info]
+        take_periods(con, table, [p for p, _ in parts], types)
+        for p, rows in parts:
+            if rows and len(rows[0]) != len(cols):
                 raise Changed(f"period {p} has other columns than {table}")
-            was = old.get(p)
-            if was and was[0] is not None:
-                con.execute(f'DELETE FROM "{table}" WHERE rowid BETWEEN ? AND ?', tuple(was[:2]))
-            nxt = (con.execute(f'SELECT MAX(rowid) FROM "{table}"').fetchone()[0] or 0) + 1
-            lo, hi = insert(con, table, cols, parts[p], nxt)
-            ranges[p] = (lo, hi, len(parts[p]))
-        after(con, ranges)
+            insert_rows(con, table, cols, rows)
+        periods = record_periods(con, table, parts, types, replace_all=False)
+        after(con, periods)
         con.execute("COMMIT")
+        return periods
     except Exception:
         con.execute("ROLLBACK")
         raise
+
+
+def rows_of_period(con, table: str, period: str):
+    """(columns, rows) a period holds now, found by content; None when they are not all there."""
+    from . import rowkeys as RK
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_period_rows'").fetchone():
+        return None
+    r = con.execute("SELECT keys FROM _pa_period_rows WHERE table_name=? AND period=?", (table, period)).fetchone()
+    info = list(con.execute(f'PRAGMA table_info("{table}")'))
+    if r is None or not info:
+        return None
+    cols, types = [x[1] for x in info], [x[2] or "" for x in info]
+    rows = {x[0]: x[1:] for x in con.execute(f'SELECT rowid, * FROM "{table}"')}
+    have = RK.index(((k, *v) for k, v in rows.items()), types)
+    try:
+        want = RK.take(have, RK.unpack(r[0]))
+    except KeyError:
+        return None
+    return cols, [rows[k] for k in sorted(want)]
 
 
 class LocalStorage(Storage):
@@ -174,44 +244,67 @@ class LocalStorage(Storage):
     def identity(self, table: str) -> str:
         if not self.path.exists():
             return "absent"
-        con = self.connect()
-        try:
-            return table_check(con, table)
-        finally:
-            con.close()
+        return self.read(lambda con: table_check(con, table), timeout_s=30)
 
-    def replace_table(self, table, frame, record=None, parts=None, load_time_column=None) -> int:
-        cols = [str(c) for c in frame.columns]
-        check_names(table, cols)
-        defs = ", ".join(f'"{c}" {t}' for c, t in self.column_types(frame, load_time_column))
+    @property
+    def record_file(self) -> Path:
+        return self.path
+
+    def _kinds_of(self, table, parts) -> list:
+        info = self.info(table)
+        if info is None:
+            raise Changed(f"{table} is not there; nothing was loaded (the next run rebuilds it)")
+        names = [c for c, _ in info["columns"]]
+        for p, fr in parts.items():
+            if [str(c) for c in fr.columns] != names:
+                raise Changed(f"period {p} has other columns than {table}")
+        kind = {"TEXT": "string", "INTEGER": "int64", "REAL": "float64"}
+        return [(c, kind.get((t or "").upper(), "string")) for c, t in info["columns"]]
+
+    def land(self, doc, record_fn=None) -> int:
+        from . import run_statements
+        table = doc["table"]
         con = self.connect()
         try:
-            build_and_swap(con, table, defs, cols, frame, parts,
-                           lambda c, ranges: record(c, ranges, table_check(c, table)) if record else None)
+            if doc["op"] == "drop":
+                with con:
+                    con.execute(f'DROP TABLE IF EXISTS "{table}"')
+                    con.execute(f'DROP TABLE IF EXISTS "{table}{BUILD_SUFFIX}"')
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_period_rows'").fetchone():
+                        con.execute("DELETE FROM _pa_period_rows WHERE table_name=?", (table,))
+                return 0
+            con.executescript(PERIOD_DDL)
+            cols = [c for c, _ in doc["columns"]]
+            types = [T.LOCAL[k] for _, k in doc["columns"]]
+
+            def after(c, periods):
+                check = table_check(c, table)
+                run_statements(c, doc.get("record") or [], check)
+                if record_fn:
+                    record_fn(c, periods, check)
+            if doc["op"] == "table":
+                check_names(table, cols)
+                defs = ", ".join(f'"{c}" {t}' for c, t in zip(cols, types))
+
+                def swapped(c, _r):
+                    after(c, record_periods(c, table, doc["parts"], types, replace_all=True))
+                build_and_swap(con, table, defs, cols, None, doc["parts"], swapped, shared=True)
+            else:
+                def verify(c):
+                    if table_check(c, table) != doc["expect"]:
+                        raise Changed(f"{table} changed while the run was building; nothing was loaded (the next "
+                                      "run rebuilds it)")
+                swap_periods(con, table, doc["parts"], verify, after)
             return int(con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
         finally:
             con.close()
 
-    def replace_periods(self, table, parts, old, expect, record=None, load_time_column=None) -> int:
-        def verify(con):
-            if table_check(con, table) != expect:
-                raise Changed(f"{table} changed while the run was building; nothing was loaded (the next run "
-                              "rebuilds it)")
-        con = self.connect()
-        try:
-            swap_periods(con, table, parts, old, verify,
-                         lambda c, ranges: record(c, ranges, table_check(c, table)) if record else None)
-            return int(con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
-        finally:
-            con.close()
-
-    def period_rows(self, table, lo, hi):
+    def period_rows(self, table, period):
         import pandas as pd
-        con = self.connect()
-        try:
-            return pd.read_sql_query(f'SELECT * FROM "{table}" WHERE rowid BETWEEN ? AND ?', con, params=(lo, hi))
-        finally:
-            con.close()
+        got = self._ro(lambda con: rows_of_period(con, table, period))
+        if got is None:
+            return None
+        return pd.DataFrame(got[1], columns=got[0])
 
     def fetch(self, table):
         def q(con):
@@ -224,16 +317,11 @@ class LocalStorage(Storage):
     def drop_table(self, table) -> None:
         if not self.path.exists() or not TABLE_RE.match(table or ""):
             return
-        con = self.connect()
-        try:
-            with con:
-                con.execute(f'DROP TABLE IF EXISTS "{table}"')
-                con.execute(f'DROP TABLE IF EXISTS "{table}{BUILD_SUFFIX}"')
-        finally:
-            con.close()
+        self._land_or_send({"op": "drop", "table": table}, None)
 
     def discard_build(self, table) -> None:
-        if not self.path.exists() or not TABLE_RE.match(table or ""):
+        # a build happens inside the swap's transaction: only a file from before that holds one
+        if not self.path.exists() or not TABLE_RE.match(table or "") or not self.writes_here():
             return
         con = self.connect()
         try:

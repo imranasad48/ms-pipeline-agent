@@ -8,7 +8,8 @@ Container layout (host -> container):
     package airflow/dags     -> /opt/airflow/dags/system      (ro; system DAGs: detection_watch, smoke_test)
     package pipeline_agent   -> /opt/pa/lib/pipeline_agent    (ro; on PYTHONPATH)
     data_root                -> /opt/pa/data                  (ro)  = DATA_ROOT = PA_DATA_ROOT
-    <warehouse dir>          -> /opt/pa/warehouse             (rw)  WAREHOUSE_DB = PA_WAREHOUSE
+    <warehouse dir>          -> /opt/pa/warehouse             (ro)  WAREHOUSE_DB = PA_WAREHOUSE; the service
+                                                                   writes it (runtime/storage/owner.py)
     <ws>/workspace.yaml, thresholds.yaml, contracts/, learned/ -> /opt/pa/workspace/... (ro)
     <ws>/state               -> /opt/pa/workspace/state       (rw; incidents.db, airflow_runs.json)
     <ws>/logs/airflow        -> /opt/airflow/logs             (rw)

@@ -13,6 +13,12 @@ the Airflow container, and host commands run while the service is up, talk to it
     POST /internal/storage/token       {project}: a short-lived BigQuery access token for the workspace's own
                                        project (runtime/storage/credentials.py). The key never leaves the host
                                        and the token is never logged
+    POST /internal/storage/write       {file, ddl, statements}: statements on a record file's _pa_ tables
+    POST /internal/storage/land        {file, doc}: what a load did, into the record file (Storage.land)
+    POST /internal/storage/refresh     {file, tables, max_age}: bring a read copy in step with its warehouse
+                                       The service is the one process that writes a workspace's record
+                                       files (runtime/storage/owner.py); ``file`` names one inside the
+                                       workspace's warehouse folder (the live area's, or a test scope's)
 
 Local only: the server listens on 127.0.0.1, and every call must carry the token generated into
 <workspace>/state/internal/api.json (mode 0600), which the compose file mounts read-only into the
@@ -53,6 +59,42 @@ def storage_token(ws, project: str) -> dict:
         return CR.access_token(want)
     except StorageUnavailable as ex:
         return {"error": str(ex)}
+
+
+def storage_for(ws, rel: str):
+    """The storage of this workspace whose record file is ``rel`` (inside its warehouse folder):
+    the live area's, or a scope of the test area. Anything else is refused."""
+    from .runtime.storage import workspace as SW
+    rel = str(rel or "")
+    live = SW.live(ws)
+    if rel == live.record_file.name:
+        return live
+    if rel.startswith("test/") and "/" not in rel[5:] and ".." not in rel:
+        name = rel[5:]
+        for suffix in (".bq.db", ".db"):
+            if name.endswith(suffix):
+                st = SW.test(ws, name[:-len(suffix)])
+                if st.record_file.name == name:
+                    return st
+    raise ValueError(f"{rel!r} is not a record file of this workspace")
+
+
+def storage_call(ws, what: str, body: dict) -> dict:
+    """Apply what a process that does not write the record file sent (runtime/storage/owner.py)."""
+    from .runtime.storage import Changed
+    st = storage_for(ws, body.get("file"))
+    try:
+        if what == "write":
+            st.execute(list(body.get("statements") or []), ddl=str(body.get("ddl") or ""))
+            return {"result": None}
+        if what == "land":
+            return {"result": st.land(body.get("doc") or {})}
+        if what == "refresh":
+            tables = body.get("tables")
+            return {"result": st.refresh(tables if tables not in (None, "*") else "*", body.get("max_age"))}
+    except Changed as e:
+        return {"changed": str(e)}
+    raise ValueError(f"no such storage call: {what}")
 
 
 def api_file(ws) -> Path:
@@ -152,6 +194,9 @@ class Api:
                                                 str((body or {}).get("reason") or ""), channel="cli")
             if (method, path) == ("POST", "/internal/storage/token"):
                 return 200, storage_token(svc.ws, str((body or {}).get("project") or ""))
+            if method == "POST" and path in ("/internal/storage/write", "/internal/storage/land",
+                                             "/internal/storage/refresh"):
+                return 200, storage_call(svc.ws, path.rsplit("/", 1)[1], body or {})
             if (method, path) == ("POST", "/internal/incidents/load-anyway"):
                 return 200, svc.load_anyway(str((body or {}).get("incident_id") or ""), channel="cli")
             if (method, path) == ("POST", "/internal/incidents/action"):

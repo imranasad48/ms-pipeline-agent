@@ -12,7 +12,7 @@ import math
 import pandas as pd
 import pytest
 
-from pipeline_agent.runtime.storage import ALL, Changed
+from pipeline_agent.runtime.storage import ALL, CHECK, Changed
 from pipeline_agent.runtime.storage import types as T
 
 LTC = "loaded_at"
@@ -132,17 +132,22 @@ def test_the_load_state_is_written_with_the_table(make_storage):
     st.write(lambda con: None, ddl="CREATE TABLE IF NOT EXISTS _pa_note (k TEXT PRIMARY KEY, v TEXT)")
     seen = {}
 
-    def record(con, ranges, check):
-        seen.update(ranges=ranges, check=check)
+    def record(con, periods, check):
+        seen.update(periods=periods, check=check)
         con.execute("INSERT OR REPLACE INTO _pa_note VALUES ('t', ?)", (check,))
     parts = {"2026-08-01": frame(2, 0), "2026-08-02": frame(3, 2)}
     whole = pd.concat(list(parts.values()), ignore_index=True)
     assert st.replace_table("t", whole, record, parts, LTC) == 5
-    assert {p: r[2] for p, r in seen["ranges"].items()} == {"2026-08-01": 2, "2026-08-02": 3}
+    assert {p: r["rows"] for p, r in seen["periods"].items()} == {"2026-08-01": 2, "2026-08-02": 3}
     assert seen["check"] == st.identity("t") != "absent"
     assert st.read(lambda con: con.execute("SELECT v FROM _pa_note").fetchone()[0]) == seen["check"]
-    lo, hi, _ = seen["ranges"]["2026-08-02"]
-    assert sorted(st.period_rows("t", lo, hi)["id"]) == ["r2", "r3", "r4"]
+    assert sorted(st.period_rows("t", "2026-08-02")["id"]) == ["r2", "r3", "r4"]
+    # the same load state as statements: what a process that does not write the file sends
+    st.replace_table("t", whole, [["INSERT OR REPLACE INTO _pa_note VALUES ('s', ?)", [CHECK]]], parts, LTC)
+    assert st.read(lambda con: con.execute("SELECT v FROM _pa_note WHERE k='s'").fetchone()[0]) == st.identity("t")
+    recorded = st.periods("t")
+    assert {p: r["rows"] for p, r in recorded.items()} == {"2026-08-01": 2, "2026-08-02": 3}
+    assert recorded["2026-08-02"]["fingerprint"] == seen["periods"]["2026-08-02"]["fingerprint"]
 
 
 def test_identity_tells_a_table_that_changed_or_is_gone(make_storage):
@@ -162,8 +167,8 @@ def test_identity_tells_a_table_that_changed_or_is_gone(make_storage):
 def load_two_periods(st):
     state = {}
 
-    def record(con, ranges, check):
-        state["ranges"] = {**state.get("ranges", {}), **ranges}
+    def record(con, periods, check):
+        state["periods"] = {**state.get("periods", {}), **periods}
         state["check"] = check
     parts = {"p1": frame(2, 0), "p2": frame(3, 2)}
     st.replace_table("t", pd.concat(list(parts.values()), ignore_index=True), record, parts, LTC)
@@ -175,9 +180,9 @@ def test_a_new_period_is_added_and_the_others_are_left_alone(make_storage, fake_
     parts, state, record = load_two_periods(st)
     fake_project.jobs.clear()
     new = frame(4, 5)
-    assert st.replace_periods("t", {"p3": new}, state["ranges"], state["check"], record, LTC) == 9
+    assert st.replace_periods("t", {"p3": new}, state["check"], record, LTC) == 9
     assert stored(st) == expect(parts["p1"], parts["p2"], new)
-    assert state["ranges"]["p3"][2] == 4 and state["check"] == st.identity("t")
+    assert state["periods"]["p3"]["rows"] == 4 and state["check"] == st.identity("t")
     if not st.capabilities.row_level:                 # no row-level statement exists: one append job
         assert [j[0] for j in fake_project.jobs] == ["append"]
 
@@ -187,18 +192,16 @@ def test_a_changed_period_is_replaced_and_the_others_are_left_alone(make_storage
     parts, state, record = load_two_periods(st)
     fake_project.jobs.clear()
     again = frame(1, 40)
-    assert st.replace_periods("t", {"p1": again}, state["ranges"], state["check"], record, LTC) == 4
+    assert st.replace_periods("t", {"p1": again}, state["check"], record, LTC) == 4
     assert stored(st) == expect(parts["p2"], again)
     cols, rows = st.fetch("t")
     assert sorted(rows, key=repr) == expect(parts["p2"], again)
-    lo, hi, n = state["ranges"]["p1"]
-    assert n == 1 and list(st.period_rows("t", lo, hi)["id"]) == ["r40"]
-    lo, hi, _ = state["ranges"]["p2"]
-    assert sorted(st.period_rows("t", lo, hi)["id"]) == ["r2", "r3", "r4"]
+    assert state["periods"]["p1"]["rows"] == 1 and list(st.period_rows("t", "p1")["id"]) == ["r40"]
+    assert sorted(st.period_rows("t", "p2")["id"]) == ["r2", "r3", "r4"]
     if not st.capabilities.row_level:                 # the whole table is replaced by one job
         assert [j[0] for j in fake_project.jobs] == ["replace"]
     # an emptied period leaves nothing behind
-    st.replace_periods("t", {"p1": frame(0)}, state["ranges"], state["check"], record, LTC)
+    st.replace_periods("t", {"p1": frame(0)}, state["check"], record, LTC)
     assert stored(st) == expect(parts["p2"])
 
 
@@ -209,11 +212,11 @@ def test_a_period_load_refuses_a_table_that_is_not_as_planned(make_storage):
     st.replace_table("t", frame(6), load_time_column=LTC)          # someone else loaded meanwhile
     before = stored(st)
     with pytest.raises(Changed):
-        st.replace_periods("t", {"p3": frame(1, 9)}, state["ranges"], planned, record, LTC)
+        st.replace_periods("t", {"p3": frame(1, 9)}, planned, record, LTC)
     assert stored(st) == before
     other = frame(1, 9).drop(columns=["note"])
     with pytest.raises(Changed):
-        st.replace_periods("t", {"p3": other}, {}, st.identity("t"), None, LTC)
+        st.replace_periods("t", {"p3": other}, st.identity("t"), None, LTC)
     assert stored(st) == before
 
 
@@ -296,3 +299,99 @@ def test_a_test_table_is_compared_with_live_in_plain_words(make_storage):
     assert again["identical"] and "exactly the same" in again["text"]
     first = SW.compare(trial, make_storage("test", scope="empty"), "t")
     assert first["live_rows"] is None and "approving creates it" in first["text"]
+
+
+# ------------------------------------------------------------------ a period is what its rows are
+def rebuild_in_another_order(st, table="t"):
+    """What re-fetching or rebuilding the table (or its read copy) does: the same rows, at other
+    places. Where the file holds a copy of a warehouse, the copy is renumbered from 1 as a fetch
+    numbers it; where it holds the table itself, the rows change places among the same row numbers
+    (a reader cannot tell the table changed from its identity)."""
+    import sqlite3
+    con = sqlite3.connect(st.record_file)
+    try:
+        cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
+        rows = con.execute(f'SELECT rowid, * FROM "{table}" ORDER BY rowid').fetchall()
+        ids = [r[0] for r in rows] if st.capabilities.reads_in_place else list(range(1, len(rows) + 1))
+        vals = [r[1:] for r in reversed(rows)]
+        con.execute(f'DELETE FROM "{table}"')
+        names = ", ".join(f'"{c}"' for c in cols)
+        con.executemany(f'INSERT INTO "{table}" (rowid, {names}) VALUES ({",".join("?" * (len(cols) + 1))})',
+                        [(i, *v) for i, v in zip(ids, vals)])
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_a_period_is_found_by_what_its_rows_are_not_where_they_sit(make_storage):
+    """W2: a read copy fetched again numbered its rows anew under the places the loads had
+    recorded. The next load of one period then kept that period's old rows beside its new ones
+    (a table that grew with every run), or took out another period's rows (the right count, the
+    wrong rows). A period is now found by its rows' content: no reordering, re-fetch or rebuild of
+    the file can make a load keep old rows or take another period's."""
+    st = make_storage()
+    parts = {"p1": frame(2, 0), "p2": frame(3, 2), "p3": frame(2, 5)}
+    state = {}
+
+    def record(con, periods, check):
+        state["check"] = check
+    st.replace_table("t", pd.concat(list(parts.values()), ignore_index=True), record, parts, LTC)
+    p1b = frame(3, 20)
+    st.replace_periods("t", {"p1": p1b}, state["check"], record, LTC)      # p1's rows now sit at the end
+    assert stored(st) == expect(p1b, parts["p2"], parts["p3"])
+    rebuild_in_another_order(st)
+    p1c = frame(1, 30)
+    st.replace_periods("t", {"p1": p1c}, state["check"], record, LTC)      # W2's first interleaving: p1 twice
+    assert stored(st) == expect(p1c, parts["p2"], parts["p3"])
+    assert sorted(st.fetch("t")[1], key=repr) == expect(p1c, parts["p2"], parts["p3"])
+    rebuild_in_another_order(st)
+    p2b = frame(2, 40)
+    st.replace_periods("t", {"p2": p2b}, state["check"], record, LTC)      # W2's second: another period's rows
+    assert stored(st) == expect(p1c, p2b, parts["p3"])
+    assert sorted(st.fetch("t")[1], key=repr) == expect(p1c, p2b, parts["p3"])
+    assert sorted(st.period_rows("t", "p3")["id"]) == ["r5", "r6"]
+    assert {p: v["rows"] for p, v in st.periods("t").items()} == {"p1": 1, "p2": 2, "p3": 2}
+
+
+def test_periods_with_the_same_rows_each_keep_their_own(make_storage):
+    """Two periods that loaded equal rows each own their number of them: replacing one takes out
+    exactly its own."""
+    st = make_storage()
+    same = frame(2, 0)
+    parts = {"p1": same, "p2": same.copy(), "p3": frame(1, 9)}
+    state = {}
+
+    def record(con, periods, check):
+        state["check"] = check
+    st.replace_table("t", pd.concat(list(parts.values()), ignore_index=True), record, parts, LTC)
+    rebuild_in_another_order(st)
+    st.replace_periods("t", {"p1": frame(1, 50)}, state["check"], record, LTC)
+    assert stored(st) == expect(frame(1, 50), same, parts["p3"])
+
+
+def test_a_period_load_refuses_a_table_that_lost_its_rows(make_storage, fake_project):
+    """Rows of a period taken out of the table where the load cannot see it by the table's identity
+    (the same row numbers hold other values): the load refuses and loads nothing; the next run
+    rebuilds the table in full."""
+    import sqlite3
+    st = make_storage()
+    parts = {"p1": frame(2, 0), "p2": frame(2, 2)}
+    state = {}
+
+    def record(con, periods, check):
+        state["check"] = check
+    st.replace_table("t", pd.concat(list(parts.values()), ignore_index=True), record, parts, LTC)
+    if st.capabilities.reads_in_place:
+        con = sqlite3.connect(st.record_file)
+        con.execute("UPDATE t SET qty = qty + 1 WHERE id = 'r0'")       # same row numbers, other values
+        con.commit()
+        con.close()
+        assert st.identity("t") == state["check"]
+    else:
+        fake_project.tamper("pa_ws_live", "t", lambda rows: [r for r in rows if r[0] != "r0"] + [
+            tuple(("r0x" if i == 0 else v) for i, v in enumerate(next(r for r in rows if r[0] == "r0")))])
+        state["check"] = st.identity("t")
+    before = sorted(st.fetch("t")[1], key=repr)
+    with pytest.raises(Changed):
+        st.replace_periods("t", {"p1": frame(1, 9)}, state["check"], record, LTC)
+    assert sorted(st.fetch("t")[1], key=repr) == before
