@@ -367,9 +367,10 @@ class Sweep:
                  outcome_timeout_s: float = 600, agent_timeout_s: float = 4200, clean_timeout_s: float = 1200,
                  email_wait_s: float = 100, max_agent_runs: int | None = None, base_url: str | None = None,
                  screenshots: bool = True, quiet_email_wait_s: float = 45, run_wait_s: float = 180,
-                 reason: str | None = None):
+                 reason: str | None = None, content_every_s: float = 15.0):
         from ..alerts.ledger import Ledger
         self.ws, self.out, self.log = ws, Path(out), log
+        self.content_every_s = content_every_s      # the table is read from the warehouse this often at most
         self.poll_s, self.visible_timeout_s, self.outcome_timeout_s = poll_s, visible_timeout_s, outcome_timeout_s
         self.agent_timeout_s, self.clean_timeout_s, self.email_wait_s = agent_timeout_s, clean_timeout_s, email_wait_s
         self.max_agent_runs = max_agent_runs
@@ -519,15 +520,27 @@ class Sweep:
 
     def areas(self, base: dict) -> dict:
         from ..runtime.storage import workspace as SWS
-        now, was = self.live_state(), base.get("live") or {}
-        changed, unexplained = [], []
-        for t, s in now.items():
-            if s["identity"] == (was.get(t) or {}).get("identity"):
-                continue
-            changed.append(f"{t} (run {s['last_run']})")
-            if s["identity"] != s["check"] or s["origin"] != "airflow" or s["last_run"] == (was.get(t) or {}).get("last_run"):
-                unexplained.append(f"{t}: now {s['identity']}, its last recorded load ({s['last_run']}, {s['origin']}) "
-                                   f"left {s['check']}")
+        was = base.get("live") or {}
+
+        def look():
+            changed, unexplained = [], []
+            for t, s in self.live_state().items():
+                if s["identity"] == (was.get(t) or {}).get("identity"):
+                    continue
+                changed.append(f"{t} (run {s['last_run']})")
+                if s["identity"] != s["check"] or s["origin"] != "airflow" or s["last_run"] == (was.get(t) or {}).get("last_run"):
+                    unexplained.append(f"{t}: now {s['identity']}, its last recorded load ({s['last_run']}, {s['origin']}) "
+                                       f"left {s['check']}")
+            return changed, unexplained
+        # A load writes the table and then its record (one after the other where the storage cannot do
+        # both at once), and one changed file is loaded by every pipeline that reads it: a look between
+        # the two sees a table no recorded load explains. Such a load records itself within moments; a
+        # change made any other way stays unexplained however long one waits.
+        end = time.time() + self.run_wait_s
+        changed, unexplained = look()
+        while unexplained and time.time() < end:
+            time.sleep(max(self.poll_s, 1.0))
+            changed, unexplained = look()
         return {"storage": self.ws.storage.facts()["label"], "tries": sorted(getattr(self, "_scopes", set())),
                 "live_changed": changed, "live_changed_outside_a_normal_load": unexplained,
                 "left_in_test_area": SWS.scopes(self.ws)}
@@ -825,7 +838,15 @@ class Sweep:
             p = self.dash.pipeline(tg["pipeline"])
             if p["run_status"] in ("running", "queued", "failed") or self.table_rows(tg["pipeline"]) != base["rows"]:
                 return None
+            if base.get("content") is not None:               # the same number of rows is not the same rows:
+                if time.time() - looked["at"] < self.content_every_s:      # an injection may keep the count, and
+                    return None                               # the restored file is loaded a moment later
+                looked["at"] = time.time()
+                looked["same"] = self.content(tg["pipeline"]) == base["content"]
+                if not looked["same"]:
+                    return None
             return st
+        looked = {"at": 0.0, "same": None}
         st = self.wait_for(clean, self.clean_timeout_s, "the workspace to be clean again")
         left = None if st else self.clean_state()
         rec["restore"].update(clean=bool(st), clean_s=round(time.time() - t0, 1),
@@ -841,14 +862,12 @@ class Sweep:
             again = self.wait_for(clean, 300, "the workspace to be clean after closing by hand")
             if not again:
                 rec["cleanup"] = done
+                if looked["same"] is False:
+                    raise Stop(f"after restoring {tg['type']} the live table of {tg['pipeline']} has the row count it "
+                               "had before the injection and other content")
                 raise Stop(f"the workspace is not clean after restoring {tg['type']}: " + json.dumps(rec["restore"]["left"])[:900])
-        if base.get("content") is not None:                   # the same number of rows is not the same rows
-            same = self.content(tg["pipeline"]) == base["content"]
-            rec["restore"]["content_same"] = same
-            if not same:
-                rec["cleanup"] = done
-                raise Stop(f"after restoring {tg['type']} the live table of {tg['pipeline']} has the row count it had "
-                           "before the injection and other content")
+        if base.get("content") is not None:
+            rec["restore"]["content_same"] = looked["same"]
         if base["business"] is not None:                      # an alert raised while the clean data loaded again
             now = self.dash.business()
             late = [k for k in now["alerts"] if k not in base["business"]["alerts"]]

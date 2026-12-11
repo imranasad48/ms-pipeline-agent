@@ -455,7 +455,8 @@ def snapshot_doc(dags: dict, now: dt.datetime | None = None) -> dict:
 def write_snapshot(dags: dict, path: Path, now: dt.datetime | None = None) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    # each writer its own temporary file: two writing at once shared one, and the slower found it gone
+    tmp = path.with_suffix(f"{path.suffix}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(snapshot_doc(dags, now), indent=1, sort_keys=True))
     os.replace(tmp, path)                     # readers never see a half-written file
     return path
