@@ -170,7 +170,7 @@ def test_a_run_that_died_does_not_hide_its_table(system):
         "in flight" not in doc["tables"]["trips"]["state"]
 
 
-def test_a_reload_asked_while_nothing_ran_is_started_once(system):
+def test_a_reload_asked_while_nothing_ran_is_started_once(system, monkeypatch):
     """A rebuild chosen while the service or Airflow was down is not left for the next scheduled
     run: the service starts it, once, unless a run under way or a later run takes it."""
     from pipeline_agent import service as SV
@@ -178,6 +178,8 @@ def test_a_reload_asked_while_nothing_ran_is_started_once(system):
     s = system
     INC.write_request(s.ws.state / "internal" / "backfill", "trips", None, by="a person via cli")
     assert list(SV.pending_requests(s.ws)) == ["trips"]
+    assert s.svc.start_waiting_requests() == []                                 # just asked: its asker starts it
+    monkeypatch.setattr(SV, "REQUEST_GRACE_S", 0)
     before = set(s.af.runs)
     s.svc.airflow_status.put({"trips": {"last_run_state": "running"}})
     assert s.svc.start_waiting_requests() == [] and set(s.af.runs) == before     # a run under way takes it

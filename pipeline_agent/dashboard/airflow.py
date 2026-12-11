@@ -210,7 +210,13 @@ class AirflowCLI:
                 if " 409 " in str(ex):                      # the run exists already: it was asked for
                     return "api"
                 self.rest_error = str(ex)
-        self._exec(["airflow", "dags", "trigger", dag_id, "--run-id", run_id], timeout=timeout)
+        try:
+            self._exec(["airflow", "dags", "trigger", dag_id, "--run-id", run_id], timeout=timeout)
+        except AirflowError as ex:
+            if "DagRunAlreadyExists" not in str(ex):
+                raise
+            # the run exists already: an earlier ask (an API call that timed out after Airflow had
+            # made the run) was answered
         return "command line"
 
     def quick_info(self, dag_id: str) -> dict | None:

@@ -75,6 +75,7 @@ class Service:
         self.loads: list = []                        # the pipeline runs started because their files arrived
         self._trig_lock = threading.Lock()
         self._warehouse_lock = threading.Lock()
+        self._requests_lock = threading.Lock()
         self._stop = threading.Event()
         self.srv = None
 
@@ -290,7 +291,8 @@ class Service:
                     self.log(f"warehouse: {inc['source_id']} rebuilt automatically (policy); run {run_id}")
         if any(p["findings"] for p in doc["pipelines"].values()):
             self.deliver_alerts()
-        self.start_waiting_requests()
+        if interval:                                                  # the timer's pass, not a load's look
+            self.start_waiting_requests()
         return doc
 
     def start_waiting_requests(self) -> list:
@@ -298,10 +300,20 @@ class Service:
         Airflow or the service was down waits for the pipeline's next scheduled run, which may be a
         day away: it is started now, once, when no run of the pipeline began after it was asked."""
         started = []
+        if not self._requests_lock.acquire(blocking=False):
+            return started                                            # another pass is starting them
         try:
-            waiting = pending_requests(self.ws)
+            return self._start_waiting(started)
+        finally:
+            self._requests_lock.release()
+
+    def _start_waiting(self, started: list) -> list:
+        try:
+            waiting = pending_requests(self.ws, older_than_s=REQUEST_GRACE_S)
         except Exception as ex:                                       # noqa: BLE001  (looked at next time)
             self.log(f"loads: waiting reload requests not read ({type(ex).__name__}: {ex})")
+            return started
+        if not waiting:
             return started
         dags = self.airflow_status.get().get("dags")
         if dags is None:
@@ -750,7 +762,10 @@ INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "load_column",
                     "meant_table")
 
 
-def pending_requests(ws) -> dict:
+REQUEST_GRACE_S = 180      # who asks for a reload starts it; the service steps in only after this
+
+
+def pending_requests(ws, older_than_s: float = 0) -> dict:
     """{pipeline: request} for every reload request no run has answered or begun to answer: its
     pipeline's record has not taken it, and no run of the pipeline started after it was asked."""
     import datetime as dt
@@ -782,6 +797,8 @@ def pending_requests(ws) -> dict:
             continue
         when = dt.datetime.fromisoformat(doc["requested_at"])
         when = (when if when.tzinfo else when.astimezone()).astimezone(dt.timezone.utc)
+        if (dt.datetime.now(dt.timezone.utc) - when).total_seconds() < older_than_s:
+            continue                                                  # just asked: its asker is starting it
         last = began.get(pid)
         if last and dt.datetime.fromisoformat(last).astimezone(dt.timezone.utc) > when:
             continue
