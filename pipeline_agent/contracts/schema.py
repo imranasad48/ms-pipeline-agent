@@ -464,6 +464,16 @@ def _kind(e: _Errors, raw: dict, runtime: bool) -> None:
             e.at("kind", "only for runtime contracts (with `orchestration`)")
         if kind not in KINDS:
             e.at("kind", f"must be one of {', '.join(KINDS)} (python is the default)")
+    if kind == "dbt":
+        d = raw.get("destination")
+        if isinstance(d, dict) and d.get("mode", "full_refresh") != "full_refresh":
+            e.at("destination.mode", "a dbt pipeline builds whole tables: leave the load mode out (raw is loaded by "
+                                     "period whatever this says)")
+        if raw.get("quarantine"):
+            e.at("quarantine", "is not available for a dbt pipeline: a row that must not load is what a test finds "
+                               "(the raw layer keeps every delivered row)")
+        if raw.get("steps"):
+            e.at("steps", "a dbt pipeline has no steps: its models are the .sql files beside its contract")
     if "models" not in raw:
         return
     if kind != "dbt":

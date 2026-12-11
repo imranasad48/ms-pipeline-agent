@@ -66,6 +66,8 @@ destination: {table: rentals, load_time_column: loaded_at}
 | `build` | no | `{test_db, attempts_used, status}` from the generation run |
 | `quarantine` | no (runtime contracts) | row rules that **contain** instead of block, per source ([Quarantine](#quarantine)). Absent by default: a new pipeline blocks |
 | `optional_columns` | no (runtime contracts) | `{source id: [column, ...]}`: columns of that source's `expected_schema` a file may lack ([Optional columns](#optional-columns)) |
+| `kind` | no (runtime contracts) | which kind of pipeline builds the table: `python` (the default: one Python program, [docs/runtime.md](runtime.md)) or `dbt` ([A dbt pipeline](#a-dbt-pipeline)) |
+| `models` | no (`kind: dbt`) | `{cleaned: [table, ...], ready: [table, ...]}`: the tables the pipeline keeps in the cleaned and the ready layer. Left out: one cleaned table per source, and the destination table |
 | `ignored_columns` | no (runtime contracts) | `{source id: [column, ...]}`: columns the source delivers that a person decided this pipeline does not load ([A new column](#a-new-column)) |
 
 ## Quarantine
@@ -335,6 +337,45 @@ tolerates is documented in `pipeline_agent/detection/learn.py`.
 A check that needs a learned value stays **warming up** until the value was learned from at least
 `learning.min_periods` periods. `pa detect status` and the pipeline page show, for each source and
 check family, whether the family is active, warming up or not applicable, and why.
+
+## A dbt pipeline
+
+A contract with `kind: dbt` describes a pipeline whose tables are built by dbt
+([docs/dbt.md](dbt.md)). Everything about its sources is declared exactly as for a Python pipeline,
+and detection reads none of the difference. What changes is who builds what:
+
+```yaml
+contract_version: 2
+pipeline_id: trips
+kind: dbt
+sources: [...]                         # as for any pipeline
+orchestration: {schedule: "@daily", start_date: "2027-03-01"}
+destination: {table: trips, load_time_column: ingested_at}
+models:                                # optional: these are the defaults
+  cleaned: [rides, dock_feed]          # one typed table per source, written by the system
+  ready: [trips]                       # pipelines/trips/models/trips.sql
+validation_checks:
+  - {id: ride_ref_unique, type: unique, params: {columns: [ride_ref]}}
+  - {id: capacity_known, type: custom, description: ...}   # pipelines/trips/tests/capacity_known.sql
+```
+
+* **raw**: every source is landed as delivered in a table named after the source (every delivered
+  column as text, plus `_source_file`, `_period`, `_row`, `_delivery`). Nothing in the contract
+  configures it.
+* **cleaned**: one table per source, named after the source, built from its `expected_schema` by a
+  model the system writes (`cleaned_<source>`): every declared column as its declared type, every
+  other delivered column as text, with `_source_file` and `_period`.
+* **ready**: the tables named under `models.ready`, each built by `pipelines/<id>/models/<table>.sql`.
+  `destination.table` is one of them; it is the table the checks are about and the one the run
+  record names. A helper model is named `<id>__<something>` and is not kept as a table.
+* `validation_checks` use the same typed check types with the same parameters. Each runs as a dbt
+  test on the destination table before anything is published; a `custom` check is the query
+  `pipelines/<id>/tests/<check id>.sql`, which selects the offending rows.
+* `destination.load_time_column` is added by the runtime when the table is published, as for a
+  Python pipeline: a model must not produce it.
+* Not available: `destination.mode` (a dbt pipeline builds whole tables; raw is loaded by period
+  whatever the contract says), `quarantine` and `steps`. `optional_columns` works as described
+  above: a file may lack such a column, which is then empty in cleaned.
 
 ## Validation
 

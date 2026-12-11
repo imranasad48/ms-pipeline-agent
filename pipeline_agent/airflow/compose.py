@@ -39,6 +39,70 @@ C_DATA = "/opt/pa/data"
 C_WAREHOUSE_DIR = "/opt/pa/warehouse"
 
 
+# ------------------------------------------------------------------ the image, and dbt in it
+# The stock Airflow image holds no dbt. A workspace with a dbt pipeline (docs/dbt.md) runs Airflow
+# from an image derived from it that adds ONE thing: dbt in an environment of its own
+# (/opt/pa-dbt), so nothing Airflow itself imports changes. A workspace without one keeps the
+# stock image, and its compose file is byte for byte what it was.
+BASE_IMAGE = "apache/airflow:2.10.4"
+DBT_HOME = "/opt/pa-dbt"
+DBT_PINS = ("dbt-core==1.11.17", "dbt-bigquery==1.12.5", "dbt-duckdb==1.11.1")     # as requirements-dbt.txt
+
+
+def has_dbt_pipelines(ws) -> bool:
+    from ..contracts import kinds as K
+    for f in sorted(Path(ws.contracts).glob("*.yaml")):
+        try:
+            raw = yaml.safe_load(f.read_text())
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(raw, dict) and "orchestration" in raw and K.is_dbt(raw):
+            return True
+    return False
+
+
+def dockerfile(base: str) -> str:
+    return (f"FROM {base}\n"
+            "USER root\n"
+            f"RUN mkdir -p {DBT_HOME} && chown airflow:0 {DBT_HOME}\n"
+            "USER airflow\n"
+            f"RUN python -m venv {DBT_HOME} \\\n"
+            f" && PIP_USER=false {DBT_HOME}/bin/pip install --no-cache-dir {' '.join(DBT_PINS)} \\\n"
+            f" && PIP_USER=false {DBT_HOME}/bin/pip freeze > {DBT_HOME}/installed.txt\n")
+
+
+def image(ws) -> str:
+    """The image this workspace's Airflow runs: the one its settings name, or, when it has a dbt
+    pipeline, that image with dbt added."""
+    import hashlib
+    base = ws.airflow.get("image", BASE_IMAGE)
+    if not has_dbt_pipelines(ws):
+        return base
+    return "pa-airflow-dbt:" + hashlib.sha1(dockerfile(base).encode()).hexdigest()[:12]
+
+
+def ensure_image(ws, log=print) -> bool:
+    """Build the image with dbt when this workspace needs it and this machine does not have it."""
+    name = image(ws)
+    base = ws.airflow.get("image", BASE_IMAGE)
+    if name == base:
+        return True
+    if subprocess.run(["docker", "image", "inspect", name], capture_output=True, timeout=60).returncode == 0:
+        return True
+    log(f"airflow: this workspace has a dbt pipeline: building the image {name} ({base} plus "
+        f"{', '.join(DBT_PINS)} in {DBT_HOME}); this takes a few minutes the first time ...")
+    import tempfile
+    with tempfile.TemporaryDirectory() as empty:
+        (Path(empty) / "Dockerfile").write_text(dockerfile(base))
+        p = subprocess.run(["docker", "build", "-t", name, empty], capture_output=True, text=True, timeout=3600,
+                           stdin=subprocess.DEVNULL)
+    if p.returncode != 0:
+        log("airflow: the image could not be built:\n" + "\n".join((p.stderr or p.stdout).splitlines()[-15:]))
+        return False
+    log(f"airflow: image {name} built")
+    return True
+
+
 def project_name(ws) -> str:
     return "pa-" + (re.sub(r"[^a-z0-9_-]+", "-", ws.name.lower()).strip("-") or "workspace")
 
@@ -54,7 +118,7 @@ def render(ws) -> str:
     extra_pip = " ".join(af.get("extra_pip") or [])
     subs = {
         "PROJECT": project_name(ws),
-        "IMAGE": af.get("image", "apache/airflow:2.10.4"),
+        "IMAGE": image(ws),
         "EXTRA_PIP": extra_pip,
         "TZ": ws.timezone,
         "WS_YAML": str(ws.root / "workspace.yaml"),
@@ -169,6 +233,8 @@ def up(ws, log=print) -> bool:
     f = write(ws)
     log(f"airflow: compose file {f} (project {project_name(ws)})")
     if not ensure_docker(log):
+        return False
+    if not ensure_image(ws, log):
         return False
     if not initialised_marker(ws).exists():
         log("airflow: first start: migrating the metadata database and creating the admin user ...")

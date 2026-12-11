@@ -251,7 +251,7 @@ def layers(ws) -> list:
             where = {a: f"dataset {bq.get('project')}.{SW.dataset_of(bq, a, layer)}" for a in (SW.LIVE, SW.TEST)}
         else:
             dot = "" if layer == SW.READY else f".{layer}"
-            where = {SW.LIVE: str(ws.local_warehouse if layer == SW.READY else ws.warehouse_dir / f"{layer}.db"),
+            where = {SW.LIVE: str(SW.live(ws, layer).record_file),
                      SW.TEST: str(ws.warehouse_dir / SW.TEST) + f"/<scope>{dot}.db"}
         used, n = False, None
         try:
@@ -313,10 +313,12 @@ def describe(ws) -> dict:
     if cfg["backend"] != "bigquery":
         other = (f"connected to project {bq['project']} ({bq.get('location') or 'default location'}), not in use"
                  if bq.get("project") else "not connected")
+    usage = live.usage() if live is not None and live.exists() else []
     return {"backend": cfg["backend"], "facts": facts, "areas": areas, "key": key, "tables": tables,
             "layers": layers(ws), "query_warn_fraction": cfg["query_warn_fraction"],
+            "queries": queries(ws, usage, cfg["query_warn_fraction"]) if cfg["backend"] == "bigquery" else None,
             "bigquery_unused": other, "keep": kept,
-            "usage": live.usage() if live is not None and live.exists() else [],
+            "usage": usage,
             "bigquery": {k: bq.get(k) for k in ("project", "location", "live_dataset", "test_dataset", "expiry_days")},
             "connected": bool(bq.get("project")), "test_scopes": SW.scopes(ws),
             "last_check": last if last and last.get("backend") == cfg["backend"] else None,
@@ -339,11 +341,79 @@ def missing_text(table: str, m: dict) -> str:
                 f"({m.get('waiting') or 'not started yet'}).")
 
 
+# ------------------------------------------------------------------ what queries cost (docs/dbt.md)
+QUERY_USE_EVERY_S = 900
+
+
+def query_use_file(ws):
+    return ws.state / "storage_queries.json"
+
+
+def refresh_query_use(ws, force: bool = False) -> dict | None:
+    """Ask the warehouse what this month's queries were billed and keep the answer for the Storage
+    card (<workspace>/state/storage_queries.json). None when the storage cannot say, or was asked
+    less than a quarter of an hour ago."""
+    f = query_use_file(ws)
+    try:
+        if not force and time.time() - f.stat().st_mtime < QUERY_USE_EVERY_S:
+            return None
+    except OSError:
+        pass
+    try:
+        live = SW.live(ws)
+        now = dt.datetime.now(dt.timezone.utc)
+        got = live.query_use(now.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
+    except Exception:                                         # noqa: BLE001  (the card keeps what it had)
+        return None
+    if got is None:
+        return None
+    doc = {"month": f"{now:%Y-%m}", "at": now.isoformat(timespec="seconds"), **got}
+    try:
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc))
+        tmp.replace(f)
+    except OSError:
+        pass
+    return doc
+
+
+def queries(ws, usage: list, warn_fraction: float) -> dict:
+    """This month's queries against the free allowance: {"month", "queries", "bytes", "allowance",
+    "share", "warn_fraction", "warn", "source"}. The warehouse's own figure when it was asked this
+    month (every query in the project, whoever ran it); else what this system's builds counted."""
+    from .bigquery import FREE_QUERY_BYTES_PER_MONTH
+    month = f"{dt.datetime.now(dt.timezone.utc):%Y-%m}"
+    n = sum(u["n"] for u in usage if u["kind"] == "query" and u["day"].startswith(month))
+    size = sum(u["bytes"] for u in usage if u["kind"] == "query" and u["day"].startswith(month))
+    source = "counted by this system's builds"
+    try:
+        asked = json.loads(query_use_file(ws).read_text())
+    except (OSError, ValueError):
+        asked = None
+    if asked and asked.get("month") == month:
+        n, size = int(asked["queries"]), int(asked["bytes_billed"])
+        source = f"as BigQuery reported at {str(asked['at'])[:16].replace('T', ' ')} UTC, for the whole project"
+    share = size / FREE_QUERY_BYTES_PER_MONTH
+    return {"month": month, "queries": n, "bytes": size, "allowance": FREE_QUERY_BYTES_PER_MONTH, "share": share,
+            "warn_fraction": warn_fraction, "warn": share >= warn_fraction, "source": source}
+
+
+def queries_text(q: dict) -> list:
+    """The cost of queries in plain lines; a second line when the workspace's warning level is reached."""
+    out = [f"Queries: {q['queries']:,}, reading {q['bytes']:,} bytes of the {q['allowance'] / 1024 ** 4:g} "
+           f"TiB a month that are free ({q['share']:.2%} of it in {q['month']}, {q['source']}; this workspace warns "
+           f"from {q['warn_fraction']:.0%})."]
+    if q["warn"]:
+        out.append(f"WARNING: this month's queries have used {q['share']:.0%} of the free allowance. Beyond it BigQuery "
+                   "refuses queries in a project without billing: loads of dbt pipelines would stop until next month.")
+    return out
+
+
 def usage_text(doc: dict) -> list:
     """What this system sent to and read from the warehouse, in plain lines (where it is counted)."""
     use = doc.get("usage") or []
     if not use:
-        return []
+        return queries_text(doc["queries"]) if (doc.get("queries") or {}).get("queries") else []
     from .bigquery import FREE_QUERY_BYTES_PER_MONTH, FREE_STORAGE_BYTES
     month = max(u["day"] for u in use)[:7]
     tot = {}
@@ -358,8 +428,9 @@ def usage_text(doc: dict) -> list:
             f"({ld.get('bytes', 0) / 1e6:.1f} MB sent, compressed); load jobs are free and are not counted as queries.",
             f"{ls.get('n', 0):,} table(s) were read back through the row-listing API ({ls.get('rows', 0):,} row(s)); "
             "that API is free and is not counted as a query.",
-            f"Queries: {q.get('n', 0):,}, reading {q.get('bytes', 0):,} bytes of the {FREE_QUERY_BYTES_PER_MONTH / 1024 ** 4:g} "
-            "TiB a month that are free.",
+            *(queries_text(doc["queries"]) if doc.get("queries") else [
+                f"Queries: {q.get('n', 0):,}, reading {q.get('bytes', 0):,} bytes of the "
+                f"{FREE_QUERY_BYTES_PER_MONTH / 1024 ** 4:g} TiB a month that are free."]),
             f"Stored now: {held / 1e6:.1f} MB of the {FREE_STORAGE_BYTES / 1024 ** 3:g} GiB that are free."]
 
 

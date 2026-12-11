@@ -38,8 +38,8 @@ A workspace's storage has three layers, each with a live and a test area
 
 | layer | holds | local storage | BigQuery |
 |---|---|---|---|
-| `raw` | one table per source, as delivered | `warehouse/raw.db` | dataset `pa_<workspace>_raw_live` / `_raw_test` |
-| `cleaned` | one typed table per source | `warehouse/cleaned.db` | `pa_<workspace>_cleaned_live` / `_cleaned_test` |
+| `raw` | one table per source, as delivered | `warehouse/warehouse.raw.db` | dataset `pa_<workspace>_raw_live` / `_raw_test` |
+| `cleaned` | one typed table per source | `warehouse/warehouse.cleaned.db` | `pa_<workspace>_cleaned_live` / `_cleaned_test` |
 | `ready` | the tables people use; the tables of Python pipelines; the run record | `warehouse/warehouse.db` (as before) | the existing `live_dataset` / `test_dataset` |
 
 Each layer area is a `Storage` of its own with its own record file, so everything the storage layer
@@ -50,40 +50,104 @@ without dbt pipelines has no raw or cleaned area.
 
 ## The dbt project and how a run goes
 
-One dbt project per workspace, in `<workspace>/dbt/` (generated, never in this repository):
-`models/raw/sources.yml` (the raw tables as dbt sources), `models/cleaned/<source>.sql`,
-`models/ready/<table>.sql`, `models/**/*.yml` (tests and descriptions), `tests/` (singular tests),
-`macros/pa/` (the system's macros, copied in by the system).
+A dbt pipeline is a second kind of pipeline beside the Python kind (`kind: dbt` in its contract,
+`docs/contract.md`). What a person or the generation agent writes for it is small and lives in the
+pipeline's own folder:
 
-A run of a dbt pipeline, in Airflow, is `land >> build >> test >> publish`:
+| file | what it is |
+|---|---|
+| `pipelines/<id>/pipeline.py` | one fixed line: `pipeline = DbtPipeline("<id>", __file__)` |
+| `pipelines/<id>/models/*.sql` | the models of the ready layer; the one named as the destination table is the pipeline's table. A helper is named `<id>__<name>` and is not kept unless the contract lists it under `models` |
+| `pipelines/<id>/tests/<check id>.sql` | one query per `custom` check: the rows it returns are the offending rows |
+
+Everything else is written by the system from the contract (`pipeline_agent/dbt/project.py`): the
+raw tables as dbt sources, one cleaned model per source (`pa_cleaned`: every declared column cast to
+its declared type, a value that does not fit becomes empty and is counted), the tests of the
+contract's checks, the macros and the profile. **The workspace's one dbt project** is `<workspace>/dbt/`
+, written from all its dbt pipelines by `pa dbt sync` (and when a dbt pipeline is installed or
+removed); `pa dbt show` lists each pipeline's raw, cleaned and ready tables. It is never edited by
+hand: it is written again, byte for byte the same for the same contracts and models. A run builds
+from a copy of its own pipeline's part of that project, so a model of one pipeline that does not
+compile cannot stop another pipeline's load.
+
+A run goes through the four tasks every pipeline has (one DAG factory, the same run record, load on
+arrival and the daily safety net as before):
 
 | task | what happens | where |
 |---|---|---|
-| land | each source of the pipeline is landed in raw with the existing machinery (readiness, held loads, load by period, one writer, row identity). Nothing new and nothing changed: the run ends here, recorded | raw (live) |
-| build | `dbt run` of the pipeline's models that depend on what arrived, as whole tables, into a **build area** that nothing reads | build area |
-| test | `dbt test` on what was built; every result is recorded as a check result with the same line format as today | build area |
-| publish | only if every model built and every test passed: each built table replaces its live table (cleaned, then ready), each replacement atomic; then the run is recorded as succeeded | cleaned and ready (live) |
+| extract | each source is landed in raw as delivered (every column as text, plus the file, the period, the row number and the delivery), only the files that are new or changed. A file without a declared column is refused here. Nothing new and nothing changed: the run ends here, recorded as "nothing to load" | raw (live) |
+| transform | `dbt run`: the cleaned tables of the pipeline's sources and its ready models, as whole tables (no merge, no row-level statement), into a **build area** that nothing reads | build area |
+| validate | `dbt test` on what was built; every result becomes a check result in the run record with the count of offending rows and up to 8 sample rows | build area |
+| load | only if every model built and every test passed: each built table replaces its live table (cleaned first, the pipeline's table last), each replacement atomic; the runtime adds the load-time column and records the load | cleaned and ready (live) |
 
-**All or nothing.** dbt never writes a live table. It writes the build area (BigQuery: a scope of
-the layer's test dataset; local: a DuckDB file in the run's scratch folder). A failed model or test
-ends the run before `publish`: every live table is as it was, and the incident says which test
-failed. `publish` replaces table after table with operations that cannot half-happen (BigQuery: a
-copy job per table; local: the storage's swap). The one window left is a crash between two
-replacements inside `publish` of one run: the run is then recorded as failed with the tables
-already replaced named, and the next run publishes all of them again.
+**All or nothing.** dbt never writes a live table. It writes the build area: on BigQuery, tables
+named `build__<pipeline>__<table>` in each layer's test dataset (created with `CREATE TABLE AS`,
+which the project allows without billing; removed when the run ends); on storage that runs no SQL, a
+DuckDB file in the run's scratch folder. A model that fails or a test that fails ends the run before
+`load`: every cleaned and ready table is as its last good load left it, the run is recorded as
+failed with the checks that failed, and the incident says so in words ("The load of trips stopped
+at its checks: 1 of 12 failed (ride_ref_unique (2 offending row(s))). Nothing was loaded ...").
+`load` replaces table after table with an operation that cannot half-happen (BigQuery: one load job
+that replaces the table; local: the storage's swap). The one window left is a crash between two
+replacements inside `load` of one run: the run is then recorded as failed and the next run builds
+and replaces all of them again. Raw is not part of the promise: it is the record of what was
+delivered, so a spoiled delivery is in raw even though nothing was built from it.
 
-**Environments.** dbt's `dev` target is a scope of the test area (raw landed into the scope, models
-built and published into the scope); `prod` is live. A test run through Airflow is told by its run
-id, as today (`test~<scope>~...`).
+**Environments.** A try (a new pipeline's test run, a conversion's comparison, a proposal's proof)
+is a scope of the test area, as for Python pipelines: raw is landed into the scope, models are built
+and loaded into the scope (dbt's target is then the scope, not live). A test run through Airflow is
+told by its run id, as today.
 
-**Credentials.** `profiles.yml` holds no secret. For BigQuery it reads the access token from an
-environment variable the runtime sets for the dbt process only, obtained by the existing route
-(Keychain on the host; in a container the service's `/internal/storage/token`).
+**Credentials.** `profiles.yml` holds no secret and no place. For BigQuery the runtime gives the dbt
+process a short-lived access token in its environment (`PA_DBT_TOKEN`), obtained by the existing
+route (Keychain on the host; in a container the service's `/internal/storage/token`). dbt's output
+is scrubbed of the token before it is logged. No key file is ever given to dbt.
 
-**Cost.** Every model and test reports bytes processed and billed; the run records them
-(`_pa_run_cost`), the storage counts them per day (`_pa_storage_use`, kind `query`), and the Storage
-card shows the month against the allowance with the workspace's warning level
-(`storage.query_warn_fraction`).
+**Airflow image.** The stock image has no dbt. A workspace with at least one dbt pipeline runs
+Airflow from an image derived from the one its settings name, with one addition: dbt-core,
+dbt-bigquery and dbt-duckdb (the versions of `requirements-dbt.txt`) in an environment of their own
+at `/opt/pa-dbt`, so nothing Airflow imports changes. `pa up` builds it the first time. A workspace
+without a dbt pipeline keeps the stock image and its compose file is byte for byte what it was.
+
+**Cost.** Every model and test reports the bytes it read and was billed (BigQuery bills at least
+10 MiB per query that reads a table). The run records them (`_pa_run_cost`; the pipeline's page shows
+the last build's), the storage counts them per day (`_pa_storage_use`, kind `query`), and the Storage
+card shows the month against the free 1 TiB with the workspace's warning level
+(`storage.query_warn_fraction`, default 50%). The service also asks BigQuery's own list of jobs every
+quarter of an hour, so the card shows what the whole project was billed, whoever ran the query.
+
+**What depends on what.** After each build the runtime keeps dbt's own description (from
+`manifest.json`) in `_pa_dbt_lineage`; the pipeline's page lists its raw, cleaned and ready tables
+with their rows at the last load, and what each is built from.
+
+## Checks: where each kind lives now
+
+Every check a Python pipeline ran still runs, as a dbt test on the layer it belongs to; its result
+is a check result in the run record exactly as before, so incidents, the Quality page and the run
+card read it unchanged. Checks on files and deliveries stay in detection, which reads the files and
+never the warehouse.
+
+| check | in a Python pipeline | in a dbt pipeline | layer | test that it fires |
+|---|---|---|---|---|
+| `row_count` (min, max, equals a source's rows, equals a source's distinct keys) | runtime check on the built table | test `pa_row_count` | ready | `tests/dbt/test_check_kinds.py::test_a_check_fires_as_a_dbt_test_where_the_python_check_fires[k_row_count*]` |
+| `unique` | runtime check | test `pa_unique` | ready | same test, `[k_unique]` |
+| `not_null` | runtime check | test `pa_not_null` | ready | `[k_not_null]` |
+| `columns` (present; in order) | runtime check | test `pa_columns` | ready | `[k_columns]`, `[k_columns_order]` |
+| `accepted_values` | runtime check | test `pa_accepted_values` | ready | `[k_accepted_values]` |
+| `range` | runtime check | test `pa_range` | ready | `[k_range]` |
+| `format` (regex, date, datetime) | runtime check | test `pa_format` | ready | `[k_format_regex]`, `[k_format_date]` |
+| `foreign_key` (against a source) | runtime check | test `pa_foreign_key`, against the source's cleaned table | ready | `[k_foreign_key]` |
+| `custom` | a Python function in `pipeline.py` | a query in `tests/<check id>.sql` | ready | `[k_custom]` |
+| a line that cannot be parsed | the reader fails the run | test `pa_lines_parsed` on the raw table (`raw.<source>.lines_parsed`) | raw | `test_a_line_that_cannot_be_parsed_fails_a_test_on_raw` |
+| a value that does not fit its declared type | the reader fails the run | test `pa_types_hold` on the cleaned table (`cleaned.<source>.types_hold`) | cleaned | `test_a_value_of_the_wrong_type_fails_a_test_on_cleaned` |
+| a file without a declared column | the reader fails the run | refused when it is landed, before anything is built | (extract) | `tests/dbt/test_dbt_pipeline.py::test_a_file_without_a_declared_column_is_refused_before_anything_is_built` |
+| missing, late, empty, cut-off, unreadable file; silence; repeated data; header, sheet, column order; volume, empty values, duplicates, ordering, ranges, references, series, hygiene | detection, on the files | unchanged: detection, on the files | (files) | the detection suite (`tests/detection/`), unchanged |
+| a table changed, or went missing, outside a load | warehouse checks and the expiry watch | unchanged, and now over the raw and cleaned tables too | all three | `tests/dbt/test_dbt_service.py::test_airflow_runs_it_and_every_layer_is_watched` |
+
+The first test in the table runs both kinds of pipeline on the same spoiled files and requires the
+same verdict and the same count of offending rows from each. Two differences from the Python reader
+are known and deliberate: a date written without separators (`20270301`) is counted as not fitting
+its type, and a whole number beyond 64 bits does not fit `int`.
 
 ## The local engine
 

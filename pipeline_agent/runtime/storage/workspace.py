@@ -20,8 +20,8 @@ typed table per source) and ``ready`` (the tables people use, the tables of Pyth
 the run record). ``ready`` is what a workspace always had: its live and test areas are the ones
 below. ``raw`` and ``cleaned`` are storages of their own beside it, made when a dbt pipeline first
 loads them:
-  local      <workspace>/warehouse/raw.db, cleaned.db; a test scope: test/<scope>.raw.db, .cleaned.db
-  bigquery   the four datasets above; companions bigquery_raw_live.db, bigquery_cleaned_live.db, and
+  local      beside the warehouse file: warehouse.raw.db, warehouse.cleaned.db; a test scope: test/<scope>.raw.db, .cleaned.db
+  bigquery   the four datasets above; companions bigquery_live.raw.db, bigquery_live.cleaned.db, and
              test/<scope>.raw.bq.db, test/<scope>.cleaned.bq.db
 
 THE LIVE AREA is what scheduled and on-arrival loads write, and what every page and check reads.
@@ -110,14 +110,15 @@ def _bigquery(ws, bq: dict, area: str, scope: str | None, layer: str = READY) ->
     if not bq.get("project"):
         raise ValueError("workspace.yaml names no BigQuery project: run `pa storage connect bigquery --project "
                          "<id> --location <location>` first")
-    mid = "" if layer == READY else f"{layer}_"
-    dot = "" if layer == READY else f".{layer}"
+    from . import layer_file
+    names = {k: dataset_of(bq, area, k) for k in LAYERS}                 # this area's dataset of each layer,
+    names.update({f"build:{k}": dataset_of(bq, TEST, k) for k in LAYERS})  # and where each layer is built
     if area == LIVE:
-        return BigQueryStorage(bq["project"], dataset_of(bq, LIVE, layer), ws.warehouse_dir / f"bigquery_{mid}live.db",
-                               bq.get("location"), "", bq.get("expiry_days"))
+        return BigQueryStorage(bq["project"], names[layer], layer_file(ws.warehouse_dir / "bigquery_live.db", layer),
+                               bq.get("location"), "", bq.get("expiry_days"), names)
     s = scope_name(scope)
-    return BigQueryStorage(bq["project"], dataset_of(bq, TEST, layer), ws.warehouse_dir / TEST / f"{s}{dot}.bq.db",
-                           bq.get("location"), f"{s}__", bq.get("expiry_days"))
+    return BigQueryStorage(bq["project"], names[layer], layer_file(ws.warehouse_dir / TEST / f"{s}.bq.db", layer),
+                           bq.get("location"), f"{s}__", bq.get("expiry_days"), names)
 
 
 def storage(ws, area: str = LIVE, scope: str | None = None, backend: str | None = None,
@@ -133,10 +134,10 @@ def storage(ws, area: str = LIVE, scope: str | None = None, backend: str | None 
         raise ValueError("the test area is used one scope at a time")
     if backend == "bigquery":
         return _bigquery(ws, cfg["bigquery"], area, scope, layer)
+    from . import layer_file
     if area == LIVE:
-        return open_storage(ws.local_warehouse if layer == READY else ws.warehouse_dir / f"{layer}.db")
-    dot = "" if layer == READY else f".{layer}"
-    return open_storage(ws.warehouse_dir / TEST / f"{scope_name(scope)}{dot}.db")
+        return open_storage(layer_file(ws.local_warehouse, layer))
+    return open_storage(layer_file(ws.warehouse_dir / TEST / f"{scope_name(scope)}.db", layer))
 
 
 def live(ws, layer: str | None = None) -> Storage:

@@ -1,0 +1,269 @@
+"""The dbt project of a workspace: written by the system from the contracts and the pipelines'
+models, never by hand (docs/dbt.md).
+
+    <project>/dbt_project.yml, profiles.yml      fixed text (no name of a place, no secret: where a
+                                                 run builds and who it is come from its environment)
+    <project>/macros/                            the system's macros (pipeline_agent/dbt/lib)
+    <project>/models/raw/sources.yml             one raw table per source, as landed
+    <project>/models/cleaned/cleaned_<source>.sql, cleaned.yml
+                                                 one typed table per source, from its declaration
+    <project>/models/ready/<pipeline>/           the pipeline's own models (pipelines/<id>/models),
+                                                 and <pipeline>.yml: its contract's checks as tests
+    <project>/tests/<pipeline>__<check>.sql      the pipeline's custom checks (pipelines/<id>/tests)
+    <project>/pa_checks.json                     which check of which contract each test is
+
+``assemble`` writes all of it for the pipelines named; the same contracts and models always give
+the same files, byte for byte. A run assembles the project of its one pipeline in its scratch
+folder; ``pa dbt sync`` keeps the project of every dbt pipeline in <workspace>/dbt.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+from pathlib import Path
+
+import yaml
+
+LIB = Path(__file__).resolve().parent / "lib"
+PROJECT = "pa_workspace"
+RAW_SOURCE = "pa_raw"
+VERSION = "1"                                  # of what is generated: a change rebuilds every dbt pipeline
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+GENERIC = {"row_count": "pa_row_count", "unique": "pa_unique", "not_null": "pa_not_null", "columns": "pa_columns",
+           "accepted_values": "pa_accepted_values", "range": "pa_range", "format": "pa_format",
+           "foreign_key": "pa_foreign_key"}
+RAW_TEST, CLEANED_TEST = "lines_parsed", "types_hold"
+
+PROJECT_YML = f"""# Written by the system (pipeline_agent/dbt/project.py). Do not edit: it is written again.
+name: {PROJECT}
+version: "1.0"
+config-version: 2
+profile: pa
+model-paths: [models]
+macro-paths: [macros]
+test-paths: [tests]
+target-path: target
+clean-targets: [target]
+flags:
+  send_anonymous_usage_stats: false
+  require_generic_test_arguments_property: true
+models:
+  {PROJECT}:
+    +materialized: table
+    cleaned:
+      +meta: {{pa_layer: cleaned}}
+    ready:
+      +meta: {{pa_layer: ready}}
+      +materialized: ephemeral
+"""
+
+PROFILES_YML = """# Written by the system (pipeline_agent/dbt/project.py). It names no place and holds no secret:
+# a run states where it builds, and the short-lived token it was given, in its environment.
+pa:
+  target: "{{ env_var('PA_DBT_TARGET', 'local') }}"
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('PA_DBT_PATH', 'build.duckdb') }}"
+      schema: main
+      threads: 1
+    bigquery:
+      type: bigquery
+      method: oauth-secrets
+      token: "{{ env_var('PA_DBT_TOKEN', '') }}"
+      project: "{{ env_var('PA_DBT_PROJECT', '') }}"
+      dataset: "{{ env_var('PA_DBT_DATASET', '') }}"
+      location: "{{ env_var('PA_DBT_LOCATION', '') }}"
+      threads: 4
+      priority: interactive
+      job_execution_timeout_seconds: 900
+      job_retries: 1
+      maximum_bytes_billed: "{{ env_var('PA_DBT_MAX_BYTES', '10737418240') | int }}"
+"""
+
+
+class ProjectError(ValueError):
+    """The contracts and models cannot be made into a dbt project (the message says why)."""
+
+
+def pipeline_file_text(pipeline_id: str) -> str:
+    """The one Python file of a dbt pipeline: it only says that the folder beside it is one."""
+    return (f'"""Pipeline {pipeline_id}: built by dbt from the models beside this file, under '
+            f'contracts/{pipeline_id}.yaml (docs/dbt.md)."""\n'
+            "from pipeline_agent.dbt import DbtPipeline\n\n"
+            f'pipeline = DbtPipeline("{pipeline_id}", __file__)\n')
+
+
+def cleaned_name(source_id: str) -> str:
+    """The dbt model of a source's cleaned table (the table itself is named after the source)."""
+    return f"cleaned_{source_id}"
+
+
+def test_name(owner: str, check_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", f"{owner}__{check_id}")
+
+
+def ready_tables(raw: dict) -> list:
+    from ..contracts import kinds as K
+    return K.tables(raw)[K.READY]
+
+
+def model_files(folder: Path) -> list:
+    d = Path(folder) / "models"
+    return sorted(p for p in d.glob("*.sql")) if d.is_dir() else []
+
+
+def test_files(folder: Path) -> list:
+    d = Path(folder) / "tests"
+    return sorted(p for p in d.glob("*.sql")) if d.is_dir() else []
+
+
+def problems(raw: dict, folder: Path) -> list:
+    """Why this contract and this pipeline folder do not make a dbt pipeline ([] = they do)."""
+    pid = str(raw.get("pipeline_id"))
+    out = []
+    ready = ready_tables(raw)
+    have = {p.stem for p in model_files(folder)}
+    for t in ready:
+        if t not in have:
+            out.append(f"the contract keeps the table {t!r} but pipelines/{pid}/models/{t}.sql is not there")
+    for name in sorted(have - set(ready)):
+        if not name.startswith(f"{pid}__"):
+            out.append(f"models/{name}.sql is not a table the contract keeps: a helper model is named "
+                       f"{pid}__<something> (it is built inside the tables that use it, not kept)")
+    sources = {str(s["id"]) for s in raw.get("sources") or []}
+    for name in sorted(have):
+        if name.startswith("cleaned_") or name in sources and name not in ready:
+            out.append(f"models/{name}.sql has a name the system keeps for a source's table")
+    custom = {str(c["id"]) for c in raw.get("validation_checks") or [] if c.get("type") == "custom"}
+    tests = {p.stem for p in test_files(folder)}
+    for cid in sorted(custom - tests):
+        out.append(f"the custom check {cid!r} has no pipelines/{pid}/tests/{cid}.sql (a query that selects the "
+                   "offending rows)")
+    for name in sorted(tests - custom):
+        out.append(f"tests/{name}.sql is not a custom check of the contract: it would never run")
+    for c in raw.get("validation_checks") or []:
+        p = c.get("params") or {}
+        for sid in filter(None, [p.get("equals_rows_of"), (p.get("equals_distinct_of") or {}).get("source"),
+                                 p.get("source") if c.get("type") == "foreign_key" else None]):
+            if sid not in sources:
+                out.append(f"check {c.get('id')!r} reads the source {sid!r}, which this contract does not declare")
+    return out
+
+
+def _check_test(pid: str, check: dict) -> dict:
+    p = dict(check.get("params") or {})
+    typ = check["type"]
+    if typ == "row_count":
+        if p.get("equals_rows_of"):
+            p["equals_rows_of"] = cleaned_name(p["equals_rows_of"])
+        if p.get("equals_distinct_of"):
+            p["equals_distinct_of"] = {"source": cleaned_name(p["equals_distinct_of"]["source"]),
+                                       "columns": list(p["equals_distinct_of"]["columns"])}
+    if typ == "foreign_key":
+        p["source"] = cleaned_name(p["source"])
+    body = {"name": test_name(pid, check["id"])}
+    if p:
+        body["arguments"] = p
+    return {GENERIC[typ]: body}
+
+
+def _dump(doc) -> str:
+    return ("# Written by the system (pipeline_agent/dbt/project.py). Do not edit: it is written again.\n"
+            + yaml.safe_dump(json.loads(json.dumps(doc, default=str)), sort_keys=False, allow_unicode=True, width=110))
+
+
+def assemble(project: Path, contracts: dict, folders: dict) -> dict:
+    """Write the dbt project of these pipelines into ``project`` (emptied first, except dbt's own
+    target and logs). ``contracts``: {pipeline id: contract as read, shared sources resolved};
+    ``folders``: {pipeline id: its folder (models/, tests/)}. Returns what was written:
+    {"checks": {test name: {"pipeline_id", "check_id", "type", "layer", "table", "description"}},
+     "tables": {pipeline id: {"raw": [...], "cleaned": [...], "ready": [...]}}, "fingerprint"}."""
+    from ..contracts import kinds as K
+    project = Path(project)
+    bad = []
+    for pid, raw in sorted(contracts.items()):
+        if not K.is_dbt(raw):
+            bad.append(f"{pid} is not a dbt pipeline")
+        bad += [f"{pid}: {m}" for m in problems(raw, folders[pid])]
+    if bad:
+        raise ProjectError("; ".join(bad))
+    for sub in ("models", "macros", "tests"):
+        shutil.rmtree(project / sub, ignore_errors=True)
+    for sub in ("models/raw", "models/cleaned", "models/ready", "macros", "tests"):
+        (project / sub).mkdir(parents=True, exist_ok=True)
+    (project / "dbt_project.yml").write_text(PROJECT_YML)
+    (project / "profiles.yml").write_text(PROFILES_YML)
+    for m in sorted((LIB / "macros").glob("*.sql")):
+        (project / "macros" / m.name).write_text(m.read_text())
+
+    sources: dict = {}                                    # source id -> its declaration (the first by pipeline id)
+    for pid, raw in sorted(contracts.items()):
+        for s in raw.get("sources") or []:
+            sources.setdefault(str(s["id"]), s)
+    checks: dict = {}
+    src_doc = {"version": 2, "sources": [{"name": RAW_SOURCE, "schema": "{{ var('pa_raw_schema', 'raw') }}",
+                                          "tables": []}]}
+    cleaned_doc = {"version": 2, "models": []}
+    for sid, s in sorted(sources.items()):
+        schema = {str(c): str(t) for c, t in (s.get("expected_schema") or {}).items()}
+        raw_test, cl_test = test_name(f"raw__{sid}", RAW_TEST), test_name(f"cleaned__{sid}", CLEANED_TEST)
+        src_doc["sources"][0]["tables"].append({
+            "name": sid, "identifier": "{{ var('pa_raw_prefix', '') }}" + sid,
+            "data_tests": [{"pa_lines_parsed": {"name": raw_test}}]})
+        (project / "models" / "cleaned" / f"{cleaned_name(sid)}.sql").write_text(
+            f"{{#- Written by the system from the declaration of the source {sid}. Do not edit. -#}}\n"
+            f"{{{{ config(alias={json.dumps(sid)}) }}}}\n"
+            f"{{{{ pa_cleaned({json.dumps(sid)}, {json.dumps(schema)}) }}}}\n")
+        cleaned_doc["models"].append({"name": cleaned_name(sid), "data_tests": [
+            {"pa_types_hold": {"name": cl_test, "arguments": {"source_id": sid, "declared": schema}}}]})
+        checks[raw_test] = {"pipeline_id": None, "check_id": f"raw.{sid}.{RAW_TEST}", "type": RAW_TEST, "layer": K.RAW,
+                            "table": sid, "description": f"every delivered line of {sid} could be parsed"}
+        checks[cl_test] = {"pipeline_id": None, "check_id": f"cleaned.{sid}.{CLEANED_TEST}", "type": CLEANED_TEST,
+                           "layer": K.CLEANED, "table": sid,
+                           "description": f"every delivered value of {sid} fits the type its column is declared with"}
+    (project / "models" / "raw" / "sources.yml").write_text(_dump(src_doc))
+    (project / "models" / "cleaned" / "cleaned.yml").write_text(_dump(cleaned_doc))
+
+    tables = {}
+    for pid, raw in sorted(contracts.items()):
+        folder, dest = Path(folders[pid]), str(raw["destination"]["table"])
+        out = project / "models" / "ready" / pid
+        out.mkdir(parents=True, exist_ok=True)
+        ready = ready_tables(raw)
+        for p in model_files(folder):
+            (out / p.name).write_text(p.read_text())
+        doc = {"version": 2, "models": []}
+        for t in ready:
+            entry = {"name": t, "config": {"materialized": "table"}}
+            if t == dest:
+                tests = [_check_test(pid, c) for c in raw.get("validation_checks") or [] if c["type"] in GENERIC]
+                if tests:
+                    entry["data_tests"] = tests
+            doc["models"].append(entry)
+        (out / f"{pid}.yml").write_text(_dump(doc))
+        for c in raw.get("validation_checks") or []:
+            name = test_name(pid, c["id"])
+            if name in checks:
+                raise ProjectError(f"{pid}: two checks would both be the dbt test {name!r}")
+            checks[name] = {"pipeline_id": pid, "check_id": str(c["id"]), "type": str(c["type"]), "layer": K.READY,
+                            "table": dest, "description": str(c.get("description") or "")}
+            if c["type"] == "custom":
+                (project / "tests" / f"{name}.sql").write_text((folder / "tests" / f"{c['id']}.sql").read_text())
+        tables[pid] = K.tables(raw)
+    (project / "pa_checks.json").write_text(json.dumps(checks, indent=1, sort_keys=True))
+    return {"checks": checks, "tables": tables, "fingerprint": fingerprint(project)}
+
+
+def fingerprint(project: Path) -> str:
+    """What a build of this project depends on besides the data: every file the system wrote."""
+    h = hashlib.sha1(VERSION.encode())
+    for sub in ("dbt_project.yml", "macros", "models", "tests"):
+        p = Path(project) / sub
+        for f in ([p] if p.is_file() else sorted(p.rglob("*")) if p.is_dir() else []):
+            if f.is_file():
+                h.update(str(f.relative_to(project)).encode())
+                h.update(f.read_bytes())
+    return h.hexdigest()

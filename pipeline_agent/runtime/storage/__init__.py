@@ -368,10 +368,78 @@ class Storage:
         """What a person is shown about this storage (the Storage card, `pa storage show`)."""
         raise NotImplementedError
 
+    # ---------------------------------------------------------------- layers and building (docs/dbt.md)
+    @property
+    def layer(self) -> str:
+        return layer_of(self.record_file)
+
+    def sibling(self, layer: str) -> "Storage":
+        """The storage of another layer in the same area as this one (the same try, or live)."""
+        raise NotImplementedError
+
+    def sql_target(self) -> dict | None:
+        """How dbt reaches this storage to build in it: {"name", "env": {...}}; None when the
+        storage does not run SQL itself (the build then happens in a local engine)."""
+        return None
+
+    def build_area(self, key: str, scratch) -> "Storage":
+        """Where a build of this layer's tables is made before it is published: tables beside
+        nothing live, under a name of their own (``key``). Only for a storage with a ``sql_target``."""
+        raise NotImplementedError
+
+    def place(self) -> dict:
+        """Where this storage's tables are, as SQL names them: {"schema", "prefix"}."""
+        raise NotImplementedError
+
+    def clear(self) -> None:
+        """Remove every table of a build area."""
+        raise NotImplementedError
+
+    def kind_of_type(self, type_name: str) -> str:
+        """The contract type (storage/types.py) of one of this storage's own column types."""
+        back = {}
+        for k, v in self.mapping.items():                 # the plainest type that is stored this way
+            back.setdefault(v, k)
+        return back.get(str(type_name), "string")
+
+    def count_queries(self, queries: int, bytes_billed: int) -> None:
+        """Count what a build asked of the warehouse (nothing where asking costs nothing)."""
+
+    def query_use(self, since) -> dict | None:
+        """What the warehouse itself says its queries were billed since ``since``:
+        {"queries", "bytes_billed", "bytes_processed"}; None when it cannot say."""
+        return None
+
     def change_key(self) -> tuple:
         """Something that differs whenever what this storage holds may have changed (a page keeps
         what it built for as long as this stays the same)."""
         raise NotImplementedError
+
+
+LAYERS = ("raw", "cleaned", "ready")
+
+
+def layer_file(file, layer: str) -> Path:
+    """The record file of another layer in the same area as ``file`` (a record file of any layer):
+    the ready layer's file is the one a storage always had; raw and cleaned stand beside it with
+    the layer in their name (warehouse.db -> warehouse.raw.db; t1.bq.db -> t1.raw.bq.db)."""
+    f = Path(file)
+    end = ".bq.db" if f.name.endswith(".bq.db") else f.suffix
+    stem = f.name[:-len(end)] if end else f.name
+    for known in LAYERS:
+        if stem.endswith(f".{known}"):
+            stem = stem[:-len(known) - 1]
+    if layer not in LAYERS:
+        raise ValueError(f"no such layer: {layer} (layers: {', '.join(LAYERS)})")
+    return f.with_name(stem + ("" if layer == "ready" else f".{layer}") + end)
+
+
+def layer_of(file) -> str:
+    """The layer a record file belongs to, from its name."""
+    f = Path(file)
+    end = ".bq.db" if f.name.endswith(".bq.db") else f.suffix
+    stem = f.name[:-len(end)] if end else f.name
+    return next((k for k in LAYERS if stem.endswith(f".{k}")), "ready")
 
 
 def is_address(value) -> bool:

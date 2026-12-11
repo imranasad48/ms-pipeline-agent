@@ -100,6 +100,8 @@ def seen(inc: dict) -> str:
         return f"{obs.get('reported_by') or 'A person'} reported: “{obs.get('report', '')}”"
     if k.startswith("warehouse.") and obs.get("text"):
         return str(obs["text"])                       # the check says it, with the table, the periods and the rows
+    if k == "run_health.airflow_run_failed" and obs.get("text"):
+        return str(obs["text"])                       # the run record says where the load stopped and why
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
     text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")
     text = text.replace("{col}", col or "a column")

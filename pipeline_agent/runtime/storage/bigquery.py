@@ -162,6 +162,8 @@ class Steady:
 class GoogleApi:
     """The calls this backend makes, on google-cloud-bigquery. One instance per dataset."""
 
+    runs_sql = True                                # the warehouse itself runs a build's SQL (docs/dbt.md)
+
     def __init__(self, project: str, dataset: str, location: str | None, credentials=None):
         from google.cloud import bigquery as bq
         from . import credentials as CR
@@ -263,6 +265,17 @@ class GoogleApi:
         return [{"role": str(e.role or ""), "kind": str(e.entity_type or ""), "who": str(e.entity_id or "")}
                 for e in d.access_entries]
 
+    def query_use(self, since: "dt.datetime") -> dict:
+        """What BigQuery itself billed this system's queries in the project since ``since``:
+        {"queries", "bytes_billed", "bytes_processed"}. From the list of jobs (no query is run)."""
+        out = {"queries": 0, "bytes_billed": 0, "bytes_processed": 0}
+        for j in self.client.list_jobs(min_creation_time=since):
+            if j.job_type == "query":
+                out["queries"] += 1
+                out["bytes_billed"] += int(j.total_bytes_billed or 0)
+                out["bytes_processed"] += int(j.total_bytes_processed or 0)
+        return out
+
     def row_level_allowed(self, name: str) -> tuple:
         """(allowed, why not): try a row-level statement that matches no row."""
         try:
@@ -288,10 +301,13 @@ class BigQueryStorage(Storage):
     mapping = T.BIGQUERY
 
     def __init__(self, project: str, dataset: str, companion, location: str | None = None, prefix: str = "",
-                 expiry_days: float | None = None):
+                 expiry_days: float | None = None, datasets: dict | None = None):
         self.project, self.dataset, self.location = project, dataset, location or None
         self.companion, self.prefix = Path(companion), prefix or ""
         self.expiry_days = float(expiry_days) if expiry_days else None
+        # {layer: its dataset in this storage's area} and {"build:<layer>": where that layer is
+        # built}, when the workspace's settings name them; else found from this dataset's name
+        self.datasets = {str(k): str(v) for k, v in (datasets or {}).items()}
         self.copy = LocalStorage(self.companion)
         self._api = None
 
@@ -313,6 +329,8 @@ class BigQueryStorage(Storage):
             q["prefix"] = self.prefix
         if self.expiry_days:
             q["expiry_days"] = f"{self.expiry_days:g}"
+        if self.datasets:
+            q["datasets"] = json.dumps(self.datasets, sort_keys=True)
         return f"bigquery://{self.project}/{self.dataset}?{urllib.parse.urlencode(q)}"
 
     @classmethod
@@ -322,7 +340,72 @@ class BigQueryStorage(Storage):
         if not u.netloc or not u.path.strip("/") or not q.get("companion"):
             raise ValueError("a BigQuery address is bigquery://<project>/<dataset>?companion=<file>")
         return cls(u.netloc, u.path.strip("/"), q["companion"], q.get("location"), q.get("prefix", ""),
-                   q.get("expiry_days"))
+                   q.get("expiry_days"), json.loads(q["datasets"]) if q.get("datasets") else None)
+
+    # ---------------------------------------------------------------- layers and building (docs/dbt.md)
+    def _dataset_of(self, layer: str, build: bool = False) -> str:
+        """The dataset of a layer in this storage's area (``build``: where that layer is built: its
+        test area). Named by the workspace's settings, else this dataset's name with the layer in
+        it (pa_x_live -> pa_x_raw_live) and, for a build, its area as "test"."""
+        named = self.datasets.get(f"build:{layer}" if build else layer)
+        if named:
+            return named
+        mine = self.layer
+        base = self.dataset
+        area = next((a for a in ("live", "test") if base.endswith(f"_{a}")), None)
+        if area:
+            base = base[:-len(area) - 1]
+        if mine != "ready" and base.endswith(f"_{mine}"):
+            base = base[:-len(mine) - 1]
+        name = base + ("" if layer == "ready" else f"_{layer}")
+        if area or build:
+            name += "_test" if build else f"_{area}"
+        return name
+
+    def sibling(self, layer: str) -> "BigQueryStorage":
+        from . import layer_file
+        return BigQueryStorage(self.project, self._dataset_of(layer), layer_file(self.companion, layer), self.location,
+                               self.prefix, self.expiry_days, self.datasets)
+
+    def sql_target(self) -> dict | None:
+        if not getattr(self.api, "runs_sql", False):
+            return None
+        from . import credentials as CR
+        return {"name": f"BigQuery ({self.project})",
+                "env": {"PA_DBT_TARGET": "bigquery", "PA_DBT_TOKEN": CR.current_token(self.project),
+                        "PA_DBT_PROJECT": self.project, "PA_DBT_DATASET": self._dataset_of(self.layer, build=True),
+                        "PA_DBT_LOCATION": self.location or ""}}
+
+    def build_area(self, key: str, scratch) -> "BigQueryStorage":
+        layer = self.layer
+        return BigQueryStorage(self.project, self._dataset_of(layer, build=True),
+                               Path(scratch) / f"build.{layer}.bq.db" if layer != "ready" else Path(scratch) / "build.bq.db",
+                               self.location, f"{self.prefix}build__{key}__", self.expiry_days, self.datasets)
+
+    def place(self) -> dict:
+        return {"schema": self.dataset, "prefix": self.prefix}
+
+    def clear(self) -> None:
+        if not self.prefix:
+            raise RuntimeError("only a build area or a scope of the test area can be cleared")
+        for t in self.api.list_tables(self.prefix):
+            self.api.delete_table(t)
+        self.copy.destroy()
+
+    def kind_of_type(self, type_name: str) -> str:
+        return T.KIND_OF_BIGQUERY.get(T.BIGQUERY_ALIASES.get(str(type_name), str(type_name)), "string")
+
+    def query_use(self, since) -> dict | None:
+        """What the warehouse says its queries were billed since ``since`` (None: it cannot say)."""
+        if not getattr(self.api, "runs_sql", False):
+            return None
+        return self.api.query_use(since)
+
+    def count_queries(self, queries: int, bytes_billed: int) -> None:
+        day = dt.datetime.now(dt.timezone.utc).date().isoformat()
+        self.execute([["INSERT INTO _pa_storage_use VALUES (?,?,?,?,0) ON CONFLICT(day, kind) DO UPDATE SET "
+                       "n=n+excluded.n, bytes=bytes+excluded.bytes", [day, "query", int(queries), int(bytes_billed)]]],
+                     ddl=COPY_DDL)
 
     @property
     def api(self):

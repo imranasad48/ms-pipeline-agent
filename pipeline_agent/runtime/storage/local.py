@@ -211,6 +211,10 @@ class LocalStorage(Storage):
     def name(self) -> str:
         return self.path.name
 
+    def sibling(self, layer: str) -> "LocalStorage":
+        from . import layer_file
+        return LocalStorage(layer_file(self.path, layer))
+
     # ---------------------------------------------------------------- the run record
     def connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)

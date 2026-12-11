@@ -620,14 +620,23 @@ class Service:
                 continue                                  # being generated or replaced: its job judges that run
             if not isinstance(dags.get(m.pipeline_id), dict):
                 continue                                  # Airflow does not know it (yet): nothing to judge
-            self.life.apply_run_health(m.pipeline_id, runtime_findings(m, dags[m.pipeline_id], ctx, today),
+            found = runtime_findings(m, dags[m.pipeline_id], ctx, today)
+            for f in found:                               # a failed load says why, from the run record
+                if f["check_id"] == "run_health.airflow_run_failed":
+                    from .runtime import metadata as RM
+                    words = RM.failure_words(self.ws.warehouse, m.pipeline_id, f["observed"].get("run_id"))
+                    if words:
+                        f["observed"]["text"] = words
+            self.life.apply_run_health(m.pipeline_id, found,
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}"))
         self.deliver_alerts()
 
     def keep_storage(self) -> dict | None:
         """A table the storage removed (it expired) is loaded again by its pipeline (storage/keep.py)."""
         from .runtime import holds as H
+        from .runtime.storage import connect as CN
         from .runtime.storage import keep
+        CN.refresh_query_use(self.ws)                      # what queries cost this month (the Storage card)
         return keep.tick(self.ws, self.airflow, log=self.log, held=H.read(self.life.holds_path))
 
     def _every(self, name: str, seconds: float, fn, first: float = 0.0) -> None:

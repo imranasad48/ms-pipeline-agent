@@ -158,6 +158,22 @@ def _broker_credentials(project: str, ws):
     return Brokered()
 
 
+def current_token(project: str) -> str:
+    """A short-lived token for this process to hand a program it starts (dbt), in that program's
+    environment only: signed for with the Keychain's key on the host, asked of the host service in
+    a container. Never written to a file or a log by this system."""
+    import google.auth.transport.requests
+    creds = for_project(project)
+    try:
+        creds.refresh(google.auth.transport.requests.Request())
+    except StorageUnavailable:
+        raise
+    except Exception as e:                                    # noqa: BLE001
+        from .bigquery import plain_error
+        raise StorageUnavailable(f"BigQuery did not give a token: {plain_error(e)}") from None
+    return creds.token
+
+
 def for_project(project: str):
     """Google credentials for this process: from the Keychain on the host, else through the host
     service (a container). StorageUnavailable, in plain words, when neither works."""

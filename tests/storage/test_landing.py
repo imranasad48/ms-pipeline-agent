@@ -29,10 +29,10 @@ def raw(request, tmp_path, fake_project):
     """(rig, the raw storage, run): a data root that fills up and a raw layer on one backend."""
     rig = Rig(tmp_path, days=HISTORY_DAYS)
     if request.param == "bigquery":
-        st = BQ.BigQueryStorage("fake-project", "pa_ws_raw_live", tmp_path / "bigquery_raw_live.db", "EU", "", 60)
+        st = BQ.BigQueryStorage("fake-project", "pa_ws_raw_live", tmp_path / "bigquery_live.raw.db", "EU", "", 60)
         st.ensure()
     else:
-        st = open_storage(tmp_path / "raw.db")
+        st = open_storage(tmp_path / "warehouse.raw.db")
     loc = dataclasses.replace(rig.loc, warehouse=st.address)
     n = [0]
 

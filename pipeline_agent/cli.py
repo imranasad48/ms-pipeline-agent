@@ -732,6 +732,11 @@ def cmd_storage(a) -> int:
     return CN.command(_ws(a), a.action, a.backend, a.project, a.location)
 
 
+def cmd_dbt(a) -> int:
+    from .dbt import workspace as DW
+    return DW.command(_ws(a), a.action)
+
+
 def cmd_secrets(a) -> int:
     from .alerts import secrets as S
     if a.name == "bigquery-key":
@@ -1011,6 +1016,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", choices=["smtp-password", "bigquery-key"])
     p.add_argument("--from-file", help="bigquery-key: the service-account key file to read (it is not kept)")
     p.set_defaults(fn=cmd_secrets)
+    p = sub.add_parser("dbt", help="the workspace's dbt project: show it, or write it again from the contracts (sync)")
+    p.add_argument("action", choices=["show", "sync"], nargs="?", default="show")
+    p.set_defaults(fn=cmd_dbt)
     p = sub.add_parser("storage", help="where the tables are kept: show, connect bigquery, test, use local|bigquery")
     p.add_argument("action", choices=["show", "connect", "test", "use"])
     p.add_argument("backend", nargs="?", choices=["local", "bigquery"])

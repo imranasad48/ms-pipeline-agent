@@ -17,6 +17,7 @@ from .data import (load_holds, load_triage, INCIDENT_FILTERS, RESOLVED, SEVERITI
                    load_check_status, load_pipelines, parse_incident_filters, summarize_audit)
 from .governance import (assemble_governance, audit_stats, audit_table, load_contracts, provenance_html,
                          render_governance)
+from .layers import tables_card
 from .layout import (Links, Raw, a, bars, code, fmt_int, fmt_ts, fmt_utc, heading, not_found, page, sev, static_name,
                      status_class, table, tag)
 from .render import (INCIDENT_HEADERS, decisions_card, incident_rows, pipelines_table, render, report_card,
@@ -298,7 +299,8 @@ def checks_card(status: dict | None) -> str:
 def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, now=None,
                     live: bool = False, airflow: dict | None = None, generating: dict | None = None,
                     has_dag: bool = True, check_status: dict | None = None, run: dict | None = None,
-                    prompt: str = "", holds: dict | None = None, warehouse: Path | None = None) -> str | None:
+                    prompt: str = "", holds: dict | None = None, warehouse: Path | None = None,
+                    tables: str = "") -> str | None:
     """Per-pipeline page, or None when `pid` is not a manifest."""
     p = next((x for x in d["pipelines"] if x["pipeline_id"] == pid), None)
     if p is None:
@@ -344,7 +346,7 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
     body = (heading(pid, e(brief) if brief else "")
             + f'<div class="grid two">{contract}{load}</div>'
             + holds_card(holds or {}, links, live, only=pid)
-            + run_card(run) + (quarantine_card(warehouse, pid, run) if warehouse else "") + airflow_card(pid, airflow, live, generating, has_dag) + prov + incidents
+            + tables + run_card(run) + (quarantine_card(warehouse, pid, run) if warehouse else "") + airflow_card(pid, airflow, live, generating, has_dag) + prov + incidents
             + checks_card(check_status) + history + manage_card(pid, live, generating, has_dag, prompt))
     return page(pid, "pipelines", body, links, now)
 
@@ -515,7 +517,8 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         prompt = ((d.get("provenance") or {}).get(pid) or {}).get("prompt") or ""
         html = render_pipeline(pid, d, load_contracts(paths.manifests), load_incidents(paths.incidents), now, live,
                                airflow, generating, has_dag, load_check_status(paths, pid),
-                               latest_run(paths.warehouse, pid), prompt, load_holds(paths), paths.warehouse)
+                               latest_run(paths.warehouse, pid), prompt, load_holds(paths), paths.warehouse,
+                               tables_card(paths.root, pid))
         if html is not None:
             return 200, html
         return 404, not_found(f"No pipeline “{pid}”. Known pipelines: {', '.join(pipes) or 'none'}.",

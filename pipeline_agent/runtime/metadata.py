@@ -222,6 +222,29 @@ def quarantine_rows(db: Path, pid: str, limit: int | None = None) -> list:
     return st.read(q, timeout_s=10)
 
 
+def failure_words(db, pid: str, run_id: str | None) -> str:
+    """Why a run failed, for a person: where it stopped and which checks failed, from the run
+    record ('' when the record has no failed run of that id)."""
+    try:
+        run = latest_run(db, pid)
+    except Exception:                                     # noqa: BLE001  (the record cannot be read: say nothing)
+        return ""
+    if not run or run.get("status") != "failed" or (run_id and run.get("run_id") != run_id):
+        return ""
+    table = run.get("destination_table") or pid
+    bad = [c for c in run.get("checks") or [] if not c.get("passed")]
+    if bad:
+        shown = "; ".join(f"{c['check_id']}" + (f" ({c['failing_rows']:,} offending row(s))" if c.get("failing_rows") else
+                                                (f" ({str(c['message'])[:120]})" if c.get("message") else ""))
+                          for c in bad[:6])
+        return (f"The load of {table} stopped at its checks: {len(bad)} of {len(run['checks'])} failed ({shown}"
+                + (" ..." if len(bad) > 6 else "") + "). Nothing was loaded: the table is as its last good load left it.")
+    step = {"extract": "reading the sources", "transform": "building the table", "validate": "checking the table",
+            "load": "loading the table"}.get(str(run.get("phase")), "running")
+    return (f"The load of {table} failed while {step}: {str(run.get('error') or 'no reason was recorded')[:600]} "
+            "Nothing was loaded: the table is as its last good load left it.")
+
+
 # ------------------------------------------------------------------ reading (dashboards, jobs)
 def latest_run(db: Path, pid: str) -> dict | None:
     """The latest run of a pipeline with its sources, files and checks (None if never run)."""
