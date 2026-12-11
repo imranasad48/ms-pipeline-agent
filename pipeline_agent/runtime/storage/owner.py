@@ -135,3 +135,22 @@ def send(storage, what: str, body: dict):
     if out.get("error"):
         raise Reported(out["error"])
     return out.get("result")
+
+
+def look_before_load(storage, table: str, log=print) -> None:
+    """Before a load of a live table: the service's warehouse checks look at the table first
+    (storage/watch.py), so a load never builds on, or quietly replaces, a table that was changed
+    outside a load: what they find holds the load. Nothing to do where no service watches this
+    storage (a test scope, a workspace whose service is not running)."""
+    if writes_here(storage):
+        return
+    from ... import internal_api as IA
+    try:
+        out = _client(storage).post("/internal/warehouse/look", {"file": relative(storage.record_file),
+                                                                 "table": table})
+    except (IA.ApiError, Reported, OSError) as e:
+        log(f"[extract] the warehouse checks could not look at {table} first ({str(e)[:200]}); they look at it "
+            "at their next pass")
+        return
+    if out.get("findings"):
+        log(f"[extract] the warehouse checks found {out['findings']} thing(s) wrong with {table}")

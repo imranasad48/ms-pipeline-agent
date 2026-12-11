@@ -117,6 +117,12 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
             # on the Storage page; a person is told here only if the reload does not happen
             ctx.stats.evaluate("run_health.table_being_restored")
             return []
+        from ...runtime.storage import watch as W
+        if table in W.expectations(store):
+            # a table its loads recorded: the warehouse checks say whether it expired (the storage
+            # loads it again) or was removed from outside, with the evidence
+            ctx.stats.evaluate("run_health.table_watched")
+            return []
         return finding("run_health.table_missing", {"table": table},
                        {"reason": "table not found"})
     if n == 0:

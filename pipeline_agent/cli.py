@@ -972,8 +972,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("policy", help="how each kind of finding is treated in this workspace (the business's choice)")
     p.add_argument("action", choices=["show", "set", "unset", "history", "notify-rows"], nargs="?", default="show")
     p.add_argument("kind", nargs="?", help="the kind of finding (see `pa policy show`); notify-rows: the number of rows")
-    p.add_argument("treatment", nargs="?", help="record | notify | ask | propose | quarantine | block")
-    p.add_argument("--source", default="", help="only for this source")
+    p.add_argument("treatment", nargs="?", help="record | notify | ask | propose | quarantine | block; for the "
+                                                "warehouse checks: ask | rebuild")
+    p.add_argument("--source", default="", help="only for this source (for the warehouse checks: this table)")
     p.add_argument("--column", default="", help="only for this column")
     p.add_argument("--max-fraction", type=float, help="quarantine: the largest share of one file's rows (0.05 = 5%%)")
     p.set_defaults(fn=cmd_policy)

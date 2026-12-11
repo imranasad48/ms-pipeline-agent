@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import Capabilities, Changed, Storage
 from . import types as T
+from . import watch as W
 
 TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 BUILD_SUFFIX = "__pa_build"
@@ -250,6 +251,24 @@ class LocalStorage(Storage):
     def record_file(self) -> Path:
         return self.path
 
+    def writers(self, own: str = "") -> dict:
+        import pwd
+        import grp
+        import stat
+        try:
+            st = self.path.stat()
+        except OSError:
+            return {"known": False, "who": [], "note": f"{self.path} is not there yet"}
+        who = [f"anyone who works as the user {pwd.getpwuid(st.st_uid).pw_name} on this machine (as this system "
+               "does), and its administrators"]
+        if st.st_mode & stat.S_IWGRP:
+            who.append(f"every member of the group {grp.getgrgid(st.st_gid).gr_name}")
+        if st.st_mode & stat.S_IWOTH:
+            who.append("every user of this machine")
+        return {"known": True, "who": who,
+                "note": "It is a file: any program run by those users can change it. Nothing prevents them: the "
+                        "warehouse checks find what they change."}
+
     def _kinds_of(self, table, parts) -> list:
         info = self.info(table)
         if info is None:
@@ -270,15 +289,17 @@ class LocalStorage(Storage):
                 with con:
                     con.execute(f'DROP TABLE IF EXISTS "{table}"')
                     con.execute(f'DROP TABLE IF EXISTS "{table}{BUILD_SUFFIX}"')
-                    if con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_period_rows'").fetchone():
-                        con.execute("DELETE FROM _pa_period_rows WHERE table_name=?", (table,))
+                    for t in ("_pa_period_rows", "_pa_table_expect"):
+                        if con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone():
+                            con.execute(f"DELETE FROM {t} WHERE table_name=?", (table,))
                 return 0
-            con.executescript(PERIOD_DDL)
+            con.executescript(PERIOD_DDL + W.EXPECT_DDL)
             cols = [c for c, _ in doc["columns"]]
             types = [T.LOCAL[k] for _, k in doc["columns"]]
 
             def after(c, periods):
                 check = table_check(c, table)
+                W.record_expect(c, table, [[n, t] for n, t in zip(cols, types)], check)
                 run_statements(c, doc.get("record") or [], check)
                 if record_fn:
                     record_fn(c, periods, check)

@@ -207,8 +207,9 @@ def test_atomic_swap_keeps_the_old_table_when_a_load_fails(tmp_path):
     assert con.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 3
     # nothing else is left: no half-built table (the record of which rows the load wrote is the
     # storage's own _pa_period_rows, and it still describes the 3 rows that stayed)
-    assert [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")] == ["_pa_period_rows", "t"]
+    assert [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")] == ["_pa_period_rows", "_pa_table_expect", "t"]
     assert con.execute("SELECT period, rows FROM _pa_period_rows WHERE table_name='t'").fetchall() == [("", 3)]
+    assert con.execute("SELECT rows FROM _pa_table_expect WHERE table_name='t'").fetchall() == [(3,)]
 
 
 def test_reader_never_sees_a_half_loaded_table(tmp_path):

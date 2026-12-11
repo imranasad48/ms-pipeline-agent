@@ -46,6 +46,7 @@ OUTSIDE, CONTENT, COLUMNS, MISSING, COPY = ("warehouse.changed_outside_load", "w
                                            "warehouse.copy_differs")
 KINDS = (OUTSIDE, CONTENT, COLUMNS, MISSING, COPY)
 SAMPLE = 5
+IN_FLIGHT_HOURS = 6                  # a run marked running for longer than this died: it explains nothing
 EXPECT_DDL = """
 CREATE TABLE IF NOT EXISTS _pa_table_expect (
   table_name TEXT PRIMARY KEY, columns_json TEXT NOT NULL, rows INTEGER NOT NULL, fingerprint TEXT NOT NULL,
@@ -95,8 +96,10 @@ def running(st, pipeline_id: str) -> bool:
     def q(con):
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_runs'").fetchone():
             return False
-        return con.execute("SELECT 1 FROM _pa_runs WHERE pipeline_id=? AND status='running' AND origin<>'runner' "
-                           "LIMIT 1", (pipeline_id,)).fetchone() is not None
+        return con.execute("SELECT 1 FROM _pa_runs WHERE pipeline_id=? AND status='running' AND started_at>=? "
+                           "LIMIT 1", (pipeline_id, since)).fetchone() is not None
+    import datetime as dt
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=IN_FLIGHT_HOURS)).replace(microsecond=0).isoformat()
     try:
         return bool(st.read(q, timeout_s=30))
     except FileNotFoundError:
@@ -108,15 +111,14 @@ def cheap(st, table: str, expect: dict) -> dict:
     """{"tier": "cheap", "present", "columns", "rows", "identity", "suspicious": [why], "seconds",
     "calls"}: what the warehouse says of the table, without reading a row."""
     t0 = time.monotonic()
-    info = st.info(table)
-    out = {"tier": "cheap", "present": info is not None, "calls": 1, "suspicious": []}
+    info, ident, calls = st.look_at(table)
+    out = {"tier": "cheap", "present": info is not None, "calls": calls, "suspicious": []}
     if info is None:
         out["suspicious"].append("missing")
     else:
         out["columns"] = [list(c) for c in info["columns"]]
         out["rows"] = info["rows"]
-        out["identity"] = st.identity(table)
-        out["calls"] += 1
+        out["identity"] = ident
         if out["columns"] != expect["columns"]:
             out["suspicious"].append("columns")
         if out["rows"] != expect["rows"]:
@@ -133,7 +135,7 @@ def _types(columns: list, mapping: dict) -> list:
     return [T.LOCAL.get(back.get(t, "string"), "TEXT") for _, t in columns]
 
 
-def full(st, table: str, expect: dict, periods: dict) -> dict:
+def full(st, table: str, expect: dict, periods: dict, identity: str | None = None) -> dict:
     """Every row read back and compared by content with what the loads recorded."""
     t0 = time.monotonic()
     got = st.fetch(table)
@@ -171,7 +173,7 @@ def full(st, table: str, expect: dict, periods: dict) -> dict:
                sample=[dict(zip(cols, sample_of[k])) for k in extra[:SAMPLE]],
                seconds=round(time.monotonic() - t0, 3))
     out["same"] = not missing and not extra
-    copy = st.copy_rows(table) if hasattr(st, "copy_rows") else None
+    copy = st.copy_rows(table, identity) if identity and hasattr(st, "copy_rows") else None
     if copy is not None:
         ck = collections.Counter(RK.key(RK.canon_row(r, types)) for r in copy[1]) if copy[0] == cols else None
         out["copy"] = {"rows": len(copy[1]), "same": ck == have,
@@ -251,4 +253,118 @@ def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict 
                      f"{c['only_warehouse'] if c['only_warehouse'] is not None else 'some'} only in the warehouse. "
                      "Pages and checks that read the copy saw rows the warehouse does not hold."},
             f"copy:{deep['fingerprint']}:{c['rows']}")
+    return out
+
+
+# ------------------------------------------------------------------ one look at the live tables
+STATE = "warehouse_checks.json"
+DEFAULTS = {"every_minutes": 5.0, "full_every_hours": 24.0}
+EXPIRY_MARGIN_MS = 120_000           # a table gone this close to its expiry was removed by the storage
+
+
+def settings(ws) -> dict:
+    """workspace.yaml ``warehouse_checks: {every_minutes, full_every_hours}``: how often the cheap
+    tier runs, and how often every table is also read back in full."""
+    own = ((ws.cfg or {}).get("warehouse_checks") or {}) if ws is not None else {}
+    if not isinstance(own, dict):
+        raise ValueError("workspace.yaml warehouse_checks must be a mapping")
+    out = dict(DEFAULTS)
+    for k, v in own.items():
+        if k not in DEFAULTS:
+            raise ValueError(f"workspace.yaml warehouse_checks: unknown entry {k!r} (one of {', '.join(DEFAULTS)})")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            raise ValueError(f"workspace.yaml warehouse_checks.{k} must be a number above 0")
+        out[k] = float(v)
+    return out
+
+
+def state_file(ws):
+    return ws.state / STATE
+
+
+def read_state(ws) -> dict:
+    try:
+        return json.loads(state_file(ws).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_state(ws, doc: dict) -> None:
+    try:
+        tmp = state_file(ws).with_suffix(".tmp")
+        tmp.write_text(json.dumps(doc, indent=1, default=str))
+        tmp.replace(state_file(ws))
+    except OSError:
+        pass
+
+
+def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = True) -> dict:
+    """One pass of the checks over the live tables (``only``: these tables). ``full_now``: tables
+    read back in full whatever the interval says; ``interval=False``: in full only what the cheap
+    tier finds suspicious (the look a load asks for before it starts). Returns {"at", "tables": {table: what was seen},
+    "pipelines": {pipeline id: {"findings", "sources"}}, "calls", "seconds"} and keeps it, for the
+    Storage page, in <workspace>/state/warehouse_checks.json."""
+    import datetime as dt
+
+    from . import keep as KP
+    now = time.time() if now is None else now
+    t0 = time.monotonic()
+    conf = settings(ws)
+    st = ws.storage
+    dests = KP.destinations(ws.contracts)
+    old = read_state(ws)
+    last_full = dict(old.get("last_full") or {})
+    tables = dict(old.get("tables") or {}) if only else {}
+    out = {"pipelines": {}, "calls": 0}
+    if not st.exists():
+        expects = {}
+    else:
+        expects = expectations(st)
+    for table, pid in sorted(dests.items()):
+        if only is not None and table not in only:
+            continue
+        at = dt.datetime.fromtimestamp(now).isoformat(timespec="seconds")
+        exp = expects.get(table)
+        if exp is None:
+            tables[table] = {"pipeline_id": pid, "at": at, "state": "not loaded since the checks began"}
+            continue
+        if running(st, pid):
+            tables[table] = {"pipeline_id": pid, "at": at, "state": "a load is in flight: looked at next time"}
+            continue
+        lk = cheap(st, table, exp)
+        out["calls"] += lk["calls"]
+        due = table in full_now or (interval and now - float(last_full.get(table) or 0) >= conf["full_every_hours"] * 3600)
+        deep = None
+        if lk["present"] and (lk["suspicious"] or due):
+            deep = full(st, table, exp, st.periods(table), lk.get("identity"))
+            out["calls"] += deep["calls"]
+            last_full[table] = now
+            if hasattr(st, "used"):
+                try:
+                    st.used("rows listed", int(deep.get("rows") or 0), 0)
+                except Exception:                                 # noqa: BLE001  (counting never stops a check)
+                    pass
+        if expectations(st).get(table) != exp or running(st, pid):
+            tables[table] = {"pipeline_id": pid, "at": at, "state": "a load landed while it was looked at: looked at "
+                                                                   "next time"}
+            continue
+        expired = bool(not lk["present"] and st.capabilities.tables_expire and exp.get("expires_ms")
+                       and st.now_ms() >= int(exp["expires_ms"]) - EXPIRY_MARGIN_MS)
+        fs = findings(table, pid, exp, lk, deep, expired)
+        p = out["pipelines"].setdefault(pid, {"findings": [], "sources": []})
+        p["findings"] += fs
+        p["sources"].append(source_of(table))
+        tables[table] = {"pipeline_id": pid, "at": at, "tier": "full" if deep else "cheap",
+                         "seconds": round(lk["seconds"] + (deep or {}).get("seconds", 0), 3),
+                         "calls": lk["calls"] + (deep or {}).get("calls", 0),
+                         "state": ("expired: the storage keeps it" if expired else
+                                   "; ".join(sorted({f["check_id"].split(".", 1)[1] for f in fs})) or "as its loads left it"),
+                         "suspicious": lk["suspicious"], "rows": lk.get("rows"),
+                         "full_at": dt.datetime.fromtimestamp(float(last_full[table])).isoformat(timespec="seconds")
+                         if last_full.get(table) else None}
+    out["seconds"] = round(time.monotonic() - t0, 3)
+    out["at"] = dt.datetime.fromtimestamp(now).isoformat(timespec="seconds")
+    out["tables"] = tables
+    _write_state(ws, {"at": out["at"], "seconds": out["seconds"], "calls": out["calls"], "tables": tables,
+                      "last_full": last_full, "settings": conf})
     return out

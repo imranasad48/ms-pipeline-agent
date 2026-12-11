@@ -66,6 +66,8 @@ def tick(ws, airflow=None, log=None, held=None, now: float | None = None) -> dic
     seen = store.presence(sorted(dest))                       # {table: {"present", "rows", "expires_ms"}}
     now_ms = store.now_ms()
     old = read(ws).get("missing") or {}
+    from . import watch as W
+    expects = W.expectations(store)
     missing, tables = {}, {}
     for table, pid in sorted(dest.items()):
         s = seen.get(table) or {"present": False}
@@ -80,6 +82,10 @@ def tick(ws, airflow=None, log=None, held=None, now: float | None = None) -> dic
             continue
         if INC.loaded_digests(ws.warehouse, pid) is None and table not in old:
             continue                                          # never loaded: nothing is missing
+        exp = expects.get(table)
+        if exp is not None and table not in old and not (exp.get("expires_ms") and now_ms >= int(exp["expires_ms"])
+                                                         - W.EXPIRY_MARGIN_MS):
+            continue                                          # removed before its expiry: the warehouse checks tell a person
         rec = dict(old.get(table) or {"pipeline_id": pid, "since": _iso(now), "run_id": None, "requested_at": None,
                                       "waiting": None})
         if rec["requested_at"] is None or now - rec["requested_at"] > RETRY_SECONDS:

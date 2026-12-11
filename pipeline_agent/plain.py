@@ -51,6 +51,11 @@ KINDS = {
     "run_health.table_missing": ("A table is missing", "The table of this pipeline is not in the warehouse."),
     "run_health.table_empty": ("A table is empty", "The table of this pipeline holds no rows."),
     "run_health.warehouse_unavailable": ("The warehouse cannot be read", "The warehouse could not be opened."),
+    "warehouse.changed_outside_load": ("A table changed outside a load", "The table in the warehouse was changed, and no load of this system did it."),
+    "warehouse.content_differs": ("A table holds other rows than its loads wrote", "The rows of the table in the warehouse are not the rows its loads wrote."),
+    "warehouse.columns_changed": ("A table's columns changed", "The columns of the table in the warehouse are not those its loads wrote."),
+    "warehouse.table_missing": ("A table was removed", "The table is not in the warehouse, and it had not expired: it was removed from outside this system."),
+    "warehouse.copy_differs": ("The read copy differs from the warehouse", "The copy of the table this machine reads is not the table in the warehouse."),
     "person.report": ("Reported by a person", "A person reported that something looks wrong."),
 }
 
@@ -93,6 +98,8 @@ def seen(inc: dict) -> str:
     obs = _obs(inc)
     if k == "person.report":
         return f"{obs.get('reported_by') or 'A person'} reported: “{obs.get('report', '')}”"
+    if k.startswith("warehouse.") and obs.get("text"):
+        return str(obs["text"])                       # the check says it, with the table, the periods and the rows
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
     text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")
     text = text.replace("{col}", col or "a column")
@@ -126,10 +133,14 @@ def handled(inc: dict) -> tuple[str, str]:
                "after the applied fix": "It disappeared after an approved fix.",
                "the contract, thresholds or learned values changed": "The pipeline's contract or the learned normal "
                                                                      "values changed, and the check passes now.",
-               "the period is no longer expected": "This period is no longer expected from the source."}
+               "the period is no longer expected": "This period is no longer expected from the source.",
+               "rebuilt automatically from its sources": "The table was rebuilt from its sources automatically, as "
+                                                         "your treatment policy says, and holds what its loads wrote."}
         said = next((v for k, v in why.items() if k in reason), "The condition went away by itself.")
         if kind_of(inc.get("check_id") or "") == "freshness.missing_file" and "no longer expected" not in reason:
             said = "The file arrived after all."
+        if "rebuilt automatically from its sources" in reason:
+            return (said, "The table now holds exactly the rows its loads wrote from the sources.")
         if WAITED in reason:        # it was a person's to decide (lifecycle.WAITED_NOTE)
             return ("It was waiting for your decision. " + said + " What was seen is no longer present, so there is "
                     "nothing left to decide. Nothing was changed by the system.",

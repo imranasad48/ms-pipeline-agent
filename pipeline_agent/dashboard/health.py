@@ -415,7 +415,10 @@ def _storage_card(paths: Paths) -> str:
     lc = d["last_check"]
     kv.append(("last check", f"{lc['at']}: {'everything a load depends on worked' if lc['ok'] else 'something failed'}"
                if lc else "never (run pa storage test)"))
+    if lc and lc.get("writers"):
+        kv.append(("who else can write", CN.writers_text(lc["writers"])))
     out = '<dl class="kv">' + "".join(f"<dt>{e(k)}</dt><dd>{e(v)}</dd>" for k, v in kv) + "</dl>"
+    out += _warehouse_checks(W.load(paths.root))
     notes = [("how it works", c) for c in f.get("capabilities") or []] + [("limit", x) for x in f.get("limits") or []]
     if lc:
         notes += [("limit", x) for x in lc.get("limits") or [] if x not in (f.get("limits") or [])]
@@ -446,6 +449,25 @@ def _storage_card(paths: Paths) -> str:
             '(a new pipeline’s test run, a proposal’s proof) writes the test area; live changes only after approval. '
             'Changed from the command line: <code>pa storage show | connect | test | use</code>.</p>')
     return _card("Storage in use", out, anchor="storage-in-use")
+
+
+def _warehouse_checks(ws) -> str:
+    """What the warehouse checks last saw of each live table (runtime/storage/watch.py)."""
+    from ..runtime.storage import watch as WC
+    doc = WC.read_state(ws)
+    if not doc.get("tables"):
+        return ("<h3>Warehouse checks</h3><p class=\"empty\">The warehouse checks have not looked at the tables yet: "
+                "they start when the service runs, and look at each table after its first load.</p>")
+    conf = doc.get("settings") or WC.DEFAULTS
+    rows = [[code(t), x.get("state", ""), x.get("tier", ""), fmt_ts(x.get("at")), fmt_ts(x.get("full_at")) if x.get("full_at")
+             else "not yet"] for t, x in sorted(doc["tables"].items())]
+    return ("<h3>Warehouse checks</h3>"
+            f'<p class="sub">Every {conf["every_minutes"]:g} minute(s) each table is looked at without reading its rows '
+            "(that it is there, its columns, its row count, when it last changed and whether a load of this system "
+            f'did it); every {conf["full_every_hours"]:g} hour(s), and at once when something looks wrong, every row is '
+            f"read back and compared with what the loads wrote. Last pass {fmt_ts(doc.get('at'))}: "
+            f"{doc.get('calls', 0)} call(s) to the warehouse, {doc.get('seconds', 0):.1f} s, no query.</p>"
+            + table(["table", "what was seen", "how", "when", "last read in full"], rows))
 
 
 def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str:

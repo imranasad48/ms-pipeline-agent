@@ -126,6 +126,8 @@ class Pipeline:
         raw = self.contract(loc)
         table = raw["destination"]["table"]
         if phase == "extract":
+            from .storage import owner
+            owner.look_before_load(M.storage(loc.warehouse), table, log=log)   # before this run is in flight
             M.start_run(loc.warehouse, self.id, run_id, contract_version=raw.get("version"),
                         origin=origin, table=table,
                         load_mode=raw["destination"].get("mode", "full_refresh"))

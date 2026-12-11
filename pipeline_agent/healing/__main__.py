@@ -79,6 +79,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("column", help="decide about a new column: load it (the agent proposes adding it; you "
                                       "approve) or ignore it (recorded in the contract; not raised again)")
     p.add_argument("incident_id"); p.add_argument("decision", choices=["load", "ignore"])
+    p = sub.add_parser("table", help="decide about a table that is not what its loads wrote: rebuild it from its "
+                                     "sources (a normal load), or say the change was made on purpose (the next full "
+                                     "load replaces it)")
+    p.add_argument("incident_id"); p.add_argument("decision", choices=["rebuild", "meant"])
+    p.add_argument("--note", default="")
     p = sub.add_parser("handled", help="what the system handled without a person (the feed), newest first")
     p.add_argument("--all", action="store_true", help="also what somebody has already looked at")
     p = sub.add_parser("ack", help="mark entries of the feed as seen by you")
@@ -156,8 +161,9 @@ def main(argv=None) -> int:
             except (KeyError, ValueError) as ex:
                 raise SystemExit(f"{ex}") from None
         print(f"{a.incident_id}: the hold is released; the next run of its pipeline loads. The incident stays open.")
-    elif a.cmd in ("this", "confirm", "release", "resolve", "column"):
-        action = {"this": "heal_this", "column": f"{getattr(a, 'decision', '')}_column"}.get(a.cmd, a.cmd)
+    elif a.cmd in ("this", "confirm", "release", "resolve", "column", "table"):
+        action = {"this": "heal_this", "column": f"{getattr(a, 'decision', '')}_column",
+                  "table": f"{getattr(a, 'decision', '')}_table"}.get(a.cmd, a.cmd)
         note = getattr(a, "note", "")
         via = _service(a)
         if via is not None:
@@ -178,6 +184,11 @@ def main(argv=None) -> int:
                               "proposal" + ("" if via is not None else " (it runs when the service is up)"),
                "ignore_column": f"{a.incident_id}: column {out.get('column')} is recorded in the contract of "
                                 f"{out.get('pipeline_id')} as known and not loaded; it is not raised again",
+               "rebuild_table": f"{a.incident_id}: {out.get('table')} is loaded again from its sources by "
+                                f"{out.get('pipeline_id')}" + (f" (run {out['run_id']} started)" if out.get("run_id")
+                                                               else " at its next run") + "; recorded with your name",
+               "meant_table": f"{a.incident_id}: recorded as made on purpose by you; the next full load of "
+                              f"{out.get('pipeline_id')} replaces the change with what its sources give",
                "resolve": f"{a.incident_id}: closed by you"}[action])
     elif a.cmd == "set-aside":
         from .. import setaside

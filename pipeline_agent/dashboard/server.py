@@ -353,6 +353,10 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                        "to you for approval.",
                         "ignore_column": f"The column {out.get('column', '')} is recorded as known and not loaded; "
                                          "it will not be raised again.",
+                        "rebuild_table": f"{out.get('table', '')} is loaded again from its sources"
+                                         + (f" (run {out['run_id']})." if out.get("run_id") else " at the pipeline's next run."),
+                        "meant_table": f"Recorded as made on purpose. The next full load of {out.get('pipeline_id', '')} "
+                                       "replaces the change with what its sources give.",
                         "resolve": f"{iid} is closed."}.get(action, f"{iid}: {out.get('status', 'done')}")
                 return self._redirect(said + " The decision is recorded.")
             except (SystemExit, KeyError, ValueError) as ex:

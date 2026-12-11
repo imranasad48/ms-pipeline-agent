@@ -518,6 +518,32 @@ class Sweep:
         return {t: {"identity": st.identity(t), **(rec.get(t) or {"check": None, "last_run": None, "origin": None})}
                 for t in sorted(KP.destinations(self.ws.contracts))}
 
+    def warehouse_findings(self) -> set:
+        """Every occurrence of a warehouse finding ever raised: {(incident id, occurrence)}."""
+        from ..state import read_only
+        return {(r["incident_id"], r["occurrence"]) for r in read_only(
+            self.ws.incidents_db, "SELECT incident_id, occurrence FROM incidents WHERE check_family='warehouse'")}
+
+    def warehouse_checks(self, base: dict, rec: dict) -> dict:
+        """After the case: the warehouse checks read back in full every table the case loaded and the
+        case's own, through the running service, and every warehouse finding the case raised."""
+        from .. import internal_api as IA
+        from ..runtime.storage import keep as KP
+        from ..state import read_only
+        dests = KP.destinations(self.ws.contracts)
+        tables = sorted({x.split(" ", 1)[0] for x in ((rec.get("areas") or {}).get("live_changed") or [])}
+                        | {t for t, p in dests.items() if p == rec.get("pipeline")})
+        client = IA.Client.for_workspace(self.ws, timeout=900)
+        name = self.ws.storage.record_file.name
+        for t in tables:
+            client.post("/internal/warehouse/look", {"file": name, "table": t, "full": True})
+        new = self.warehouse_findings() - base.get("warehouse", set())
+        rows = {r["incident_id"]: r for r in read_only(
+            self.ws.incidents_db, "SELECT incident_id, check_id, source_id, observed_json FROM incidents "
+                                  "WHERE check_family='warehouse'")}
+        return {"looked": tables, "raised": [f"{rows[i]['source_id']}: {rows[i]['check_id']} (occurrence {o})"
+                                             for i, o in sorted(new)]}
+
     def areas(self, base: dict) -> dict:
         from ..runtime.storage import workspace as SWS
         was = base.get("live") or {}
@@ -646,7 +672,7 @@ class Sweep:
                 "emails": self.email_keys(), "rows": self.table_rows(tg["pipeline"]),
                 "content": self.content(tg["pipeline"]),
                 "business": self.dash.business() if tg["synthetic"] else None,
-                "live": self.live_state()}
+                "live": self.live_state(), "warehouse": self.warehouse_findings()}
         self._scopes = set()
         injected = False
         try:
@@ -698,6 +724,13 @@ class Sweep:
         except Exception as ex:                               # noqa: BLE001
             rec["areas"] = {"error": f"{type(ex).__name__}: {ex}"}
         rec["emails"] = self.emails(base["emails"])
+        try:
+            rec["warehouse"] = self.warehouse_checks(base, rec)
+            w = rec["warehouse"]
+            self.log(f"    warehouse checks: {len(w['looked'])} table(s) read back in full; findings raised during "
+                     f"the case: {len(w['raised'])}")
+        except Exception as ex:                               # noqa: BLE001
+            rec["warehouse"] = {"error": f"{type(ex).__name__}: {ex}"}
         self._judge(tg, exp, rec)
         self.log(f"    {'PASS' if rec['pass'] else 'FAIL'}" + ("" if rec["pass"] else ": " + "; ".join(rec["why_failed"])))
         return rec
@@ -920,6 +953,11 @@ class Sweep:
                 why.append("live changed outside a normal load: " + "; ".join(ar["live_changed_outside_a_normal_load"])[:400])
             if ar.get("left_in_test_area"):
                 why.append("the test area was not clean afterwards: " + ", ".join(ar["left_in_test_area"])[:300])
+        w = rec.get("warehouse") or {}
+        if w.get("error"):
+            why.append(f"the warehouse checks could not look: {w['error']}")
+        elif w.get("raised"):
+            why.append("the warehouse checks raised a finding: " + "; ".join(w["raised"])[:400])
         rec["pass"] = not why
 
     # -- all of them
@@ -1014,6 +1052,12 @@ def table_md(recs: list, order: list) -> str:
                        f"load: {', '.join(a['live_changed']) or 'no table'}; changed any other way: "
                        f"{'; '.join(a['live_changed_outside_a_normal_load']) or 'nothing'}; left in the test area "
                        f"afterwards: {', '.join(a['left_in_test_area']) or 'nothing'}.")
+    looked = [(t, by[t][-1]["warehouse"]) for t in order if by.get(t) and "looked" in (by[t][-1].get("warehouse") or {})]
+    if looked:
+        out += ["", "## The warehouse checks", ""]
+        for t, w in looked:
+            out.append(f"- {t}: read back in full afterwards: {', '.join(w['looked']) or 'no table'}; findings raised "
+                       f"during the case: {'; '.join(w['raised']) or 'none'}.")
     return "\n".join(out) + "\n"
 
 

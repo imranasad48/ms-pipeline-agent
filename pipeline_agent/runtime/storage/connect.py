@@ -116,14 +116,33 @@ def check(ws, backend: str | None = None, log=None) -> dict:
         store = SW.storage(ws, SW.TEST, PROBE_SCOPE, "local")
         say(True, f"The tables are kept in a file on this machine: {ws.local_warehouse}.")
         ok = _probe_loads(store, say)
+    writers = _writers(ws, backend, cfg, say) if ok else None
     doc = {"ok": bool(ok), "backend": backend, "at": dt.datetime.now().isoformat(timespec="seconds"),
-           "lines": lines, "limits": limits, "expiry_days": expiry_days}
+           "lines": lines, "limits": limits, "expiry_days": expiry_days, "writers": writers}
     try:
         result_file(ws).parent.mkdir(parents=True, exist_ok=True)
         result_file(ws).write_text(json.dumps(doc, indent=1))
     except OSError:
         pass
     return doc
+
+
+def _writers(ws, backend: str, cfg: dict, say) -> dict:
+    """Who besides this system can write the live area (reported, not enforced)."""
+    own = ""
+    if backend == "bigquery":
+        from . import credentials as CR
+        own = (CR.key_summary(cfg["bigquery"]["project"]) or {}).get("client_email", "")
+    try:
+        w = SW.storage(ws, SW.LIVE, backend=backend).writers(own)
+    except Exception as e:                                    # noqa: BLE001  (reported, not guessed)
+        w = {"known": False, "who": [], "note": f"it could not be read: {_plain(e)}"}
+    if w["known"]:
+        say(True, "Besides this system, these can write the live tables: " + ("; ".join(w["who"]) or "nobody")
+            + ". " + w["note"])
+    else:
+        say(True, f"Who else can write the live tables is not known: {w['note']}.")
+    return w
 
 
 def _check_bigquery(ws, bq: dict, say, limits: list) -> tuple:
@@ -261,6 +280,13 @@ def describe(ws) -> dict:
             "log": live.log(20) if live is not None and hasattr(live, "log") and live.exists() else []}
 
 
+def writers_text(w: dict) -> str:
+    """Who besides this system can write the live tables, in one line (from the last check)."""
+    if not w.get("known"):
+        return f"not known ({w.get('note', '')})"
+    return "besides this system: " + ("; ".join(w["who"]) or "nobody") + ". " + w.get("note", "")
+
+
 def missing_text(table: str, m: dict) -> str:
     """One plain sentence about a table that expired or was removed."""
     s = f"{table} is not in the warehouse since {m.get('since')}: it expired or was removed. "
@@ -321,6 +347,8 @@ def text(doc: dict) -> list:
     for t, m in sorted((doc["keep"].get("missing") or {}).items()):
         out.append("  MISSING     " + missing_text(t, m))
     lc = doc["last_check"]
+    if lc and lc.get("writers"):
+        out.append("  can write   " + writers_text(lc["writers"]))
     out.append(f"  last check  {lc['at']}: {'everything worked' if lc['ok'] else 'something failed'}" if lc
                else "  last check  never (run `pa storage test`)")
     out += ["  use         " + ln for ln in usage_text(doc)]

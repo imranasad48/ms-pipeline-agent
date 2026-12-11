@@ -16,6 +16,9 @@ the Airflow container, and host commands run while the service is up, talk to it
     POST /internal/storage/write       {file, ddl, statements}: statements on a record file's _pa_ tables
     POST /internal/storage/land        {file, doc}: what a load did, into the record file (Storage.land)
     POST /internal/storage/refresh     {file, tables, max_age}: bring a read copy in step with its warehouse
+    POST /internal/warehouse/look      {file, table, full}: the warehouse checks look at one live table now
+                                       (a load asks before it starts: what they find holds it; ``full``:
+                                       every row read back, as an evaluation asks after a case)
                                        The service is the one process that writes a workspace's record
                                        files (runtime/storage/owner.py); ``file`` names one inside the
                                        workspace's warehouse folder (the live area's, or a test scope's)
@@ -197,6 +200,14 @@ class Api:
             if method == "POST" and path in ("/internal/storage/write", "/internal/storage/land",
                                              "/internal/storage/refresh"):
                 return 200, storage_call(svc.ws, path.rsplit("/", 1)[1], body or {})
+            if (method, path) == ("POST", "/internal/warehouse/look"):
+                b = body or {}
+                from .runtime.storage import workspace as SW
+                if str(b.get("file") or "") != SW.live(svc.ws).record_file.name:
+                    return 200, {"findings": 0, "looked": False}          # only the live area is watched
+                t = str(b.get("table") or "")
+                doc = svc.warehouse_tick(only=[t], interval=False, full_now=[t] if b.get("full") else ())
+                return 200, {"looked": True, "findings": sum(len(p["findings"]) for p in doc["pipelines"].values())}
             if (method, path) == ("POST", "/internal/incidents/load-anyway"):
                 return 200, svc.load_anyway(str((body or {}).get("incident_id") or ""), channel="cli")
             if (method, path) == ("POST", "/internal/incidents/action"):

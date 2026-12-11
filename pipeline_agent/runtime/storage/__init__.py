@@ -201,6 +201,17 @@ class Storage:
         """A cheap identity of the table as a load left it ("absent" when it is not there)."""
         raise NotImplementedError
 
+    def writers(self, own: str = "") -> dict:
+        """Who besides this system can write the live tables, where the storage lets that be read:
+        {"known", "who": [plain words], "note"}. Reported, never enforced."""
+        return {"known": False, "who": [], "note": "this storage does not say who can write it"}
+
+    def look_at(self, table: str) -> tuple:
+        """(info, identity) of a table with as few calls as this storage allows: (None, "absent")
+        when it is not there. Returns also the number of calls made."""
+        info = self.info(table)
+        return info, (self.identity(table) if info is not None else "absent"), 1 if info is None else 2
+
     def column_types(self, frame, load_time_column: str | None = None) -> list:
         """[[column, this storage's type]] the frame would be stored with."""
         from . import types as T

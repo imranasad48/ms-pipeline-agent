@@ -181,6 +181,15 @@ def incident_action(r: dict) -> Raw:
                         "again (validated on the full data first) and the rows load with the pipeline's next run. "
                         "Refused, with the reason, if a check of the pipeline rejects them.",
                         "Your statement: why the values are real (required)", "approve"))
+    elif str(r.get("check_id") or "").startswith("warehouse.") and status != "resolved":
+        if "rebuild from the sources: chosen by" in str(r.get("reason") or "") or not int(r.get("needs_human") or 0):
+            return Raw("")                              # being rebuilt: nothing left to decide
+        out.append(form("rebuild_table", "Rebuild from sources", "The table is loaded again from its sources by its "
+                        "pipeline's normal load, and holds what its loads write. Recorded with your name.", None,
+                        "approve"))
+        out.append(form("meant_table", "I made this change on purpose", "Recorded with your name; the table stays as "
+                        "it is for now. <b>The next full load of the pipeline replaces it</b> with what its sources "
+                        "give.", "What was changed, and why (optional)"))
     elif str(r.get("check_family") or "") == "person" and status != "resolved":
         out.append(form("resolve", "Close", "You reported this incident; only a person closes it. Recorded with your "
                         "name.", "What was done about it (optional)"))

@@ -1,7 +1,7 @@
 """Read-only views over the incident store for the healing CLI (no writes here)."""
 from __future__ import annotations
 
-from ..lifecycle import NEVER_HEALED_PREFIX
+from ..lifecycle import NEVER_HEALED, NEVER_HEALED_PREFIX
 from ..state import read_only
 from .proposals import list_proposals
 from .settings import Settings
@@ -15,8 +15,8 @@ def open_incidents(settings: Settings, healable_only: bool = False) -> list:
     ``healable_only``: open warn/critical, excluding run_health.*"""
     where = "status<>'resolved'"
     if healable_only:
-        where = (f"status='open' AND severity IN ('warn','critical') "
-                 f"AND check_id NOT LIKE '{SKIP_PREFIX}%'")
+        where = ("status='open' AND severity IN ('warn','critical') "
+                 + "".join(f"AND check_id NOT LIKE '{p}%' " for p in NEVER_HEALED))
     return read_only(settings.incidents_db,
                      f"SELECT * FROM incidents WHERE {where} ORDER BY period, detected_at, incident_id")
 
@@ -76,6 +76,6 @@ def open_incident_summary(settings: Settings) -> dict:
         k = r["check_id"].split(":", 1)[0]
         kind[k] = kind.get(k, 0) + 1
     healable = [r for r in rows if r["severity"] in ("warn", "critical")
-                and not r["check_id"].startswith(SKIP_PREFIX)]
+                and not r["check_id"].startswith(NEVER_HEALED)]
     return {"total": len(rows), "by_severity": sev, "by_check_kind": kind,
             "healable": len(healable), "rows": rows}

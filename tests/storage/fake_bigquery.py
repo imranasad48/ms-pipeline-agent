@@ -29,6 +29,9 @@ class FakeProject:
         self.now_ms = int(time.time() * 1000)
         self.clock = itertools.count(self.now_ms + 1000, 1000)
         self.fail_next_load = None               # a message: the next load job fails with it
+        self.access: list = [{"role": "OWNER", "kind": "specialGroup", "who": "projectOwners"},
+                             {"role": "WRITER", "kind": "specialGroup", "who": "projectWriters"},
+                             {"role": "READER", "kind": "specialGroup", "who": "projectReaders"}]
         self.drops: list = []                    # the connection drops on the next loads: "before" the job is
                                                  # accepted, or "after" (the job ran, its answer never arrived)
 
@@ -121,6 +124,9 @@ class FakeApi:
         d = self._d
         return None if d is None else {"location": d["location"], "created_ms": d["created_ms"],
                                        "default_expiration_ms": d["default_expiration_ms"]}
+
+    def dataset_access(self):
+        return [dict(a) for a in self.p.access]
 
     def create_dataset(self, description: str = ""):
         if self._d is None:

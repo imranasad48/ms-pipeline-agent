@@ -52,6 +52,7 @@ from pathlib import Path
 
 from . import ALL, Capabilities, Changed, Storage, StorageUnavailable, run_statements
 from . import types as T
+from . import watch as W
 from .local import BUILD_SUFFIX, PERIOD_DDL, LocalStorage, build_and_swap, record_periods, take_periods
 
 class _Newer(Exception):
@@ -255,6 +256,12 @@ class GoogleApi:
         t = self.client.get_table(self.ref.table(name))
         t.expires = (dt.datetime.fromtimestamp(expires_ms / 1000, dt.timezone.utc) if expires_ms else None)
         self.client.update_table(t, ["expires"])
+
+    def dataset_access(self) -> list:
+        """Who the dataset itself grants a role ([{"role", "kind", "who"}]): one metadata call."""
+        d = self.client.get_dataset(self.ref)
+        return [{"role": str(e.role or ""), "kind": str(e.entity_type or ""), "who": str(e.entity_id or "")}
+                for e in d.access_entries]
 
     def row_level_allowed(self, name: str) -> tuple:
         """(allowed, why not): try a row-level statement that matches no row."""
@@ -531,6 +538,13 @@ class BigQueryStorage(Storage):
     def identity(self, table: str) -> str:
         return identity_of(self.api.get_table(self._name(table)))
 
+    def look_at(self, table: str) -> tuple:
+        i = self.api.get_table(self._name(table))              # one metadata call: no query, nothing billed
+        if i is None:
+            return None, "absent", 1
+        return ({"columns": i["schema"], "rows": i["rows"], "bytes": i["bytes"], "modified": i["modified_ms"],
+                 "expires": i["expires_ms"]}, identity_of(i), 1)
+
     def _upload_rows(self, frames, ks: list):
         for fr in frames:
             for rec in fr.itertuples(index=False, name=None):
@@ -642,7 +656,7 @@ class BigQueryStorage(Storage):
         table = doc["table"]
         con = self.copy.connect()
         try:
-            con.executescript(COPY_DDL + PERIOD_DDL)
+            con.executescript(COPY_DDL + PERIOD_DDL + W.EXPECT_DDL)
             if doc["op"] in ("drop", "drop_copy"):
                 with con:
                     con.execute(f'DROP TABLE IF EXISTS "{table}"')
@@ -650,6 +664,7 @@ class BigQueryStorage(Storage):
                     self._set_state(con, table, None)
                     if doc["op"] == "drop":
                         con.execute("DELETE FROM _pa_period_rows WHERE table_name=?", (table,))
+                        con.execute("DELETE FROM _pa_table_expect WHERE table_name=?", (table,))
                 return 0
             info = (doc.get("warehouse") or {}).get("info") or {}
             ident = identity_of(info)
@@ -658,6 +673,8 @@ class BigQueryStorage(Storage):
 
             def after(c, replace_all):
                 periods = record_periods(c, table, doc["parts"], types, replace_all=replace_all)
+                W.record_expect(c, table, [[n, T.BIGQUERY[k]] for n, k in doc["columns"]], ident,
+                                info.get("expires_ms"))
                 self._set_state(c, table, info)
                 run_statements(c, (doc.get("warehouse") or {}).get("used") or [])
                 run_statements(c, doc.get("record") or [], ident)
@@ -713,6 +730,19 @@ class BigQueryStorage(Storage):
             return None                                       # the copy is not in step: build it again
         got = self.copy.read(lambda con: rows_of_period(con, table, period), timeout_s=60)
         return None if got is None else pd.DataFrame(got[1], columns=got[0])
+
+    def copy_rows(self, table: str, identity: str):
+        """(columns, rows) of the read copy of a table, when the copy says it is in step with
+        ``identity`` (the table as BigQuery has it now); None otherwise (it is fetched again at the
+        next read, which is not a difference)."""
+        st = self._state().get(table)
+        if not st or st["identity"] != identity:
+            return None
+
+        def q(con):
+            cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
+            return (cols, con.execute(f'SELECT * FROM "{table}"').fetchall()) if cols else None
+        return self.copy.read(q, timeout_s=120)
 
     def fetch(self, table):
         info = self.api.get_table(self._name(table))
@@ -776,6 +806,32 @@ class BigQueryStorage(Storage):
                 return False
             return (dt.datetime.now(dt.timezone.utc) - at).total_seconds() < within_s
         return False
+
+    def writers(self, own: str = "") -> dict:
+        """Who besides this system can write the tables of this dataset, as far as the dataset says
+        (``own``: the system's own key, left out). {"known", "who": [plain], "note"}."""
+        try:
+            access = self.api.dataset_access()
+        except Exception as e:                                # noqa: BLE001  (reported, not guessed)
+            return {"known": False, "who": [], "note": f"the dataset's access list could not be read: {plain_error(e)}"}
+        roles = ("OWNER", "WRITER", "roles/bigquery.dataOwner", "roles/bigquery.dataEditor", "roles/bigquery.admin")
+        group = {"projectOwners": f"every Owner of project {self.project}",
+                 "projectWriters": f"every Editor of project {self.project}"}
+        who = []
+        for a in access:
+            if a["role"] not in roles or (own and a["who"] == own):
+                continue
+            if a["kind"] == "specialGroup":
+                who.append(group.get(a["who"], f"the group “{a['who']}”"))
+            elif a["kind"] in ("userByEmail", "groupByEmail", "domain", "iamMember"):
+                who.append({"userByEmail": "", "groupByEmail": "the group ", "domain": "everyone in "}.get(a["kind"], "")
+                           + a["who"])
+            else:
+                who.append(f"{a['kind']} {a['who']}".strip())
+        return {"known": True, "who": sorted(set(who)),
+                "note": "Anyone given a BigQuery data editing role on the whole project can write too; the project's "
+                        "own access list is not read from here. Nothing prevents them: the warehouse checks find what "
+                        "they change."}
 
     def facts(self) -> dict:
         limits = []

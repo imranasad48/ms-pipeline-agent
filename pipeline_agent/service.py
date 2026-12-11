@@ -74,6 +74,7 @@ class Service:
         self.triggers: list = []                     # the detection runs started because files became ready
         self.loads: list = []                        # the pipeline runs started because their files arrived
         self._trig_lock = threading.Lock()
+        self._warehouse_lock = threading.Lock()
         self._stop = threading.Event()
         self.srv = None
 
@@ -149,7 +150,8 @@ class Service:
         confirmation are bad), release (they are real: the rule is removed, validated), resolve (the
         person closes an incident a person reported). Every one is recorded on the incident."""
         return incident_action(self.settings, self.life, action, incident_id, note, channel, log=self.log,
-                               busy=bool(self.jobs.active()), trigger=self._run_after_release)
+                               busy=bool(self.jobs.active()), trigger=self._run_after_release,
+                               rebuild=self._run_rebuild)
 
     def business_tick(self, force: bool = False) -> dict | None:
         """Evaluate the workspace's business rules (business.py) when the loaded data, the rules or
@@ -257,6 +259,34 @@ class Service:
             raise SystemExit(str(ex)) from None
         self.log(f"incident {iid}: reported by a person via {channel} ({pipeline_id}, {source_id}, {period})")
         return {"incident_id": iid, "status": self.store.incident(iid)["status"]}
+
+    def _run_rebuild(self, pipeline_id: str) -> str | None:
+        run_id = "rebuild__" + dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+        try:
+            self.airflow.trigger(pipeline_id, run_id)
+            return run_id
+        except Exception as ex:                                       # noqa: BLE001  (its schedule does it)
+            self.log(f"warehouse: {pipeline_id} not started for its rebuild ({type(ex).__name__}: {ex}); its next "
+                     "scheduled run rebuilds the table")
+            return None
+
+    def warehouse_tick(self, full_now=(), only=None, interval: bool = True) -> dict:
+        """One pass of the warehouse checks (runtime/storage/watch.py): what they find becomes
+        incidents; a table the policy rebuilds automatically is loaded again from its sources."""
+        from .runtime.storage import watch as W
+        with self._warehouse_lock:
+            doc = W.look(self.ws, full_now=full_now, only=only, interval=interval)
+            for pid, p in sorted(doc["pipelines"].items()):
+                out = self.life.apply_warehouse(pid, p["findings"], p["sources"])
+                for inc in out.rebuild:
+                    decided = json.loads(self.store.meta(f"rebuild:{inc['incident_id']}:{inc['occurrence']}") or "{}")
+                    run_id = start_rebuild(self.ws.root, pid, decided, trigger=self._run_rebuild)
+                    self.store.note(inc["incident_id"], "rebuild from the sources started under your treatment policy"
+                                    + (f" (run {run_id})" if run_id else " (its next run does it)"))
+                    self.log(f"warehouse: {inc['source_id']} rebuilt automatically (policy); run {run_id}")
+        if any(p["findings"] for p in doc["pipelines"].values()):
+            self.deliver_alerts()
+        return doc
 
     def _run_after_release(self, pipeline_id: str) -> str | None:
         run_id = "released__" + dt.datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -585,6 +615,8 @@ class Service:
             self._every("alerts", float(self.ws.alerts.get("scan_seconds") or 30), self.deliver_alerts, first=2.0)
             self._every("storage-keeper", float((self.ws.cfg.get("storage") or {}).get("keep_seconds") or 300),
                         self.keep_storage, first=20.0)
+            from .runtime.storage import watch as W
+            self._every("warehouse-checks", W.settings(self.ws)["every_minutes"] * 60, self.warehouse_tick, first=30.0)
         else:
             self.worker.recover()
         info = {"pid": os.getpid(), "port": self.port, "workspace": str(self.ws.root), "started_at": self.started_at}
@@ -679,11 +711,25 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
     return None
 
 
-INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "load_column", "ignore_column")
+INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "load_column", "ignore_column", "rebuild_table",
+                    "meant_table")
+
+
+def start_rebuild(ws_root, pipeline_id: str, decided: dict, trigger=None) -> str | None:
+    """A full load of the pipeline from its sources: asked for (``pa pipelines backfill`` of every
+    period, recorded with who chose it) and started when ``trigger`` can start a run."""
+    from pathlib import Path
+
+    from .runtime import incremental as INC
+    if ws_root is None:
+        raise ValueError("no workspace: a rebuild is asked for in the workspace's state folder")
+    by = f"{decided.get('decided_by', 'unknown')} via {decided.get('decided_via', 'unknown')}: rebuild from the sources"
+    INC.write_request(Path(ws_root) / "state" / "internal" / "backfill", pipeline_id, None, by=by)
+    return trigger(pipeline_id) if trigger else None
 
 
 def incident_action(settings, life, action: str, incident_id: str, note: str = "", channel: str = "cli",
-                    log=lambda *_: None, busy: bool = False, trigger=None) -> dict:
+                    log=lambda *_: None, busy: bool = False, trigger=None, rebuild=None) -> dict:
     """One person's decision on one incident, with or without a running service (Service.incident_action)."""
     from .healing.proposals import decision_record
     decided = decision_record(channel, settings.actor)
@@ -706,6 +752,18 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
                 f"in the contract of {doc['pipeline_id']} via {channel}")
             return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"],
                     "column": doc["column"], "pipeline_id": doc["pipeline_id"], "resolution": "resolved_by_person"}
+        if action == "rebuild_table":
+            out = life.rebuild_table(incident_id, decided)
+            run_id = start_rebuild(settings.workspace_root, out["pipeline_id"], decided, trigger=rebuild)
+            log(f"incident {incident_id}: rebuild of {out['table']} from its sources chosen via {channel}"
+                + (f"; run {run_id} started" if run_id else "; its next run does it"))
+            return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"], "run_id": run_id,
+                    **out}
+        if action == "meant_table":
+            out = life.warehouse_meant(incident_id, note, decided)
+            log(f"incident {incident_id}: the change of {out['table']} was made on purpose, said via {channel}")
+            return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"],
+                    "resolution": "resolved_by_person", **out}
         if action == "confirm":
             inc = life.confirm_contained(incident_id, note, decided)
         elif action == "resolve":

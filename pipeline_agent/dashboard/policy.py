@@ -25,10 +25,12 @@ def informational(paths: Paths) -> set:
         return set()
 
 
-def _options(current: str, can_quarantine: bool) -> str:
+def _options(current: str, can_quarantine: bool, choices=None) -> str:
+    """The treatments a kind can have (``choices``; every one when None)."""
     return "".join(
         f'<option value="{t}"{" selected" if t == current else ""}'
-        f'{" disabled" if t == T.QUARANTINE and not can_quarantine else ""}>{e(T.LABEL[t])}</option>'
+        f'{" disabled" if (t == T.QUARANTINE and not can_quarantine) or (choices is not None and t not in choices) else ""}'
+        f'>{e(T.LABEL[t])}</option>'
         for t in T.TREATMENTS)
 
 
@@ -77,7 +79,7 @@ def render_policy(paths: Paths, pipelines: list, now=None, live: bool = True) ->
         state = tag("your choice", "info") if r["set"] else Raw('<span class="muted">default</span>')
         choose = (f'<form class="inline rowform" method="post" action="/policy/set">'
                   f'<input type="hidden" name="kind" value="{e(r["kind"])}">'
-                  f'<select name="treatment">{_options(r["treatment"], r["can_quarantine"])}</select>'
+                  f'<select name="treatment">{_options(r["treatment"], r["can_quarantine"], r["choices"])}</select>'
                   '<button class="secondary" type="submit">Save</button></form>') if live else e(T.LABEL[r["treatment"]])
         rows.append([Raw(f'<b>{e(r["name"])}</b><br><span class="muted">{e(r["seen"])}</span>'), Raw(choose), state,
                      Raw(f'<span class="muted">{e(T.LABEL[r["default"]])}</span>')])
@@ -93,7 +95,7 @@ def render_policy(paths: Paths, pipelines: list, now=None, live: bool = True) ->
                         T.LABEL[o["treatment"]] + (f" (at most {o['max_fraction']:.0%} of one file)"
                                                    if o.get("max_fraction") else ""), Raw(rm)])
     kind_opts = "".join(f'<option value="{e(k)}">{e(T.P.KINDS[k][0])}</option>' for k in T.kinds())
-    src_opts = '<option value="">any source</option>' + "".join(f'<option value="{e(x)}">{e(x)}</option>' for x in sorted(sources))
+    src_opts = '<option value="">any source or table</option>' + "".join(f'<option value="{e(x)}">{e(x)}</option>' for x in sorted(sources))
     add = ('<form class="filters" method="post" action="/policy/set">'
            f'<label>kind of finding<select name="kind">{kind_opts}</select></label>'
            f'<label>source<select name="source">{src_opts}</select></label>'

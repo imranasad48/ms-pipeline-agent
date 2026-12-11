@@ -81,6 +81,11 @@ from .runtime import holds as H
 
 DEFAULT_PREFIXES = ("schema.", "value_range.", "duplicates.", "volume.", "nulls.")
 NEVER_HEALED_PREFIX = "run_health."          # about the warehouse and Airflow, not the data: no patch heals it
+# what is never healed: the loads themselves, and the warehouse checks (a table that is not what its
+# loads wrote is rebuilt from its sources, or a person says the change was meant)
+WAREHOUSE_FAMILY, WAREHOUSE_PREFIX = "warehouse", "warehouse."
+NEVER_HEALED = (NEVER_HEALED_PREFIX, WAREHOUSE_PREFIX)
+REBUILD = "rebuild:"                          # meta key prefix: a rebuild from the sources was chosen for this occurrence
 BROKE, STAGED, HUMAN = "PIPELINE BROKE", "FIX STAGED", "NEEDS A HUMAN"
 READY_VERDICT, ESCALATED_VERDICT = "READY_FOR_APPROVAL", "ESCALATED"
 NO_CHANGE_VERDICT, POLICY_VERDICT = "NO_CHANGE_NEEDED", "ESCALATED_BY_POLICY"
@@ -146,7 +151,7 @@ def is_eligible(inc: dict, prefixes) -> bool:
     allowlist), its check on that list."""
     cid = inc["check_id"]
     return (inc["status"] == S.OPEN and inc["severity"] in ("warn", "critical")
-            and not cid.startswith(NEVER_HEALED_PREFIX)
+            and not cid.startswith(NEVER_HEALED)
             and (prefixes is None or cid.startswith(tuple(prefixes)))
             and not inc.get("needs_human") and not inc.get("backlog"))
 
@@ -238,6 +243,7 @@ class PassSummary:
     heal_jobs: list = field(default_factory=list)
     alerts: list = field(default_factory=list)          # (group_id, occurrence, trigger)
     backlog: int = 0
+    rebuild: list = field(default_factory=list)         # warehouse findings the policy rebuilds at once (their first incident)
 
     def to_doc(self) -> dict:
         return {"raised": len(self.raised), "resolved": len(self.resolved), "groups": len(self.groups),
@@ -554,6 +560,8 @@ class Lifecycle:
     def holds(self, inc: dict) -> bool:
         """Does an open incident of this kind hold the loads of its pipeline? What a person set
         decides; otherwise the workspace's hold list (a period that is missing, incomplete or stale)."""
+        if inc["check_id"].startswith(WAREHOUSE_PREFIX):
+            return True                       # a load must not build on a table known to be wrong
         if by_person(inc) or inc["check_id"].startswith(NEVER_HEALED_PREFIX):
             return False
         d = self.decide(inc)
@@ -565,7 +573,7 @@ class Lifecycle:
         rest, jobs, evidence, contain = [], [], [], []
         for i in mine:
             d = self.decide(i)
-            usual = (i["status"] != S.OPEN or by_person(i) or i["check_id"].startswith(NEVER_HEALED_PREFIX)
+            usual = (i["status"] != S.OPEN or by_person(i) or i["check_id"].startswith(NEVER_HEALED)
                      or i["incident_id"] in forced or d.treatment == T.PROPOSE
                      or not (d.explicit or d.treatment == T.ASK)
                      or (d.treatment == T.BLOCK and self.policy.holds(i["check_id"])))
@@ -972,7 +980,7 @@ class Lifecycle:
         if not ((inc["backlog"] and inc["status"] == S.OPEN) or waited):
             raise ValueError(f"{incident_id} is not a backlog incident waiting for a decision "
                              f"(status {inc['status']}{'' if inc['backlog'] else ', not backlog'})")
-        if inc["severity"] not in ("warn", "critical") or inc["check_id"].startswith(NEVER_HEALED_PREFIX):
+        if inc["severity"] not in ("warn", "critical") or inc["check_id"].startswith(NEVER_HEALED):
             raise ValueError(f"{incident_id} ({inc['check_id']}, {inc['severity']}) is not something a heal can change")
         out = PassSummary()
         with self.store.tx():
@@ -1053,8 +1061,9 @@ class Lifecycle:
                                   and (self.owned(inc) or {}).get("why") in ("ask", "block"))):
             raise ValueError(f"{incident_id} was not handled automatically (it is {inc['status']}): use the "
                              "decision that is offered for it")
-        if inc["check_id"].startswith(NEVER_HEALED_PREFIX):
-            raise ValueError(f"{incident_id} is about a load, not about data: no change to a pipeline treats it")
+        if inc["check_id"].startswith(NEVER_HEALED):
+            raise ValueError(f"{incident_id} is about a load or the warehouse, not about data: no change to a pipeline "
+                             "treats it")
         out = PassSummary()
         with self.store.tx():
             self.store.transition(incident_id, S.OPEN, self._said("treat this differently: asked by", decided, text),
@@ -1075,6 +1084,136 @@ class Lifecycle:
                 out.heal_jobs.append(jid)
                 self.store.transition(incident_id, S.HEAL_QUEUED, f"heal job {jid} queued with the person's instruction")
         return {"incident": self.store.incident(incident_id), "heal_jobs": out.heal_jobs}
+
+    # ================================================================== the warehouse checks
+    def apply_warehouse(self, pipeline_id: str, findings: list, sources=()) -> PassSummary:
+        """What the warehouse checks found for one pipeline's table (runtime/storage/watch.py).
+        ``sources``: the tables that were looked at this time (a table not looked at -- a load of
+        it in flight -- keeps its incidents as they are). Never healed, never backlog: a finding is
+        told at once and waits for a person (the default), or is rebuilt from the sources when the
+        workspace's policy says so. While one is open, the pipeline's loads are held."""
+        out = PassSummary()
+        rebuild: list = []
+        with self.store.tx() as con:
+            by_src: dict = {}
+            for f in findings:
+                by_src.setdefault(f["source_id"], []).append(f)
+            for src in sorted(set(sources) | set(by_src)):
+                raised, gone = self._reconcile(pipeline_id, src, "-", by_src.get(src, []), False, "warehouse", set())
+                for iid in gone:
+                    self._warehouse_gone(self.store.incident(iid))
+                out.resolved += gone
+                con.execute("INSERT OR REPLACE INTO units VALUES (?,?,?,?,?)", (src, "-", WAREHOUSE_FAMILY, "{}",
+                                                                                 S.now_iso()))
+                if not raised:
+                    continue
+                out.raised += raised
+                gid, occ = self.store.bump_group(src, "-")
+                out.groups.append((gid, occ))
+                incs = []
+                for iid in raised:
+                    self.store.update_incident(iid, group_id=gid, group_occurrence=occ)
+                    incs.append(self.store.incident(iid))
+                if self._warehouse_treat(incs, gid, occ):
+                    rebuild.append(incs[0])
+        self.publish_holds()
+        out.rebuild = rebuild
+        return out
+
+    def _warehouse_treat(self, incs: list, gid: str, occ: int) -> bool:
+        """The policy for what one look found on one table. True: rebuild it now (the policy)."""
+        from . import plain as P
+        decisions = [self.decide(i) for i in incs]
+        auto = all(d.treatment == T.REBUILD for d in decisions)
+        if auto:
+            d = decisions[0]
+            by = f"your treatment policy ({d.origin})"
+            for i in incs:
+                self.store.update_incident(i["incident_id"], needs_human=0,
+                                           reason=f"being rebuilt from its sources automatically: {by}")
+                self.store.set_meta(f"{REBUILD}{i['incident_id']}:{i['occurrence']}",
+                                    json.dumps({**d.decided(), "auto": True}, default=str))
+                self.store.set_meta(f"load_anyway:{i['incident_id']}:{i['occurrence']}",
+                                    json.dumps({**d.decided(), "why": "rebuild"}, default=str))
+            return True
+        for i, d in zip(incs, decisions):
+            by = "the default" if not d.explicit else f"your treatment policy ({d.origin})"
+            self.store.transition(i["incident_id"], S.ESCALATED, f"waiting for a person: {by} says to tell you at "
+                                  "once and wait; the loads of this table are held until you decide",
+                                  needs_human=1)
+            self._own(self.store.incident(i["incident_id"]), "ask", d.decided())
+        first = incs[0]
+        table = first["source_id"].split(".", 1)[1]
+        seen = P.seen(first)
+        self.notify(f"wh:{gid}", occ, None, "a table in the warehouse is not what its loads wrote",
+                    f"Nothing was changed. The loads of {first['pipeline_id']} are held, so nothing is built on this "
+                    "table until you decide.", seen=seen, title=f"The warehouse table {table} was changed",
+                    where=f"table {table} (pipeline {first['pipeline_id']})", pipeline_id=first["pipeline_id"],
+                    incident_id=first["incident_id"], link=f"/incident/{first['incident_id']}",
+                    effect="Pages, checks and reports that read this table see rows its loads did not write.",
+                    can="Rebuild this table from its sources (a normal load, recorded with your name), or say you "
+                        "made this change on purpose (recorded; the next full load replaces it).",
+                    lines=[f"{P.name(i['check_id'])}: {P.seen(i)}" for i in incs])
+        return False
+
+    def _warehouse_gone(self, inc: dict) -> None:
+        """A warehouse finding that is no longer present: say why."""
+        raw = self.store.meta(f"{REBUILD}{inc['incident_id']}:{inc['occurrence']}")
+        if not raw:
+            return                                     # resolved as gone, with the waiting note: the feed says so
+        d = json.loads(raw)
+        if d.get("auto"):
+            self.store.update_incident(inc["incident_id"], reason=(
+                "the condition is gone: rebuilt automatically from its sources under your treatment policy; the "
+                "table holds exactly what its loads wrote"))
+        else:
+            self.store.update_incident(inc["incident_id"], resolution=S.FIXED, reason=(
+                f"rebuilt from its sources, as {d.get('decided_by', 'a person')} chose via "
+                f"{d.get('decided_via', 'unknown')}; the table holds exactly what its loads wrote"))
+
+    def _warehouse_open(self, incident_id: str) -> list:
+        inc = self._mine(incident_id)
+        if not inc["check_id"].startswith(WAREHOUSE_PREFIX):
+            raise ValueError(f"{incident_id} is not a warehouse finding")
+        if inc["status"] == S.RESOLVED:
+            raise ValueError(f"{incident_id} is already resolved")
+        return [i for i in self.store.incidents("pipeline_id=? AND source_id=? AND status<>?",
+                                                 (inc["pipeline_id"], inc["source_id"], S.RESOLVED))
+                if i["check_id"].startswith(WAREHOUSE_PREFIX)]
+
+    def rebuild_table(self, incident_id: str, decided: dict | None = None) -> dict:
+        """A person chooses "rebuild this table from its sources": every open warehouse finding on
+        the table releases its hold and is marked; the caller asks for a full load and starts it."""
+        incs = self._warehouse_open(incident_id)
+        decided = decided or {}
+        with self.store.tx():
+            for i in incs:
+                if self.store.meta(f"{REBUILD}{i['incident_id']}:{i['occurrence']}"):
+                    continue
+                self.store.set_meta(f"{REBUILD}{i['incident_id']}:{i['occurrence']}", json.dumps(decided, default=str))
+                self.store.set_meta(f"load_anyway:{i['incident_id']}:{i['occurrence']}",
+                                    json.dumps({**decided, "why": "rebuild"}, default=str))
+                self.store.transition(i["incident_id"], S.ESCALATED, self._said(
+                    "rebuild from the sources: chosen by", decided) + "; it resolves when the table holds what its "
+                    "loads wrote", needs_human=0)
+        self.publish_holds()
+        return {"pipeline_id": incs[0]["pipeline_id"], "table": incs[0]["source_id"].split(".", 1)[1],
+                "incidents": [i["incident_id"] for i in incs]}
+
+    def warehouse_meant(self, incident_id: str, note: str = "", decided: dict | None = None) -> dict:
+        """A person says "I made this change on purpose": recorded, and every open warehouse finding
+        on the table closes; the next full load of the pipeline replaces the change."""
+        incs = self._warehouse_open(incident_id)
+        decided = decided or {}
+        said = self._said("made on purpose, said", decided, note)
+        with self.store.tx():
+            for i in incs:
+                self.store.transition(i["incident_id"], S.RESOLVED, said + "; the next full load of "
+                                      f"{i['pipeline_id']} replaces the change with what its sources give",
+                                      resolution=S.BY_PERSON, accepted_fingerprint=i["fingerprint"], needs_human=0)
+        self.publish_holds()
+        return {"pipeline_id": incs[0]["pipeline_id"], "table": incs[0]["source_id"].split(".", 1)[1],
+                "incidents": [i["incident_id"] for i in incs]}
 
     def _mine(self, incident_id: str) -> dict:
         inc = self.store.incident(incident_id)

@@ -30,6 +30,8 @@ Treatments (lifecycle.py carries them out):
                 pipeline's contract (validated; bounded by max_fraction, the largest share of one
                 file a rule may set aside). Only for findings that select rows.
     block       block the load of the pipelines reading that source period until a person decides
+    rebuild     rebuild the table from its sources at once (only for the warehouse checks, whose
+                default is "ask": tell a person at once and wait, the table's loads held meanwhile)
 
 Triage (healing/triage.py) still runs wherever it can and its result is kept as evidence; the
 policy decides what happens. Findings about a load itself (a failed run, a missing table) are not
@@ -50,10 +52,11 @@ import yaml
 from . import plain as P
 
 RECORD, NOTIFY, ASK, PROPOSE, QUARANTINE, BLOCK = "record", "notify", "ask", "propose", "quarantine", "block"
-TREATMENTS = (RECORD, NOTIFY, ASK, PROPOSE, QUARANTINE, BLOCK)
+REBUILD = "rebuild"
+TREATMENTS = (RECORD, NOTIFY, ASK, PROPOSE, QUARANTINE, BLOCK, REBUILD)
 LABEL = {RECORD: "record only", NOTIFY: "notify me immediately", ASK: "ask me first",
          PROPOSE: "work out a fix and ask me to approve it", QUARANTINE: "set the affected rows aside",
-         BLOCK: "block the load"}
+         BLOCK: "block the load", REBUILD: "rebuild the table from its sources automatically"}
 MEANS = {
     RECORD: "It is written down and shown under “Handled automatically”. Nothing else happens.",
     NOTIFY: "It is written down, and you get an email at once.",
@@ -64,7 +67,13 @@ MEANS = {
     QUARANTINE: "The affected rows are kept out of the table (and kept, with the reason); the good rows load. "
                 "You are told the first time and when the number of rows passes your threshold.",
     BLOCK: "The pipelines that read this data do not load it until you decide.",
+    REBUILD: "The table is loaded again from its sources at once, by its pipeline's normal load; it is shown under "
+             "“Handled automatically” with what was seen.",
 }
+# the warehouse checks (runtime/storage/watch.py): a table that is not what its loads wrote. Told at
+# once and waiting for a person by default, its loads held; or rebuilt from the sources at once
+WAREHOUSE = "warehouse."
+WAREHOUSE_TREATMENTS = (ASK, REBUILD)
 # kinds whose finding points at rows a quarantine rule of a contract can select (contracts/schema.py)
 QUARANTINE_KINDS = ("value_range.out_of_bounds", "nulls.spike", "hygiene.padding", "schema.corrupt_line",
                     "series.flatline", "referential.orphan")
@@ -72,7 +81,8 @@ QUARANTINE_KINDS = ("value_range.out_of_bounds", "nulls.spike", "hygiene.padding
 BLOCKED_BY_DEFAULT = ("freshness.missing_file", "freshness.incomplete_file", "freshness.empty_file",
                       "freshness.truncated_file", "freshness.unreadable_file", "freshness.silence",
                       "stale.identical_to_previous", "stale.unchanged_periods")
-DEFAULTS = {**{k: BLOCK for k in BLOCKED_BY_DEFAULT}, "schema.new_column": ASK}
+DEFAULTS = {**{k: BLOCK for k in BLOCKED_BY_DEFAULT}, "schema.new_column": ASK,
+            **{k: ASK for k in P.KINDS if k.startswith(WAREHOUSE)}}
 NOT_IN_POLICY = ("run_health.", "person.")           # always told at once / a person's own report
 MAX_FRACTION = 0.5                                   # the largest share of one file a policy rule may set aside
 DEFAULT_FRACTION = 0.05
@@ -161,6 +171,8 @@ class Policy:
         return [{"kind": k, "name": P.KINDS[k][0], "seen": P.in_general(k),
                  "default": default(k), "treatment": self.kinds.get(k, default(k)),
                  "set": k in self.kinds, "can_quarantine": k in QUARANTINE_KINDS,
+                 "choices": list(WAREHOUSE_TREATMENTS) if k.startswith(WAREHOUSE) else
+                 [t for t in TREATMENTS if t != REBUILD and (t != QUARANTINE or k in QUARANTINE_KINDS)],
                  "overrides": [o for o in self.overrides if o["kind"] == k]} for k in kinds()]
 
 
@@ -180,6 +192,12 @@ def validate(doc: dict, sources: dict | None = None) -> Policy:
             raise PolicyError(f"{where}: “{kind}” is not a kind of finding (see `pa policy show`)")
         if treatment not in TREATMENTS:
             raise PolicyError(f"{where}: “{treatment}” is not a treatment (one of {', '.join(TREATMENTS)})")
+        if kind.startswith(WAREHOUSE) and treatment not in WAREHOUSE_TREATMENTS:
+            raise PolicyError(f"{where}: “{P.KINDS[kind][0]}” is about the table in the warehouse, so it is either told "
+                              f"to you at once and waits (“{LABEL[ASK]}”) or rebuilt from the sources "
+                              f"(“{LABEL[REBUILD]}”)")
+        if treatment == REBUILD and not kind.startswith(WAREHOUSE):
+            raise PolicyError(f"{where}: “{LABEL[REBUILD]}” is only for the findings about a table in the warehouse")
         if treatment == QUARANTINE and kind not in QUARANTINE_KINDS:
             raise PolicyError(f"{where}: “{LABEL[QUARANTINE]}” is not possible for “{P.KINDS[kind][0]}”: this kind "
                               "of finding is about a whole file or its layout, not about particular rows that "
@@ -194,6 +212,8 @@ def validate(doc: dict, sources: dict | None = None) -> Policy:
                               "is not something to load in part.")
         if column and "{col}" not in P.KINDS[kind][1]:
             raise PolicyError(f"{where}: “{P.KINDS[kind][0]}” is not about a column, so it cannot be set per column")
+        if source and kind.startswith(WAREHOUSE) != source.startswith("table."):
+            raise PolicyError(f"{where}: “{P.KINDS[kind][0]}” is set per table (“table.<name>”), the others per source")
         if sources is not None and source and source not in sources:
             raise PolicyError(f"{where}: no pipeline of this workspace reads a source “{source}”")
         if sources is not None and source and column and column not in (sources.get(source) or ()):
@@ -252,6 +272,9 @@ def workspace_sources(contracts_dir) -> dict:
             if isinstance(s, dict) and s.get("id"):
                 out.setdefault(str(s["id"]), [])
                 out[str(s["id"])] = sorted(set(out[str(s["id"])]) | set((s.get("expected_schema") or {})))
+        table = (raw.get("destination") or {}).get("table")
+        if table:                                    # the warehouse checks' source: one table
+            out.setdefault(f"table.{table}", [])
     return out
 
 
@@ -321,6 +344,8 @@ def set_treatment(workspace_root, kind: str, treatment: str, decided: dict, sour
     pol = load(workspace_root)
     doc = pol.to_doc()
     source, column = str(source or "").strip(), str(column or "").strip()
+    if source and kind.startswith(WAREHOUSE) and not source.startswith("table."):
+        source = f"table.{source}"                  # a warehouse check is set per table: its name is enough
     if source or column:
         doc["overrides"] = [o for o in doc["overrides"]
                             if (o["kind"], o.get("source", ""), o.get("column", "")) != (kind, source, column)]
@@ -348,6 +373,8 @@ def unset(workspace_root, kind: str, decided: dict, source: str = "", column: st
     pol = load(workspace_root)
     doc = pol.to_doc()
     source, column = str(source or "").strip(), str(column or "").strip()
+    if source and kind.startswith(WAREHOUSE) and not source.startswith("table."):
+        source = f"table.{source}"                  # a warehouse check is set per table: its name is enough
     if source or column:
         left = [o for o in doc["overrides"]
                 if (o["kind"], o.get("source", ""), o.get("column", "")) != (kind, source, column)]
