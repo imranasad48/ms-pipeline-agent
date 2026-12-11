@@ -145,3 +145,44 @@ def test_the_check_before_a_load_and_what_a_person_sees(system):
     assert out["resolution"] == "resolved_by_person" and open_wh(s) == []
     s.svc.warehouse_tick(full_now=["trips"])
     assert open_wh(s) == []                                                   # the same change is not raised again
+
+
+def test_a_run_that_died_does_not_hide_its_table(system):
+    """A task killed by the machine never writes its end: Airflow, asked well after the run began,
+    shows nothing under way, and the table is looked at again."""
+    import time
+    from pipeline_agent.runtime import metadata as M
+    s = system
+    st = s.ws.storage
+    started = M.utc_now()
+    st.execute([["INSERT INTO _pa_runs (pipeline_id, run_id, status, started_at, origin) VALUES (?,?,?,?,?)",
+                 ["trips", "died__1", "running", started, "airflow"]]])
+    begun = __import__("datetime").datetime.fromisoformat(started).timestamp()
+    idle = {"trips": {"last_run_state": "failed", "last_run_id": "died__1"}}
+    busy = {"trips": {"last_run_state": "running", "last_run_id": "died__1"}}
+    assert WC.running(st, "trips")                                            # Airflow not asked: the record decides
+    assert WC.running(st, "trips", (idle, begun + 5))                         # asked too soon after it began
+    assert WC.running(st, "trips", (busy, begun + 300))                       # Airflow still runs it
+    assert not WC.running(st, "trips", (idle, begun + 300))                   # it died
+    tamper(s, lambda r: r[:-1])
+    doc = WC.look(s.ws, full_now=["trips"], airflow=(idle, time.time() + 300))
+    assert [f["check_id"] for f in doc["pipelines"]["trips"]["findings"]] and \
+        "in flight" not in doc["tables"]["trips"]["state"]
+
+
+def test_a_reload_asked_while_nothing_ran_is_started_once(system):
+    """A rebuild chosen while the service or Airflow was down is not left for the next scheduled
+    run: the service starts it, once, unless a run under way or a later run takes it."""
+    from pipeline_agent import service as SV
+    from pipeline_agent.runtime import incremental as INC
+    s = system
+    INC.write_request(s.ws.state / "internal" / "backfill", "trips", None, by="a person via cli")
+    assert list(SV.pending_requests(s.ws)) == ["trips"]
+    before = set(s.af.runs)
+    s.svc.airflow_status.put({"trips": {"last_run_state": "running"}})
+    assert s.svc.start_waiting_requests() == [] and set(s.af.runs) == before     # a run under way takes it
+    s.svc.airflow_status.put({"trips": {"last_run_state": "success"}})
+    [(pid, rid)] = s.svc.start_waiting_requests()
+    assert pid == "trips" and rid.startswith("reprocess__") and s.af.runs[rid]["state"] == "success"
+    assert SV.pending_requests(s.ws) == {}                                       # the run answered it
+    assert s.svc.start_waiting_requests() == [] and set(s.af.runs) == before | {rid}

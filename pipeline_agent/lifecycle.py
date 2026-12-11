@@ -290,8 +290,8 @@ class Lifecycle:
             if not result.get("partial"):
                 current = set(result.get("unit_keys") or [])
                 for r in self.store.query("SELECT source_id, period FROM units"):
-                    if r["source_id"].split(".", 1)[0] in ("airflow", "warehouse"):
-                        continue
+                    if r["source_id"].split(".", 1)[0] in ("airflow", "warehouse", "table"):
+                        continue                    # the loads and the warehouse checks: not detection's to end
                     if f"{r['source_id']}|{r['period']}" not in current:
                         for inc in self.store.incidents("source_id=? AND period=? AND status<>? AND check_family<>?",
                                                         (r["source_id"], r["period"], S.RESOLVED, PERSON_FAMILY)):

@@ -47,6 +47,7 @@ OUTSIDE, CONTENT, COLUMNS, MISSING, COPY = ("warehouse.changed_outside_load", "w
 KINDS = (OUTSIDE, CONTENT, COLUMNS, MISSING, COPY)
 SAMPLE = 5
 IN_FLIGHT_HOURS = 6                  # a run marked running for longer than this died: it explains nothing
+DIED_AFTER_S = 60                    # Airflow shows no run under way this long after a run began: it died
 EXPECT_DDL = """
 CREATE TABLE IF NOT EXISTS _pa_table_expect (
   table_name TEXT PRIMARY KEY, columns_json TEXT NOT NULL, rows INTEGER NOT NULL, fingerprint TEXT NOT NULL,
@@ -90,20 +91,33 @@ def expectations(st) -> dict:
         return {}
 
 
-def running(st, pipeline_id: str) -> bool:
+def running(st, pipeline_id: str, airflow=None) -> bool:
     """Is a run of this pipeline in flight (its load may have written the warehouse and not yet
-    the record)?"""
+    the record)? A run the record calls running is in flight unless Airflow, looked at a minute or
+    more after that run started, has no run of the pipeline under way (the run died: a killed task
+    never writes its end). ``airflow``: (Airflow's status of every DAG, when it was fetched, epoch s)."""
+    import datetime as dt
+
     def q(con):
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_runs'").fetchone():
-            return False
-        return con.execute("SELECT 1 FROM _pa_runs WHERE pipeline_id=? AND status='running' AND started_at>=? "
-                           "LIMIT 1", (pipeline_id, since)).fetchone() is not None
-    import datetime as dt
+            return []
+        return [r[0] for r in con.execute("SELECT started_at FROM _pa_runs WHERE pipeline_id=? AND status='running' "
+                                          "AND started_at>=?", (pipeline_id, since))]
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=IN_FLIGHT_HOURS)).replace(microsecond=0).isoformat()
     try:
-        return bool(st.read(q, timeout_s=30))
+        started = st.read(q, timeout_s=30)
     except FileNotFoundError:
         return False
+    if not started:
+        return False
+    dags, fetched = airflow if airflow else (None, None)
+    info = (dags or {}).get(pipeline_id)
+    if not isinstance(info, dict) or fetched is None:
+        return True                                    # Airflow cannot say: the record decides
+    newest = max(dt.datetime.fromisoformat(x).timestamp() for x in started)
+    if fetched < newest + DIED_AFTER_S:
+        return True                                    # Airflow was asked too soon to tell
+    return str(info.get("last_run_state") or "") in ("running", "queued")
 
 
 # ------------------------------------------------------------------ the cheap tier
@@ -298,7 +312,7 @@ def _write_state(ws, doc: dict) -> None:
         pass
 
 
-def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = True) -> dict:
+def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = True, airflow=None) -> dict:
     """One pass of the checks over the live tables (``only``: these tables). ``full_now``: tables
     read back in full whatever the interval says; ``interval=False``: in full only what the cheap
     tier finds suspicious (the look a load asks for before it starts). Returns {"at", "tables": {table: what was seen},
@@ -328,7 +342,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
         if exp is None:
             tables[table] = {"pipeline_id": pid, "at": at, "state": "not loaded since the checks began"}
             continue
-        if running(st, pid):
+        if running(st, pid, airflow):
             tables[table] = {"pipeline_id": pid, "at": at, "state": "a load is in flight: looked at next time"}
             continue
         lk = cheap(st, table, exp)
@@ -344,7 +358,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
                     st.used("rows listed", int(deep.get("rows") or 0), 0)
                 except Exception:                                 # noqa: BLE001  (counting never stops a check)
                     pass
-        if expectations(st).get(table) != exp or running(st, pid):
+        if expectations(st).get(table) != exp or running(st, pid, airflow):
             tables[table] = {"pipeline_id": pid, "at": at, "state": "a load landed while it was looked at: looked at "
                                                                    "next time"}
             continue

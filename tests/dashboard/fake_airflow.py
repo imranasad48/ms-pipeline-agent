@@ -148,6 +148,7 @@ class FakeAirflow:
                                warehouse=self._warehouse(), scratch=self._local_dir() / "rt_scratch",
                                restricted=self.restricted,
                                holds=Path(self.repo_root) / "state" / "internal" / "holds.json",
+                               requests=Path(self.repo_root) / "state" / "internal" / "backfill",
                                workspace=(Path(self.repo_root) if (Path(self.repo_root) / "workspace.yaml").is_file()
                                           else None))
             import sys

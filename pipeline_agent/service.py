@@ -275,7 +275,9 @@ class Service:
         incidents; a table the policy rebuilds automatically is loaded again from its sources."""
         from .runtime.storage import watch as W
         with self._warehouse_lock:
-            doc = W.look(self.ws, full_now=full_now, only=only, interval=interval)
+            af = self.airflow_status.get()
+            seen = (af["dags"], time.time() - af["age_s"]) if af.get("dags") is not None else None
+            doc = W.look(self.ws, full_now=full_now, only=only, interval=interval, airflow=seen)
             for pid, p in sorted(doc["pipelines"].items()):
                 out = self.life.apply_warehouse(pid, p["findings"], p["sources"])
                 for inc in out.rebuild:
@@ -286,7 +288,36 @@ class Service:
                     self.log(f"warehouse: {inc['source_id']} rebuilt automatically (policy); run {run_id}")
         if any(p["findings"] for p in doc["pipelines"].values()):
             self.deliver_alerts()
+        self.start_waiting_requests()
         return doc
+
+    def start_waiting_requests(self) -> list:
+        """A reload a person asked for (a rebuild from the sources, ``pa pipelines backfill``) while
+        Airflow or the service was down waits for the pipeline's next scheduled run, which may be a
+        day away: it is started now, once, when no run of the pipeline began after it was asked."""
+        started = []
+        try:
+            waiting = pending_requests(self.ws)
+        except Exception as ex:                                       # noqa: BLE001  (looked at next time)
+            self.log(f"loads: waiting reload requests not read ({type(ex).__name__}: {ex})")
+            return started
+        dags = self.airflow_status.get().get("dags")
+        if dags is None:
+            return started                                            # Airflow cannot say what it runs
+        for pid, doc in waiting.items():
+            if str((dags.get(pid) or {}).get("last_run_state") or "") in ("running", "queued"):
+                continue                                              # a run under way takes it
+            run_id = f"reprocess__{doc['id']}"
+            try:
+                self.airflow.trigger(pid, run_id)
+            except Exception as ex:                                   # noqa: BLE001  (its schedule does it)
+                self.log(f"loads: {pid} not started for the reload asked at {doc.get('requested_at')} "
+                         f"({type(ex).__name__}: {ex}); its next run does it")
+                continue
+            started.append((pid, run_id))
+            self.log(f"loads: {pid} run {run_id} started for the reload asked at {doc.get('requested_at')} "
+                     f"by {doc.get('by') or 'a person'}")
+        return started
 
     def _run_after_release(self, pipeline_id: str) -> str | None:
         run_id = "released__" + dt.datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -713,6 +744,45 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
 
 INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "load_column", "ignore_column", "rebuild_table",
                     "meant_table")
+
+
+def pending_requests(ws) -> dict:
+    """{pipeline: request} for every reload request no run has answered or begun to answer: its
+    pipeline's record has not taken it, and no run of the pipeline started after it was asked."""
+    import datetime as dt
+    folder = ws.state / "internal" / "backfill"
+    if not folder.is_dir():
+        return {}
+    asked = {}
+    for f in sorted(folder.glob("*.json")):
+        try:
+            doc = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and doc.get("id") and doc.get("requested_at"):
+            asked[f.stem] = doc
+    if not asked:
+        return {}
+
+    def q(con):
+        names = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+        taken = dict(con.execute("SELECT pipeline_id, request_id FROM _pa_load_state")) \
+            if "_pa_load_state" in names else {}
+        began = dict(con.execute("SELECT pipeline_id, MAX(started_at) FROM _pa_runs GROUP BY pipeline_id")) \
+            if "_pa_runs" in names else {}
+        return taken, began
+    taken, began = ws.storage.read(q, timeout_s=30)
+    out = {}
+    for pid, doc in asked.items():
+        if taken.get(pid) == doc["id"]:
+            continue
+        when = dt.datetime.fromisoformat(doc["requested_at"])
+        when = (when if when.tzinfo else when.astimezone()).astimezone(dt.timezone.utc)
+        last = began.get(pid)
+        if last and dt.datetime.fromisoformat(last).astimezone(dt.timezone.utc) > when:
+            continue
+        out[pid] = doc
+    return out
 
 
 def start_rebuild(ws_root, pipeline_id: str, decided: dict, trigger=None) -> str | None:

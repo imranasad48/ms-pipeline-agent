@@ -121,3 +121,17 @@ def test_the_finding_goes_away_by_itself_and_says_so(toy):
     [inc] = toy.store.incidents("check_family='warehouse'")
     assert inc["resolution"] == "condition_gone" and "waiting for a person's decision" in inc["reason"]
     assert held(toy) == []
+
+
+def test_a_detection_pass_leaves_warehouse_findings_alone(toy, mk):  # noqa: F811
+    """Detection ends what it no longer sees among the source periods it evaluates; a table is not
+    one of them: only the warehouse checks end a warehouse finding."""
+    from tests.healing.conftest import unit
+    a = mk()
+    look(toy, wf())
+    assert a.deliver_pending() == 1
+    toy.detect(unit("toy_csv"), unit("toyb_csv"), partial=False)            # a full pass: every source period
+    [inc] = toy.store.incidents("check_family='warehouse'")
+    assert (inc["status"], inc["occurrence"]) == ("escalated", 1)
+    look(toy, wf())
+    assert toy.store.incident(inc["incident_id"])["occurrence"] == 1 and a.deliver_pending() == 0
