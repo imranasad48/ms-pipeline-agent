@@ -451,3 +451,30 @@ def test_the_service_keeps_the_detection_dag_scheduled(system):
     n = s.af.calls.count(("schedule_detection",))
     s.svc.poll_airflow()
     assert s.af.calls.count(("schedule_detection",)) == n               # already scheduled: left alone
+
+
+def test_an_approved_proposals_load_is_not_a_warehouse_finding(system):
+    """A person approves a fix; the verify run loads the table again through Airflow. That load is
+    one of the system's: the warehouse checks, reading every row back after it, find nothing.
+
+    Local storage only. On BigQuery the healing step runs as a separate program, which cannot use
+    the test's fake BigQuery (it stops with "no BigQuery key"), so the fake cannot cover it here.
+    The same behaviour was confirmed on real BigQuery in brief S1's scratch workspace: a proposal
+    approved there, its verify run's load read back in full, 0 findings, "as its loads left it"."""
+    from pipeline_agent.runtime.storage import watch as WC
+    s = system
+    s.detect()
+    s.af.trigger("trips", "scheduled__1")
+    assert s.af.runs["scheduled__1"]["state"] == "success"
+    s.svc.warehouse_tick(full_now=["trips"])
+    before = WC.expectations(s.ws.storage)["trips"]
+    rename(s.rides())
+    assert s.detect()["heal_jobs"] == 1 and s.work() == 1
+    [p] = [p for p in list_proposals(s.svc.settings) if p["status"] == "READY_FOR_APPROVAL"]
+    s.client.post("/internal/proposals/apply", {"proposal_id": p["proposal_id"]})
+    assert s.work() == 1                                                      # the verify run loads the table
+    assert any(c[0] == "trigger" and c[2].startswith("verify__") for c in s.af.calls)
+    assert WC.expectations(s.ws.storage)["trips"]["written"] != before["written"]
+    doc = s.svc.warehouse_tick(full_now=["trips"])
+    assert doc["tables"]["trips"] == {**doc["tables"]["trips"], "tier": "full", "state": "as its loads left it"}
+    assert s.store.incidents("check_family='warehouse'") == []
