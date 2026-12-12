@@ -55,6 +55,7 @@ class Report:
     table: str | None = None
     lines: list = field(default_factory=list)
     compare: dict | None = None                        # the test table beside live (storage/workspace.py compare)
+    conversion: dict | None = None                     # a conversion: is the table the Python pipeline's (dbt/convert.py)
 
     @property
     def ok(self) -> bool:
@@ -70,7 +71,8 @@ class Report:
 
     def to_dict(self) -> dict:
         return {"pipeline_id": self.pipeline_id, "ok": self.ok, "errors": self.errors,
-                "warnings": self.warnings, "checks": self.checks, "run": self.run, "table": self.table}
+                "warnings": self.warnings, "checks": self.checks, "run": self.run, "table": self.table,
+                "conversion": self.conversion}
 
 
 def file_set(staging: Path, pid: str) -> tuple[list, list]:
@@ -204,19 +206,21 @@ def contract_problems(raw, pid: str, others: dict, data_root: Path, restricted=(
 
 
 def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: str | None = None,
-               timeout: int = 1800, source_names: bool = False, trial=None) -> dict:
+               timeout: int = 1800, source_names: bool = False, trial=None, files: Path | None = None,
+               sub: str = "scratch") -> dict:
     """A full run through the runtime (a child process) into ``trial``: the address of a scope of
     the workspace's test area. Without one (no workspace), into staging/scratch/warehouse.db."""
     from ..runtime.storage import address_text, open_storage
-    scratch = Path(staging) / "scratch"
+    scratch = Path(staging) / sub                      # ``files``: the folder holding pipelines/ and contracts/
+    files = Path(files) if files is not None else Path(staging)
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(parents=True)
     out = scratch / "result.json"
     trial = trial if trial is not None else scratch / "warehouse.db"
     open_storage(trial).destroy()                      # a test load starts from nothing
     argv = [python or sys.executable, "-m", "pipeline_agent.runtime", "run",
-            "--pipelines", str(Path(staging) / "pipelines"), "--pid", pid,
-            "--contracts", str(Path(staging) / "contracts"), "--data-root", str(data_root),
+            "--pipelines", str(files / "pipelines"), "--pid", pid,
+            "--contracts", str(files / "contracts"), "--data-root", str(data_root),
             "--warehouse", address_text(trial), "--scratch", str(scratch / "run"),
             "--out", str(out)]
     for r in restricted:
@@ -241,15 +245,14 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
 
 def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: Path, restricted=(),
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
-                    python: str | None = None, source_names: bool = False, trial=None) -> Report:
+                    python: str | None = None, source_names: bool = False, trial=None,
+                    kind: str | None = None, previous: Path | None = None) -> Report:
     """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
     workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out.
     The test run loads into ``trial`` (a scope of the test area), never into ``warehouse`` (live),
     and the report states how the table it built compares with the one in live."""
     staging = Path(staging)
     rep = Report(pid)
-    errs, _ = file_set(staging, pid)
-    rep.errors += [f"files: {e}" for e in errs]
     cpath = staging / "contracts" / f"{pid}.yaml"
     ppath = staging / "pipelines" / pid / "pipeline.py"
     raw = None
@@ -262,7 +265,27 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
             rep.errors.append(f"contract: not valid YAML: {e}")
         except SH.SharedError as e:
             rep.errors += [f"contract: {x}" for x in e.errors]
+    from ..contracts import kinds as K
     from ..contracts.schema import validate_contract
+    from . import dbt_rules as DR
+    is_dbt = kind == "dbt" or (kind is None and isinstance(raw, dict) and K.is_dbt(raw))
+    errs, _ = (DR.file_set if is_dbt else file_set)(staging, pid)
+    rep.errors[:0] = [f"files: {e}" for e in errs]
+    if isinstance(raw, dict) and kind and K.is_dbt(raw) != (kind == "dbt"):
+        rep.errors.append("contract: this job makes a " + ("dbt pipeline: the contract needs `kind: dbt`" if kind == "dbt"
+                          else "Python pipeline: the contract must not say `kind: dbt`"))
+    old_raw = None
+    if previous is not None:                             # a conversion: the contract is the old one, as dbt
+        from ..dbt import convert as DC
+        try:
+            want = yaml.safe_load(DC.contract_text((Path(previous) / "contract.yaml").read_text()))
+            old_raw = SH.resolve(yaml.safe_load((Path(previous) / "contract.yaml").read_text()),
+                                 SH.declarations(cpath.parent))
+            if cpath.is_file() and yaml.safe_load(cpath.read_text()) != want:
+                rep.errors.append(f"contract: contracts/{pid}.yaml was written by the platform from the Python "
+                                  "pipeline's contract and must not be changed (every source and every check stays)")
+        except (OSError, ValueError, yaml.YAMLError, SH.SharedError) as e:
+            rep.errors.append(f"contract: the pipeline to convert cannot be read: {e}")
     others = {}
     live_dir = Path(other_contracts) if other_contracts and Path(other_contracts).is_dir() else None
     promoted: dict = {}
@@ -318,13 +341,17 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
             rep.table = raw["destination"].get("table")
     custom = {c.get("id") for c in (raw or {}).get("validation_checks") or [] if isinstance(c, dict)
               and c.get("type") == "custom"} if isinstance(raw, dict) else set()
-    if ppath.is_file():
+    if is_dbt:
+        if isinstance(raw, dict) and not validate_contract(raw):
+            rep.errors += [f"models: {e}" for e in DR.rules(staging, pid, raw)]
+    elif ppath.is_file():
         rep.errors += [f"code: {e}" for e in code_rules(ppath.read_text(), pid, custom)]
     if not run or rep.errors:
         if rep.errors and run:
             rep.lines.append("test run: not started (fix the errors above first)")
         return rep
-    res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names, trial=trial)
+    res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names and not is_dbt,
+                     trial=trial)
     rep.run = res.get("run")
     for k, v in (res.get("results") or {}).items():
         if k.startswith("step:") and v != "pass":
@@ -352,12 +379,67 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
                                 "its own column name")
     tail = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[extract]", "[transform]"))]
     rep.lines += ["  " + ln for ln in tail[:20]]
+    if is_dbt and rep.errors:                            # what dbt said, where a model or a test failed
+        said = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[dbt]", "[validate]"))]
+        rep.lines += ["  " + ln[:400] for ln in said[-40:]]
+    if previous is not None and old_raw is not None and (res.get("results") or {}).get("step:load") == "pass":
+        _converted(rep, staging, pid, raw or {}, old_raw, Path(previous), data_root, restricted, python, trial,
+                   warehouse)
     if warehouse is not None and rep.table and (res.get("results") or {}).get("step:load") == "pass":
         rep.compare = beside_live(trial if trial is not None else Path(staging) / "scratch" / "warehouse.db",
                                   warehouse, raw or {})
         if rep.compare:
             rep.lines.append("beside live: " + rep.compare["text"])
     return rep
+
+
+def _converted(rep: Report, staging: Path, pid: str, raw: dict, old_raw: dict, previous: Path, data_root: Path,
+               restricted, python, trial, warehouse) -> None:
+    """A conversion's two conditions: every old check has a passing counterpart, and the table is
+    the table the Python pipeline keeps. Compared with live when there is a live storage (the
+    platform's validation); else with a run of the Python pipeline on the same files (the
+    self-test, which has no access to live)."""
+    from ..dbt import convert as DC
+    from ..runtime.storage import open_storage
+    rep.errors += [f"conversion: {e}" for e in DC.checks_kept(old_raw, rep.checks)]
+    dest = raw.get("destination") or {}
+    table, ignore = dest.get("table"), tuple(c for c in [dest.get("load_time_column")] if c)
+    new = open_storage(trial if trial is not None else Path(staging) / "scratch" / "warehouse.db")
+    if warehouse is not None:
+        old, where = open_storage(warehouse), "the live table"
+        if table not in set(old.tables()):
+            rep.errors.append(f"conversion: {table} is not loaded in live, so there is nothing to compare the "
+                              "converted pipeline's table with: load the Python pipeline first")
+            return
+    else:
+        files = Path(staging) / "scratch" / "previous" / "files"
+        shutil.rmtree(files.parent, ignore_errors=True)
+        (files / "pipelines" / pid).mkdir(parents=True)
+        (files / "contracts").mkdir()
+        shutil.copy2(previous / "pipeline.py", files / "pipelines" / pid / "pipeline.py")
+        shutil.copy2(previous / "contract.yaml", files / "contracts" / f"{pid}.yaml")
+        SH.copy_into(Path(staging) / "contracts", files / "contracts")
+        res = run_staged(staging, pid, data_root, restricted, python, files=files, sub="scratch/previous/run")
+        if (res.get("results") or {}).get("step:load") != "pass":
+            rep.errors.append("conversion: the Python pipeline could not be run for the comparison: "
+                              + json.dumps(res.get("errors") or {})[:600])
+            return
+        old, where = open_storage(Path(staging) / "scratch" / "previous" / "run" / "warehouse.db"), \
+            "the Python pipeline's table (built now from the same files)"
+    try:
+        same = DC.same_table(new, old, table, ignore)
+    except Exception as e:                             # noqa: BLE001
+        rep.errors.append(f"conversion: the tables could not be compared ({type(e).__name__}: {str(e)[:200]})")
+        return
+    rep.conversion = {"equal": same["equal"], "rows": same["rows_new"], "rows_existing": same["rows_old"],
+                      "compared_with": where, "differences": same["differences"],
+                      "checks": len(old_raw.get("validation_checks") or [])}
+    if same["equal"]:
+        rep.lines.append(f"conversion: the table equals {where}: {same['rows_new']:,} row(s), the same columns "
+                         f"in the same order, the same types, the same rows (floats to {DC.FLOAT_DIGITS} digits)")
+    else:
+        rep.errors.append(f"conversion: the table is not {where}: " + same["differences"][0])
+        rep.lines += [f"conversion: differs from {where}:"] + ["  " + d for d in same["differences"]]
 
 
 def row_key(raw: dict) -> list:

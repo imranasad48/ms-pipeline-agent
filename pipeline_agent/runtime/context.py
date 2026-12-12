@@ -120,6 +120,9 @@ def for_run(loc: RunLocations, run_id: str | None) -> RunLocations:
     import dataclasses
 
     from .. import workspace as W
+    from .storage import open_storage
     from .storage import workspace as SW
-    return dataclasses.replace(loc, warehouse=SW.test(W.load(loc.workspace), scope).address, holds=None,
-                               requests=None)
+    # the scope's storage of the SAME layer: a dbt pipeline's raw landing stays in raw
+    layer = open_storage(loc.warehouse).layer
+    return dataclasses.replace(loc, warehouse=SW.test(W.load(loc.workspace), scope, layer=layer).address,
+                               holds=None, requests=None)

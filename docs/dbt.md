@@ -149,6 +149,51 @@ same verdict and the same count of offending rows from each. Two differences fro
 are known and deliberate: a date written without separators (`20270301`) is counted as not fitting
 its type, and a whole number beyond 64 bits does not fit `int`.
 
+## Making a dbt pipeline, and converting a Python one
+
+`pa pipelines generate --id <id> --kind dbt --sources ... --prompt "..."` makes a dbt pipeline the
+way a Python one is made: the generation agent works in the job's staging folder, where it writes
+the contract (`kind: dbt`), the models and one query per custom check
+([docs/dbt-models.md](dbt-models.md) is what it is told); the platform has already put the one fixed
+`pipeline.py` there. The staged files must pass the file rules, the contract rules, the rules for
+models (one select; only `ref` to the pipeline's own cleaned tables and helpers; only the
+platform's macros; no engine-only SQL, no place named, no statement that changes anything), and a
+full run in the test area (landing, build, every test). Only then is anything installed; the first
+run through Airflow is in the test area too, and then live is loaded. The workspace's Airflow must
+run the image with dbt: `pa dbt enable` records that, and the next `pa up` builds and uses it.
+
+`pa pipelines convert <pipeline>` rewrites a Python pipeline as a dbt pipeline:
+
+1. **The contract is not written by anybody.** It is the old contract with `kind: dbt` and without
+   a load mode (`pipeline_agent/dbt/convert.py`), so every source declaration and every check stays
+   word for word; the validator refuses a conversion whose contract differs from that.
+2. The agent reads the Python pipeline (read-only) and writes the models and a query for every
+   custom check. Its self-test runs both pipelines on the same files and tells it what differs.
+3. The platform validates in the test area and accepts the conversion only if
+   **the table is the live table** (the same columns in the same order, the same kinds of type
+   under each storage's mapping, the same number of rows, and the same rows whatever their order;
+   floats compared to 12 significant digits) and **every check of the old contract ran and passed**.
+4. The job ends there with the workspace unchanged. **A person approves the switch**:
+   `pa pipelines convert <pipeline> --approve <job>`. The approved files are exactly the validated
+   ones (their fingerprint is checked, and so is that the pipeline did not change meanwhile); they
+   are validated against live once more, installed in place of the Python pipeline (which is kept in
+   the job's backup and put back if the first runs fail), run once in the test area through
+   Airflow, and then load live.
+
+### What running it for real showed (2026-12-12, bike-share fixture, real agent, real Airflow)
+
+Each of these was seen by a person as a failed or empty job, and is now a test:
+
+| What a person saw | Cause | Now |
+|---|---|---|
+| The first run "succeeded" and loaded nothing | The contract's start date is in the data's time, ahead of the real clock; Airflow creates no task for a run before its start date and calls it successful | Airflow is given yesterday when the contract's date is ahead of the real clock (`runtime/dag.py`), and a first run that loads no table is a failure with a plain reason |
+| "Dag id not found" when a pipeline was made again after a failed job | Airflow's record of the removed DAG file (inactive) was counted as registered | Only an active record counts |
+| "No module named ..." in the task | A pipeline folder made after the process started was not seen | The import caches are cleared before a pipeline is imported |
+| A dbt pipeline's first run built tables with 0 rows | A test run is redirected to its scope of the test area; the raw landing was redirected to the scope's ready storage instead of its raw storage | The redirect keeps the layer (`runtime/context.py: for_run`) |
+| On BigQuery a try failed with "dataset not found" | The test area's ready dataset is made on first use; a dbt load wrote it before anything had made it | The load makes sure of it, as it does for cleaned |
+| A run failed with "No such file ... -journal" | The safe reader of a local file copied a journal that the writer removed in between | That is contention: the reader looks again (`sqlite_read.py`) |
+| The agent reported failure for a second pipeline over the same sources | Its self-test did not do what the platform's validation does first: reference a source that is declared already | The self-test does the same reuse step |
+
 ## The local engine
 
 dbt needs a SQL engine. The local storage is a SQLite file written by one process; the adapter for

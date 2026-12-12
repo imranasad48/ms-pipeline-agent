@@ -72,6 +72,19 @@ def prepare(job_dir: Path, req: dict, workspace_root: Path, data_root: Path, res
     for d in ("contracts", f"pipelines/{pid}", "context/contracts"):
         (st / d).mkdir(parents=True, exist_ok=True)
     live = Path(workspace_root) / "contracts"
+    dbt = req.get("pipeline_kind") == "dbt"
+    if dbt:                                               # the one fixed file of a dbt pipeline is the platform's
+        from ..dbt import project as P
+        for d in ("models", "tests"):
+            (st / "pipelines" / pid / d).mkdir(exist_ok=True)
+        (st / "pipelines" / pid / "pipeline.py").write_text(P.pipeline_file_text(pid))
+    if req.get("convert"):                                # the Python pipeline, to read; its contract, as dbt
+        from ..dbt import convert as DC
+        prev = st / "context" / "previous"
+        prev.mkdir(parents=True)
+        shutil.copy2(Path(workspace_root) / "pipelines" / pid / "pipeline.py", prev / "pipeline.py")
+        shutil.copy2(live / f"{pid}.yaml", prev / "contract.yaml")
+        (st / "contracts" / f"{pid}.yaml").write_text(DC.contract_text((live / f"{pid}.yaml").read_text()))
     for p in sorted(live.glob("*.yaml")) if live.is_dir() else []:
         if p.stem != pid:
             shutil.copy2(p, st / "context" / "contracts" / p.name)
@@ -84,6 +97,7 @@ def prepare(job_dir: Path, req: dict, workspace_root: Path, data_root: Path, res
     (st / "context" / "job.json").write_text(json.dumps({
         "pipeline_id": pid, "data_root": str(Path(data_root).resolve()), "restricted": list(restricted),
         "kind": req.get("kind", "generate"), "python": python or sys.executable,
+        "pipeline_kind": "dbt" if dbt else "python", "convert": bool(req.get("convert")),
         "previous_table": req.get("previous_table")}, indent=1))
     (Path(job_dir) / "request.json").write_text(json.dumps(req, indent=1, sort_keys=True, default=str))
     return st
@@ -124,9 +138,11 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
     replacing = pid if req.get("kind") == "replace" else None
     # a source that is declared already is referenced, never declared again (contracts/shared.py)
     reused = SH.reuse(staging_dir(job_dir) / "contracts" / f"{pid}.yaml", Path(workspace_root) / "contracts", replacing)
+    prev_dir = staging_dir(job_dir) / "context" / "previous" if req.get("convert") else None
     rep = validate_staged(staging_dir(job_dir), pid, Path(workspace_root) / "contracts", data_root, restricted,
                           warehouse=warehouse, replacing=replacing, run=run, python=python, source_names=True,
-                          trial=test_scope(workspace_root, job_dir, "validate"))
+                          trial=test_scope(workspace_root, job_dir, "validate"),
+                          kind=req.get("pipeline_kind") or "python", previous=prev_dir)
     rep.lines[:0] = [f"shared sources: {ln}" for ln in reused]
     prev = req.get("previous_table")
     if replacing and prev and rep.table and rep.table != prev:
@@ -171,7 +187,21 @@ def install(job_dir: Path, workspace_root: Path, pid: str) -> list:
         info = json.loads((Path(job_dir) / "installed.json").read_text())
         info.update(files=info["files"] + moved, backup=True, shared=moved)
         (Path(job_dir) / "installed.json").write_text(json.dumps(info, indent=1))
+    sync_dbt(root)
     return written + moved
+
+
+def sync_dbt(workspace_root: Path) -> None:
+    """The workspace's dbt project follows its dbt pipelines (dbt/workspace.py); nothing where the
+    folder is not a workspace or has no dbt pipeline and never had one."""
+    from .. import workspace as W
+    from ..dbt import workspace as DW
+    try:
+        ws = W.load(workspace_root)
+    except W.WorkspaceError:
+        return
+    if DW.pipelines(ws) or DW.folder(ws).exists():
+        DW.sync(ws, log=lambda t: None)
 
 
 def uninstall(job_dir: Path, workspace_root: Path) -> list:
@@ -196,6 +226,7 @@ def uninstall(job_dir: Path, workspace_root: Path) -> list:
                 shutil.copy2(backup / rel, live)
             restored.append(rel)
     f.rename(f.with_suffix(".undone.json"))
+    sync_dbt(root)
     return restored
 
 
@@ -221,4 +252,5 @@ def remove_files(workspace_root: Path, pid: str, keep_in: Path) -> list:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(live), dst)
             moved.append(rel)
+    sync_dbt(root)
     return moved

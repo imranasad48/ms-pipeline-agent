@@ -269,7 +269,12 @@ def test_dag_factory_reads_schedule_from_the_contract(rt, monkeypatch):
     monkeypatch.setitem(sys.modules, "airflow", af)
     monkeypatch.setitem(sys.modules, "airflow.operators", ops)
     monkeypatch.setitem(sys.modules, "airflow.operators.python", py)
+    from pipeline_agent.runtime import dag as dag_module
     from pipeline_agent.runtime.dag import dag_file_text, make_dag
+    import datetime as _dt
+    # the real clock is past the contract's start date, as it is for a pipeline in use (a start
+    # date still ahead of the real clock is given to Airflow as yesterday: tests/runtime/test_dag_start.py)
+    monkeypatch.setattr(dag_module, "real_now", lambda: _dt.datetime(2027, 4, 1, tzinfo=_dt.timezone.utc))
     make_dag("trips", rt.contracts)
     assert made["schedule"] == "@daily" and made["catchup"] is False and made["dag_id"] == "trips"
     assert str(made["start_date"].date()) == "2027-03-01" and made["default_args"]["retries"] == 1

@@ -31,7 +31,8 @@
     {{ pa_cast(adapter.quote(col), 'string') }} as {{ adapter.quote(col) }},
   {%- endfor %}
     _source_file,
-    _period
+    _period,
+    {% if '_row' in have %}_row{% else %}cast(null as {{ pa_type('int64') }}) as _row{% endif %}
   from {{ rel }}
   {%- if '_unparsed' in have %}
   where _unparsed is null

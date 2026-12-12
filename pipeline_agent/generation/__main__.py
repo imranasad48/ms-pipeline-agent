@@ -18,9 +18,17 @@ def cmd_selftest(a) -> int:
     from .validate import validate_staged
     st = Path(a.staging or ".").resolve()
     cfg = json.loads((st / "context" / "job.json").read_text())
+    # as the platform's own validation (job.validate): a source that is declared already is
+    # referenced, never declared again, whichever way the staged contract names it
+    from ..contracts import shared as SH
+    reused = SH.reuse(st / "contracts" / f"{cfg['pipeline_id']}.yaml", st / "context" / "contracts",
+                      cfg["pipeline_id"] if cfg.get("kind") == "replace" else None)
+    for ln in reused:
+        print(f"shared sources: {ln}")
     rep = validate_staged(st, cfg["pipeline_id"], st / "context" / "contracts", Path(cfg["data_root"]),
                           tuple(cfg.get("restricted") or ()), warehouse=None, run=not a.no_run,
-                          python=cfg.get("python"), source_names=True)
+                          python=cfg.get("python"), source_names=True, kind=cfg.get("pipeline_kind") or "python",
+                          previous=st / "context" / "previous" if cfg.get("convert") else None)
     prev = cfg.get("previous_table")
     if cfg.get("kind") == "replace" and prev and rep.table and rep.table != prev:
         rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")
@@ -47,11 +55,18 @@ def cmd_agent(a) -> int:
     restricted = tuple(cfg.get("restricted") or ())
     box = Containment(staging=st, read_roots=(Path(cfg["data_root"]),), restricted=restricted,
                       deny_read=tuple(req.get("deny_read") or ()))
-    prompt = system_prompt(pid, (st / "context" / "profile.md").read_text(), cfg["data_root"],
-                           selftest_command(cfg.get("python")), restricted, attempts=a.attempts)
-    task = task_text(req["prompt"], pid, req["sources"], req.get("kind", "generate"),
-                     req.get("previous_source_ids") or ())
-    if req.get("kind") == "replace" and req.get("previous_table"):
+    if req.get("pipeline_kind") == "dbt":
+        from . import instructions_dbt as ID
+        prompt = ID.system_prompt(pid, (st / "context" / "profile.md").read_text(), cfg["data_root"],
+                                  selftest_command(cfg.get("python")), restricted, attempts=a.attempts,
+                                  convert=bool(req.get("convert")))
+        task = ID.task_text(req["prompt"], pid, req["sources"], bool(req.get("convert")), req.get("previous_table"))
+    else:
+        prompt = system_prompt(pid, (st / "context" / "profile.md").read_text(), cfg["data_root"],
+                               selftest_command(cfg.get("python")), restricted, attempts=a.attempts)
+        task = task_text(req["prompt"], pid, req["sources"], req.get("kind", "generate"),
+                         req.get("previous_source_ids") or ())
+    if req.get("kind") == "replace" and req.get("previous_table") and not req.get("convert"):
         task += f"\nThe destination table stays {req['previous_table']!r}."
     opts = box.options(prompt, max_turns=a.max_turns)
     print(f"generation agent: pipeline {pid}, staging {st}")

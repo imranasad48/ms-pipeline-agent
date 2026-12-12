@@ -61,6 +61,12 @@ def has_dbt_pipelines(ws) -> bool:
     return False
 
 
+def wants_dbt(ws) -> bool:
+    """Does this workspace's Airflow need dbt: it has a dbt pipeline, or a person turned dbt on
+    (`pa dbt enable`) so that one can be made."""
+    return bool((getattr(ws, "cfg", None) or {}).get("dbt", {}).get("enabled")) or has_dbt_pipelines(ws)
+
+
 def dockerfile(base: str) -> str:
     return (f"FROM {base}\n"
             "USER root\n"
@@ -76,7 +82,7 @@ def image(ws) -> str:
     pipeline, that image with dbt added."""
     import hashlib
     base = ws.airflow.get("image", BASE_IMAGE)
-    if not has_dbt_pipelines(ws):
+    if not wants_dbt(ws):
         return base
     return "pa-airflow-dbt:" + hashlib.sha1(dockerfile(base).encode()).hexdigest()[:12]
 

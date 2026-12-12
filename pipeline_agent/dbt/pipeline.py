@@ -339,6 +339,7 @@ class DbtPipeline(Pipeline):
                     stores[layer].ensure()
                     rows = stores[layer].replace_table(t, frame)
                     log(f"[load] {layer}.{t}: {rows} row(s)")
+                stores[K.READY].ensure()
                 frame = next(f for layer, t, f in frames if (layer, t) == (K.READY, table))
                 frame = self._stamped(frame, ltc, built["load_time"])
                 n = INC.load_full(loc.warehouse, self.id, run_id, table, frame, None, {}, plan, files, [],

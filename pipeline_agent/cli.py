@@ -343,15 +343,19 @@ def _pipeline_job(ws, a) -> int:
         if via_service:
             res = Client.for_workspace(ws).post("/internal/pipelines/submit", {
                 "action": a.action, "pipeline_id": pid, "sources": list(a.sources or []),
-                "prompt": a.prompt or "", "channel": "cli"})
+                "prompt": a.prompt or "", "channel": "cli", "pipeline_kind": a.kind or "",
+                "approve": a.approve or ""})
             if res.get("refused"):
                 raise Refused(res["refused"])
             jid = res["job_id"]
         elif a.action == "remove":
             jid = m.submit_remove(pid)
+        elif a.action == "convert" and a.approve:
+            jid = m.submit_switch(a.approve)
         else:
-            form = {"pipeline_id": [pid], "source": list(a.sources or []), "prompt": [a.prompt or ""]}
-            jid = m.submit(form, kind=a.action)
+            form = {"pipeline_id": [pid], "source": list(a.sources or []), "prompt": [a.prompt or ""],
+                    "pipeline_kind": [a.kind or ""], "convert": ["1" if a.action == "convert" else ""]}
+            jid = m.submit(form, kind="replace" if a.action == "convert" else a.action)
     except Refused as ex:
         print("refused:\n  " + "\n  ".join(ex.args[0]))
         return 2
@@ -484,7 +488,7 @@ def held_run(warehouse, pid: str, run_id: str) -> str | None:
 def cmd_pipelines(a) -> int:
     from .dashboard import airflow as afl
     ws = _ws(a)
-    if a.action in ("generate", "replace", "remove"):
+    if a.action in ("generate", "replace", "remove", "convert"):
         return _pipeline_job(ws, a)
     ids = _pipeline_ids(ws)
     if a.action == "list":
@@ -939,7 +943,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("value", nargs="?", help="set: a time (2026-11-28T23:59); advance: a duration (30m, 6h, 1d)")
     p.set_defaults(fn=cmd_clock)
     p = sub.add_parser("pipelines", help="list / enable / generate / replace / remove workspace pipelines")
-    p.add_argument("action", choices=["list", "enable", "generate", "replace", "remove", "load-mode", "backfill"])
+    p.add_argument("action", choices=["list", "enable", "generate", "replace", "convert", "remove", "load-mode",
+                                      "backfill"])
+    p.add_argument("--kind", choices=["python", "dbt"], help="generate: the kind of pipeline (default python)")
+    p.add_argument("--approve", metavar="JOB", help="convert: approve the switch to the pipeline that conversion "
+                                                    "JOB made and validated")
     p.add_argument("--periods", nargs="+", help="backfill: the periods to reprocess (as file names state them)")
     p.add_argument("ids", nargs="*")
     p.add_argument("--id", help="pipeline id (generate)")
@@ -1016,8 +1024,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", choices=["smtp-password", "bigquery-key"])
     p.add_argument("--from-file", help="bigquery-key: the service-account key file to read (it is not kept)")
     p.set_defaults(fn=cmd_secrets)
-    p = sub.add_parser("dbt", help="the workspace's dbt project: show it, or write it again from the contracts (sync)")
-    p.add_argument("action", choices=["show", "sync"], nargs="?", default="show")
+    p = sub.add_parser("dbt", help="the workspace's dbt project: show it, write it again from the contracts (sync), or turn dbt on (enable)")
+    p.add_argument("action", choices=["show", "sync", "enable"], nargs="?", default="show")
     p.set_defaults(fn=cmd_dbt)
     p = sub.add_parser("storage", help="where the tables are kept: show, connect bigquery, test, use local|bigquery")
     p.add_argument("action", choices=["show", "connect", "test", "use"])

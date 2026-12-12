@@ -73,7 +73,66 @@ def sync(ws, log=print) -> dict:
     return {"pipelines": sorted(good), "changed": changed, "fingerprint": doc["fingerprint"], "problems": bad}
 
 
+def drop_unused(contracts, ready, log=print) -> list:
+    """Drop the raw and cleaned tables of sources that no dbt pipeline among these contracts reads
+    any more (after a pipeline was removed). ``ready`` is the live storage of the ready layer.
+    Returns ["<layer>.<table>", ...] dropped."""
+    import types
+    used = set()
+    for raw in pipelines(types.SimpleNamespace(contracts=contracts)).values():
+        for src in raw.get("sources") or []:
+            if isinstance(src, dict) and src.get("id"):
+                used.add(str(src["id"]))
+    out = []
+    for layer in (K.RAW, K.CLEANED):
+        st = ready.sibling(layer)
+        if not st.exists():
+            continue
+        for t in st.tables():
+            if t not in used:
+                st.drop_table(t)
+                out.append(f"{layer}.{t}")
+                log(f"dropped {layer} table '{t}': no dbt pipeline reads that source any more")
+    return out
+
+
+def enabled(ws) -> bool:
+    """Did a person turn dbt on for this workspace (`pa dbt enable`: workspace.yaml `dbt: {enabled: true}`)."""
+    return bool((ws.cfg.get("dbt") or {}).get("enabled"))
+
+
+def enable(ws) -> bool:
+    """Record `dbt: {enabled: true}` in workspace.yaml, leaving every other line as it is. Returns
+    whether anything changed."""
+    import yaml
+    if enabled(ws):
+        return False
+    f = Path(ws.root) / "workspace.yaml"
+    out, skipping = [], False
+    for line in f.read_text().splitlines():
+        if skipping and (line.startswith((" ", "\t")) or not line.strip()):
+            continue
+        skipping = line.startswith("dbt:")
+        if not skipping:
+            out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    tmp = f.with_suffix(".yaml.tmp")
+    tmp.write_text("\n".join(out) + "\n" + yaml.safe_dump({"dbt": {"enabled": True}}, sort_keys=False))
+    tmp.replace(f)
+    return True
+
+
 def command(ws, action: str) -> int:
+    if action == "enable":
+        from ..airflow import compose
+        changed = enable(ws)
+        from .. import workspace as W
+        ws = W.load(ws.root)
+        print(("recorded in workspace.yaml: dbt is on for this workspace. " if changed else "dbt is on already. ")
+              + f"Its Airflow runs the image {compose.image(ws)} from the next start: `pa down`, then `pa up` "
+                "(the first start builds the image, a few minutes).")
+        return 0
     if action == "sync":
         return 1 if sync(ws)["problems"] else 0
     doc = read(ws)

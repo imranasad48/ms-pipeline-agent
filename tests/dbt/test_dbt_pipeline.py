@@ -63,7 +63,8 @@ def test_the_dbt_pipeline_builds_the_table_the_python_pipeline_builds(rig):
     assert {raw.record_file, cleaned.record_file, ready.record_file}.__len__() == 3
     assert {t for _c, t in raw.info("rides")["columns"][:7]} == {raw.mapping["string"]}
     assert [t for _c, t in cleaned.info("rides")["columns"]] == [cleaned.mapping[k] for k in (
-        "string", "string", "string", "string", "string", "int64", "float64", "string", "string")]
+        "string", "string", "string", "string", "string", "int64", "float64", "string", "string", "int64")]
+    assert [c for c, _t in cleaned.info("rides")["columns"]][-3:] == ["_source_file", "_period", "_row"]
     assert raw.info("rides")["rows"] == cleaned.info("rides")["rows"] == ready.info("trips")["rows"]
     # every check of the contract ran as a dbt test and is in the run record, with the layer checks
     run = M.latest_run(rig.loc.warehouse, "trips")

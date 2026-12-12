@@ -286,10 +286,51 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
         errors.append("The prompt contains a NUL character.")
     picked = [catalog[s] for s in sources if s in catalog]
     errors += preflight_problems(cfg, picked)
+    convert = bool((form.get("convert") or [""])[0])
+    pipeline_kind = "dbt" if convert else ((form.get("pipeline_kind") or [""])[0] or "").strip() or None
+    if kind == "replace" and prev and not errors:
+        is_dbt = _is_dbt(cfg.manifests / f"{pid}.yaml")
+        if convert and is_dbt:
+            errors.append(f"Pipeline “{pid}” is a dbt pipeline already.")
+        pipeline_kind = pipeline_kind or ("dbt" if is_dbt else "python")     # a replacement keeps the kind
+    if convert and kind != "replace":
+        errors.append("Only an existing pipeline is converted.")
+    pipeline_kind = pipeline_kind or "python"
+    if pipeline_kind not in ("python", "dbt"):
+        errors.append(f"Unknown kind of pipeline “{pipeline_kind}” (python or dbt).")
+    elif pipeline_kind == "dbt" and not errors:
+        errors += dbt_problems(cfg)
     return {"kind": kind, "sources": sources, "pipeline_id": pid, "prompt": prompt,
+            "pipeline_kind": pipeline_kind, "convert": convert,
             "covered": sorted({x for s in picked for x in s["covered_by"]} - {pid}),
             "previous_source_ids": prev.get("source_ids") or [], "previous_table": prev.get("table"),
             "source_info": picked}, errors
+
+
+def _is_dbt(contract: Path) -> bool:
+    from ..contracts import kinds as K
+    raw = read_manifest(contract)
+    return isinstance(raw, dict) and K.is_dbt(raw)
+
+
+def dbt_problems(cfg: GenConfig) -> list[str]:
+    """Why a dbt pipeline cannot be made here now ([] = it can): dbt must be on this machine, and
+    the workspace's Airflow must run the image that has it."""
+    from ..dbt import engine as E
+    try:
+        E.dbt_home()
+    except E.DbtMissing as ex:
+        return [str(ex)]
+    from .. import workspace as W
+    try:
+        ws = W.load(cfg.repo_root)
+    except W.WorkspaceError:
+        return []                                       # not a workspace (tests): nothing to start
+    from ..airflow import compose
+    if not compose.wants_dbt(ws):
+        return ["This workspace's Airflow runs without dbt. Run `pa dbt enable`, then `pa down` and `pa up` "
+                "(the first start builds the image with dbt), and ask again."]
+    return []
 
 
 def preflight_problems(cfg: GenConfig, sources: list[dict]) -> list[str]:
@@ -357,6 +398,8 @@ def _pid_alive_and_ours(pid: int | None) -> bool:
 def append_history(path: Path, job: dict) -> None:
     outcome = "removed" if job.get("kind") == "remove" and job["status"] == "succeeded" else job["status"]
     rec = {"pipeline_id": job["pipeline_id"], "kind": job.get("kind", "generate"), "sources": job["sources"],
+           "pipeline_kind": job.get("pipeline_kind") or "python",
+           "step": ("switch" if job.get("switch_of") else "convert" if job.get("convert") else None),
            "prompt": job["prompt"], "actor": job["actor"], "channel": job.get("channel", "dashboard"),
            "started_at": job.get("started_at"),
            "finished_at": job.get("finished_at"), "outcome": outcome,
@@ -368,6 +411,29 @@ def append_history(path: Path, job: dict) -> None:
 
 
 # ------------------------------------------------------------------ manager
+def staged_fingerprint(job_dir: Path) -> str:
+    """What a job staged: its contract and every file of its pipeline folder."""
+    import hashlib
+    st = G.staging_dir(job_dir)
+    h = hashlib.sha256()
+    for top in ("contracts", "pipelines"):
+        for f in sorted((st / top).rglob("*")):
+            if f.is_file() and "__pycache__" not in f.parts:
+                h.update(f.relative_to(st).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def contract_fingerprint(manifests: Path, pid: str) -> str:
+    """The pipeline as the workspace has it now: its contract and its folder."""
+    import hashlib
+    h = hashlib.sha256()
+    root = Path(manifests).parent
+    for f in [Path(manifests) / f"{pid}.yaml", *sorted((root / "pipelines" / pid).rglob("*"))]:
+        if f.is_file() and "__pycache__" not in f.parts:
+            h.update(f.relative_to(root).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
 class Refused(Exception):
     pass
 
@@ -471,6 +537,8 @@ class JobManager:
             job = {"job_id": job_id, "kind": kind, "pipeline_id": req["pipeline_id"], "sources": req["sources"],
                    "prompt": req["prompt"], "brief": "", "covered_by": req["covered"],
                    "previous_source_ids": req["previous_source_ids"], "previous_table": req["previous_table"],
+                   "pipeline_kind": req["pipeline_kind"], "convert": req["convert"], "switch_of": None,
+                   "conversion": None, "awaiting_approval": False,
                    "actor": actor(self.cfg.user), "channel": self.cfg.channel, "created_at": now_iso(),
                    "started_at": None, "finished_at": None, "status": "queued", "exit_code": None,
                    "error": "", "rows_loaded": None, "destination_table": None, "created_table": None,
@@ -478,6 +546,49 @@ class JobManager:
                    "time_limit_s": self.cfg.time_limit_s,
                    "data_root": str(self.cfg.data_root), "warehouse": str(self.cfg.warehouse),
                    "command": self.cfg.job_argv(d), **self._airflow_fields(job_id)}
+            return self._start(job, self._run)
+
+    def submit_switch(self, convert_job_id: str) -> str:
+        """A person approves a conversion: the converted pipeline, exactly as it was validated,
+        is validated once more against live, installed in place of the Python pipeline and run
+        (first in the test area). Raises Refused(messages)."""
+        with self._lock:
+            other = self._active or (active_job_on_disk(self.cfg.jobs_dir) or {}).get("job_id")
+            if other:
+                raise Refused([f"A pipeline job is already running ({other}). "
+                               "Wait for it to finish or cancel it, then try again."])
+            ok, msg = self.airflow.is_available()
+            if not ok:
+                raise Refused([msg])
+            src = self.get(convert_job_id)
+            if not src or not src.get("convert") or src.get("switch_of"):
+                raise Refused([f"No conversion “{convert_job_id}”."])
+            if src["status"] != "succeeded" or not (src.get("conversion") or {}).get("equal"):
+                raise Refused([f"Conversion {convert_job_id} did not pass: there is nothing to approve."])
+            pid = src["pipeline_id"]
+            if src.get("staged_fingerprint") != staged_fingerprint(self.job_dir(convert_job_id)):
+                raise Refused([f"The files of conversion {convert_job_id} changed after they were validated."])
+            if _is_dbt(self.cfg.manifests / f"{pid}.yaml"):
+                raise Refused([f"Pipeline “{pid}” is a dbt pipeline already."])
+            if contract_fingerprint(self.cfg.manifests, pid) != src.get("converted_from"):
+                raise Refused([f"Pipeline “{pid}” changed since conversion {convert_job_id} was made: convert it again."])
+            job_id = self._new_id()
+            d = Path(self.cfg.jobs_dir) / job_id
+            d.mkdir(parents=True)
+            shutil.copytree(self.job_dir(convert_job_id) / "staging", d / "staging",
+                            ignore=shutil.ignore_patterns("scratch", "__pycache__"))
+            shutil.copy2(self.job_dir(convert_job_id) / "request.json", d / "request.json")
+            job = {**{k: src[k] for k in ("pipeline_id", "sources", "prompt", "brief", "covered_by",
+                                          "previous_source_ids", "previous_table", "pipeline_kind")},
+                   "job_id": job_id, "kind": "replace", "convert": True, "switch_of": convert_job_id,
+                   "conversion": None, "awaiting_approval": False,
+                   "actor": actor(self.cfg.user), "channel": self.cfg.channel, "created_at": now_iso(),
+                   "started_at": None, "finished_at": None, "status": "queued", "exit_code": None,
+                   "error": "", "rows_loaded": None, "destination_table": None, "created_table": None,
+                   "installed": False, "restored": [], "checks": [], "pid": None, "warnings": [],
+                   "time_limit_s": self.cfg.time_limit_s,
+                   "data_root": str(self.cfg.data_root), "warehouse": str(self.cfg.warehouse),
+                   "command": [], **self._airflow_fields(job_id)}
             return self._start(job, self._run)
 
     def submit_remove(self, pid: str) -> str:
@@ -656,35 +767,52 @@ class JobManager:
         try:
             deadline = time.monotonic() + self.cfg.time_limit_s
             job = self._update(job_id, status="preparing", started_at=now_iso())
-            verb = "replacing" if job["kind"] == "replace" else "generating"
-            self._log(job_id, f"{verb} pipeline '{pid}' (time limit {self.cfg.time_limit_s / 60:g} min)")
+            verb = ("switching to the converted" if job.get("switch_of") else "converting" if job.get("convert")
+                    else "replacing" if job["kind"] == "replace" else "generating")
+            self._log(job_id, f"{verb} pipeline '{pid}' (time limit {self.cfg.time_limit_s / 60:g} min)"
+                      + (f"; approved by {job['actor']}, from conversion {job['switch_of']}" if job.get("switch_of") else ""))
             if answer_key_present(self.cfg.data_root, self.cfg.restricted_files):   # right before the agent starts
                 error = ANSWER_KEY_REFUSAL
                 return
-            req = {k: job[k] for k in ("kind", "pipeline_id", "sources", "prompt", "previous_source_ids",
-                                       "previous_table", "actor", "channel")}
-            req["deny_read"] = list(self.cfg.deny_read)
-            st = G.prepare(jd, req, root, self.cfg.data_root, self.cfg.restricted_files, self.cfg.python)
-            self._log(job_id, f"staging folder ready: {st} (profile of {len(job['sources'])} source(s) in context/)")
-            self._update(job_id, status="generating")
-            self._log(job_id, "command: " + " ".join(job["command"]))
-            outcome, rc = self._spawn(job_id, self.cfg.job_argv(jd), deadline, cwd=st)
-            self._update(job_id, exit_code=rc)
-            if outcome != "exit":
-                status, error = self._stopped(outcome)
-                return
-            error = self._check_agent(job_id, rc)
-            if error:
-                return
+            if not job.get("switch_of"):                       # a switch runs no agent: its files were validated
+                req = {k: job[k] for k in ("kind", "pipeline_id", "sources", "prompt", "previous_source_ids",
+                                           "previous_table", "actor", "channel")}
+                req.update(pipeline_kind=job.get("pipeline_kind") or "python", convert=bool(job.get("convert")))
+                req["deny_read"] = list(self.cfg.deny_read)
+                if job.get("convert"):
+                    self._update(job_id, converted_from=contract_fingerprint(self.cfg.manifests, pid))
+                st = G.prepare(jd, req, root, self.cfg.data_root, self.cfg.restricted_files, self.cfg.python)
+                self._log(job_id, f"staging folder ready: {st} (profile of {len(job['sources'])} source(s) in context/)")
+                self._update(job_id, status="generating")
+                self._log(job_id, "command: " + " ".join(job["command"]))
+                outcome, rc = self._spawn(job_id, self.cfg.job_argv(jd), deadline, cwd=st)
+                self._update(job_id, exit_code=rc)
+                if outcome != "exit":
+                    status, error = self._stopped(outcome)
+                    return
+                error = self._check_agent(job_id, rc)
+                if error:
+                    return
             self._update(job_id, status="validating")
             self._log(job_id, "validating the staged pipeline (the workspace is unchanged so far)")
             rep = G.validate(jd, root, self.cfg.data_root, self.cfg.restricted_files, self.cfg.warehouse,
                              python=self.cfg.python)
             for ln in rep.text().splitlines():
                 self._log(job_id, ln)
-            self._update(job_id, checks=rep.checks, destination_table=rep.table, validation_run=rep.run)
+            self._update(job_id, checks=rep.checks, destination_table=rep.table, validation_run=rep.run,
+                         conversion=rep.conversion)
             if not rep.ok:
                 error = "The staged pipeline did not pass validation: " + "; ".join(rep.errors[:5])
+                return
+            if job.get("convert") and not job.get("switch_of"):
+                # a conversion ends here: nothing is installed until a person approves the switch
+                self._update(job_id, awaiting_approval=True, staged_fingerprint=staged_fingerprint(jd))
+                self._log(job_id, f"the conversion passed: {(rep.conversion or {}).get('rows', 0):,} row(s), equal to "
+                                  f"{(rep.conversion or {}).get('compared_with')}; every one of the "
+                                  f"{(rep.conversion or {}).get('checks')} check(s) of the Python pipeline has a "
+                                  "counterpart that passed. The workspace is unchanged.")
+                self._log(job_id, f"a person approves the switch with: pa pipelines convert {pid} --approve {job_id}")
+                status = "succeeded"
                 return
             if job_id in self._cancel:
                 status, error = self._stopped("cancelled")
@@ -758,6 +886,11 @@ class JobManager:
             return "failed", "The first run, in the test area, failed: " + str(res["error"]), []
         cmp_ = beside_live(trial, self.cfg.warehouse, read_manifest(self.cfg.manifests / f"{pid}.yaml") or {})
         self._update(job_id, test_area=cmp_)
+        if cmp_ is not None and cmp_.get("test_rows") is None and "could not be compared" not in cmp_.get("text", ""):
+            # Airflow called the run successful and nothing was loaded: its tasks did not run
+            return "failed", ("The first run, in the test area, ended as successful in Airflow but loaded no table "
+                              f"{table}: its tasks did not run (Airflow starts no task of a run dated before the "
+                              "DAG's start date)."), []
         self._log(job_id, "the first run succeeded in the test area. " + ((cmp_ or {}).get("text") or ""))
         self._log(job_id, "the same pipeline now loads the live area through the normal path")
         return None
@@ -848,6 +981,8 @@ class JobManager:
                 _drop(self.cfg.warehouse, table)
                 _drop(self.cfg.warehouse, f"{table}__pa_build")
                 self._log(job_id, f"dropped table '{table}' ({rows} rows)")
+            from ..dbt import workspace as DW                       # what only this pipeline's sources filled
+            DW.drop_unused(self.cfg.manifests, _storage(self.cfg.warehouse), log=lambda t: self._log(job_id, t))
             status = "succeeded"
         except Exception as ex:
             error = f"internal error: {type(ex).__name__}: {ex}"

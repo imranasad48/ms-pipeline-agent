@@ -353,11 +353,17 @@ class Service:
                 jid = self.jobs.submit_remove(pid)
             elif action == "orchestrate":
                 jid = self.jobs.submit_orchestrate(pid)
-            elif action in ("generate", "replace"):
+            elif action in ("generate", "replace", "convert"):
                 saved, self.jobs.cfg.channel = self.jobs.cfg.channel, str(body.get("channel") or "cli")
                 try:
-                    jid = self.jobs.submit({"pipeline_id": [pid], "source": list(body.get("sources") or []),
-                                            "prompt": [str(body.get("prompt") or "")]}, kind=action)
+                    if action == "convert" and body.get("approve"):
+                        jid = self.jobs.submit_switch(str(body["approve"]))
+                    else:
+                        jid = self.jobs.submit({"pipeline_id": [pid], "source": list(body.get("sources") or []),
+                                                "prompt": [str(body.get("prompt") or "")],
+                                                "pipeline_kind": [str(body.get("pipeline_kind") or "")],
+                                                "convert": ["1" if action == "convert" else ""]},
+                                               kind="replace" if action == "convert" else action)
                 finally:
                     self.jobs.cfg.channel = saved
             else:

@@ -80,7 +80,10 @@ def _snapshot(db: Path, fn):
         copy = Path(tmp) / db.name
         for p in paths:
             if p.exists():
-                shutil.copyfile(p, Path(tmp) / p.name)
+                try:
+                    shutil.copyfile(p, Path(tmp) / p.name)
+                except FileNotFoundError:            # the writer finished and removed its journal meanwhile
+                    return False, None
         if _state(paths) != before:
             return False, None
         con = sqlite3.connect(copy, timeout=1.0)     # read-write on the copy: hot journal rolls back

@@ -184,6 +184,15 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
     if st == "succeeded" and kind == "remove":
         out.append(f'<section class="card notice"><b>Pipeline {e(job["pipeline_id"])} was removed.</b> '
                    f'Its files are kept in <code>state/jobs/{e(job["job_id"])}/removed/</code>.</section>')
+    elif st == "succeeded" and job.get("awaiting_approval"):
+        c = job.get("conversion") or {}
+        out.append(f'<section class="card notice"><b>Pipeline {e(job["pipeline_id"])} was rewritten as a dbt '
+                   f'pipeline, and nothing has changed yet.</b> In the test area it built '
+                   f'{c.get("rows") or 0:,} row(s): exactly {e(str(c.get("compared_with") or "the existing table"))} '
+                   f'(the same columns, types and rows), and every one of the {c.get("checks") or 0} check(s) of the '
+                   f'Python pipeline ran and passed. The Python pipeline keeps loading until a person approves the '
+                   f'switch: <code>pa pipelines convert {e(job["pipeline_id"])} --approve {e(job["job_id"])}</code>'
+                   '</section>')
     elif st == "succeeded":
         tbl = e(job.get("destination_table") or "")
         what = ((f'<b>Pipeline {e(job["pipeline_id"])} is ready.</b> ' if kind == "generate"

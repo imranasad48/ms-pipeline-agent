@@ -387,11 +387,16 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
             if not p.get("found"):
                 return stop("failed", f"dags/{dag_id}_dag.py parses but defines no DAG with dag_id '{dag_id}'.")
             res["catchup"], res["schedule"] = p.get("catchup"), p.get("schedule")
-            if af.dag_info(dag_id) is not None:
+            # registered = Airflow has it AND holds it as active: after a DAG file was removed (a failed
+            # job's undo) Airflow keeps an inactive record that cannot be triggered ("Dag id not found")
+            def registered() -> bool:
+                info = af.dag_info(dag_id)
+                return info is not None and bool(info.get("active", True))
+            if registered():
                 break
             log("airflow: DAG not registered yet; registering this one DAG file")
             af.parse(dag_id, sync=True)
-            if af.dag_info(dag_id) is not None:
+            if registered():
                 break
             x = interrupted()
             if x:

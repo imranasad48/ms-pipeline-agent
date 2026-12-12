@@ -142,3 +142,23 @@ def test_the_workspace_keeps_one_dbt_project_written_by_the_system(system):
     assert "private_key" not in text and "ya29." not in text
     assert DW.sync(s.ws, said.append)["changed"] is False            # the same contracts: the same project
     assert DW.command(s.ws, "show") == 0
+
+
+def test_a_test_run_keeps_every_layer_in_its_scope_and_leaves_live_alone(system):
+    """A run whose id says it is a try (a new pipeline's first run, a proposal's proof) lands raw
+    in the scope's raw storage, builds from it, and loads the scope's cleaned and ready storage."""
+    s = system
+    from pipeline_agent.runtime.context import test_run_id
+    before = tables(s)
+    rid = test_run_id("try_one", "manual__1")
+    s.af.trigger("trips", rid)
+    assert s.af.runs[rid]["state"] == "success", s.af.logs
+    rows = {}
+    for layer, table in (("raw", "rides"), ("cleaned", "rides"), ("ready", "trips")):
+        st = SW.test(s.ws, "try_one", layer=layer)
+        assert st.tables() == ([table] if layer == "ready" else ["dock_feed", "rides"]), (layer, st.tables())
+        rows[layer] = st.info(table)["rows"]
+    assert rows["raw"] == rows["cleaned"] == rows["ready"] == s.ws.storage.info("trips")["rows"] > 0
+    assert tables(s) == before                                      # live: untouched
+    SW.clean(s.ws, "try_one")
+    assert SW.scopes(s.ws) == []

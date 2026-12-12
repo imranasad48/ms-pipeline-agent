@@ -128,3 +128,20 @@ def test_unavailable_after_the_time_limit(tmp_path, monkeypatch):
     with pytest.raises(sqlite_read.WarehouseUnavailable):
         sqlite_read.read(db, _count, timeout_s=0.5, poll_s=0.1)
     assert time.monotonic() - t0 < 5
+
+
+def test_a_journal_that_goes_away_during_the_copy_is_contention_not_an_error(tmp_path, monkeypatch):
+    """The writer finished between "the journal is there" and "copy it": the reader looks again."""
+    db = tmp_path / "warehouse.db"
+    _committed(db)
+    assert _writer(tmp_path, db, "interrupted").wait(timeout=60) == 0
+    real, calls = sqlite_read.shutil.copyfile, []
+
+    def copyfile(src, dst):
+        calls.append(str(src))
+        if str(src).endswith("-journal") and calls.count(str(src)) == 1:
+            raise FileNotFoundError(src)
+        return real(src, dst)
+    monkeypatch.setattr(sqlite_read.shutil, "copyfile", copyfile)
+    assert sqlite_read.read(db, _count, timeout_s=5) == 3
+    assert sum(c.endswith("-journal") for c in calls) == 2            # looked again, then read

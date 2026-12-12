@@ -201,3 +201,28 @@ def test_code_rules():
     assert "looks like a path" in errs and "import subprocess" in errs
     assert "'c1' is declared in the contract but no @pipeline.check" in errs and "@pipeline.check('c2') has no" in errs
     assert any("read_csv" in e for e in code_rules(ok + "import pandas\npandas.read_csv('x')\n", "p", set()))
+
+
+def test_the_self_test_accepts_a_second_pipeline_over_sources_another_pipeline_declares(bs, capsys):
+    """The agent's self-test does what the platform's validation does first: a source another
+    contract declares is referenced, not declared again (else no such pipeline could pass it)."""
+    from pipeline_agent.generation import __main__ as GM
+    m = JobManager(bs.cfg, bs.af)
+    assert m.wait(m.submit(form()), 120)["status"] == "succeeded"
+    jd = bs.tmp / "job2"
+    jd.mkdir()
+    req = {"kind": "generate", "pipeline_id": "trips2", "sources": SOURCES, "prompt": PROMPT}
+    st = G.prepare(jd, req, bs.ws, bs.world.root, ("answer_key.*",))
+    text = (FIX / "trips.yaml").read_text().replace("pipeline_id: trips", "pipeline_id: trips2").replace(
+        "table: trips", "table: trips2")
+    (st / "contracts" / "trips2.yaml").write_text(text)             # the sources declared in full, as trips has them
+    code = (FIX / "pipelines" / "trips" / "pipeline.py").read_text().replace('Pipeline("trips")', 'Pipeline("trips2")')
+    (st / "pipelines" / "trips2" / "pipeline.py").write_text(code)
+    for mod in ("trips2", "trips2.pipeline"):
+        sys.modules.pop(mod, None)
+    rc = GM.main(["selftest", "--staging", str(st)])
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert "shared sources:" in out and "PASSED" in out
+    staged = yaml.safe_load((st / "contracts" / "trips2.yaml").read_text())
+    assert {"shared": "rides"} in staged["sources"]                 # referenced now, declared once

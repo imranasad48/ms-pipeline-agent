@@ -29,6 +29,9 @@ def dag_file_text(pipeline_id: str) -> str:
 def pipeline_object(pipeline_id: str):
     """The Pipeline instance defined by the module ``<pipeline_id>.pipeline``."""
     from .pipeline import Pipeline
+    # a task runs in a process forked from a long-lived one, which remembers what each folder held
+    # when it last looked: a pipeline installed (or installed again) since then would not be found
+    importlib.invalidate_caches()
     mod = importlib.import_module(f"{pipeline_id}.pipeline")
     found = [v for v in vars(mod).values() if isinstance(v, Pipeline) and v.id == pipeline_id]
     if len(found) != 1:
@@ -63,6 +66,25 @@ def orchestration(pipeline_id: str, contracts=None) -> dict:
     return {**orch, "_description": str(raw.get("brief") or "")[:200]}
 
 
+def real_now() -> dt.datetime:
+    """The real clock: the one Airflow dates its runs by (never the workspace's clock)."""
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def airflow_start(start_date, now: dt.datetime | None = None) -> dt.datetime:
+    """The start date Airflow is given: the contract's, unless that is still ahead of the real
+    clock. Airflow creates no task for a run before its DAG's start date and calls such a run
+    successful, so a contract whose dates live in the data's time (a replayed dataset, a pipeline
+    made before its first day) would load nothing, silently, on every arrival. Then: yesterday."""
+    start = dt.datetime.fromisoformat(str(start_date))
+    now = now or real_now()
+    aware = start if start.tzinfo else start.replace(tzinfo=dt.timezone.utc)
+    if aware <= now - dt.timedelta(days=1):
+        return start
+    y = now - dt.timedelta(days=1)
+    return dt.datetime(y.year, y.month, y.day)
+
+
 def make_dag(pipeline_id: str, contracts=None):
     from airflow import DAG
     from airflow.operators.python import PythonOperator
@@ -72,7 +94,7 @@ def make_dag(pipeline_id: str, contracts=None):
         dag_id=pipeline_id,
         description=orch["_description"] or f"runtime pipeline {pipeline_id}",
         schedule=orch["schedule"],
-        start_date=dt.datetime.fromisoformat(str(orch["start_date"])),
+        start_date=airflow_start(orch["start_date"]),
         catchup=False,
         max_active_runs=1,
         default_args={"retries": int(orch.get("retries", 1)),
