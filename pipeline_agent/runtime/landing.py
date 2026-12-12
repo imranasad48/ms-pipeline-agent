@@ -78,6 +78,9 @@ class Landing(Pipeline):
         plan, _ = self._load_plan(C.for_run(loc, run_id), run_id)
         seen = [dataclasses.replace(f, records=[], corrupt=[], quarantined=[]) for f in files[self.id]]
         columns = [(f.rel, list(f.columns)) for f in files[self.id] if f.status == "ok" and f.records]
+        del files                                # every row of the source: not held while the phases run
+        import gc
+        gc.collect()
         for phase in ("transform", "validate"):
             self.run_phase(phase, run_id, loc, "airflow", log)
         out = self.run_phase("load", run_id, loc, "airflow", log)

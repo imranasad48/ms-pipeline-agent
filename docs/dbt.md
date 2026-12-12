@@ -193,6 +193,8 @@ Each of these was seen by a person as a failed or empty job, and is now a test:
 | On BigQuery a try failed with "dataset not found" | The test area's ready dataset is made on first use; a dbt load wrote it before anything had made it | The load makes sure of it, as it does for cleaned |
 | A run failed with "No such file ... -journal" | The safe reader of a local file copied a journal that the writer removed in between | That is contention: the reader looks again (`sqlite_read.py`) |
 | The agent reported failure for a second pipeline over the same sources | Its self-test did not do what the platform's validation does first: reference a source that is declared already | The self-test does the same reuse step |
+| A load failed once ("network is unreachable"), and Airflow's second try failed with "the build is missing" | The build area was removed after any load, also a failed one, so the second try had nothing to publish | The build area is removed only after a load that worked; the next run's start clears an old one |
+| The first task of the largest pipeline was killed in the Airflow container (out of memory) | Landing kept the parsed files and the combined table in memory at the same time | Landing lets go of the parsed files before it writes (peak 1,096 MiB down to 826 MiB for 232,625 rows) |
 
 ## The local engine
 

@@ -185,3 +185,35 @@ def test_the_project_is_the_same_bytes_for_the_same_contract_and_models(rig, tmp
     (rig.pipes / "trips" / "models" / "stray.sql").write_text("select 1 as x")
     with pytest.raises(P.ProjectError, match="stray.sql is not a table the contract keeps"):
         P.assemble(tmp_path / "c", {"trips": raw}, {"trips": rig.pipes / "trips"})
+
+
+def test_a_load_that_fails_can_be_tried_again(rig, monkeypatch):
+    """Airflow tries a failed task again: the build must still be there for the second try (seen
+    for real: the load could not reach the service for a moment, and its retry found nothing)."""
+    import sys
+
+    from pipeline_agent.dbt import pipeline as DP
+    from pipeline_agent.runtime.dag import pipeline_object
+    for m in [m for m in sys.modules if m.split(".")[0] == "trips"]:
+        del sys.modules[m]
+    sys.path.insert(0, str(rig.pipes))
+    try:
+        pipe = pipeline_object("trips")
+        for ph in ("extract", "transform", "validate"):
+            pipe.run_phase(ph, "r1", rig.loc, origin="runner", log=lambda t: None)
+        real, calls = DP.INC.load_full, []
+
+        def once(*a, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ConnectionError("the storage did not answer")
+            return real(*a, **kw)
+        monkeypatch.setattr(DP.INC, "load_full", once)
+        with pytest.raises(ConnectionError):
+            pipe.run_phase("load", "r1", rig.loc, origin="runner", log=lambda t: None)
+        out = pipe.run_phase("load", "r1", rig.loc, origin="runner", log=lambda t: None)
+    finally:
+        sys.path.remove(str(rig.pipes))
+    assert out["rows_written"] > 0 and M.latest_run(rig.loc.warehouse, "trips")["status"] == "succeeded"
+    if rig.backend == "bigquery":                                  # and nothing is left of the build
+        assert not [t for d in rig.project.datasets.values() for t in d["tables"] if "build__" in t]

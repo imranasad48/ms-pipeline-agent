@@ -330,7 +330,8 @@ class DbtPipeline(Pipeline):
         else:
             built = json.loads((d / "built.json").read_text())
             eng = self._engine(loc, run_id)
-            try:
+            if True:      # a load that fails keeps the build area: Airflow tries the load again, and
+                          # the next run of the pipeline clears the area before it builds
                 frames = [(layer, t, eng.frame(layer, t)) for layer in (K.CLEANED, K.READY)
                           for t in built["tables"][layer]]
                 for layer, t, frame in frames:                # every built table read back before any is published
@@ -345,8 +346,7 @@ class DbtPipeline(Pipeline):
                 n = INC.load_full(loc.warehouse, self.id, run_id, table, frame, None, {}, plan, files, [],
                                   built["load_time"], ltc)
                 log(f"[load] {n} row(s) now in {table}")
-            finally:
-                eng.finish()
+            eng.finish()
             M.record_table_state(loc.warehouse, self.id, run_id, table, raw.get("version"))
         INC.record_done(loc.warehouse, self.id, run_id, plan, files, self._specs(raw), {})
         M.update_run(loc.warehouse, self.id, run_id, rows_written=n, status="succeeded", phase="done",
