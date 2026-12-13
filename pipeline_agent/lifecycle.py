@@ -437,8 +437,10 @@ class Lifecycle:
         for cid, cur in existing.items():
             if cid not in found and cid in unchecked:
                 continue                        # not looked at this time: nothing is known of it
-            if cid not in found and cur["incident_id"] in verifying:
-                continue                        # the fix removed it: the verify job resolves it as fix_verified
+            if cid not in found and (cur["incident_id"] in verifying or cur["status"] in (S.APPLIED, S.VERIFYING)):
+                # the fix removed it: the verify job resolves it as fix_verified (a pass that looks while
+                # the verification run is in Airflow leaves it to that job; a failed verification reopens it)
+                continue
             if (cid not in found and cur["status"] == S.RESOLVED and cur.get("accepted_fingerprint")
                     and cause in ("data", "clock")):
                 # an accepted answer is about the delivery it was given for. That delivery has been

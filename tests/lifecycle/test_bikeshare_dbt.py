@@ -136,6 +136,27 @@ def test_a_renamed_column_is_fixed_in_the_source_declaration_approved_applied_an
     assert s.detect()["raised"] == 0                                   # the other name is known now
 
 
+def test_a_detection_pass_while_a_fix_is_verified_leaves_the_incident_to_the_verification(system):
+    """Approving a fix to a declaration changes the contract, so the next detection pass looks at the
+    source again and finds the condition gone, while the verification run is still in Airflow. The
+    incident is the verification's to close (fix_verified), not that pass's (brief T2: seen on the
+    supply-chain copy as an approved, working fix that ended "condition gone")."""
+    s = system
+    s.af.trigger("trips", "first")
+    rename(s.rides())
+    s.detect()
+    s.agent = ALIAS
+    s.work()
+    inc = s.inc()
+    s.svc.apply_proposal(inc["proposal_id"], confirm_redefined=["source:rides"], channel="test")
+    s.detect()                                                         # before the verify job runs
+    mid = s.inc()
+    assert mid["status"] in ("applied", "verifying"), (mid["status"], mid["reason"])
+    s.work()
+    done = s.inc()
+    assert (done["status"], done["resolution"]) == ("resolved", "fix_verified"), (done["status"], done["reason"])
+
+
 def test_a_fix_in_a_model_with_a_stated_basis_is_proposed_approved_applied_and_verified(system):
     """Fares delivered in cents, said so by a column of the delivery (fare_unit): the model divides
     those rows. A fix in a model, judged like the Python kind's (basis proof), approved, verified."""
