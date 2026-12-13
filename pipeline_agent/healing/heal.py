@@ -386,6 +386,9 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status
+    model_rules = dbt_model_rules(case)
+    if model_rules is not None:          # what applying refuses is refused here first (brief T2)
+        before[MODEL_RULES_KEY], after[MODEL_RULES_KEY] = PASS, FAIL if model_rules else PASS
     # A check the patch itself redefined never counts as evidence that the fix worked.
     red = redefined_by(case)
     non_evidence = R.non_evidence(red, set(before) | set(after))
@@ -398,6 +401,10 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
     if pol_status != PASS:
         d["verdict"] = FAILED
         d["regressions"] = sorted(d["regressions"] + ["policy:manifest_versioned"])
+    if model_rules:
+        d["verdict"] = FAILED
+        d["regressions"] = sorted(d["regressions"] + [MODEL_RULES_KEY])
+        d["model_rules"] = model_rules
     out = {**d, "rows": table_rows(before, after, d["target_keys"], baseline.get("scope_artifacts", []), non_evidence),
            "before": before, "after": after, "redefined": red, "non_evidence": sorted(non_evidence),
            "proofs": proofs,
@@ -406,6 +413,27 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
            "errors_after": res["errors"], "errors_before": baseline["errors"]}
     (case.root / "validation.json").write_text(json.dumps(out, indent=1))
     return out
+
+
+MODEL_RULES_KEY = "policy:dbt_model_rules"
+
+
+def dbt_model_rules(case: Case) -> list | None:
+    """The rules a dbt pipeline's models and custom checks must follow, on the staged patch: the
+    same rules applying a proposal checks (generation/dbt_rules.py), so a proposal that applying
+    would refuse never reaches a person as ready. None for a Python pipeline."""
+    from ..contracts import kinds as K
+    from ..contracts import shared as SH
+    from ..generation import dbt_rules as DR
+    cpath = (case.staging if (case.staging / case.contract_rel).exists() else case.originals) / case.contract_rel
+    try:
+        raw = SH.load(cpath)
+    except Exception:                                          # noqa: BLE001  (the contract policy says it)
+        return None
+    if not K.is_dbt(raw):
+        return None
+    root = case.staging if (case.staging / "pipelines" / case.pipeline_id).exists() else case.originals
+    return [str(e) for e in DR.rules(root, case.pipeline_id, raw)]
 
 
 def redefined_by(case: Case) -> dict:

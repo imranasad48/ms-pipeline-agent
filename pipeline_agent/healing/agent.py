@@ -175,6 +175,9 @@ THIS IS A dbt PIPELINE (`kind: dbt` in its contract). Its logic is SQL, not Pyth
   pipeline: the system leaves the selected rows out of what the models read and keeps them aside.
 - The self-test builds every model with dbt in a local engine (DuckDB) on the case data and runs
   every check: write SQL the macros make portable (pa_cast, pa_type, ...), not one engine's dialect.
+- A model and a custom check's .sql follow the model rules (docs/dbt-models.md, below): one select,
+  no template blocks ({{% ... %}}, {{# ... #}}), nothing in {{{{ }}}} but ref('...') and the platform's
+  pa_ macros. Validation refuses a proposal that breaks them, as applying it would.
 """
 
 
@@ -187,7 +190,8 @@ def reference_text(case: Case) -> str:
     if case.dbt:
         return (DBT_RULES.format(pid=case.pipeline_id)
                 + "\nREFERENCE (dbt pipelines and their contract)\n\n"
-                + (docs / "dbt.md").read_text() + "\n\n" + (docs / "contract.md").read_text() + "\n")
+                + (docs / "dbt.md").read_text() + "\n\n" + (docs / "dbt-models.md").read_text() + "\n\n"
+                + (docs / "contract.md").read_text() + "\n")
     return ("\nREFERENCE (the pipeline is built on pipeline_agent.runtime; the module follows these rules)\n\n"
             + (docs / "runtime.md").read_text() + "\n\n" + (docs / "contract.md").read_text() + "\n")
 

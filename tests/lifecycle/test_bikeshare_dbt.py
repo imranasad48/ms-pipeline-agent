@@ -159,6 +159,29 @@ def test_a_fix_in_a_model_with_a_stated_basis_is_proposed_approved_applied_and_v
     assert OUT._trips(s, "SELECT COUNT(*) FROM trips WHERE fare_eur > 5000") == [(0,)]
 
 
+def test_a_fix_whose_model_applying_would_refuse_is_never_ready(system):
+    """The model rules (docs/dbt-models.md) are checked in validation, as applying checks them: a fix
+    that builds and passes every check but sets a template variable is refused there, with the rule
+    it breaks (brief T2: seen as a FIX ready for approval that applying then refused)."""
+    s = system
+    inc = RUL._cents(s, with_unit=True)
+    fix = model_agent("r.fare_eur,", "case when r.fare_unit = 'cent' then r.fare_eur / {{ cents }} else r.fare_eur end "
+                      "as fare_eur,", why="Three fares are in cents, as fare_unit says.", basis={"column": "fare_unit"})
+
+    def agent(settings, case):
+        out = fix(settings, case)
+        p = case.staging.joinpath(*MODEL)
+        p.write_text("{% set cents = 10000 %}\n" + p.read_text())
+        return out
+    s.agent = agent
+    s.work()
+    inc = s.store.incident(inc["incident_id"])
+    assert inc["status"] != "proposal_ready", inc["reason"]
+    v = json.loads((s.svc.settings.proposals_dir / inc["proposal_id"] / "validation.json").read_text())
+    assert v["verdict"] == "FAILED_VALIDATION" and "policy:dbt_model_rules" in v["regressions"]
+    assert any("template blocks" in e for e in v["model_rules"]), v["model_rules"]
+
+
 def test_a_changed_custom_check_is_listed_and_is_not_evidence(system):
     """A test (a custom check's .sql) changed by a fix is a redefined check: listed for the approver,
     and a fix that only passes because of it is not ready."""
