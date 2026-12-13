@@ -32,7 +32,8 @@ QUARANTINE_KEYS = {"id", "source", "rule", "column", "columns", "min", "max", "m
 TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
-               "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed", "ready"}
+               "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed", "ready",
+               "optional_columns", "aliases"}
 READY_KEYS = {"settle_seconds", "signal", "marker", "checksum", "change"}
 READY_SIGNALS = ("marker", "checksum", "record_count")
 CHANGE_KEYS = {"kind", "column"}
@@ -211,6 +212,33 @@ def _source(e: _Errors, where: str, s) -> None:
             e.at(f"{where}.expected_schema", f"bad column name {c!r}")
         if t not in DTYPES:
             e.at(f"{where}.expected_schema.{c}", f"type must be one of {', '.join(DTYPES)}, not {t!r}")
+    al = s.get("aliases")                    # other names a file may give a declared column
+    if al is not None:
+        if not isinstance(al, dict) or not al:
+            e.at(f"{where}.aliases", "must be a mapping {declared column: [other name, ...]}")
+        else:
+            seen: dict = {}
+            for c, names in al.items():
+                names = [names] if isinstance(names, str) else names
+                if c not in schema:
+                    e.at(f"{where}.aliases.{c}", "is not a column of the source's expected_schema")
+                if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+                    e.at(f"{where}.aliases.{c}", "must be a non-empty list of column names")
+                    continue
+                for n in names:
+                    if n in schema:
+                        e.at(f"{where}.aliases.{c}", f"{n!r} is itself a declared column")
+                    elif n in seen and seen[n] != c:
+                        e.at(f"{where}.aliases.{c}", f"{n!r} is already an alias of {seen[n]!r}")
+                    seen[n] = c
+    opt = s.get("optional_columns")          # columns a file of this source may lack, for every reader
+    if opt is not None:
+        if not isinstance(opt, list) or not opt or not all(isinstance(c, str) for c in opt):
+            e.at(f"{where}.optional_columns", "must be a non-empty list of column names")
+        else:
+            for c in opt:
+                if c not in schema:
+                    e.at(f"{where}.optional_columns", f"{c!r} is not in the source's expected_schema")
     if fmt:
         _reader(e, f"{where}.reader", s.get("reader"), fmt)
     _schedule(e, f"{where}.schedule", s.get("schedule"), fmt or "", pat)
@@ -469,9 +497,6 @@ def _kind(e: _Errors, raw: dict, runtime: bool) -> None:
         if isinstance(d, dict) and d.get("mode", "full_refresh") != "full_refresh":
             e.at("destination.mode", "a dbt pipeline builds whole tables: leave the load mode out (raw is loaded by "
                                      "period whatever this says)")
-        if raw.get("quarantine"):
-            e.at("quarantine", "is not available for a dbt pipeline: a row that must not load is what a test finds "
-                               "(the raw layer keeps every delivered row)")
         if raw.get("steps"):
             e.at("steps", "a dbt pipeline has no steps: its models are the .sql files beside its contract")
     if "models" not in raw:

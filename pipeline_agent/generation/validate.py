@@ -246,11 +246,13 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
 def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: Path, restricted=(),
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
                     python: str | None = None, source_names: bool = False, trial=None,
-                    kind: str | None = None, previous: Path | None = None) -> Report:
+                    kind: str | None = None, previous: Path | None = None, shared_proven=()) -> Report:
     """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
     workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out.
     The test run loads into ``trial`` (a scope of the test area), never into ``warehouse`` (live),
-    and the report states how the table it built compares with the one in live."""
+    and the report states how the table it built compares with the one in live. ``shared_proven``:
+    shared sources whose changed declaration an approved proposal proved for every pipeline that
+    reads them (healing/heal.py `shared_proof`); every other shared declaration must be unchanged."""
     staging = Path(staging)
     rep = Report(pid)
     cpath = staging / "contracts" / f"{pid}.yaml"
@@ -296,6 +298,9 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         rep.errors += [f"contract: {x}" for x in e.errors]
         staged_shared = live_shared = {}
     for sid, decl in live_shared.items():
+        if sid in shared_proven and sid in staged_shared:
+            rep.errors += [f"contract: {x}" for x in SH.validate_declarations({sid: staged_shared[sid]})]
+            continue
         if sid not in staged_shared or SH.comparable(staged_shared[sid]) != SH.comparable(decl):
             rep.errors.append(f"contract: {SH.DIR}/{SH.FILE}: the declaration of {sid} "
                               + ("is missing" if sid not in staged_shared else "differs from the workspace's")

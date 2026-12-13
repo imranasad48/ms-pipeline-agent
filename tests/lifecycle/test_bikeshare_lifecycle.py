@@ -50,6 +50,8 @@ def alias_agent(settings, case):
 class Sys:
     """One workspace with the service running in this process (no background threads)."""
 
+    kind = "python"                            # "dbt": the same pipeline as a dbt pipeline (brief T2, part 2)
+
     def __init__(self, tmp: Path, on_arrival: bool = False):
         self.world = Bikeshare(tmp / "data").build()
         self.ws = W.init(tmp / "ws", self.world.root, name="bike", timezone="UTC", git=False,
@@ -62,8 +64,17 @@ class Sys:
         for name in ("fleet.yaml", "safety.yaml"):
             shutil.copy(CONTRACTS / name, self.ws.contracts / name)
         shutil.copy(FIX / "trips.yaml", self.ws.contracts / "trips.yaml")
-        shutil.copytree(FIX / "pipelines" / "trips", self.ws.pipelines / "trips",
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        if self.kind == "dbt":
+            import yaml
+            shutil.copytree(FIX.parent / "dbt" / "trips", self.ws.pipelines / "trips",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            raw = yaml.safe_load((self.ws.contracts / "trips.yaml").read_text())
+            raw["kind"] = "dbt"
+            raw["destination"].pop("mode", None)
+            (self.ws.contracts / "trips.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+        else:
+            shutil.copytree(FIX / "pipelines" / "trips", self.ws.pipelines / "trips",
+                            ignore=shutil.ignore_patterns("__pycache__"))
         (self.ws.pipelines / "trips_dag.py").write_text(dag_file_text("trips"))
         CK.set_time(self.ws.root, dt.datetime.combine(TEST_DAY + dt.timedelta(days=2), dt.time(12)))
         self.outbox = tmp / "outbox"

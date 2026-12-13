@@ -287,6 +287,11 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
     picked = [catalog[s] for s in sources if s in catalog]
     errors += preflight_problems(cfg, picked)
     convert = bool((form.get("convert") or [""])[0])
+    reuse = str((form.get("reuse") or [""])[0] or "").strip()
+    if reuse and not convert:
+        errors.append("Only a conversion reuses an earlier conversion's files.")
+    elif reuse and not (Path(reuse) / "request.json").is_file():
+        errors.append(f"{reuse} is not the folder of an earlier conversion.")
     pipeline_kind = "dbt" if convert else ((form.get("pipeline_kind") or [""])[0] or "").strip() or None
     if kind == "replace" and prev and not errors:
         is_dbt = _is_dbt(cfg.manifests / f"{pid}.yaml")
@@ -301,7 +306,7 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
     elif pipeline_kind == "dbt" and not errors:
         errors += dbt_problems(cfg)
     return {"kind": kind, "sources": sources, "pipeline_id": pid, "prompt": prompt,
-            "pipeline_kind": pipeline_kind, "convert": convert,
+            "pipeline_kind": pipeline_kind, "convert": convert, "reuse": reuse or None,
             "covered": sorted({x for s in picked for x in s["covered_by"]} - {pid}),
             "previous_source_ids": prev.get("source_ids") or [], "previous_table": prev.get("table"),
             "source_info": picked}, errors
@@ -545,7 +550,10 @@ class JobManager:
                    "installed": False, "restored": [], "checks": [], "pid": None, "warnings": [],
                    "time_limit_s": self.cfg.time_limit_s,
                    "data_root": str(self.cfg.data_root), "warehouse": str(self.cfg.warehouse),
-                   "command": self.cfg.job_argv(d), **self._airflow_fields(job_id)}
+                   "command": (self.cfg.job_argv(d) if not req.get("reuse") else
+                               [self.cfg.python, "-m", "pipeline_agent.generation", "reuse",
+                                "--from", str(Path(req["reuse"]).resolve()), "--job-dir", str(d.resolve())]),
+                   "reused": req.get("reuse"), **self._airflow_fields(job_id)}
             return self._start(job, self._run)
 
     def submit_switch(self, convert_job_id: str) -> str:
@@ -785,7 +793,7 @@ class JobManager:
                 self._log(job_id, f"staging folder ready: {st} (profile of {len(job['sources'])} source(s) in context/)")
                 self._update(job_id, status="generating")
                 self._log(job_id, "command: " + " ".join(job["command"]))
-                outcome, rc = self._spawn(job_id, self.cfg.job_argv(jd), deadline, cwd=st)
+                outcome, rc = self._spawn(job_id, list(job.get("command") or self.cfg.job_argv(jd)), deadline, cwd=st)
                 self._update(job_id, exit_code=rc)
                 if outcome != "exit":
                     status, error = self._stopped(outcome)

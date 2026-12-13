@@ -121,8 +121,8 @@ select t.* from {{ model }} t where t.{{ adapter.quote(column) }} is not null
 {% endtest %}
 
 {#- the delivered text of every declared column fits its type (cleaned layer) -#}
-{% test pa_types_hold(model, source_id, declared) %}
-{{ pa_misfits(source_id, declared) }}
+{% test pa_types_hold(model, source_id, declared, aliases={}) %}
+{{ pa_misfits(source_id, declared, aliases) }}
 {% endtest %}
 
 {#- every delivered line could be parsed (raw layer; formats read line by line) -#}

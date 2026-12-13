@@ -129,6 +129,25 @@ same table. If a destination column or a check depends on it, the incident is es
 A column a proposal itself adds to `expected_schema` (see below) may be optional without that
 proof: files from before it appeared do not have it.
 
+A source's declaration may name **other names a file may give a declared column**:
+
+```yaml
+    aliases:
+      fare_eur: [fare]          # a file that calls it `fare` is read as fare_eur
+```
+
+Every reader honours it: the Python runtime's reader (as if the module passed `aliases=`), a dbt
+pipeline's landing and its cleaned table (the declared column is read from whichever name the file
+has), and detection (a declared other name is not a missing, new or renamed column). It is how a
+renamed column is fixed in the declaration, which is the only fix a dbt pipeline has for it: a
+file without a declared column is refused when it is landed.
+
+A source's own declaration may also list `optional_columns: [column, ...]` (a list, beside its
+`expected_schema`). That says it once for every pipeline that reads the source, which is what a
+shared declaration (`contracts/shared/sources.yaml`) needs: a column added to a shared source is
+absent from the files before it appeared for every reader, not only for the pipeline that asked
+for it. Both lists count; a pipeline's own list may add columns, never take one away.
+
 ## A new column
 
 When a file carries a column the contract does not know, a person decides (the treatment policy's

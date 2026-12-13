@@ -329,3 +329,27 @@ def test_workspace_may_replace_the_auto_heal_allowlist(tmp_path):
     ws.cfg["orchestrator"] = {"auto_heal_prefixes": ["schema."]}        # the section's old name is refused, not ignored
     with pytest.raises(ValueError, match="rename"):
         auto_heal_prefixes(ws)
+
+
+def test_no_alert_for_a_critical_finding_before_triage_has_decided_it(toy):
+    """Brief T2 part 3a (seen in S1 on duplicate rows and a broken reference): a critical finding
+    that goes to triage is not mailed when it is raised; the alert waits for what triage decides.
+    "No change needed" sends nothing; a finding still escalated after triage is then alerted once."""
+    _fresh(toy)
+    f = finding("freshness.late_file", "critical", observed={"row_rule": {"rule": "arrival"}})
+    toy.detect(unit("toy_csv", findings=[f]))
+    [job] = toy.store.jobs(kind="heal")
+    assert job["payload"]["agent"] is False
+    assert toy.store.alert_intents() == []                             # raised, triage queued: no alert yet
+    leased = toy.store.lease(S.AGENT_KINDS)
+    toy.life.heal_started(leased)
+    toy.life.heal_finished(leased, None, "NO_CHANGE_NEEDED")
+    assert toy.store.alert_intents() == []                             # triage: nothing to change, nothing to tell
+
+    toy.detect(unit("toy_csv", findings=[f], sha="v2"))                # it deviates again, and triage cannot clear it
+    leased = toy.store.lease(S.AGENT_KINDS)
+    assert toy.store.alert_intents() == []
+    toy.life.heal_started(leased)
+    toy.life.heal_finished(leased, None, "ESCALATED_BY_POLICY")
+    intents = toy.store.alert_intents()
+    assert [i["trigger"] for i in intents] == ["PIPELINE BROKE"]       # now, once

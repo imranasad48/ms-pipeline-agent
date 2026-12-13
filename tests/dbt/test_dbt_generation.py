@@ -227,3 +227,33 @@ def test_removing_a_dbt_pipeline_drops_the_raw_and_cleaned_tables_nothing_reads_
     assert "trips" not in ready.tables()
     assert ready.sibling("raw").tables() == [] and ready.sibling("cleaned").tables() == []
     assert "dropped raw table 'rides'" in _log(m, jid)
+
+
+def test_a_conversion_may_reuse_an_earlier_conversion_of_the_same_pipeline_without_an_agent(bs):
+    """Brief T2: the conversion of a copy of a workspace takes the files an earlier conversion's agent
+    wrote, only when it started from the same Python pipeline and contract; the files are then judged,
+    proven equal and wait for a person's approval exactly as an agent's would."""
+    m = _python_installed(bs)
+    first = m.wait(m.submit(dbt_form(convert=["1"]), kind="replace"), 300)
+    assert first["status"] == "succeeded", first["error"]
+    earlier = bs.cfg.jobs_dir / first["job_id"]
+    bs.cfg.generator = [sys.executable, "-c", "import sys; print('FINAL STATUS: FAILED: no agent may run'); sys.exit(1)"]
+    m = JobManager(bs.cfg, bs.af)
+    before, table = _files(bs.ws), _rows(bs.wh)
+    jid = m.submit(dbt_form(convert=["1"], reuse=[str(earlier)]), kind="replace")
+    job = m.wait(jid, 300)
+    assert job["status"] == "succeeded", job["error"] + _log(m, jid)[-3000:]
+    assert f"reused the files of conversion {first['job_id']}" in _log(m, jid)
+    assert job["conversion"]["equal"] and job["awaiting_approval"] and not job["installed"]
+    assert _files(bs.ws) == before and _rows(bs.wh) == table       # waits for a person, as any conversion
+    st, ost = bs.cfg.jobs_dir / jid / "staging", earlier / "staging"
+    assert (st / "pipelines" / "trips" / "models").exists()
+    assert sorted(p.name for p in (st / "pipelines" / "trips" / "models").rglob("*.sql")) == \
+        sorted(p.name for p in (ost / "pipelines" / "trips" / "models").rglob("*.sql"))
+    # another version of the Python pipeline: the earlier files are not taken
+    py = bs.ws / "pipelines" / "trips" / "pipeline.py"
+    py.write_text(py.read_text() + "\n# changed since\n")
+    job = m.wait(m.submit(dbt_form(convert=["1"], reuse=[str(earlier)]), kind="replace"), 300)
+    assert job["status"] == "failed" and "converted another version of trips" in job["error"], job["error"]
+    with pytest.raises(Refused, match="Only a conversion"):
+        m.submit(dbt_form(reuse=[str(earlier)]), kind="replace")

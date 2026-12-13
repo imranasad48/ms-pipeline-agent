@@ -1,4 +1,7 @@
 """python -m pipeline_agent.generation agent --job-dir DIR     run the generation agent for a prepared job
+python -m pipeline_agent.generation reuse --from JOB --job-dir DIR
+                                 a conversion takes the files an earlier conversion's agent wrote,
+                                 when that one started from the same pipeline (no agent runs)
 python -m pipeline_agent.generation selftest                 (in a staging folder) the platform's checks
 
 `agent` is what a generation job starts as its subprocess (its argv can be replaced by a fake in
@@ -94,6 +97,57 @@ def cmd_agent(a) -> int:
     return 0
 
 
+def _files(d: Path) -> dict:
+    return {str(f.relative_to(d)): f.read_bytes() for f in sorted(d.rglob("*")) if f.is_file()} if d.is_dir() else {}
+
+
+def cmd_reuse(a) -> int:
+    """A conversion that reuses an earlier conversion's files instead of running the agent again.
+    Allowed only when the earlier one converted the same pipeline from the same Python pipeline and
+    contract (context/previous equal byte for byte); the files are then judged exactly as an agent's:
+    the self-test here, then the job's own validation, the equality proof and a person's approval."""
+    import shutil
+    import subprocess
+    from .job import own_files, staging_dir
+    jd, old = Path(a.job_dir).resolve(), Path(a.from_job).resolve()
+    req = json.loads((jd / "request.json").read_text())
+    pid, st, ost = req["pipeline_id"], staging_dir(jd), staging_dir(old)
+
+    def fail(why: str) -> int:
+        print(f"FINAL STATUS: FAILED: {why}", flush=True)
+        return 1
+    try:
+        oreq = json.loads((old / "request.json").read_text())
+    except (OSError, ValueError):
+        return fail(f"{old} is not a job folder")
+    if oreq.get("pipeline_id") != pid or not oreq.get("convert"):
+        return fail(f"{old.name} is not a conversion of {pid}")
+    now, then = _files(st / "context" / "previous"), _files(ost / "context" / "previous")
+    if not now or now != then:
+        diff = sorted(k for k in set(now) | set(then) if now.get(k) != then.get(k)) or ["(nothing to compare)"]
+        return fail(f"{old.name} converted another version of {pid}: {', '.join(diff)} differ(s)")
+    copied = []
+    for rel in own_files(pid):
+        src, dst = ost / rel, st / rel
+        if dst.is_dir():
+            shutil.rmtree(dst)
+        elif dst.exists():
+            dst.unlink()
+        if src.is_dir():
+            shutil.copytree(src, dst)
+        elif src.is_file():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        else:
+            continue
+        copied.append(rel)
+    print(f"reused the files of conversion {old.name} (it started from the same pipeline and contract): "
+          + ", ".join(copied), flush=True)
+    rc = subprocess.run([sys.executable, "-m", "pipeline_agent.generation", "selftest", "--staging", str(st)],
+                        cwd=st).returncode
+    return 0 if rc == 0 and print("FINAL STATUS: SUCCESS", flush=True) is None else fail("the self-test failed")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m pipeline_agent.generation")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -102,6 +156,10 @@ def main(argv=None) -> int:
     p.add_argument("--max-turns", type=int, default=150)
     p.add_argument("--attempts", type=int, default=6)
     p.set_defaults(fn=cmd_agent)
+    p = sub.add_parser("reuse")
+    p.add_argument("--job-dir", required=True)
+    p.add_argument("--from", dest="from_job", required=True)
+    p.set_defaults(fn=cmd_reuse)
     p = sub.add_parser("selftest")
     p.add_argument("--staging")
     p.add_argument("--no-run", action="store_true")

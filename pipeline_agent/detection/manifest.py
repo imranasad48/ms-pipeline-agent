@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml
 
+from ..contracts import kinds as K
 from ..contracts import schema as CS
 
 
@@ -71,6 +72,8 @@ class SourceSpec:
     observed: dict = field(default_factory=dict, hash=False)       # build-time note; not read by checks
     # when a file is ready to be read (pipeline_agent/readiness.py); not part of the checks' identity
     ready: dict = field(default_factory=dict, hash=False)
+    # other names a file may give a declared column (contract `aliases`): read as that column
+    aliases: dict = field(default_factory=dict, hash=False)
 
     @property
     def table(self) -> str | None:
@@ -156,6 +159,7 @@ def compile_source(s: dict) -> SourceSpec:
         series=dict(s["series"]) if s.get("series") else None,
         observed=dict(s.get("observed") or {}),
         ready=dict(s.get("ready") or {}),
+        aliases={str(k): [v] if isinstance(v, str) else list(v) for k, v in (s.get("aliases") or {}).items()},
     )
 
 
@@ -183,7 +187,7 @@ def build_manifest(raw: dict, path: Path | None = None) -> Manifest:
     return Manifest(raw["pipeline_id"], tuple(compile_source(s) for s in raw["sources"]),
                     dest["table"], "", Path(path) if path else None, refs,
                     dest.get("load_time_column"),
-                    {k: tuple(v) for k, v in (raw.get("optional_columns") or {}).items()},
+                    {k: tuple(v) for k, v in K.optional_columns(raw).items()},
                     {k: tuple(v) for k, v in (raw.get("ignored_columns") or {}).items()})
 
 

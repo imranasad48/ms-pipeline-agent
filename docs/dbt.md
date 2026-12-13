@@ -76,8 +76,8 @@ arrival and the daily safety net as before):
 | task | what happens | where |
 |---|---|---|
 | extract | each source is landed in raw as delivered (every column as text, plus the file, the period, the row number and the delivery), only the files that are new or changed. A file without a declared column is refused here. Nothing new and nothing changed: the run ends here, recorded as "nothing to load" | raw (live) |
-| transform | `dbt run`: the cleaned tables of the pipeline's sources and its ready models, as whole tables (no merge, no row-level statement), into a **build area** that nothing reads | build area |
-| validate | `dbt test` on what was built; every result becomes a check result in the run record with the count of offending rows and up to 8 sample rows | build area |
+| transform | `dbt run`: the cleaned tables this run must build (below) and the pipeline's ready models, as whole tables (no merge, no row-level statement), into a **build area** that nothing reads; a cleaned table that is up to date is read where it is kept | build area |
+| validate | the tests of what was built, **in one query** (below); every result becomes a check result in the run record with the count of offending rows and up to 8 sample rows | build area |
 | load | only if every model built and every test passed: each built table replaces its live table (cleaned first, the pipeline's table last), each replacement atomic; the runtime adds the load-time column and records the load | cleaned and ready (live) |
 
 **All or nothing.** dbt never writes a live table. It writes the build area: on BigQuery, tables
@@ -92,6 +92,49 @@ that replaces the table; local: the storage's swap). The one window left is a cr
 replacements inside `load` of one run: the run is then recorded as failed and the next run builds
 and replaces all of them again. Raw is not part of the promise: it is the record of what was
 delivered, so a spoiled delivery is in raw even though nothing was built from it.
+
+**A cleaned table is built once (brief T2).** Several pipelines read one source; its cleaned table
+is the same for all of them, so it is built by the first run that finds it out of date, and every
+other run reads it where it is kept (dbt is told its place, `pa_places`, and does not build it).
+*How a run knows a cleaned table changed:* the cleaned layer keeps, per table, the key it was built
+from (`_pa_cleaned_state.built_from`): a hash of the raw table's periods (their row counts and
+fingerprints, which landing keeps), of the generated cleaned model and of the macros. After landing,
+a run computes the key from what raw holds now; equal to the kept key, the table is up to date and is
+read as kept; different (a file landed, a file changed, the declaration or the macros changed), this
+run builds it. Two runs that find it out of date at once do not both build it: the first takes a
+claim (`_pa_cleaned_claim`, one row per table, written by the storage's single writer), the other
+waits for that run to publish ("cleaned.X is being built by run Y; waiting for it") and then reads it
+as kept; a claim older than 45 minutes, or one for an older key, is taken over, and a run that fails
+gives its claims back. *Tests on an unchanged table do not run again:* the raw and cleaned tests of
+a source run in the run that builds its cleaned table, and their results are kept with the table
+(`tests_json`); a run that reads the table as kept reports those results (marked "found when
+cleaned.X was built") and asks nothing.
+
+**The tests of a run are one query (brief T2).** dbt compiles every test of the run; the system puts
+the compiled queries together with `UNION ALL`, one branch per test, each branch answering for its
+own test: its name, its count of offending rows and up to 8 of them as JSON
+(`pipeline_agent/dbt/checking.py`). One query is asked of the warehouse (`dbt show`), and each check
+gets its own result, count and sample exactly as before. If the combined query cannot run (one test
+does not compile against the tables, for instance), each test is then asked alone, so a check that
+could not run is reported apart from one that failed: the run says "2 of 10 check(s) failed: a, b;
+1 could not run: c (the reason)".
+
+**Rows set aside by rule (brief T2).** A dbt pipeline's contract may have `quarantine:` rules like a
+Python one, under the same rules and bounds (`docs/contract.md`). They are evaluated by the same code
+(`runtime/quarantine.py`) on the rows of the source as delivered (the raw table), after the cleaned
+table is built and before the pipeline's models: the rows a rule selects are left out of a
+system-written view of the source's kept rows (`<pipeline>__kept__<source>`), which the pipeline's
+models and its row-count and foreign-key checks read in place of the cleaned table; the cleaned table
+itself, shared with other pipelines, keeps every row. The rows set aside are kept in `_pa_quarantine`
+with their reason and original values when the run loads, the bound is the check
+`quarantine_bound:<rule>`, and lines that cannot be parsed are contained only by a rule that says so.
+
+**Killed tasks and failed loads (brief T2).** A task that is killed (out of memory, a stopped
+container) cannot write its own failure. The service's poller asks Airflow about every run still
+recorded as running for more than two minutes; when Airflow says that run ended, the run is closed
+as failed with what Airflow says ("the transform step never finished its record: the task ended as
+'failed' without saying why"), and its cleaned-table claims are given back. A load that failed raises
+its own incident (`run_health.airflow_run_failed`) even when a data incident of the same run exists.
 
 **Environments.** A try (a new pipeline's test run, a conversion's comparison, a proposal's proof)
 is a scope of the test area, as for Python pipelines: raw is landed into the scope, models are built
@@ -179,6 +222,12 @@ run the image with dbt: `pa dbt enable` records that, and the next `pa up` build
    are validated against live once more, installed in place of the Python pipeline (which is kept in
    the job's backup and put back if the first runs fail), run once in the test area through
    Airflow, and then load live.
+
+`pa pipelines convert <pipeline> --reuse <job folder>` converts without running the agent: it takes
+the models and tests an earlier conversion's agent wrote (on a copy of the workspace, say), only
+when that conversion started from the same Python pipeline and contract byte for byte (the job's
+`context/previous`); otherwise the job fails and says which file differs. Steps 3 and 4 are the
+same: the files are proven equal to this workspace's live table and wait for a person's approval.
 
 ### What running it for real showed (2026-12-12, bike-share fixture, real agent, real Airflow)
 

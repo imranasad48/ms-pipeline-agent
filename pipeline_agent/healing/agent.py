@@ -125,14 +125,13 @@ WORKFLOW
    done correctly and safely through the staged contract and pipeline, as a FIX, CONTAIN or
    CONTAIN_PENDING that passes validation. If it cannot, or it is not what the data supports,
    ESCALATE (or NO_CHANGE) and say plainly in the diagnosis why not and what would be needed.
-3. If FIX: make the smallest robust patch to the staged pipeline module. Prefer accepting
+3. If FIX: make the smallest robust patch to the staged pipeline (its module, or for a dbt pipeline its
+   models). Prefer accepting
    both the old and new form (e.g. map the renamed column back to the canonical name) over
    breaking the old behaviour. Only edit the staged contract if the contract genuinely
    changes. If CONTAIN or CONTAIN_PENDING: edit only the staged contract.
    A source the contract lists as `- {{shared: <id>}}` is declared in
-   contracts/shared/sources.yaml and read by other pipelines too: a proposal for one pipeline
-   cannot change that file (validation fails if it differs). If only a change to a shared
-   declaration would fix the incident, ESCALATE and say which change.
+   contracts/shared/sources.yaml and read by other pipelines too. {shared_rule}
    Whenever you edit the contract, increment its `version` integer and append an entry (a
    string describing the change) to a top-level `change_log:` list in that yaml.
    How your change is judged (deterministically, after you finish): every check failing at
@@ -157,11 +156,38 @@ WORKFLOW
 """
 
 
+DBT_RULES = """
+THIS IS A dbt PIPELINE (`kind: dbt` in its contract). Its logic is SQL, not Python:
+- pipelines/{pid}/models/*.sql are its models (dbt, with the pa_* macros of the reference below);
+  pipelines/{pid}/tests/*.sql are its custom checks (a query that selects the offending rows);
+  pipelines/{pid}/pipeline.py is one fixed line: never change it.
+- A model reads a source as {{{{ ref('cleaned_<source>') }}}}: the cleaned table the SYSTEM builds from
+  the raw table by the source's declaration in the contract (every declared column as its declared
+  type, every other delivered column as text, plus _source_file, _period, _row). You cannot edit a
+  cleaned table: change how a source is read in its declaration (contract), or what the model does
+  with it (models/*.sql).
+- A file without a declared column is refused when it is landed, before any model runs. A column
+  the vendor RENAMED is therefore fixed in the source's declaration: `aliases: {{<declared>: [<new
+  name>]}}` (see the contract reference), which landing, the cleaned table and detection honour.
+- A FIX is a change to a model, a custom check's .sql (a redefined check, listed for the approver and
+  never evidence) or the contract (a source declaration, a check, optional_columns, quarantine).
+  CONTAIN and CONTAIN_PENDING change only the contract's `quarantine:`, exactly as for a Python
+  pipeline: the system leaves the selected rows out of what the models read and keeps them aside.
+- The self-test builds every model with dbt in a local engine (DuckDB) on the case data and runs
+  every check: write SQL the macros make portable (pa_cast, pa_type, ...), not one engine's dialect.
+"""
+
+
 def reference_text(case: Case) -> str:
-    """For a runtime pipeline: the runtime and contract documentation the module is written against."""
+    """For a runtime pipeline: the runtime and contract documentation the module is written against;
+    for a dbt pipeline the dbt documentation and what may be changed."""
     if not case.runtime:
         return ""
     docs = Path(__file__).resolve().parents[2] / "docs"
+    if case.dbt:
+        return (DBT_RULES.format(pid=case.pipeline_id)
+                + "\nREFERENCE (dbt pipelines and their contract)\n\n"
+                + (docs / "dbt.md").read_text() + "\n\n" + (docs / "contract.md").read_text() + "\n")
     return ("\nREFERENCE (the pipeline is built on pipeline_agent.runtime; the module follows these rules)\n\n"
             + (docs / "runtime.md").read_text() + "\n\n" + (docs / "contract.md").read_text() + "\n")
 
@@ -180,6 +206,23 @@ def selftest_command(settings: Settings, case: Case) -> str:
     return f"PYTHONPATH={REPO} " + " ".join(f'"{a}"' if " " in a else a for a in argv)
 
 
+def shared_rule(case: Case) -> str:
+    """What a proposal may do to a shared source declaration: change it only when a person asked
+    for what needs it (an instruction such as loading a new column); then the change is proven for
+    every pipeline that reads the source and approved once (brief T2, part 3c)."""
+    asked = any((json.loads(t.get("observed_json") or "{}") or {}).get("instruction")
+                for t in (case.targets or [case.incident]))
+    if asked and (case.staging / "contracts" / "shared" / "sources.yaml").exists():
+        return ("A person asked for this treatment, so contracts/shared/sources.yaml is staged and you MAY\n"
+                "   change the shared declaration when the treatment needs it (e.g. a new column to load: declare\n"
+                "   it in the shared declaration's expected_schema AND its own `optional_columns` list, since the\n"
+                "   files from before it appeared lack it for every reader):\n"
+                "   validation then builds EVERY pipeline that reads the source and requires each of their\n"
+                "   tables to be unchanged, except what the person asked for; one approval applies it.")
+    return ("A proposal for one pipeline cannot change that file (validation fails if it differs). If\n"
+            "   only a change to a shared declaration would fix the incident, ESCALATE and say which change.")
+
+
 def restricted_rule(patterns) -> str:
     """The answer-key rule, naming the workspace's restricted_files patterns (none: no rule)."""
     if not patterns:
@@ -194,7 +237,7 @@ def build_prompts(settings: Settings, case: Case) -> tuple[str, str]:
     editable = ", ".join(r for r in case.live_files if not r.endswith("__init__.py"))
     system = SYSTEM.format(max_attempts=settings.max_attempts,
                            selftest=selftest_command(settings, case), editable=editable,
-                           reference=reference_text(case),
+                           reference=reference_text(case), shared_rule=shared_rule(case),
                            restricted=restricted_rule(settings.restricted_files))
     user = (f"Incident {case.incident['incident_id']} on pipeline {case.pipeline_id} "
             f"(source {case.incident['source_id']}, period {case.incident['period']}): "

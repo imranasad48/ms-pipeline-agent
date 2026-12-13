@@ -84,6 +84,9 @@ def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) ->
                 hit("schema.header_row_shift", "schema.header_row_shift", False, p.rel,
                     {"header_row": p.header_row}, {"header_row": spec.header_row})
         obs = p.columns
+        if spec.aliases:                    # a column delivered under a declared other name is that column
+            other = {n: c for c, names in spec.aliases.items() for n in names}
+            obs = [other[c] if c in other and other[c] not in p.columns else c for c in obs]
         missing = [c for c in exp if c not in obs]
         new = [c for c in obs if c not in spec.expected_schema]
         renames = pair_renames(spec, p, missing, new,

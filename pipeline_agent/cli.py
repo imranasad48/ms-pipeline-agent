@@ -40,7 +40,7 @@ import os
 import sqlite3
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+
 from pathlib import Path
 
 from . import workspace as W
@@ -344,7 +344,7 @@ def _pipeline_job(ws, a) -> int:
             res = Client.for_workspace(ws).post("/internal/pipelines/submit", {
                 "action": a.action, "pipeline_id": pid, "sources": list(a.sources or []),
                 "prompt": a.prompt or "", "channel": "cli", "pipeline_kind": a.kind or "",
-                "approve": a.approve or ""})
+                "approve": a.approve or "", "reuse": a.reuse or ""})
             if res.get("refused"):
                 raise Refused(res["refused"])
             jid = res["job_id"]
@@ -354,7 +354,8 @@ def _pipeline_job(ws, a) -> int:
             jid = m.submit_switch(a.approve)
         else:
             form = {"pipeline_id": [pid], "source": list(a.sources or []), "prompt": [a.prompt or ""],
-                    "pipeline_kind": [a.kind or ""], "convert": ["1" if a.action == "convert" else ""]}
+                    "pipeline_kind": [a.kind or ""], "convert": ["1" if a.action == "convert" else ""],
+                    "reuse": [a.reuse or ""]}
             jid = m.submit(form, kind="replace" if a.action == "convert" else a.action)
     except Refused as ex:
         print("refused:\n  " + "\n  ".join(ex.args[0]))
@@ -513,28 +514,27 @@ def cmd_pipelines(a) -> int:
     stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
     deadline = time.monotonic() + a.timeout
 
-    def one(pid):
-        res = afl.orchestrate(af, pid, f"pa_enable__{stamp}", deadline,
-                              log=lambda t, p=pid: print(f"  [{p}] {t}", flush=True), poll_s=5.0)
-        return pid, res
-
-    results = {}
-    with ThreadPoolExecutor(max_workers=a.parallel) as ex:
-        for pid, res in ex.map(one, targets):
-            results[pid] = res
+    results = afl.enable_all(af, targets, stamp, deadline, a.parallel,
+                             log=lambda p, t: print(f"  [{p}] {t}", flush=True), say=lambda t: print(t, flush=True))
     print("\npipeline                     first run   rows      table")
-    bad = 0
+    bad, notes = 0, []
     for pid in targets:
         res = results[pid]
         table = _destination(ws, pid)
         state = res.get("state") or res.get("outcome")
-        why = held_run(ws.warehouse, pid, f"pa_enable__{stamp}") if res.get("ok") else None
+        why = held_run(ws.warehouse, pid, res.get("run_id") or f"pa_enable__{stamp}") if res.get("ok") else None
         if why:                                   # the run ended, but it loaded nothing
             res = {**res, "ok": False, "error": f"nothing was loaded: {why}"}
             state = "held"
         bad += not res.get("ok")
         print(f"{pid:<28} {state:<11} {str(_rows(ws, table)):<9} {table}"
               + ("" if res.get("ok") else f"   ({res.get('error', '')[:200]})"))
+        if not res.get("ok"):
+            notes.append(f"  {pid}: {afl.not_enabled_words(res)}")
+    on = len(targets) - bad
+    print(f"\n{on} of {len(targets)} pipeline(s) enabled" + ("." if not bad else "; not enabled:"))
+    for n in notes:
+        print(n)
     return 1 if bad else 0
 
 
@@ -948,6 +948,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", choices=["python", "dbt"], help="generate: the kind of pipeline (default python)")
     p.add_argument("--approve", metavar="JOB", help="convert: approve the switch to the pipeline that conversion "
                                                     "JOB made and validated")
+    p.add_argument("--reuse", metavar="JOB_DIR", help="convert: take the files an earlier conversion's agent wrote "
+                                                      "(its job folder), when it converted the same pipeline and "
+                                                      "contract; judged, proven and approved as any conversion")
     p.add_argument("--periods", nargs="+", help="backfill: the periods to reprocess (as file names state them)")
     p.add_argument("ids", nargs="*")
     p.add_argument("--id", help="pipeline id (generate)")

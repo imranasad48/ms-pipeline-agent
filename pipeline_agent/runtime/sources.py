@@ -403,6 +403,8 @@ class Sources:
             self._as_read[source_id] = {"aliases": aliases, "skip_unreadable": skip_unreadable}
         schema = dict(spec.expected_schema)
         aliases = {k: [v] if isinstance(v, str) else list(v) for k, v in (aliases or {}).items()}
+        for k, names in (getattr(spec, "aliases", None) or {}).items():   # the declaration's own aliases
+            aliases[k] = list(dict.fromkeys([*names, *aliases.get(k, [])]))
         unknown = sorted(set(aliases) - set(schema))
         if unknown:
             raise SourceError(f"{source_id}: aliases name undeclared column(s) {unknown}")

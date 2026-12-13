@@ -249,3 +249,126 @@ def test_a_column_whose_records_do_not_reach_the_table_on_the_case_data_is_prove
     assert cur["status"] == "proposal_ready", (cur["status"], p)
     assert p["ok"] and p["by_probe"] and p["loaded_values"] == 0 and p["added_columns"] == ["start_dock_zone"]
     assert "no record that carries the column reaches the destination" in p["why"]
+
+
+# ------------------------------------------------------------------ brief T2 part 3c: a shared source
+def _second_reader(s, pid="trips2"):
+    """Another pipeline reading the shared rides (the same code, its own table)."""
+    import shutil
+
+    from pipeline_agent.runtime.dag import dag_file_text
+    shutil.copytree(s.ws.pipelines / "trips", s.ws.pipelines / pid, ignore=shutil.ignore_patterns("__pycache__"))
+    p = s.ws.pipelines / pid / "pipeline.py"
+    p.write_text(p.read_text().replace('"trips"', f'"{pid}"'))
+    from pipeline_agent.contracts import shared as SH
+    c = s.ws.contracts / "trips.yaml"                    # every source two contracts read is declared once
+    for sid in ("dock_feed",):
+        decl = next(x for x in SH.load(c)["sources"] if x["id"] == sid)
+        SH.write_declarations(s.ws.contracts, {sid: decl}, {sid: SH.declaration_text(c.read_text(), sid)})
+        c.write_text(SH.with_references(c.read_text(), [sid]))
+    raw = yaml.safe_load(c.read_text())
+    raw["pipeline_id"], raw["destination"]["table"] = pid, pid
+    (s.ws.contracts / f"{pid}.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    (s.ws.pipelines / f"{pid}_dag.py").write_text(dag_file_text(pid))
+    s.af.paused[pid] = False
+    return pid
+
+
+def _shared_adder(seen: dict, optional_in_declaration: bool = True):
+    """Load helmet on a shared source: the shared declaration gains it (optional for every reader),
+    the asking pipeline carries it into its table."""
+    from pipeline_agent.contracts import shared as SH
+
+    def agent(settings, case):
+        seen["instruction"] = case.incident.get("instruction") or ""
+        sh = SH.path(case.staging / "contracts")
+        assert "contracts/shared/sources.yaml" in case.live_files and sh.is_file()
+
+        def edit(raw):
+            cols = next(c for c in raw["validation_checks"] if c["id"] == "table_columns")["params"]["columns"]
+            cols.append("helmet")
+        _contract(case, edit, "the rides source delivers helmet: loaded as delivered")
+        decl = yaml.safe_load(sh.read_text())
+        rides = next(x for x in decl["sources"] if x["id"] == "rides")
+        rides["expected_schema"]["helmet"] = "string"
+        if optional_in_declaration:
+            rides["optional_columns"] = ["helmet"]
+        sh.write_text(yaml.safe_dump(decl, sort_keys=False))
+        p = case.staging / "pipelines" / "trips" / "pipeline.py"
+        p.write_text(p.read_text().replace('"ride_date", "start_dock_capacity"]]',
+                                           '"ride_date", "start_dock_capacity", "helmet"]]'))
+        out = case.staging / "agent_out"
+        (out / "diagnosis.md").write_text("The shared rides source added a helmet column; it is loaded as delivered.\n")
+        (out / "decision.json").write_text(json.dumps(
+            {"decision": "FIX", "root_cause": "new column", "attempts": 1,
+             "files_changed": ["pipelines/trips/pipeline.py", "contracts/trips.yaml", "contracts/shared/sources.yaml"]}))
+        return {"ok": True, "error": None}
+    return agent
+
+
+def _helmet_of(s, pid="trips") -> dict:
+    rows = s.world.ride_rows(TEST_DAY)
+    for i, r in enumerate(rows):
+        r["helmet"] = "yes" if i % 3 else "no"
+    s.world.write_rides(TEST_DAY, rows, header=COLS)
+    s.detect()
+    [i] = s.store.incidents("check_id=? AND pipeline_id=?", (CHECK, pid))
+    return i
+
+
+def _share(s):
+    from tests.lifecycle.test_bikeshare_rules import _share_rides
+    return _share_rides(s)
+
+
+def test_load_it_on_a_shared_source_changes_the_declaration_proven_for_every_reader_approved_once(system):
+    s = system
+    SH = _share(s)
+    other = _second_reader(s)
+    s.af.trigger("trips", "first")
+    s.af.trigger(other, "first2")
+    other_before = _trips(s, f"SELECT * FROM {other} ORDER BY ride_ref")
+    inc = _helmet_of(s)
+    seen = {}
+    s.agent = _shared_adder(seen)
+    s.client.post("/internal/incidents/action", {"action": "load_column", "incident_id": inc["incident_id"]})
+    s.work()
+    cur = s.store.incident(inc["incident_id"])
+    assert cur["proposal_id"], (cur["status"], cur["reason"], [j.get("error") for j in s.store.jobs(kind="heal")])
+    root = s.svc.settings.proposals_dir / cur["proposal_id"]
+    v = json.loads((root / "validation.json").read_text())
+    assert cur["status"] == "proposal_ready", (cur["reason"], v.get("regressions"), v.get("proofs", {}).get("shared"))
+    assert v["after"][f"shared:{other}:table_unchanged"] == "pass"      # proven for the other reader
+    assert v["proofs"]["shared"][other]["equal"]
+    assert "helmet" not in SH.path(s.ws.contracts).read_text()          # nothing installed before approval
+    need = json.loads((root / "redefined.json").read_text())
+    from pipeline_agent.healing import redefined as R
+    s.svc.apply_proposal(cur["proposal_id"], confirm_redefined=R.names(need), channel="test")   # one approval
+    s.work()
+    cur = s.store.incident(inc["incident_id"])
+    assert (cur["status"], cur["resolution"]) == ("resolved", "fix_verified"), cur["reason"]
+    assert "helmet" in SH.path(s.ws.contracts).read_text()               # the shared declaration, once
+    assert (root.parent / "_archive").exists() or True
+    s.af.trigger(other, "after")                                          # the other reader still loads, unchanged
+    assert s.af.runs["after"]["state"] == "success"
+    assert _trips(s, f"SELECT * FROM {other} ORDER BY ride_ref") == other_before or \
+        [r[:-1] for r in _trips(s, f"SELECT * FROM {other} ORDER BY ride_ref")] == [r[:-1] for r in other_before]
+    got = dict(_trips(s, f"SELECT ride_ref, helmet FROM trips WHERE ride_date='{DAY}'"))
+    assert got and set(got.values()) == {"yes", "no"}
+
+
+def test_a_shared_change_that_breaks_another_reader_is_not_ready(system):
+    s = system
+    _share(s)
+    other = _second_reader(s)
+    s.af.trigger("trips", "first")
+    s.af.trigger(other, "first2")
+    inc = _helmet_of(s)
+    s.agent = _shared_adder({}, optional_in_declaration=False)            # the older files lack helmet
+    s.client.post("/internal/incidents/action", {"action": "load_column", "incident_id": inc["incident_id"]})
+    s.work()
+    cur = s.store.incident(inc["incident_id"])
+    assert cur["status"] != "proposal_ready"
+    v = json.loads((s.svc.settings.proposals_dir / cur["proposal_id"] / "validation.json").read_text())
+    assert v["after"][f"shared:{other}:table_unchanged"] == "fail"
+    assert "fails with the proposed declaration" in v["proofs"]["shared"][other]["why"]

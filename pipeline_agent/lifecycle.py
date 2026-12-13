@@ -230,8 +230,10 @@ def optional_columns(contracts_dir, key: str = "optional_columns") -> dict:
             raw = SH.load(p) or {}
         except (OSError, yaml.YAMLError):
             continue
-        if isinstance(raw.get(key), dict):
-            out[str(raw.get("pipeline_id") or p.stem)] = {k: list(v or []) for k, v in raw[key].items()}
+        from .contracts import kinds as K
+        got = K.optional_columns(raw, key)
+        if got:
+            out[str(raw.get("pipeline_id") or p.stem)] = got
     return out
 
 
@@ -496,6 +498,7 @@ class Lifecycle:
                 # (and what asks by default) is treated that way; the rest goes on as before
                 mine, jobs = self._by_policy(mine, gid, occ, pid, src, period, forced or ())
                 out.heal_jobs += jobs
+                queued = queued or bool(jobs)            # its outcome decides the alert, not the finding
                 targets = [i for i in mine if self.policy.to_agent(i)]
                 # the rest never goes to the agent; what can be triaged is triaged first (no agent)
                 rest = [i for i in mine if i not in targets and is_eligible(i, None)]
@@ -511,7 +514,9 @@ class Lifecycle:
                         dedupe_key=f"heal:{gid}:{occ}:{pid}" + ("" if agent else ":triage"),
                         max_attempts=self.policy.heal_max_attempts, timeout_s=self.policy.heal_timeout_s)
                     if jid:
-                        queued = queued or agent
+                        # a triage job too: the "pipeline broke" alert waits for what it decides
+                        # (_group_outcome); no email for a finding before triage has decided it
+                        queued = True
                         out.heal_jobs.append(jid)
                         for i in batch:
                             self.store.transition(i["incident_id"], S.HEAL_QUEUED,
@@ -699,9 +704,8 @@ class Lifecycle:
         if not told:
             # nothing to tell about a "no change needed"; a policy escalation alerts like one made
             # without a job: only when the pipeline is broken (a critical incident)
-            if POLICY_VERDICT in verdicts and any(
-                    i["severity"] == "critical" and i["status"] == S.ESCALATED
-                    for i in self.store.group_incidents(gid, occ)):
+            if any(i["severity"] == "critical" and i["status"] == S.ESCALATED
+                   for i in self.store.group_incidents(gid, occ)):
                 self._alert(gid, occ, "raised", BROKE)
             return
         trigger = STAGED if all(v == READY_VERDICT for v in told) else HUMAN

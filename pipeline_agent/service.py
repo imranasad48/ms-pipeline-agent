@@ -362,7 +362,8 @@ class Service:
                         jid = self.jobs.submit({"pipeline_id": [pid], "source": list(body.get("sources") or []),
                                                 "prompt": [str(body.get("prompt") or "")],
                                                 "pipeline_kind": [str(body.get("pipeline_kind") or "")],
-                                                "convert": ["1" if action == "convert" else ""]},
+                                                "convert": ["1" if action == "convert" else ""],
+                                                "reuse": [str(body.get("reuse") or "")]},
                                                kind="replace" if action == "convert" else action)
                 finally:
                     self.jobs.cfg.channel = saved
@@ -621,12 +622,28 @@ class Service:
         cfg = C.load_config(workspace=self.ws)
         ctx = context_for(self.ws, cfg)
         today = dt.date.today()                           # loads happen in wall-clock time, whatever the data clock
+        from .runtime import settle as SE
+        try:                                              # a run whose task was killed: Airflow's answer closes it
+            SE.close_unfinished(self.ws.warehouse, self.airflow, log=self.log)
+        except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
+            self.log(f"airflow-poller: could not close unfinished runs: {type(ex).__name__}: {ex}")
         for m in load_manifests(self.ws.contracts, cfg):
             if (self.jobs.active() or {}).get("pipeline_id") == m.pipeline_id:
                 continue                                  # being generated or replaced: its job judges that run
             if not isinstance(dags.get(m.pipeline_id), dict):
                 continue                                  # Airflow does not know it (yet): nothing to judge
             found = runtime_findings(m, dags[m.pipeline_id], ctx, today)
+            if not any(f["check_id"] == "run_health.airflow_run_failed" for f in found):
+                # a failed load followed at once by another run was never the latest one Airflow showed
+                obs = SE.failed_load(self.ws.warehouse, m.pipeline_id, self.airflow,
+                                     dags[m.pipeline_id].get("last_run_id"))
+                if obs:
+                    from .detection.config import resolve_severity
+                    found.append({"source_id": f"airflow.{m.pipeline_id}", "check_id": "run_health.airflow_run_failed",
+                                  "family": "run_health",
+                                  "severity": resolve_severity(cfg, "run_health.airflow_run_failed"),
+                                  "expected": {"latest_run_state": "success"}, "observed": obs,
+                                  "files": [f"dag:{m.pipeline_id}"], "fingerprint": f"run:{obs['run_id']}"})
             for f in found:                               # a failed load says why, from the run record
                 if f["check_id"] == "run_health.airflow_run_failed":
                     from .runtime import metadata as RM

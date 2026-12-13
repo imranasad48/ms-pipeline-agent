@@ -227,6 +227,8 @@ def failure_words(db, pid: str, run_id: str | None) -> str:
     record ('' when the record has no failed run of that id)."""
     try:
         run = latest_run(db, pid)
+        if run and run_id and run.get("run_id") != run_id:
+            run = run_of(db, pid, run_id)                 # a failed run another run has followed already
     except Exception:                                     # noqa: BLE001  (the record cannot be read: say nothing)
         return ""
     if not run or run.get("status") != "failed" or (run_id and run.get("run_id") != run_id):
@@ -248,6 +250,11 @@ def failure_words(db, pid: str, run_id: str | None) -> str:
 # ------------------------------------------------------------------ reading (dashboards, jobs)
 def latest_run(db: Path, pid: str) -> dict | None:
     """The latest run of a pipeline with its sources, files and checks (None if never run)."""
+    return run_of(db, pid, None)
+
+
+def run_of(db: Path, pid: str, run_id: str | None) -> dict | None:
+    """One run of a pipeline (the latest when ``run_id`` is None) with its sources, files and checks."""
     st = storage(db)
     if not st.exists():
         return None
@@ -257,8 +264,9 @@ def latest_run(db: Path, pid: str) -> dict | None:
         have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "_pa_runs" not in have:
             return None
-        row = con.execute("SELECT * FROM _pa_runs WHERE pipeline_id=? ORDER BY started_at DESC, "
-                          "rowid DESC LIMIT 1", (pid,)).fetchone()
+        row = (con.execute("SELECT * FROM _pa_runs WHERE pipeline_id=? ORDER BY started_at DESC, "
+                           "rowid DESC LIMIT 1", (pid,)).fetchone() if run_id is None else
+               con.execute("SELECT * FROM _pa_runs WHERE pipeline_id=? AND run_id=?", (pid, run_id)).fetchone())
         if row is None:
             return None
         run = dict(row)

@@ -129,13 +129,18 @@ def frame_of(columns: list, kinds: list, rows: list) -> pd.DataFrame:
 
 # ---------------------------------------------------------------------------------- the engines
 class Engine:
-    """One run's build area. ``stores``: {layer: the storage of the area the run loads}."""
+    """One run's build area. ``stores``: {layer: the storage of the area the run loads};
+    ``kept``: the sources whose cleaned table is up to date where it is kept, so the build reads it
+    there instead of building it again (dbt/cleaned.py)."""
+    dialect = ""
 
-    def __init__(self, stores: dict, pipeline_id: str, scratch: Path):
+    def __init__(self, stores: dict, pipeline_id: str, scratch: Path, kept=()):
         self.stores, self.pid, self.scratch = stores, pipeline_id, Path(scratch)
+        self.kept = sorted(kept)
 
     def start(self, sources: dict, log=print) -> None:
-        """Make the raw tables of these sources ({id: declaration}) readable by the build."""
+        """Make the raw tables of these sources ({id: declaration}), and the kept cleaned tables,
+        readable by the build."""
         raise NotImplementedError
 
     def env(self) -> dict:
@@ -159,6 +164,7 @@ class Engine:
 
 class DuckEngine(Engine):
     name = "DuckDB on this machine"
+    dialect = "duckdb"
 
     @property
     def file(self) -> Path:
@@ -195,6 +201,18 @@ class DuckEngine(Engine):
                 for r in rows:
                     fh.write(json.dumps(dict(zip(cols, r)), ensure_ascii=False) + "\n")
             tables.append({"schema": "raw", "name": sid, "columns": types, "rows": str(path)})
+        cleaned = self.stores[K.CLEANED]
+        for sid in self.kept:                               # read where it is kept: copied in as it is
+            info, got = cleaned.info(sid), cleaned.fetch(sid)
+            if info is None or got is None:
+                raise DbtFailed(f"the cleaned table {sid} is not in {cleaned.name}")
+            cols, rows = got
+            types = [[c, DUCK_TYPES.get(cleaned.kind_of_type(t), "VARCHAR")] for c, t in info["columns"]]
+            path = self.scratch / f"cleaned_{sid}.jsonl"
+            with open(path, "w") as fh:
+                for r in rows:
+                    fh.write(json.dumps(dict(zip(cols, r)), ensure_ascii=False, default=str) + "\n")
+            tables.append({"schema": "cleaned", "name": sid, "columns": types, "rows": str(path)})
         self._helper({"op": "in", "tables": tables})
         for t in tables:
             Path(t["rows"]).unlink(missing_ok=True)
@@ -234,10 +252,11 @@ class DuckEngine(Engine):
 class WarehouseEngine(Engine):
     """The warehouse builds: under a prefix of each layer's test area, beside nothing live."""
 
-    def __init__(self, stores, pipeline_id, scratch, target: dict):
-        super().__init__(stores, pipeline_id, scratch)
+    def __init__(self, stores, pipeline_id, scratch, target: dict, kept=()):
+        super().__init__(stores, pipeline_id, scratch, kept)
         self.target = target
         self.name = str(target.get("name") or "the warehouse")
+        self.dialect = str(target["env"].get("PA_DBT_TARGET") or "bigquery")
         self.builds = {layer: stores[layer].build_area(pipeline_id, self.scratch) for layer in (K.CLEANED, K.READY)}
 
     def start(self, sources: dict, log=print) -> None:
@@ -259,6 +278,11 @@ class WarehouseEngine(Engine):
         for layer, st in self.builds.items():
             p = st.place()
             out[f"pa_{layer}_schema"], out[f"pa_{layer}_prefix"] = p["schema"], p["prefix"]
+        if self.kept:                                       # an up-to-date cleaned table is read where it is kept
+            from .project import cleaned_name
+            live = self.stores[K.CLEANED].place()
+            out["pa_places"] = {cleaned_name(sid): {"schema": live["schema"], "prefix": live["prefix"]}
+                                for sid in self.kept}
         return out
 
     def rows(self, layer: str, table: str) -> int | None:
@@ -286,8 +310,8 @@ class WarehouseEngine(Engine):
                 pass
 
 
-def engine_for(stores: dict, pipeline_id: str, scratch: Path) -> Engine:
+def engine_for(stores: dict, pipeline_id: str, scratch: Path, kept=()) -> Engine:
     target = stores[K.READY].sql_target()
     if target:
-        return WarehouseEngine(stores, pipeline_id, scratch, target)
-    return DuckEngine(stores, pipeline_id, scratch)
+        return WarehouseEngine(stores, pipeline_id, scratch, target, kept)
+    return DuckEngine(stores, pipeline_id, scratch, kept)

@@ -72,7 +72,8 @@ def check_definitions(root: Path, pid: str, contract_rel: str, py_files: list) -
             continue
         d = {"type": c.get("type"), "params": c.get("params") or {}}
         if c.get("type") == "custom":
-            d["code"] = code.get(str(c["id"]), "")
+            sql = Path(root) / "pipelines" / pid / "tests" / f"{c['id']}.sql"
+            d["code"] = sql.read_text() if raw.get("kind") == "dbt" and sql.is_file() else code.get(str(c["id"]), "")
         out[str(c["id"])] = d
     if "orchestration" not in raw and legacy:
         out[ALL] = {"type": "legacy validate()", "code": "\n\n".join(legacy[k] for k in sorted(legacy))}

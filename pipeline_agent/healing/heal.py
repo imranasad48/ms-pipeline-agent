@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import anyio
 
@@ -19,6 +20,58 @@ from . import triage as T
 from ..runtime import quarantine as Q
 from .verdict import (BASIS_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, SHARED_KEY, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL,
                       NO_CHANGE, PASS, POLICY, READY, SKIPPED, decide, merge_detection, select_targets, table_rows)
+
+
+def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipeline) -> dict:
+    """{pipeline: {"ok", "why", "sources"}} for every OTHER pipeline that reads a shared source whose
+    declaration the proposal changed: it is built on the whole data root with the shared file as it
+    is and as proposed (in the test area), and its destination table must be the same."""
+    import yaml
+
+    from ..contracts import shared as SH
+    from .checks import trial
+    a, b = (yaml.safe_load(p.read_text()) or {} for p in (old, new))
+    decl = lambda d: {str(s["id"]): s for s in (d.get("sources") or []) if isinstance(s, dict) and s.get("id")}  # noqa: E731
+    da, db = decl(a), decl(b)
+    changed = {sid for sid in set(da) | set(db) if da.get(sid) != db.get(sid)}
+    live_contracts = settings.live_path(case.contract_rel).parent
+    out = {}
+    for c in sorted(live_contracts.glob("*.yaml")):
+        other = c.stem
+        if other == case.pipeline_id:
+            continue
+        raw = yaml.safe_load(c.read_text()) or {}
+        reads = sorted(set(SH.references(raw)) & changed)
+        if not reads:
+            continue
+        built = {}
+        for tag, shared in (("before", old), ("after", new)):
+            root = case.work / "shared_proof" / other / tag
+            shutil.rmtree(root, ignore_errors=True)
+            shutil.copytree(settings.live_path(f"pipelines/{other}"), root / "pipelines" / other,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            (root / "contracts").mkdir(parents=True)
+            shutil.copy2(c, root / "contracts" / c.name)
+            SH.path(root / "contracts").parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(shared, SH.path(root / "contracts"))
+            # on the whole data root: the case's slice holds only the incident's period, and a reader
+            # breaks on the files from before the change as much as on the new ones
+            res = run_pipeline(settings, root, other, case.steps, settings.data_root, case.work, f"shared_{other}_{tag}")
+            built[tag] = res
+        table, ignore = T.destination(c)
+        ok_before = all(v == PASS for k, v in built["before"]["results"].items() if k.startswith("step:"))
+        ok_after = all(v == PASS for k, v in built["after"]["results"].items() if k.startswith("step:"))
+        if not ok_after and ok_before:
+            out[other] = {"ok": False, "sources": reads,
+                          "why": "it fails with the proposed declaration: "
+                                 + "; ".join(f"{k}: {v}" for k, v in list((built["after"].get("errors") or {}).items())[:2])}
+            continue
+        cmp_ = T.compare(trial(settings, case.work, f"shared_{other}_before"),
+                         trial(settings, case.work, f"shared_{other}_after"), table, ignore)
+        out[other] = {"ok": bool(cmp_.get("equal")), "sources": reads, "table": table, **cmp_,
+                      "why": "the same table with and without the change" if cmp_.get("equal") else
+                             f"its table {table} differs: {cmp_.get('why') or cmp_}"}
+    return out
 
 
 def _flat(res: dict) -> dict:
@@ -293,9 +346,17 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
     from ..contracts import shared as SH
     sh_new, sh_old = SH.path((case.staging / mrel).parent), SH.path((case.originals / mrel).parent)
     if sh_old.is_file() or sh_new.is_file():
-        # a shared source is read by other pipelines too: a proposal for one pipeline cannot change it
+        # a shared source is read by other pipelines too: a proposal for one pipeline cannot change it,
+        # unless a person asked for the treatment that needs it; then every other pipeline that reads a
+        # changed declaration must build the same table with it as without it (proven here, approved once)
         same = sh_old.is_file() and sh_new.is_file() and sh_old.read_bytes() == sh_new.read_bytes()
-        before[SHARED_KEY], after[SHARED_KEY] = PASS, PASS if same else FAIL
+        allowed = SH.path(Path(mrel).parent).as_posix() in case.live_files
+        before[SHARED_KEY], after[SHARED_KEY] = PASS, PASS if same or allowed else FAIL
+        if not same and allowed and sh_new.is_file():
+            proofs["shared"] = shared_proof(settings, case, sh_old, sh_new, run_pipeline)
+            for other, p in proofs["shared"].items():
+                key = f"shared:{other}:table_unchanged"
+                before[key], after[key] = PASS, PASS if p["ok"] else FAIL
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status

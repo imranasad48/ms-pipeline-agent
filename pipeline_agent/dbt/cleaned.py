@@ -1,0 +1,163 @@
+"""Who builds a cleaned table, and when (docs/dbt.md: "A cleaned table is built once").
+
+A source's cleaned table is shared by every dbt pipeline that reads the source. It is built only
+when it is not up to date, by the first run that finds it so (the run that landed the source's new
+rows), and published by that run with its own tables when every test passed. Every other run reads
+it where it is kept and does not build or test it again.
+
+How a run knows a cleaned table is up to date: the table records what it was BUILT FROM, one key
+made of
+    the raw table's content as its loads recorded it (each period's row count and fingerprint),
+    the cleaned model as the system wrote it from the source's declaration, and
+    the system's macros (what a delivered text becomes),
+kept in the cleaned layer's own record (``_pa_cleaned_state``). The table is up to date when it is
+present and that key equals the key of the raw table now. A new delivery, a changed declaration or
+a changed macro changes the key; nothing else does.
+
+Two runs that find the same table out of date at the same moment (two pipelines over one source,
+started by one delivery) do not both build it: the first CLAIMS it (``_pa_cleaned_claim``; the
+record has one writer, so one claim wins), the other waits until the claim is gone and then reads
+the table, or builds it itself when the first run failed. A claim a run left behind (its task was
+killed) is no longer honoured after ``CLAIM_TTL_S``.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import time
+from pathlib import Path
+
+DDL = """
+CREATE TABLE IF NOT EXISTS _pa_cleaned_state (
+  table_name TEXT PRIMARY KEY, built_from TEXT NOT NULL, run_id TEXT, recorded_at TEXT, tests_json TEXT);
+CREATE TABLE IF NOT EXISTS _pa_cleaned_claim (
+  table_name TEXT PRIMARY KEY, built_from TEXT NOT NULL, run_id TEXT NOT NULL, claimed_at TEXT NOT NULL);
+"""
+CLAIM_TTL_S = 2700.0
+WAIT_S = 1800.0
+POLL_S = 10.0
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def built_from(raw_store, source_id: str, project: Path) -> str:
+    """The key of what the cleaned table of ``source_id`` is built from, now."""
+    from .project import cleaned_name
+    project = Path(project)
+    h = hashlib.sha1()
+    periods = raw_store.periods(source_id)
+    h.update(json.dumps({p: [v.get("rows"), v.get("fingerprint")] for p, v in sorted(periods.items())},
+                        sort_keys=True).encode())
+    model = project / "models" / "cleaned" / f"{cleaned_name(source_id)}.sql"
+    h.update(model.read_bytes() if model.exists() else b"")
+    for f in sorted((project / "macros").glob("*.sql")):
+        h.update(f.name.encode())
+        h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+def _rows(store, sql: str, params=()) -> list:
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_cleaned_claim'").fetchone():
+            return []
+        return [tuple(r) for r in con.execute(sql, params)]
+    try:
+        return store.read(q, timeout_s=30)
+    except FileNotFoundError:
+        return []
+
+
+def state(store) -> dict:
+    """{table: the key it was built from} as the cleaned layer records it."""
+    return {t: bf for t, bf in _rows(store, "SELECT table_name, built_from FROM _pa_cleaned_state")}
+
+
+def claims(store) -> dict:
+    """{table: (key, run id, claimed at)}"""
+    return {t: (bf, rid, at) for t, bf, rid, at in
+            _rows(store, "SELECT table_name, built_from, run_id, claimed_at FROM _pa_cleaned_claim")}
+
+
+def _expired(at: str) -> bool:
+    try:
+        return (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(at)).total_seconds() > CLAIM_TTL_S
+    except ValueError:
+        return True
+
+
+def claim(store, table: str, key: str, run_id: str) -> str:
+    """Claim the build of ``table`` for this run; returns the run id that holds the claim now."""
+    held = claims(store).get(table)
+    stmts = []
+    if held and (_expired(held[2]) or held[0] != key):
+        stmts.append(["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?", [table, held[1]]])
+    stmts.append(["INSERT OR IGNORE INTO _pa_cleaned_claim VALUES (?,?,?,?)", [table, key, run_id, _now()]])
+    store.execute(stmts, ddl=DDL)
+    return (claims(store).get(table) or (None, ""))[1]
+
+
+def release(store, run_id: str) -> None:
+    """Give up every claim this run holds (it failed, or it published)."""
+    try:
+        store.execute([["DELETE FROM _pa_cleaned_claim WHERE run_id=?", [run_id]]], ddl=DDL)
+    except FileNotFoundError:
+        pass
+
+
+def tests_of(store, table: str) -> dict:
+    """The raw and cleaned tests of the source as they were found when its cleaned table was built
+    ({check id: {"id", "type", "passed", "rows_checked", "failing_rows", "sample", "message", "description"}})."""
+    got = _rows(store, "SELECT tests_json FROM _pa_cleaned_state WHERE table_name=?", (table,))
+    try:
+        return json.loads(got[0][0] or "{}") if got else {}
+    except ValueError:
+        return {}
+
+
+def record(store, table: str, key: str, run_id: str, tests: dict | None = None) -> None:
+    """The table is published, built from ``key``, with what its tests found; the claim is done."""
+    store.execute([["INSERT OR REPLACE INTO _pa_cleaned_state VALUES (?,?,?,?,?)",
+                    [table, key, run_id, _now(), json.dumps(tests or {}, default=str)]],
+                   ["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?", [table, run_id]]], ddl=DDL)
+
+
+def plan(raw_store, cleaned_store, sources: list, project: Path, run_id: str, log=print,
+         wait_s: float | None = None, poll_s: float | None = None) -> tuple:
+    """Which cleaned tables this run builds: ({source: key} to build, [sources read as kept], why)."""
+    build, kept, why = {}, [], {}
+    keys = {sid: built_from(raw_store, sid, project) for sid in sources}
+    pending = list(sources)
+    wait_s = WAIT_S if wait_s is None else wait_s       # read when called: a setting, not a constant
+    poll_s = POLL_S if poll_s is None else poll_s
+    deadline = time.monotonic() + wait_s
+    while pending:
+        done = state(cleaned_store)
+        waiting = []
+        for sid in pending:
+            key = keys[sid]
+            if done.get(sid) == key and cleaned_store.info(sid) is not None:
+                kept.append(sid)
+                continue
+            owner = claim(cleaned_store, sid, key, run_id)
+            if owner == run_id:
+                build[sid] = key
+                why[sid] = ("not built yet" if sid not in done else "absent from the warehouse"
+                            if cleaned_store.info(sid) is None else "its raw table or its declaration changed")
+            else:
+                waiting.append((sid, owner))
+        if not waiting:
+            break
+        if time.monotonic() > deadline:
+            for sid, owner in waiting:                  # the other run never finished: build it here
+                cleaned_store.execute([["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?",
+                                        [sid, owner]]], ddl=DDL)
+            pending = [sid for sid, _ in waiting]
+            deadline = time.monotonic() + wait_s
+            continue
+        log(f"[extract] cleaned.{waiting[0][0]} is being built by run {waiting[0][1]}; waiting for it")
+        time.sleep(poll_s)
+        pending = [sid for sid, _ in waiting]
+    return build, sorted(kept), why

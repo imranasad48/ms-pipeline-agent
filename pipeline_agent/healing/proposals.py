@@ -238,6 +238,7 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
                              "(or --force-drift)")
     if meta.get("runtime"):
         install_runtime_proposal(settings, root, meta["pipeline_id"])
+        install_shared(settings, root, changed)
     else:
         for r in changed:
             shutil.copy2(root / "staging" / r, settings.live_path(r))
@@ -246,6 +247,43 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
     if lifecycle is not None:        # incidents -> applied; the verify job runs the pipeline and re-evaluates
         lifecycle.applied(proposal_id, meta["pipeline_id"], pending=entry.get("decision") == "CONTAIN_PENDING")
     return changed
+
+
+def proven_shared(settings: Settings, root: Path) -> tuple:
+    """The shared sources this (ready, so validated) proposal changes, when its case was allowed to
+    change the shared declaration (a person asked for the treatment): their proof is in validation."""
+    from ..contracts import shared as SH
+    meta = json.loads((root / "case.json").read_text())
+    rel = SH.path(Path("contracts")).as_posix()
+    if rel not in meta.get("live_files", []):
+        return ()
+    try:
+        old, new = SH.declarations(settings.live_path(rel).parent.parent), SH.declarations(root / "staging" / "contracts")
+    except (SH.SharedError, OSError):
+        return ()
+    return tuple(sorted(sid for sid in set(old) | set(new) if old.get(sid) != new.get(sid)))
+
+
+def install_shared(settings: Settings, root: Path, changed: list) -> list:
+    """A proposal a person asked for may change a shared source declaration (proven for every
+    pipeline that reads it, healing/heal.py `shared_proof`): approved once, it is installed here,
+    the previous file kept in the proposal's backup/."""
+    from ..contracts import shared as SH
+    rel = SH.path(Path("contracts")).as_posix()
+    if rel not in changed:
+        return []
+    live = settings.live_path(rel)
+    if live.exists():
+        dst = root / "backup" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(live.read_bytes())
+    live.parent.mkdir(parents=True, exist_ok=True)
+    tmp = live.with_suffix(".yaml.installing")
+    tmp.write_bytes((root / "staging" / rel).read_bytes())
+    tmp.replace(live)
+    from ..generation.job import sync_dbt
+    sync_dbt(live.parent.parent)
+    return [rel]
 
 
 def redefined_names(settings: Settings, proposal_id: str) -> list:
@@ -268,7 +306,8 @@ def install_runtime_proposal(settings: Settings, root: Path, pid: str) -> list:
     from .checks import trial
     rep = validate_staged(root / "staging", pid, contracts, settings.data_root, settings.restricted_files,
                           warehouse=settings.warehouse_db, replacing=pid, python=settings.python,
-                          trial=trial(settings, root / "work", "apply") if settings.workspace_root else None)
+                          trial=trial(settings, root / "work", "apply") if settings.workspace_root else None,
+                          shared_proven=proven_shared(settings, root))
     (root / "apply_validation.txt").write_text(rep.text())
     if rep.compare:
         (root / "apply_compare.json").write_text(json.dumps(rep.compare, indent=1, default=str))

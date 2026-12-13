@@ -34,10 +34,13 @@ from ..runtime import checks as CK
 from ..runtime import context as C
 from ..runtime import incremental as INC
 from ..runtime import metadata as M
+from ..runtime import quarantine as Q
 from ..runtime.landing import Landing
 from ..runtime.pipeline import Pipeline, ValidationFailed
 from ..runtime.sources import NOT_READY, SourceError
 from ..runtime.storage import Changed
+from . import checking as CHK
+from . import cleaned as CL
 from . import engine as E
 from . import project as P
 
@@ -49,7 +52,6 @@ CREATE TABLE IF NOT EXISTS _pa_dbt_lineage (
   pipeline_id TEXT PRIMARY KEY, run_id TEXT, recorded_at TEXT, doc_json TEXT);
 """
 LAND_TRIES = 3
-SAMPLED = 8                                    # failed tests whose offending rows are fetched (each asks dbt once more)
 
 
 class BuildFailed(RuntimeError):
@@ -86,8 +88,18 @@ class DbtPipeline(Pipeline):
         d = self._scratch(loc, run_id) / "dbt"
         return d, P.assemble(d, {self.id: raw}, {self.id: self.folder})
 
-    def _engine(self, loc, run_id) -> E.Engine:
-        return E.engine_for(self.stores(loc), self.id, self._scratch(loc, run_id) / "build")
+    def _engine(self, loc, run_id, kept=()) -> E.Engine:
+        return E.engine_for(self.stores(loc), self.id, self._scratch(loc, run_id) / "build", kept)
+
+    def run_phase(self, phase, run_id, locations=None, origin="airflow", log=print):
+        try:
+            return super().run_phase(phase, run_id, locations, origin, log)
+        except BaseException:
+            try:                                              # a claim on a cleaned table is given up at once
+                CL.release(self.stores(C.for_run(C.resolve(locations), run_id))[K.CLEANED], run_id)
+            except Exception:                                 # noqa: BLE001  (an old claim expires by itself)
+                pass
+            raise
 
     def _fingerprint(self, loc) -> str:
         return self._fp
@@ -106,14 +118,16 @@ class DbtPipeline(Pipeline):
         state = INC.read_state(loc.warehouse, self.id)
         meta = state["meta"]
         asked = request if request and (meta is None or meta.get("request_id") != request["id"]) else None
-        optional = {k: set(v) for k, v in (raw.get("optional_columns") or {}).items()}
+        optional = {k: set(v) for k, v in K.optional_columns(raw).items()}
         files, landed = {}, {}
         for s in raw["sources"]:
             sid = str(s["id"])
             got = self._land(s, asked, run_id, loc, stores[K.RAW], log)
             files[sid], landed[sid] = got["files"], got
+            other = {c: [n] if isinstance(n, str) else list(n) for c, n in (s.get("aliases") or {}).items()}
             for rel, cols in got["columns"]:
-                gone = [c for c in s.get("expected_schema") or {} if c not in cols and c not in optional.get(sid, ())]
+                gone = [c for c in s.get("expected_schema") or {} if c not in cols and c not in optional.get(sid, ())
+                        and not any(n in cols for n in other.get(c, []))]
                 if gone:
                     raise SourceError(f"{sid}: {rel} has no column {gone[0]!r} (columns: {', '.join(map(str, cols))})")
             bad = [f for f in got["files"] if f.status not in ("ok", "empty", INC.REMOVED) and f.status not in NOT_READY]
@@ -124,6 +138,12 @@ class DbtPipeline(Pipeline):
             log(f"[extract] {sid}: {len(got['files'])} file(s), {got['rows']} row(s) in raw as delivered "
                 f"({got['plan']['reason']})"
                 + (f", {len(bad)} not readable: " + ", ".join(f"{f.rel} ({f.status})" for f in bad[:5]) if bad else ""))
+        project = self._scratch(loc, run_id) / "dbt"
+        build, kept, why = CL.plan(stores[K.RAW], stores[K.CLEANED], sorted(files), project, run_id, log)
+        for sid in sorted(build):
+            log(f"[extract] cleaned.{sid} is built by this run: {why[sid]}")
+        if kept:
+            log(f"[extract] read as kept (up to date with raw): {', '.join('cleaned.' + s for s in kept)}")
         changed = INC.changed_files(files, state)
         plan = INC.Plan(INC.FULL, "full", fingerprint=self._fp,
                         new_files=[(sid, f.rel) for sid, f in changed if f.status not in NOT_READY])
@@ -145,9 +165,15 @@ class DbtPipeline(Pipeline):
                     if stores[layer].info(t) is None]
             if gone:
                 plan.reason = f"{gone[0]} is not in the warehouse"
+            elif build:
+                plan.reason = f"cleaned.{sorted(build)[0]} is not up to date with its raw table"
             else:
                 plan.kind, plan.reason = "none", "no file is new or changed since the last load"
+        if plan.kind == "none" and build:
+            CL.release(stores[K.CLEANED], run_id)
+            build = {}
         d = self._scratch(loc, run_id)
+        (d / "cleaned.json").write_text(json.dumps({"build": build, "kept": kept}))
         with open(d / "extract.pkl", "wb") as fh:
             pickle.dump(files, fh, protocol=pickle.HIGHEST_PROTOCOL)
         with open(d / "plan.pkl", "wb") as fh:
@@ -180,14 +206,36 @@ class DbtPipeline(Pipeline):
             M.update_run(loc.warehouse, self.id, run_id, rows_built=0, load_time=M.utc_now())
             return {"rows_built": 0}
         project, made = self._project(loc, raw, run_id)
-        eng = self._engine(loc, run_id)
+        cl = self._cleaned(loc, run_id)
+        eng = self._engine(loc, run_id, cl["kept"])
         eng.start({str(s["id"]): s for s in raw["sources"]}, log)
-        log(f"[transform] dbt builds {self.id} in {eng.name}")
-        out = E.run_dbt(project, ["run"], eng.env(), eng.variables(), log)
-        results = out["results"]
-        self._note_cost(loc, run_id, eng, results, "run")
-        if results is None:
-            raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
+        log(f"[transform] dbt builds {self.id} in {eng.name}"
+            + (f"; it reads {', '.join('cleaned.' + s for s in cl['kept'])} where kept" if cl["kept"] else ""))
+        skip = [P.cleaned_name(s) for s in cl["kept"]]
+        if Q.rules_of(raw):
+            # rows set aside by rule: the cleaned tables first, then the rules on the rows as delivered,
+            # then the pipeline's models, which read the kept rows of those sources
+            results = []
+            if cl["build"]:
+                out = E.run_dbt(project, ["run", "--select", *[P.cleaned_name(s) for s in sorted(cl["build"])]],
+                                eng.env(), eng.variables(), log)
+                self._note_cost(loc, run_id, eng, out["results"], "run")
+                if out["results"] is None:
+                    raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
+                results += out["results"]
+            if not [r for r in results if r.get("status") != "success"]:
+                self._set_aside(loc, raw, run_id, project, log)
+                out = E.run_dbt(project, ["run", "--exclude", "path:models/cleaned"], eng.env(), eng.variables(), log)
+                self._note_cost(loc, run_id, eng, out["results"], "run")
+                if out["results"] is None:
+                    raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
+                results += out["results"]
+        else:
+            out = E.run_dbt(project, ["run", *(["--exclude", *skip] if skip else [])], eng.env(), eng.variables(), log)
+            results = out["results"]
+            self._note_cost(loc, run_id, eng, results, "run")
+            if results is None:
+                raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
         failed = [r for r in results if r.get("status") != "success"]
         for r in results:
             name = str(r.get("unique_id", "")).split(".")[-1]
@@ -202,14 +250,98 @@ class DbtPipeline(Pipeline):
         self._keep_lineage(loc, run_id, project)
         n = eng.rows(K.READY, raw["destination"]["table"]) or 0
         stamp = M.utc_now()
+        tables = dict(made["tables"][self.id])
+        tables[K.CLEANED] = sorted(cl["build"])            # only what this run built is published by it
         with open(self._scratch(loc, run_id) / "built.json", "w") as fh:
-            json.dump({"load_time": stamp, "rows": n, "tables": made["tables"][self.id]}, fh)
+            json.dump({"load_time": stamp, "rows": n, "tables": tables}, fh)
         M.update_run(loc.warehouse, self.id, run_id, rows_built=n, load_time=stamp)
         log(f"[transform] {n} row(s) in {raw['destination']['table']}")
         return {"rows_built": n}
 
-    def _note_cost(self, loc, run_id, eng, results, step: str) -> None:
+    def _set_aside(self, loc, raw, run_id, project: Path, log) -> None:
+        """The contract's quarantine rules on the rows of each source as delivered (the raw table),
+        by the same code as a Python pipeline's (runtime/quarantine.py): the rows they select are
+        left out of the kept-rows model of their source, and kept with their reason and original
+        values for the load; unparseable lines are contained only by a rule that says so."""
+        from types import SimpleNamespace
+
+        from ..runtime.sources import RAW_META, UNPARSED, null_tokens, raw_name
+        rules = Q.rules_of(raw)
+        named, also = {}, {}                                    # raw column -> the declared name a rule uses
+        for s in raw["sources"]:
+            for c in s.get("expected_schema") or {}:
+                named.setdefault(str(s["id"]), {})[raw_name(c)] = c
+            for c, names in (s.get("aliases") or {}).items():   # a column delivered under another name
+                also.setdefault(str(s["id"]), {})[c] = [raw_name(n) for n in ([names] if isinstance(names, str) else names)]
+
+        def record(sid, r, at):
+            rec = {named.get(sid, {}).get(c, c): r[i] for c, i in at.items() if c not in RAW_META and c != UNPARSED}
+            for c, names in also.get(sid, {}).items():
+                if rec.get(c) in (None, ""):
+                    rec[c] = next((rec[n] for n in names if rec.get(n) not in (None, "")), rec.get(c))
+            return rec
+        unparseable = {r["source"] for r in rules if r["rule"] == Q.UNPARSEABLE}
+        wanted = set(P.setaside_sources(raw)) | unparseable
+        for r in rules:                                         # an orphan rule reads its parents' keys
+            wanted |= {p["source"] for p in r.get("parent") or []}
+        rawst = self.stores(loc)[K.RAW]
+        files: dict = {}
+        for sid in sorted(wanted):
+            got = rawst.fetch(sid)
+            cols, rows = got if got is not None else ([], [])
+            at = {c: i for i, c in enumerate(cols)}
+            by: dict = {}
+            for r in rows:
+                by.setdefault((r[at["_source_file"]], r[at["_period"]]), []).append(r)
+            fl = []
+            for (rel, period), rs in sorted(by.items(), key=lambda kv: str(kv[0])):
+                rs.sort(key=lambda r: int(r[at["_row"]] or 0))
+                good = [r for r in rs if UNPARSED not in at or r[at[UNPARSED]] is None]
+                bad = [r for r in rs if UNPARSED in at and r[at[UNPARSED]] is not None]
+                fl.append(SimpleNamespace(
+                    rel=rel, period=period, status="ok", rows=len(good), quarantined=[],
+                    records=[record(sid, r, at) for r in good],
+                    raw_rows=[int(r[at["_row"]]) for r in good],
+                    corrupt=[(int(r[at["_row"]]), r[at[UNPARSED]]) for r in bad] if sid in unparseable else []))
+            files[sid] = fl
+        Q.apply(raw, self._specs(raw), files, null_tokens())
+        aside: dict = {}
+        for sid in P.setaside_sources(raw):
+            rows = {}
+            for f in files.get(sid, []):
+                picked = [f.raw_rows[q["row"]] for q in f.quarantined if q["rule"] != Q.UNPARSEABLE]
+                if picked:
+                    rows[f.rel] = picked
+            aside[sid] = rows
+            (project / "models" / "ready" / self.id / f"{P.kept_name(self.id, sid)}.sql").write_text(
+                P.kept_sql(self.id, sid, rows))
+        outcomes = Q.outcomes(raw, files)
+        M.record_quarantine(loc.warehouse, self.id, run_id, outcomes)
+        for o in outcomes:
+            if o["rows"]:
+                log(f"[transform] quarantine {o['rule_id']} ({o['rule']}): {o['rows']} row(s) of {o['source_id']} "
+                    f"set aside (worst file {o['worst_fraction']:.1%}, bound {o['max_fraction'] or 0:.1%})")
+        with open(self._scratch(loc, run_id) / "quarantine.pkl", "wb") as fh:
+            pickle.dump({"entries": Q.entries(files), "checks": Q.check_results(raw, files),
+                         "contained": sorted(unparseable)}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+
+    def _quarantine(self, loc, run_id) -> dict:
+        try:
+            with open(self._scratch(loc, run_id) / "quarantine.pkl", "rb") as fh:
+                return pickle.load(fh)
+        except OSError:
+            return {"entries": [], "checks": [], "contained": []}
+
+    def _cleaned(self, loc, run_id) -> dict:
+        try:
+            return json.loads((self._scratch(loc, run_id) / "cleaned.json").read_text())
+        except (OSError, ValueError):
+            return {"build": {}, "kept": []}
+
+    def _note_cost(self, loc, run_id, eng, results, step: str, queries: int | None = None) -> None:
         cost = E.cost_of(results)
+        if queries is not None and isinstance(eng, E.WarehouseEngine):
+            cost["queries"] = max(cost["queries"], queries)       # a warehouse was asked (a local engine is not)
         p = self._scratch(loc, run_id) / "cost.json"
         try:
             doc = json.loads(p.read_text())
@@ -243,18 +375,18 @@ class DbtPipeline(Pipeline):
             return []
         project = self._scratch(loc, run_id) / "dbt"
         checks = json.loads((project / "pa_checks.json").read_text())
-        eng = self._engine(loc, run_id)
-        out = E.run_dbt(project, ["test"], eng.env(), eng.variables(), log)
-        results = out["results"]
-        self._note_cost(loc, run_id, eng, results, "test")
-        if results is None:
-            raise BuildFailed("dbt did not run the tests: " + _last_words(out["output"]))
-        rows = {}
-        by_name = {str(r.get("unique_id", "")).split(".")[2] if str(r.get("unique_id", "")).count(".") >= 2 else "": r
-                   for r in results}
-        found = []
-        for name, c in checks.items():
-            r = by_name.get(name)
+        cl = self._cleaned(loc, run_id)
+        # the tests of what this run built: the pipeline's table, and the raw and cleaned tables of
+        # the sources whose cleaned table it built; a table read as kept is not tested again
+        names = sorted(n for n, c in checks.items()
+                       if c["pipeline_id"] == self.id or (c["pipeline_id"] is None and c["table"] in cl["build"]))
+        eng = self._engine(loc, run_id, cl["kept"])
+        answers, results, asked = CHK.run(project, names, eng, log)
+        self._note_cost(loc, run_id, eng, results, "test", asked)
+        rows, found = {}, []
+        for name in names:
+            c, a = checks[name], answers.get(name) or CHK.Answer(status="error", failures=0, sample=[],
+                                                                  message="dbt did not run this test")
             key = (c["layer"], c["table"])
             if key not in rows:
                 try:
@@ -263,57 +395,48 @@ class DbtPipeline(Pipeline):
                 except Exception:                             # noqa: BLE001  (a count is not worth failing a check)
                     rows[key] = None
             n = int(rows[key] or 0)
-            if r is None:
-                found.append(CK.CheckResult(c["check_id"], c["type"], False, n, 0, [],
-                                            "dbt did not run this test", c["description"]))
-                continue
-            status = str(r.get("status"))
-            failing = int(r.get("failures") or 0)
-            passed = status == "pass"
-            msg = "" if passed else (f"{failing} offending row(s)" if status == "fail" else
-                                     f"the test could not run: {str(r.get('message') or '').strip()[:600]}")
-            found.append(CK.CheckResult(c["check_id"], c["type"], passed, n, 0 if passed else failing, [], msg,
-                                        c["description"]))
-        failed_names = [n for n, c in checks.items() if (by_name.get(n) or {}).get("status") == "fail"]
-        # a check on the table as a whole says what is wrong in the one row it selects: those first
-        failed_names.sort(key=lambda n: (checks[n]["type"] not in ("row_count", "columns"), n))
-        if failed_names:
-            samples = self._samples(project, eng, failed_names, log)
-            for name in failed_names:
-                res = next(x for x in found if x.id == checks[name]["check_id"])
-                res.sample = samples.get(name) or []
-                problem = next((s.get("problem") for s in res.sample if isinstance(s, dict) and s.get("problem")), None)
-                if problem:
-                    res.message = str(problem) + (
-                        f" (found {res.sample[0].get('found')}, expected {res.sample[0].get('expected')})"
-                        if res.sample[0].get("found") is not None else "")
+            passed = a["status"] == "pass"
+            msg = ("" if passed else f"{a['failures']} offending row(s)" if a["status"] == "fail" else
+                   f"could not run: {a['message']}"[:700])
+            res = CK.CheckResult(c["check_id"], c["type"], passed, n, 0 if passed else a["failures"],
+                                 list(a["sample"]), msg, c["description"])
+            problem = next((x.get("problem") for x in res.sample if isinstance(x, dict) and x.get("problem")), None)
+            if problem and a["status"] == "fail":
+                res.message = str(problem) + (f" (found {res.sample[0].get('found')}, expected "
+                                              f"{res.sample[0].get('expected')})"
+                                              if res.sample[0].get("found") is not None else "")
+            found.append(res)
+        qa = self._quarantine(loc, run_id)
+        by_id = {c["check_id"]: c for c in checks.values()}
+        layered = {r.id: r.__dict__.copy() for r in found if (by_id.get(r.id) or {}).get("pipeline_id") is None}
+        with open(self._scratch(loc, run_id) / "layer_checks.json", "w") as fh:
+            json.dump(layered, fh, default=str)               # kept with each cleaned table this run publishes
+        cleaned_store = self.stores(loc)[K.CLEANED]
+        for sid in cl["kept"]:                                # a kept table's tests are not run again: their result is
+            for rid, t in sorted(CL.tests_of(cleaned_store, sid).items()):   # the one found when it was built
+                found.append(CK.CheckResult(t["id"], t["type"], bool(t["passed"]), t.get("rows_checked") or 0,
+                                            t.get("failing_rows") or 0, list(t.get("sample") or []),
+                                            (t.get("message") or "") + (f" (found when cleaned.{sid} was built)"
+                                                                        if not t["passed"] else ""),
+                                            t.get("description") or ""))
+        for r in found:                                       # unparseable lines a rule of this contract contains
+            src = r.id.split(".")[1] if r.id.startswith("raw.") and r.id.count(".") >= 2 else None
+            if src in qa["contained"] and not r.passed and not str(r.message).startswith("could not run"):
+                r.passed = True
+                r.message = (f"{r.failed_rows} line(s) that cannot be parsed are set aside by this contract's "
+                             f"quarantine rule (its bound is checked as quarantine_bound)")
+        found += list(qa["checks"])
         for r in found:
             log(CK.format_line(r))
         M.record_checks(loc.warehouse, self.id, run_id, found)
-        bad = [r.id for r in found if not r.passed]
-        log(f"[validate] {len(found) - len(bad)}/{len(found)} checks passed (dbt tests, in the build area)")
-        if bad:
+        broken = [r for r in found if not r.passed and str(r.message).startswith("could not run")]
+        failed = [r for r in found if not r.passed and r not in broken]
+        log(f"[validate] {len(found) - len(failed) - len(broken)}/{len(found)} checks passed "
+            f"(dbt tests, in the build area, {asked} quer{'y' if asked == 1 else 'ies'})")
+        if failed or broken:
             eng.finish()
-            raise ValidationFailed(f"{len(bad)} of {len(found)} checks failed: {', '.join(bad)}")
+            raise ValidationFailed(failure_text(failed, broken, len(found)))
         return found
-
-    def _samples(self, project: Path, eng, names: list, log) -> dict:
-        """Up to SAMPLE offending rows of each failed test: the test's own query, asked again."""
-        out = {}
-        for name in names[:SAMPLED]:
-            sql = next(iter(sorted((project / "target" / "compiled").rglob(f"{name}.sql"))), None)
-            if sql is None:
-                continue
-            try:
-                got = E.run_dbt(project, ["show", "--inline", sql.read_text(), "--limit", str(CK.SAMPLE),
-                                          "--output", "json", "--quiet"], eng.env(), eng.variables(), log, timeout=600)
-                text = got["output"]
-                doc = json.loads(text[text.index("{"):text.rindex("}") + 1])
-                out[name] = [{str(k): (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:80])
-                              for k, v in row.items()} for row in doc.get("show") or []][:CK.SAMPLE]
-            except Exception:                                 # noqa: BLE001  (a sample is evidence, not the verdict)
-                continue
-        return out
 
     # ------------------------------------------------------------ load: publish, table by table
     def _load(self, loc, raw, run_id, log) -> dict:
@@ -329,7 +452,8 @@ class DbtPipeline(Pipeline):
             log(f"[load] nothing to load; {n} row(s) stay in {table}")
         else:
             built = json.loads((d / "built.json").read_text())
-            eng = self._engine(loc, run_id)
+            cl = self._cleaned(loc, run_id)
+            eng = self._engine(loc, run_id, cl["kept"])
             if True:      # a load that fails keeps the build area: Airflow tries the load again, and
                           # the next run of the pipeline clears the area before it builds
                 frames = [(layer, t, eng.frame(layer, t)) for layer in (K.CLEANED, K.READY)
@@ -339,12 +463,14 @@ class DbtPipeline(Pipeline):
                         continue
                     stores[layer].ensure()
                     rows = stores[layer].replace_table(t, frame)
+                    if layer == K.CLEANED and t in cl["build"]:
+                        CL.record(stores[K.CLEANED], t, cl["build"][t], run_id, layer_tests(d, t))
                     log(f"[load] {layer}.{t}: {rows} row(s)")
                 stores[K.READY].ensure()
                 frame = next(f for layer, t, f in frames if (layer, t) == (K.READY, table))
                 frame = self._stamped(frame, ltc, built["load_time"])
-                n = INC.load_full(loc.warehouse, self.id, run_id, table, frame, None, {}, plan, files, [],
-                                  built["load_time"], ltc)
+                n = INC.load_full(loc.warehouse, self.id, run_id, table, frame, None, {}, plan, files,
+                                  self._quarantine(loc, run_id)["entries"], built["load_time"], ltc)
                 log(f"[load] {n} row(s) now in {table}")
             eng.finish()
             M.record_table_state(loc.warehouse, self.id, run_id, table, raw.get("version"))
@@ -353,6 +479,27 @@ class DbtPipeline(Pipeline):
                      finished_at=M.utc_now(), error=None)
         shutil.rmtree(d, ignore_errors=True)
         return {"rows_written": n}
+
+
+def failure_text(failed: list, broken: list, total: int) -> str:
+    """Which checks failed and which could not run, apart (a check that could not run is not a
+    finding about the data: it says what stopped it)."""
+    parts = []
+    if failed:
+        parts.append(f"{len(failed)} of {total} check(s) failed: {', '.join(r.id for r in failed)}")
+    if broken:
+        first = str(broken[0].message)[len("could not run: "):][:300]
+        parts.append(f"{len(broken)} could not run: {', '.join(r.id for r in broken)}" + (f" ({first})" if first else ""))
+    return "; ".join(parts)
+
+
+def layer_tests(scratch: Path, source_id: str) -> dict:
+    """The raw and cleaned tests of one source as this run found them ({check id: result})."""
+    try:
+        doc = json.loads((Path(scratch) / "layer_checks.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in doc.items() if k in (f"raw.{source_id}.{P.RAW_TEST}", f"cleaned.{source_id}.{P.CLEANED_TEST}")}
 
 
 def _last_words(output: str) -> str:

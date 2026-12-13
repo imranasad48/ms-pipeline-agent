@@ -103,6 +103,42 @@ def cleaned_name(source_id: str) -> str:
     return f"cleaned_{source_id}"
 
 
+def _cleaned_name(source_id: str) -> str:
+    return cleaned_name(source_id)
+
+
+def kept_name(pipeline_id: str, source_id: str) -> str:
+    """The model of the rows of a source a pipeline keeps after its quarantine rules (docs/dbt.md):
+    its own models read this instead of the shared cleaned table."""
+    return f"{pipeline_id}__kept__{source_id}"
+
+
+def setaside_sources(raw: dict) -> list:
+    """The sources whose rows this contract's quarantine rules may set aside (not unparseable lines,
+    which never reach the cleaned table)."""
+    return sorted({str(r["source"]) for r in raw.get("quarantine") or []
+                   if isinstance(r, dict) and r.get("rule") != "unparseable" and r.get("source")})
+
+
+def kept_sql(pipeline_id: str, source_id: str, rows: dict | None = None) -> str:
+    """The kept-rows model: the cleaned table without the rows set aside ({file: [_row, ...]})."""
+    head = (f"{{#- Written by the system: the rows of {source_id} that {pipeline_id} keeps after its quarantine "
+            "rules. Do not edit. -#}\n")
+    body = "{{ config(materialized='view') }}\n" + f"select * from {{{{ ref('{cleaned_name(source_id)}') }}}}"
+    cond = [f"(_source_file = {{{{ pa_quote({json.dumps(f)}) }}}} and _row in ({', '.join(str(int(r)) for r in sorted(rs))}))"
+            for f, rs in sorted((rows or {}).items()) if rs]
+    return head + body + (("\nwhere not (\n  " + "\n  or ".join(cond) + "\n)") if cond else "") + "\n"
+
+
+_REF = re.compile(r"""ref\(\s*['"]cleaned_([A-Za-z0-9_]+)['"]\s*\)""")
+
+
+def read_kept(pipeline_id: str, text: str, sources: list) -> str:
+    """A pipeline model with its reads of a source that has quarantine rules turned to the kept rows."""
+    return _REF.sub(lambda m: f"ref('{kept_name(pipeline_id, m.group(1))}')" if m.group(1) in sources else m.group(0),
+                    text)
+
+
 def test_name(owner: str, check_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", f"{owner}__{check_id}")
 
@@ -155,9 +191,12 @@ def problems(raw: dict, folder: Path) -> list:
     return out
 
 
-def _check_test(pid: str, check: dict) -> dict:
+def _check_test(pid: str, check: dict, aside=()) -> dict:
+    """A contract check as a generic dbt test; a source the contract's quarantine rules set rows
+    aside from is read as the rows kept, as the Python runtime counts the rows read."""
     p = dict(check.get("params") or {})
     typ = check["type"]
+    cleaned_name = lambda sid: kept_name(pid, sid) if sid in aside else _cleaned_name(sid)   # noqa: E731
     if typ == "row_count":
         if p.get("equals_rows_of"):
             p["equals_rows_of"] = cleaned_name(p["equals_rows_of"])
@@ -215,6 +254,8 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
     for sid, s in sorted(sources.items()):
         # a column is known in raw and cleaned by its raw name (an identifier in every engine)
         schema = {raw_name(c): str(t) for c, t in (s.get("expected_schema") or {}).items()}
+        aliases = {raw_name(c): [raw_name(n) for n in ([v] if isinstance(v, str) else v)]
+                   for c, v in (s.get("aliases") or {}).items()}
         raw_test, cl_test = test_name(f"raw__{sid}", RAW_TEST), test_name(f"cleaned__{sid}", CLEANED_TEST)
         src_doc["sources"][0]["tables"].append({
             "name": sid, "identifier": "{{ var('pa_raw_prefix', '') }}" + sid,
@@ -222,9 +263,11 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
         (project / "models" / "cleaned" / f"{cleaned_name(sid)}.sql").write_text(
             f"{{#- Written by the system from the declaration of the source {sid}. Do not edit. -#}}\n"
             f"{{{{ config(alias={json.dumps(sid)}) }}}}\n"
-            f"{{{{ pa_cleaned({json.dumps(sid)}, {json.dumps(schema)}) }}}}\n")
+            + (f"{{{{ pa_cleaned({json.dumps(sid)}, {json.dumps(schema)}, {json.dumps(aliases)}) }}}}\n" if aliases else
+               f"{{{{ pa_cleaned({json.dumps(sid)}, {json.dumps(schema)}) }}}}\n"))
         cleaned_doc["models"].append({"name": cleaned_name(sid), "data_tests": [
-            {"pa_types_hold": {"name": cl_test, "arguments": {"source_id": sid, "declared": schema}}}]})
+            {"pa_types_hold": {"name": cl_test, "arguments": {"source_id": sid, "declared": schema,
+                                                              **({"aliases": aliases} if aliases else {})}}}]})
         checks[raw_test] = {"pipeline_id": None, "check_id": f"raw.{sid}.{RAW_TEST}", "type": RAW_TEST, "layer": K.RAW,
                             "table": sid, "description": f"every delivered line of {sid} could be parsed"}
         checks[cl_test] = {"pipeline_id": None, "check_id": f"cleaned.{sid}.{CLEANED_TEST}", "type": CLEANED_TEST,
@@ -239,13 +282,16 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
         out = project / "models" / "ready" / pid
         out.mkdir(parents=True, exist_ok=True)
         ready = ready_tables(raw)
+        aside = setaside_sources(raw)
         for p in model_files(folder):
-            (out / p.name).write_text(p.read_text())
+            (out / p.name).write_text(read_kept(pid, p.read_text(), aside))
+        for sid in aside:                             # the rows kept after the quarantine rules (the run fills it in)
+            (out / f"{kept_name(pid, sid)}.sql").write_text(kept_sql(pid, sid))
         doc = {"version": 2, "models": []}
         for t in ready:
             entry = {"name": t, "config": {"materialized": "table"}}
             if t == dest:
-                tests = [_check_test(pid, c) for c in raw.get("validation_checks") or [] if c["type"] in GENERIC]
+                tests = [_check_test(pid, c, aside) for c in raw.get("validation_checks") or [] if c["type"] in GENERIC]
                 if tests:
                     entry["data_tests"] = tests
             doc["models"].append(entry)
@@ -257,7 +303,8 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
             checks[name] = {"pipeline_id": pid, "check_id": str(c["id"]), "type": str(c["type"]), "layer": K.READY,
                             "table": dest, "description": str(c.get("description") or "")}
             if c["type"] == "custom":
-                (project / "tests" / f"{name}.sql").write_text((folder / "tests" / f"{c['id']}.sql").read_text())
+                (project / "tests" / f"{name}.sql").write_text(
+                    read_kept(pid, (folder / "tests" / f"{c['id']}.sql").read_text(), aside))
         tables[pid] = K.tables(raw)
     (project / "pa_checks.json").write_text(json.dumps(checks, indent=1, sort_keys=True))
     return {"checks": checks, "tables": tables, "fingerprint": fingerprint(project)}

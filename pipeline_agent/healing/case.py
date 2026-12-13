@@ -61,6 +61,19 @@ class Case:
         return contract_rel(self.pipeline_id, self.runtime)
 
     @property
+    def dbt(self) -> bool:
+        """A dbt pipeline (its contract says ``kind: dbt``): its models and tests are staged with it."""
+        if not self.runtime:
+            return False
+        import yaml
+        for root in (self.originals, self.staging):
+            try:
+                return (yaml.safe_load((root / self.contract_rel).read_text()) or {}).get("kind") == "dbt"
+            except OSError:
+                continue
+        return False
+
+    @property
     def staging(self) -> Path:
         return self.root / "staging"
 
@@ -171,6 +184,14 @@ def build_scoped_root(settings: Settings, det_manifest, day: dt.date,
             "copied": sorted(copied), "quarantined": sorted(set(quarantined))}
 
 
+def asked_for(incident: dict) -> bool:
+    """Did a person ask for a treatment of this incident (``observed_json.instruction``)?"""
+    try:
+        return bool((json.loads(incident.get("observed_json") or "{}") or {}).get("instruction"))
+    except (TypeError, ValueError):
+        return False
+
+
 def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = None) -> Case:
     """Create proposals/<id>/ with originals, staged copies, scoped data and raw evidence.
     ``incident_id``: one id, or the ids of every incident the heal covers (one pipeline, one source
@@ -193,6 +214,14 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
         live.add(f"pipelines/{pid}/pipeline.py")
         if settings.live_path(f"pipelines/{pid}/__init__.py").exists():
             live.add(f"pipelines/{pid}/__init__.py")
+        from ..contracts import kinds as K
+        if K.is_dbt(raw_manifest):
+            # a dbt pipeline is its models and its custom checks (pipeline.py is one fixed line): the
+            # staging copy holds them, and they are what a FIX may change, with the contract
+            folder = settings.live_path(f"pipelines/{pid}")
+            for sub in ("models", "tests"):
+                for f in sorted((folder / sub).glob("*.sql")) if (folder / sub).is_dir() else []:
+                    live.add(f"pipelines/{pid}/{sub}/{f.name}")
     else:
         steps = []
         for s in raw_manifest["steps"]:
@@ -203,6 +232,12 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
             init = Path(s["file"]).parent / "__init__.py"
             if settings.live_path(init).exists():
                 live.add(str(init))
+    if runtime and any(asked_for(t) for t in targets):
+        # a person asked for this treatment (e.g. "load it"): the shared declaration of a source the
+        # pipeline reads may change with it, proven for every pipeline that reads the source (heal.py)
+        import yaml
+        if SH.references(yaml.safe_load(mpath.read_text()) or {}) and SH.path(mpath.parent).is_file():
+            live.add(SH.path(Path(manifest_rel).parent).as_posix())
     if not settings.include_manifest:      # ablation: the agent never sees (or edits) the manifest
         live.discard(manifest_rel)
     live_files = sorted(live)

@@ -41,6 +41,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from ..contracts import kinds as K
 from . import checks as CK
 from . import context as C
 from . import holds as H
@@ -265,7 +266,7 @@ class Pipeline:
 
     def _build(self, raw, files, as_read=None, loader=None) -> tuple:
         """Call the transform on these files: (the table, the read options it used)."""
-        sources = Sources(self._specs(raw), files, null_tokens(), as_read, optional=raw.get("optional_columns"),
+        sources = Sources(self._specs(raw), files, null_tokens(), as_read, optional=K.optional_columns(raw),
                           loader=loader)
         table = self._transform_fn(sources)
         if not isinstance(table, pd.DataFrame):
@@ -441,7 +442,7 @@ class Pipeline:
                 if not memo:
                     memo.append(self._whole(loc, raw, files, built, state, loader))
                 return memo[0]
-        ctx = CheckContext(Sources(specs, files, tokens, as_read, optional=raw.get("optional_columns"),
+        ctx = CheckContext(Sources(specs, files, tokens, as_read, optional=K.optional_columns(raw),
                                    loader=loader), files,
                            raw["destination"].get("load_time_column"), self.custom_checks)
         declared = list(raw.get("validation_checks") or [])

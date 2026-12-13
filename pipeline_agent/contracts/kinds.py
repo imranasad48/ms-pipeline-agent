@@ -22,6 +22,19 @@ def is_dbt(raw: dict) -> bool:
     return kind_of(raw) == DBT
 
 
+def optional_columns(raw: dict, key: str = "optional_columns") -> dict:
+    """{source id: [column, ...]} a file of the source may lack (``key="ignored_columns"``: columns
+    the pipeline does not load): what the contract lists at its top level, and what a source's own
+    declaration lists (a shared declaration says it once for every pipeline that reads the source)."""
+    out = {str(k): list(v or []) for k, v in (raw.get(key) or {}).items()} if isinstance(raw.get(key), dict) else {}
+    if key == "optional_columns":
+        for s in raw.get("sources") or []:
+            if isinstance(s, dict) and s.get("id") and isinstance(s.get(key), list):
+                have = out.setdefault(str(s["id"]), [])
+                have += [c for c in s[key] if c not in have]
+    return out
+
+
 def source_ids(raw: dict) -> list:
     return [str(s["id"]) for s in (raw or {}).get("sources") or [] if isinstance(s, dict) and s.get("id")]
 

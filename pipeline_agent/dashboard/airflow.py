@@ -262,16 +262,27 @@ class AirflowCLI:
         raise AirflowError("no result from the Airflow helper")
 
     # ------------------------------------------------------------ operations
-    def is_available(self) -> tuple[bool, str]:
-        try:
-            with urllib.request.urlopen(self.health_url, timeout=3) as r:
-                h = json.loads(r.read().decode())
-        except Exception:
-            return False, NOT_RUNNING
-        bad = [k for k in ("metadatabase", "scheduler") if (h.get(k) or {}).get("status") != "healthy"]
-        if bad:
-            return False, f"Airflow is up but its {' and '.join(bad)} is not healthy. {NOT_RUNNING}"
-        return True, ""
+    def is_available(self, patience_s: float = 90.0) -> tuple[bool, str]:
+        """Is Airflow up and healthy? An Airflow that is busy (a slow answer, a scheduler whose
+        heartbeat is late while tasks run) is asked again for up to ``patience_s``; one that refuses
+        the connection is down, and that is said at once (brief T2: busy is not down)."""
+        until = time.monotonic() + patience_s
+        while True:
+            try:
+                with urllib.request.urlopen(self.health_url, timeout=10) as r:
+                    h = json.loads(r.read().decode())
+            except Exception as ex:                                 # noqa: BLE001
+                refused = isinstance(getattr(ex, "reason", ex), ConnectionRefusedError) or isinstance(ex, ConnectionRefusedError)
+                if refused or time.monotonic() + 5 > until:
+                    return False, NOT_RUNNING
+                time.sleep(5)
+                continue
+            bad = [k for k in ("metadatabase", "scheduler") if (h.get(k) or {}).get("status") != "healthy"]
+            if not bad:
+                return True, ""
+            if time.monotonic() + 5 > until:
+                return False, f"Airflow is up but its {' and '.join(bad)} is not healthy. {NOT_RUNNING}"
+            time.sleep(5)
 
     def parse(self, dag_id: str, sync: bool = False) -> dict:
         """Parse pipelines/<dag_id>_dag.py with Airflow's own DagBag in the container (import errors,
@@ -345,20 +356,49 @@ def failed_task(af, dag_id: str, run_id: str, info: dict | None = None) -> tuple
         return None, f"(could not read the task log: {ex})"
 
 
+BUSY_WAIT_S = 15.0                     # between two questions to an Airflow that did not answer
+
+
+def patient(call, deadline: float, log=print, what: str = "Airflow", wait_s: float | None = None):
+    """``call()``, asked again while Airflow does not answer (busy, a timeout, its database locked)
+    until the deadline; the last error is raised then. An answer that is an error is not retried:
+    only a call that raised."""
+    wait_s = BUSY_WAIT_S if wait_s is None else wait_s
+    n = 0
+    while True:
+        try:
+            return call()
+        except Exception as ex:                                       # noqa: BLE001
+            n += 1
+            if time.monotonic() + wait_s > deadline:
+                raise
+            first = (str(ex).strip().splitlines() or [type(ex).__name__])[-1][:160]
+            log(f"airflow: {what} did not answer ({first}); asking again in {wait_s:.0f}s (attempt {n + 1})")
+            time.sleep(wait_s)
+
+
 def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancelled=lambda: False,
-                poll_s: float = 5.0, on_unpaused=lambda: None) -> dict:
+                poll_s: float = 5.0, on_unpaused=lambda: None, leave_running: bool = False) -> dict:
     """wait parsed -> catchup check -> unpause -> trigger -> poll. Returns
     {ok, outcome: success|failed|cancelled|timeout, error, state, failed_task, log_tail, schedule, catchup,
      unpaused}. On any unsuccessful end the DAG is paused again, but only if this call unpaused it:
-    a pipeline that was already active stays active when a run started by hand fails."""
+    a pipeline that was already active stays active when a run started by hand fails. With
+    leave_running (enabling a pipeline that stays installed), a run still queued or running at the
+    time limit is left for Airflow to finish rather than stranded by a pause; a job that rolls its
+    files back pauses, as before."""
     res = {"ok": False, "outcome": "failed", "error": "", "state": None, "failed_task": None, "log_tail": "",
            "schedule": None, "catchup": None, "unpaused": False}
 
     def stop(outcome, error):
         res.update(outcome=outcome, error=error)
+        if leave_running and res["unpaused"] and outcome == "timeout" and res.get("state") in ("queued", "running"):
+            # pausing now would strand the run it started (a paused DAG's tasks are not scheduled)
+            log(f"airflow: DAG '{dag_id}' left active: its run is still {res['state']} and Airflow will finish it")
+            res["left_active"] = True
+            return res
         if res["unpaused"]:
             try:
-                af.pause(dag_id)
+                patient(lambda: af.pause(dag_id), max(deadline, time.monotonic() + 120), log, "pausing")
                 log(f"airflow: DAG '{dag_id}' paused again")
             except Exception as ex:
                 res["error"] += f" | could not pause the DAG: {ex}"
@@ -411,20 +451,28 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
         if x:
             return stop(*x)
         # 3. unpause, 4. trigger
-        was_paused = bool((af.dag_info(dag_id) or {}).get("paused", True))
+        was_paused = bool((patient(lambda: af.dag_info(dag_id), deadline, log, "the DAG's state") or {}).get("paused", True))
         if was_paused:
-            af.unpause(dag_id)
+            patient(lambda: af.unpause(dag_id), deadline, log, "unpausing")
             res["unpaused"] = True         # only then is it paused again when the run does not succeed
             on_unpaused()
             log(f"airflow: DAG '{dag_id}' unpaused (it now runs on its schedule)")
         else:
             log(f"airflow: DAG '{dag_id}' is already active (it stays on its schedule whatever this run does)")
-        af.trigger(dag_id, run_id)
+        def trigger():
+            try:
+                af.trigger(dag_id, run_id)
+            except Exception:
+                # a trigger that timed out may still have made the run: asking again would be refused
+                if (af.run(dag_id, run_id) or {}).get("state"):
+                    return
+                raise
+        patient(trigger, deadline, log, "the trigger")
         log(f"airflow: triggered run {run_id}")
         # 5. poll
         last = None
         while True:
-            info = af.run(dag_id, run_id)
+            info = patient(lambda: af.run(dag_id, run_id), deadline, log, "the run's state")
             st = info.get("state")
             if st != last:
                 log(f"airflow: run {run_id} is {st or 'not created yet'}")
@@ -445,6 +493,62 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
             time.sleep(poll_s)
     except Exception as ex:
         return stop("failed", f"Airflow error: {ex}")
+
+
+def enable_all(af, targets: list, stamp: str, deadline: float, parallel: int = 4, log=lambda p, t: None,
+               say=print, poll_s: float = 5.0) -> dict:
+    """Unpause and first-run every pipeline (``parallel`` at a time); then a first run that failed
+    for want of room (Airflow busy, a task killed beside the others) is tried again, one pipeline at
+    a time, while time is left. A pipeline that fails on its own data or code fails again and says
+    why. {pipeline: orchestrate's result, with "run_id"}."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(pid, run_id):
+        res = orchestrate(af, pid, run_id, deadline, log=lambda t, p=pid: log(p, t), poll_s=poll_s,
+                          leave_running=True)
+        res["run_id"] = run_id
+        return pid, res
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=max(1, parallel)) as ex:
+        for pid, res in ex.map(lambda p: one(p, f"pa_enable__{stamp}"), targets):
+            results[pid] = res
+    again = [p for p in targets if retry_worth(results[p])]
+    if again and time.monotonic() < deadline:
+        say(f"\ntrying again, one at a time: {', '.join(again)}")
+        for n, pid in enumerate(again):
+            if time.monotonic() >= deadline:
+                break
+            results[pid] = one(pid, f"pa_enable__{stamp}_again")[1]
+            results[pid]["tried"] = 2
+    return results
+
+
+def retry_worth(res: dict) -> bool:
+    """A first run worth one more try: Airflow did not answer, or a task was killed from outside
+    (the machine was short of memory while other pipelines ran) rather than failing on its own."""
+    if res.get("ok") or res.get("left_active"):
+        return False
+    text = f"{res.get('error', '')}\n{res.get('log_tail', '')}"
+    return (str(res.get("error", "")).startswith("Airflow error") or "return code -9" in text
+            or "exited with return code -" in text or "killed" in text.lower())
+
+
+def not_enabled_words(res: dict) -> str:
+    """Why a pipeline is not enabled, plainly."""
+    if res.get("left_active"):
+        return ("it IS active, but its first run had not finished when the time ran out; Airflow will finish it "
+                "(see `pa pipelines list` later)")
+    if str(res.get("error", "")).startswith("nothing was loaded"):
+        return f"its first run ended but {res['error'][:300]}; the DAG stays active"
+    tail = str(res.get("log_tail", ""))
+    if "return code -9" in tail:
+        return (f"its first run was killed at task '{res.get('failed_task')}' (signal 9: usually out of memory), "
+                + ("also when tried alone; " if res.get("tried") == 2 else "") + "it was paused again")
+    if res.get("outcome") == "timeout":
+        return "the time limit was reached before its first run started; it was paused again"
+    return f"{res.get('error', 'its first run failed')[:300]}; it was paused again"
+
 
 
 # ---------------------------------------------------------------- run-state snapshot

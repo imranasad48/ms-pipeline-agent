@@ -118,7 +118,13 @@ def test_a_failing_test_publishes_nothing(rig):
     assert res["results"]["validate:keys_present"] == "pass"       # every test ran: no short-circuit
     assert snapshot(rig) == live                                   # cleaned and ready are as they were
     run = M.latest_run(rig.loc.warehouse, "trips")
-    assert run["status"] == "failed" and "2 of 12 checks failed" in run["error"]
+    # the tests of what this run built: the ready table's 8 and the raw and cleaned tables of rides;
+    # dock_feed did not change, so its tables were read as kept and not tested again: the run reports
+    # what their tests found when they were built (brief T2)
+    assert run["status"] == "failed" and "2 of 12 check(s) failed" in run["error"]
+    assert "validate:raw.rides.lines_parsed" in res["results"]
+    kept = next(c for c in run["checks"] if c["check_id"] == "cleaned.dock_feed.types_hold")
+    assert kept["passed"]
     unique = next(c for c in run["checks"] if c["check_id"] == "ride_ref_unique")
     assert unique["failing_rows"] == 2 and len(json.loads(unique["sample_json"])) == 2
     assert {r["ride_ref"] for r in json.loads(unique["sample_json"])} == {rig.source.ride_rows(D(1))[0]["ride_ref"]}

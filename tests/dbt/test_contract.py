@@ -39,8 +39,11 @@ def test_what_a_dbt_contract_may_not_say():
     raw = contract()
     raw["destination"]["mode"] = "incremental"
     assert "a dbt pipeline builds whole tables" in errors(raw)
-    raw = contract(quarantine=[{"id": "q", "source": "rides", "rule": "null", "columns": ["dock_to"], "max_fraction": 0.5}])
-    assert "quarantine: is not available for a dbt pipeline" in errors(raw)
+    # brief T2: a dbt pipeline may set rows aside by rule like a Python one, under the same rules
+    ok = contract(quarantine=[{"id": "q", "source": "rides", "rule": "null", "column": "dock_to", "max_fraction": 0.5}])
+    assert "quarantine" not in errors(ok), errors(ok)
+    bad = contract(quarantine=[{"id": "q", "source": "rides", "rule": "null", "column": "dock_to"}])
+    assert "quarantine[0]: missing required field 'max_fraction'" in errors(bad)
     python = yaml.safe_load((FIX / "trips.yaml").read_text())
     python["models"] = {"ready": ["trips"]}
     assert "models: only for a dbt pipeline" in errors(python)
