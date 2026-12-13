@@ -100,7 +100,7 @@ def test_what_a_table_level_check_says(both):
     assert dbt["k_columns_order"]["message"].startswith("order ")
 
 
-def pings(tmp_path, spoil):
+def pings(tmp_path, spoil, quarantine=None):
     """A dbt pipeline over a source read line by line (the fixture's telemetry), three days of it."""
     from tests.bikeshare.world import Bikeshare
     world = Bikeshare(tmp_path / "all").build()
@@ -117,6 +117,8 @@ def pings(tmp_path, spoil):
            "orchestration": {"schedule": "@daily", "start_date": "2027-03-01"},
            "destination": {"table": "pings"},
            "validation_checks": [{"id": "has_rows", "type": "row_count", "params": {"min": 1}}]}
+    if quarantine:
+        raw["quarantine"] = quarantine
     assert validate_contract(raw) == [], validate_contract(raw)
     (tmp_path / "contracts").mkdir()
     (tmp_path / "contracts" / "pings.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
@@ -155,3 +157,18 @@ def test_a_value_of_the_wrong_type_fails_a_test_on_cleaned(tmp_path):
     assert not c["passed"] and c["failing_rows"] == 2
     assert checks["raw.telemetry.lines_parsed"]["passed"]
     assert res["results"]["step:load"] == "skipped"
+
+
+def test_a_line_a_rule_contains_is_set_aside_and_the_rest_loads(tmp_path):
+    """An `unparseable` rule on a dbt pipeline (brief T2: seen as a crash of the validate step on the
+    supply-chain copy, so the agent could not prove a containment)."""
+    def spoil(path):
+        lines = path.read_text().splitlines()
+        lines[4] = '{"ping_ref": "P1", "bike_ref": '
+        path.write_text("\n".join(lines) + "\n")
+    rule = [{"id": "bad_lines", "source": "telemetry", "rule": "unparseable", "max_fraction": 0.05}]
+    res, checks, log = pings(tmp_path, spoil, quarantine=rule)
+    assert res["results"]["step:load"] == "pass", res.get("errors")
+    c = checks["raw.telemetry.lines_parsed"]
+    assert c["passed"] and c["message"].startswith("1 line(s) that cannot be parsed are set aside")
+    assert checks["quarantine_bound:bad_lines"]["passed"]

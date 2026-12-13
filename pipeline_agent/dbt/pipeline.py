@@ -438,7 +438,7 @@ class DbtPipeline(Pipeline):
             src = r.id.split(".")[1] if r.id.startswith("raw.") and r.id.count(".") >= 2 else None
             if src in qa["contained"] and not r.passed and not str(r.message).startswith("could not run"):
                 r.passed = True
-                r.message = (f"{r.failed_rows} line(s) that cannot be parsed are set aside by this contract's "
+                r.message = (f"{r.failing_rows} line(s) that cannot be parsed are set aside by this contract's "
                              f"quarantine rule (its bound is checked as quarantine_bound)")
         found += list(qa["checks"])
         for r in found:
