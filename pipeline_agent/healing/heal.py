@@ -275,10 +275,36 @@ def output_checks(settings: Settings, case: Case, tag: str) -> dict:
     tokens = tuple(settings.detection_config()["nulls"]["null_tokens"])
     out = {}
     for t in case.targets or [case.incident]:
-        st = T.output_status(t, _trial(settings, case.work, tag), table, tokens)
+        st = T.output_status(t, _trial(settings, case.work, tag), table, tokens, parent_keys=_parent_keys(settings, case, t))
         if st is not None:
             out[f"output:{t['source_id']}:{t['check_id']}"] = st
     return out
+
+
+def _parent_keys(settings: Settings, case: Case, incident: dict):
+    """The keys of the parent(s) an orphan finding names, read as detection reads them for the
+    case's day (None when it is not an orphan finding, or the parents cannot be read reliably)."""
+    cid = str(incident.get("check_id") or "")
+    if not cid.startswith("referential.orphan:") or "->" not in cid:
+        return None
+    try:
+        from ..detection.checks import referential as R
+        from ..detection.checks.context import Context
+        from ..detection.manifest import load_manifests, sources_by_id
+        cfg = settings.detection_config()
+        specs = sources_by_id(load_manifests(settings.contracts_dir or settings.repo_root / "manifests", cfg))
+        child = specs[incident["source_id"]]
+        ctx = Context(settings.data_root, settings.warehouse_db, cfg)
+        keys = set()
+        for part in cid.split("->", 1)[1].split("|"):
+            sid, col = part.rsplit(".", 1)
+            k, ok = R._parent_keys(specs[sid], col, case.day, ctx, ctx.cfg(child)["referential"])
+            if not ok:
+                return None
+            keys |= k
+        return keys or None
+    except Exception:                                          # noqa: BLE001  (then the strict reading)
+        return None
 
 
 def contract_only(settings: Settings, case: Case) -> bool:

@@ -142,11 +142,25 @@ def triage(settings, case, baseline: dict, run_pipeline) -> dict:
 
 
 # ------------------------------------------------------------------ a finding on the destination
-def output_status(incident: dict, db: Path, table: str, tokens=()) -> str | None:
+def _as_delivered(v) -> str:
+    """A value as text, exactly (a whole number read as a float is the number); padding kept."""
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def output_status(incident: dict, db: Path, table: str, tokens=(), parent_keys=None) -> str | None:
     """A finding's row rule evaluated on a destination table: FAIL when it selects a row, PASS when
     it selects none, None when the rule cannot be evaluated there (no rule, or its columns are not
     in the table). An orphan rule looks for its values in every column; the others need the
-    columns they name."""
+    columns they name.
+
+    An orphan value is the value as delivered (detection compares it exactly). A delivered value
+    with padding around it and the same value without the padding are one value to the row rule,
+    so on a destination they cannot tell a key that was cleaned from one that was not: given the
+    parent's keys (``parent_keys``), a value that is a listed orphan without its padding fails
+    only when it is not a parent key; without them it fails (brief T2: a correct fix of padded keys
+    could not be proven)."""
     rule = rule_of(incident)
     got = table_rows(db, table)
     if rule is None or got is None or rule["rule"] not in RR.ROW_RULES:
@@ -155,8 +169,20 @@ def output_status(incident: dict, db: Path, table: str, tokens=()) -> str | None
     if rule["rule"] == "orphan":
         if rule.get("values") is None:
             return None
-        listed = {RR._key(v) for v in rule["values"]}
-        return FAIL if any(v is not None and RR._key(v) in listed for r in rows for v in r) else PASS
+        if parent_keys is None:
+            listed = {RR._key(v) for v in rule["values"]}
+            return FAIL if any(v is not None and RR._key(v) in listed for r in rows for v in r) else PASS
+        exact = {_as_delivered(v) for v in rule["values"]}
+        unpadded = {RR._key(v) for v in rule["values"]} - exact
+        known = {_as_delivered(k) for k in parent_keys}
+        for r in rows:
+            for v in r:
+                if v is None:
+                    continue
+                e = _as_delivered(v)
+                if e in exact or (e in unpadded and e not in known):
+                    return FAIL
+        return PASS
     need = {"out_of_range": [rule.get("column")], "null": [rule.get("column")],
             "frozen_run": [*(rule.get("columns") or []), rule.get("entity_column"), rule.get("time_column")],
             "repeat": rule.get("key") or [], "padded": [rule.get("column")],
