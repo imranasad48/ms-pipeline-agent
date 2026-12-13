@@ -265,8 +265,21 @@ class DbtPipeline(Pipeline):
         values for the load; unparseable lines are contained only by a rule that says so."""
         from types import SimpleNamespace
 
-        from ..runtime.sources import RAW_META, UNPARSED, null_tokens, raw_name
+        from ..runtime.sources import RAW_META, UNPARSED, null_tokens, parse_file, raw_name
         rules = Q.rules_of(raw)
+        specs, tokens = self._specs(raw), null_tokens()
+
+        def as_read(sid, rel, period, good, at):
+            """The rows of one delivered file as a Python pipeline reads them (the shared reader, so
+            values have the types the reader gives), matched in order to the raw rows; the raw text
+            when the file is no longer there or no longer what was landed."""
+            try:
+                fr = parse_file(specs[sid], loc.data_root, rel, period, tokens)
+                if fr.status in ("ok", "truncated") and len(fr.records) == len(good):
+                    return [dict(r) for r in fr.records]
+            except Exception:                                   # noqa: BLE001  (the raw rows still say it)
+                pass
+            return [record(sid, r, at) for r in good]
         named, also = {}, {}                                    # raw column -> the declared name a rule uses
         for s in raw["sources"]:
             for c in s.get("expected_schema") or {}:
@@ -300,7 +313,7 @@ class DbtPipeline(Pipeline):
                 bad = [r for r in rs if UNPARSED in at and r[at[UNPARSED]] is not None]
                 fl.append(SimpleNamespace(
                     rel=rel, period=period, status="ok", rows=len(good), quarantined=[],
-                    records=[record(sid, r, at) for r in good],
+                    records=as_read(sid, rel, period, good, at),
                     raw_rows=[int(r[at["_row"]]) for r in good],
                     corrupt=[(int(r[at["_row"]]), r[at[UNPARSED]]) for r in bad] if sid in unparseable else []))
             files[sid] = fl

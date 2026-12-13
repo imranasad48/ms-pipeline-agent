@@ -90,3 +90,25 @@ def test_a_rule_that_selects_nothing_changes_nothing(tmp_path):
     res = rig.run()
     assert res["results"]["step:load"] in ("pass", "skipped")
     assert rig.table("ready", "trips", without=(LTC,)) == plain and _quarantine(rig) == []
+
+
+def test_the_rows_set_aside_keep_the_values_the_reader_gives_as_on_a_python_pipeline(tmp_path):
+    """A JSON source whose reader gives numbers: the originals kept for the rows set aside are what a
+    Python pipeline keeps (the shared reader's values), not the text the raw layer stores (brief T2:
+    seen as a CONTAIN whose quarantine "is not exactly the damaged records" on the supply-chain copy)."""
+    rig = DbtRig(tmp_path, days=DAYS)
+    recs = rig.source.dock_records(D(1))
+    for r in recs[:2]:
+        r["free_slots"] = -1
+    rig.source.write_docks(D(1), recs)
+    rig.arrive(D(1), ("dock_feed",))
+    rule = {"id": "negative_slots", "source": "dock_feed", "rule": "out_of_range", "column": "free_slots",
+            "min": 0, "max_fraction": 0.5}
+    rig.edit(lambda raw: raw.update(quarantine=[rule]))
+    res = rig.run()
+    assert res["results"]["step:load"] == "pass", res.get("errors")
+    _ref_rule(rig, [rule])
+    assert same_as_python(rig)
+    mine, ref = _quarantine(rig), _quarantine(rig, rig.ref.warehouse)
+    assert len(mine) == 2 and [r[:4] + (r[6],) for r in mine] == [r[:4] + (r[6],) for r in ref]
+    assert json.loads(mine[0][6])["free_slots"] == -1                # a number, as the reader gives it
