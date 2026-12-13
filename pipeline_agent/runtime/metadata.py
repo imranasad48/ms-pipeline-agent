@@ -162,6 +162,40 @@ def record_checks(db: Path, pid: str, run_id: str, results: list) -> None:
          [len(results), sum(not r.passed for r in results), pid, run_id]]])
 
 
+def carried_checks(db, pid: str) -> tuple:
+    """(run id, [CheckResult]) of the load that built the table a pipeline serves now: what a run that
+    had nothing new to build reports, marked as carried from that run (brief T2). (None, []) when no
+    load is recorded."""
+    from .checks import CheckResult
+    st = storage(db)
+    if not st.exists():
+        return None, []
+
+    def q(con):
+        have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"_pa_table_states", "_pa_check_results"} <= have:
+            return None, []
+        row = con.execute("SELECT run_id FROM _pa_table_states WHERE pipeline_id=? ORDER BY recorded_at DESC, "
+                          "rowid DESC LIMIT 1", (pid,)).fetchone()
+        if row is None:
+            return None, []
+        rows = con.execute("SELECT check_id, check_type, passed, rows_checked, failing_rows, sample_json, message, "
+                           "description FROM _pa_check_results WHERE pipeline_id=? AND run_id=?",
+                           (pid, row[0])).fetchall()
+        return row[0], rows
+    rid, rows = st.read(q)
+    out = []
+    for cid, typ, ok, n, bad, sample, msg, desc in rows:
+        try:
+            sample = json.loads(sample or "[]")
+        except ValueError:
+            sample = []
+        out.append(CheckResult(id=cid, type=typ, passed=bool(ok), rows_checked=int(n or 0), failing_rows=int(bad or 0),
+                               sample=sample, message=(f"{msg} " if msg else "") + f"(carried: nothing new since run {rid}, "
+                               "which validated this table)", description=desc or ""))
+    return rid, out
+
+
 def record_quarantine(db: Path, pid: str, run_id: str, outcomes: list) -> None:
     """Rows set aside per rule in this run (runtime/quarantine.py `outcomes`)."""
     _exec(db, [

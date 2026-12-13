@@ -420,9 +420,11 @@ class Pipeline:
         plan, state = self._load_plan(loc, run_id)
         table = built["table"]
         if plan.kind == "none":
-            log(f"[validate] nothing was built ({plan.reason}): the table stays as it was validated")
-            M.record_checks(loc.warehouse, self.id, run_id, [])
-            return []
+            rid, carried = M.carried_checks(loc.warehouse, self.id)
+            log(f"[validate] nothing was built ({plan.reason}): the table stays as it was validated"
+                + (f"; the {len(carried)} check(s) of run {rid}, which built it, are carried" if carried else ""))
+            M.record_checks(loc.warehouse, self.id, run_id, carried)
+            return carried
         files = self._load_extract(loc, run_id)
         opts = self._scratch(loc, run_id) / "read_options.pkl"
         as_read = {}

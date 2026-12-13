@@ -383,9 +383,11 @@ class DbtPipeline(Pipeline):
     def _validate(self, loc, raw, run_id, log) -> list:
         plan, _state = self._load_plan(loc, run_id)
         if plan.kind == "none":
-            log(f"[validate] nothing was built ({plan.reason}): the tables stay as they were validated")
-            M.record_checks(loc.warehouse, self.id, run_id, [])
-            return []
+            rid, carried = M.carried_checks(loc.warehouse, self.id)
+            log(f"[validate] nothing was built ({plan.reason}): the tables stay as they were validated"
+                + (f"; the {len(carried)} check(s) of run {rid}, which built them, are carried" if carried else ""))
+            M.record_checks(loc.warehouse, self.id, run_id, carried)
+            return carried
         project = self._scratch(loc, run_id) / "dbt"
         checks = json.loads((project / "pa_checks.json").read_text())
         cl = self._cleaned(loc, run_id)

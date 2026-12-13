@@ -325,7 +325,9 @@ class Worker:
             self._verify_failed(job, proposal, "the re-evaluated periods are not clean: "
                                       + ", ".join(f"{i['source_id']} {i['period']} {i['check_id']}" for i in new[:5]))
             return
-        checks = f"{run['checks_total']} validation checks passed" if run else "the run succeeded"
+        carried = bool(run and run.get("checks_total") and run.get("carried") == run.get("checks_total"))
+        checks = ("nothing new to build; the checks of the load that built the table are carried" if carried else
+                  f"{run['checks_total']} validation checks passed" if run else "the run succeeded")
         proven = self._proven(proposal, pid)
         self.life.verify_finished(job, True, f"Airflow run {run_id} succeeded ({checks}); "
                                   f"{len(units)} source period(s) re-evaluated with nothing new"
@@ -357,8 +359,10 @@ class Worker:
     def _run_record(self, pid: str, run_id: str) -> dict | None:
         try:
             return self.ws.storage.read(lambda con: (lambda r: dict(zip(
-                ("status", "checks_total", "checks_failed"), r)) if r else None)(con.execute(
-                    "SELECT status, checks_total, checks_failed FROM _pa_runs WHERE pipeline_id=? AND run_id=?",
+                ("status", "checks_total", "checks_failed", "carried"), r)) if r else None)(con.execute(
+                    "SELECT status, checks_total, checks_failed, (SELECT COUNT(*) FROM _pa_check_results c WHERE "
+                    "c.pipeline_id=r.pipeline_id AND c.run_id=r.run_id AND c.message LIKE "
+                    "'%(carried: nothing new since run%') FROM _pa_runs r WHERE pipeline_id=? AND run_id=?",
                     (pid, run_id)).fetchone()), timeout_s=10)
         except Exception:                                             # noqa: BLE001  (no run metadata)
             return None

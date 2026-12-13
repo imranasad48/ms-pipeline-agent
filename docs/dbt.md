@@ -129,6 +129,12 @@ itself, shared with other pipelines, keeps every row. The rows set aside are kep
 with their reason and original values when the run loads, the bound is the check
 `quarantine_bound:<rule>`, and lines that cannot be parsed are contained only by a rule that says so.
 
+**A run with nothing new (brief T2).** When no delivered file is new or changed, nothing is built and
+no test is asked; the run records the checks of the load that built the table it serves, each
+marked "carried: nothing new since run X, which validated this table". Both kinds of pipeline do
+this. A verification run that only carries says so; it is never the proof that a fix worked (that is
+the re-evaluation of the periods).
+
 **Killed tasks and failed loads (brief T2).** A task that is killed (out of memory, a stopped
 container) cannot write its own failure. The service's poller asks Airflow about every run still
 recorded as running for more than two minutes; when Airflow says that run ended, the run is closed
