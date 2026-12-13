@@ -78,13 +78,14 @@ def prepare(job_dir: Path, req: dict, workspace_root: Path, data_root: Path, res
         for d in ("models", "tests"):
             (st / "pipelines" / pid / d).mkdir(exist_ok=True)
         (st / "pipelines" / pid / "pipeline.py").write_text(P.pipeline_file_text(pid))
-    if req.get("convert"):                                # the Python pipeline, to read; its contract, as dbt
+    if req.get("convert"):                                # the pipeline it replaces, to read
         from ..dbt import convert as DC
         prev = st / "context" / "previous"
         prev.mkdir(parents=True)
         shutil.copy2(Path(workspace_root) / "pipelines" / pid / "pipeline.py", prev / "pipeline.py")
         shutil.copy2(live / f"{pid}.yaml", prev / "contract.yaml")
-        (st / "contracts" / f"{pid}.yaml").write_text(DC.contract_text((live / f"{pid}.yaml").read_text()))
+        if not req.get("back"):                           # its contract, as dbt (the way back brings its own)
+            (st / "contracts" / f"{pid}.yaml").write_text(DC.contract_text((live / f"{pid}.yaml").read_text()))
     for p in sorted(live.glob("*.yaml")) if live.is_dir() else []:
         if p.stem != pid:
             shutil.copy2(p, st / "context" / "contracts" / p.name)
@@ -98,6 +99,7 @@ def prepare(job_dir: Path, req: dict, workspace_root: Path, data_root: Path, res
         "pipeline_id": pid, "data_root": str(Path(data_root).resolve()), "restricted": list(restricted),
         "kind": req.get("kind", "generate"), "python": python or sys.executable,
         "pipeline_kind": "dbt" if dbt else "python", "convert": bool(req.get("convert")),
+        "back": bool(req.get("back")),
         "previous_table": req.get("previous_table")}, indent=1))
     (Path(job_dir) / "request.json").write_text(json.dumps(req, indent=1, sort_keys=True, default=str))
     return st
@@ -142,7 +144,8 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
     rep = validate_staged(staging_dir(job_dir), pid, Path(workspace_root) / "contracts", data_root, restricted,
                           warehouse=warehouse, replacing=replacing, run=run, python=python, source_names=True,
                           trial=test_scope(workspace_root, job_dir, "validate"),
-                          kind=req.get("pipeline_kind") or "python", previous=prev_dir)
+                          kind=req.get("pipeline_kind") or "python", previous=prev_dir,
+                          back=bool(req.get("back")))
     rep.lines[:0] = [f"shared sources: {ln}" for ln in reused]
     prev = req.get("previous_table")
     if replacing and prev and rep.table and rep.table != prev:

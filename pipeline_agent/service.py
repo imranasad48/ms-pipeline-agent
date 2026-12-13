@@ -363,7 +363,8 @@ class Service:
                                                 "prompt": [str(body.get("prompt") or "")],
                                                 "pipeline_kind": [str(body.get("pipeline_kind") or "")],
                                                 "convert": ["1" if action == "convert" else ""],
-                                                "reuse": [str(body.get("reuse") or "")]},
+                                                "reuse": [str(body.get("reuse") or "")],
+                                                "back": [str(body.get("back") or "")]},
                                                kind="replace" if action == "convert" else action)
                 finally:
                     self.jobs.cfg.channel = saved

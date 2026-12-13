@@ -51,10 +51,10 @@ def configure(home=None) -> Path | None:
     global HOME, GENERATOR_DIR, SCENARIOS_DIR, RESULTS_DIR, MAPPING_PATH, WORKSPACE, DEFAULT_SEED, DEFAULT_END_DATE
     if home is None and os.environ.get("PA_EVALUATION_DIR"):
         home = os.environ["PA_EVALUATION_DIR"]
+    from .. import workspace as W
+    here = W.resolve_or_none()               # the workspace this command runs in (--workspace, $PA_WORKSPACE, cwd)
     if home is None:
-        from .. import workspace as W
-        ws = W.resolve_or_none()
-        home = ws.evaluation_dir if ws is not None else None
+        home = here.evaluation_dir if here is not None else None
     if home is None:
         return None
     HOME = Path(home).expanduser().resolve()
@@ -66,7 +66,10 @@ def configure(home=None) -> Path | None:
         v = Path(os.path.expanduser(str(v))) if v else default
         return v if v is None or v.is_absolute() else HOME / v
     GENERATOR_DIR = p("generator_dir", None)
-    WORKSPACE = p("workspace", None)
+    # The workspace evaluated is the one the command runs in; evaluation.yaml's is the default only
+    # when the command runs outside any workspace (brief T2: a run from a copy of a workspace used to
+    # evaluate the workspace named in evaluation.yaml instead, and said nothing).
+    WORKSPACE = Path(here.root) if here is not None else p("workspace", None)
     SCENARIOS_DIR = p("scenarios_dir", HOME / "scenarios")
     RESULTS_DIR = p("results_dir", HOME / "results")
     MAPPING_PATH = p("mapping", HOME / "mapping.yaml")

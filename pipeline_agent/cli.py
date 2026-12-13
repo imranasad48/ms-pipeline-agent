@@ -344,7 +344,7 @@ def _pipeline_job(ws, a) -> int:
             res = Client.for_workspace(ws).post("/internal/pipelines/submit", {
                 "action": a.action, "pipeline_id": pid, "sources": list(a.sources or []),
                 "prompt": a.prompt or "", "channel": "cli", "pipeline_kind": a.kind or "",
-                "approve": a.approve or "", "reuse": a.reuse or ""})
+                "approve": a.approve or "", "reuse": a.reuse or "", "back": "1" if a.back else ""})
             if res.get("refused"):
                 raise Refused(res["refused"])
             jid = res["job_id"]
@@ -355,7 +355,7 @@ def _pipeline_job(ws, a) -> int:
         else:
             form = {"pipeline_id": [pid], "source": list(a.sources or []), "prompt": [a.prompt or ""],
                     "pipeline_kind": [a.kind or ""], "convert": ["1" if a.action == "convert" else ""],
-                    "reuse": [a.reuse or ""]}
+                    "reuse": [a.reuse or ""], "back": ["1" if a.back else ""]}
             jid = m.submit(form, kind="replace" if a.action == "convert" else a.action)
     except Refused as ex:
         print("refused:\n  " + "\n  ".join(ex.args[0]))
@@ -948,6 +948,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kind", choices=["python", "dbt"], help="generate: the kind of pipeline (default python)")
     p.add_argument("--approve", metavar="JOB", help="convert: approve the switch to the pipeline that conversion "
                                                     "JOB made and validated")
+    p.add_argument("--back", action="store_true",
+                   help="convert: the way back from dbt: the Python pipeline the switch to dbt replaced, from that "
+                        "switch's backup; proven equal to live and approved with --approve, as any conversion")
     p.add_argument("--reuse", metavar="JOB_DIR", help="convert: take the files an earlier conversion's agent wrote "
                                                       "(its job folder), when it converted the same pipeline and "
                                                       "contract; judged, proven and approved as any conversion")

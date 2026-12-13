@@ -257,3 +257,37 @@ def test_a_conversion_may_reuse_an_earlier_conversion_of_the_same_pipeline_witho
     assert job["status"] == "failed" and "converted another version of trips" in job["error"], job["error"]
     with pytest.raises(Refused, match="Only a conversion"):
         m.submit(dbt_form(reuse=[str(earlier)]), kind="replace")
+
+
+def test_the_way_back_restores_the_python_pipeline_proven_equal_and_approved(bs):
+    """Brief T2: from a dbt pipeline back to the Python pipeline its switch replaced, from that switch's
+    backup; the contract must be the one the dbt contract was made from, the table is proven equal to
+    live, and nothing changes until a person approves."""
+    m = _python_installed(bs)
+    py_files, table = _files(bs.ws), _rows(bs.wh)
+    with pytest.raises(Refused, match="no way back"):
+        m.submit({**form(), "back": ["1"]}, kind="replace")
+    conv = m.wait(m.submit(dbt_form(convert=["1"]), kind="replace"), 300)
+    assert conv["status"] == "succeeded", conv["error"]
+    for mod in ("trips", "trips.pipeline"):
+        sys.modules.pop(mod, None)
+    sw = m.wait(m.submit_switch(conv["job_id"]), 300)
+    assert sw["status"] == "succeeded" and sw["installed"], sw["error"]
+    dbt_files = _files(bs.ws)
+    bs.cfg.generator = [sys.executable, "-c", "import sys; print('FINAL STATUS: FAILED: no agent may run'); sys.exit(1)"]
+    m = JobManager(bs.cfg, bs.af)
+    jid = m.submit({**form(), "back": ["1"]}, kind="replace")
+    job = m.wait(jid, 300)
+    log = _log(m, jid)
+    assert job["status"] == "succeeded", job["error"] + log[-3000:]
+    assert "the way back: the pipeline switch " + sw["job_id"] in log
+    assert job["conversion"]["equal"] and job["awaiting_approval"] and not job["installed"]
+    assert _files(bs.ws) == dbt_files and _rows(bs.wh) == table          # nothing changes before approval
+    for mod in ("trips", "trips.pipeline"):
+        sys.modules.pop(mod, None)
+    back = m.wait(m.submit_switch(jid), 300)
+    assert back["status"] == "succeeded" and back["installed"], back["error"] + _log(m, back["job_id"])[-3000:]
+    assert _files(bs.ws) == py_files and _rows(bs.wh) == table           # the Python pipeline, the same table
+    assert "kind" not in yaml.safe_load((bs.ws / "contracts" / "trips.yaml").read_text())
+    with pytest.raises(Refused, match="Python pipeline already"):
+        m.submit_switch(jid)

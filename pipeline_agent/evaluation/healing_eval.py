@@ -245,6 +245,9 @@ def base(ctx: Ctx) -> dict:
     store, life, _ = _life(ws)
     out = _detection_pass(ws, store, life)
     (b / "clean_pass.json").write_text(json.dumps(out, indent=1))
+    kinds = sorted({str((yaml.safe_load(c.read_text()) or {}).get("kind") or "python")
+                    for c in ctx.ws.contracts.glob("*.yaml")})
+    print(f"[healing] workspace evaluated: {ctx.ws_root} (pipelines: {', '.join(kinds) or 'none'})")
     print(f"[healing] base: clean pass {out['stats']} {out['summary']}; findings on clean data: {len(out['findings'])}")
     return out
 

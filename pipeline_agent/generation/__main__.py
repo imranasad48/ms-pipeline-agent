@@ -31,7 +31,8 @@ def cmd_selftest(a) -> int:
     rep = validate_staged(st, cfg["pipeline_id"], st / "context" / "contracts", Path(cfg["data_root"]),
                           tuple(cfg.get("restricted") or ()), warehouse=None, run=not a.no_run,
                           python=cfg.get("python"), source_names=True, kind=cfg.get("pipeline_kind") or "python",
-                          previous=st / "context" / "previous" if cfg.get("convert") else None)
+                          previous=st / "context" / "previous" if cfg.get("convert") else None,
+                          back=bool(cfg.get("back")))
     prev = cfg.get("previous_table")
     if cfg.get("kind") == "replace" and prev and rep.table and rep.table != prev:
         rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")
@@ -122,12 +123,26 @@ def cmd_reuse(a) -> int:
         return fail(f"{old} is not a job folder")
     if oreq.get("pipeline_id") != pid or not oreq.get("convert"):
         return fail(f"{old.name} is not a conversion of {pid}")
-    now, then = _files(st / "context" / "previous"), _files(ost / "context" / "previous")
+    if req.get("back"):
+        # the way back: the Python pipeline the switch to dbt replaced, from that switch's backup, only
+        # while the dbt pipeline is still the one that switch installed
+        now = _files(st / "context" / "previous")
+        then = {"pipeline.py": (ost / "pipelines" / pid / "pipeline.py").read_bytes(),
+                "contract.yaml": (ost / "contracts" / f"{pid}.yaml").read_bytes()} \
+            if (ost / "contracts" / f"{pid}.yaml").is_file() and (ost / "pipelines" / pid / "pipeline.py").is_file() else {}
+        if not then or now != then:
+            return fail(f"{pid} changed since switch {old.name} installed it: there is no way back from its backup")
+        ost = old / "backup"
+        if not (ost / "contracts" / f"{pid}.yaml").is_file():
+            return fail(f"switch {old.name} kept no backup of the pipeline it replaced")
+        now = then = {"same": b""}
+    else:
+        now, then = _files(st / "context" / "previous"), _files(ost / "context" / "previous")
     if not now or now != then:
         diff = sorted(k for k in set(now) | set(then) if now.get(k) != then.get(k)) or ["(nothing to compare)"]
         return fail(f"{old.name} converted another version of {pid}: {', '.join(diff)} differ(s)")
     copied = []
-    for rel in own_files(pid):
+    for rel in [r for r in own_files(pid) if not r.endswith("_dag.py")]:      # the platform writes the DAG file
         src, dst = ost / rel, st / rel
         if dst.is_dir():
             shutil.rmtree(dst)
@@ -141,7 +156,8 @@ def cmd_reuse(a) -> int:
         else:
             continue
         copied.append(rel)
-    print(f"reused the files of conversion {old.name} (it started from the same pipeline and contract): "
+    print((f"the way back: the pipeline switch {old.name} replaced, from its backup: " if req.get("back") else
+           f"reused the files of conversion {old.name} (it started from the same pipeline and contract): ")
           + ", ".join(copied), flush=True)
     rc = subprocess.run([sys.executable, "-m", "pipeline_agent.generation", "selftest", "--staging", str(st)],
                         cwd=st).returncode

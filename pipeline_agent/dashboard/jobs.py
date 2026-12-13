@@ -287,16 +287,29 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
     picked = [catalog[s] for s in sources if s in catalog]
     errors += preflight_problems(cfg, picked)
     convert = bool((form.get("convert") or [""])[0])
+    back = bool((form.get("back") or [""])[0])
     reuse = str((form.get("reuse") or [""])[0] or "").strip()
+    if back:                                          # the way back takes the backup of the switch to dbt
+        convert = True
+        if reuse:
+            errors.append("The way back takes the pipeline the switch to dbt replaced; it reuses nothing else.")
+        sw = last_switch(cfg, pid)
+        if sw is None:
+            errors.append(f"No switch of “{pid}” to dbt kept the pipeline it replaced: there is no way back.")
+        else:
+            reuse = str(sw)
     if reuse and not convert:
         errors.append("Only a conversion reuses an earlier conversion's files.")
     elif reuse and not (Path(reuse) / "request.json").is_file():
         errors.append(f"{reuse} is not the folder of an earlier conversion.")
-    pipeline_kind = "dbt" if convert else ((form.get("pipeline_kind") or [""])[0] or "").strip() or None
+    pipeline_kind = ("python" if back else "dbt") if convert else \
+        ((form.get("pipeline_kind") or [""])[0] or "").strip() or None
     if kind == "replace" and prev and not errors:
         is_dbt = _is_dbt(cfg.manifests / f"{pid}.yaml")
-        if convert and is_dbt:
+        if convert and is_dbt and not back:
             errors.append(f"Pipeline “{pid}” is a dbt pipeline already.")
+        if back and not is_dbt:
+            errors.append(f"Pipeline “{pid}” is a Python pipeline already: there is no way back to take.")
         pipeline_kind = pipeline_kind or ("dbt" if is_dbt else "python")     # a replacement keeps the kind
     if convert and kind != "replace":
         errors.append("Only an existing pipeline is converted.")
@@ -306,10 +319,25 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
     elif pipeline_kind == "dbt" and not errors:
         errors += dbt_problems(cfg)
     return {"kind": kind, "sources": sources, "pipeline_id": pid, "prompt": prompt,
-            "pipeline_kind": pipeline_kind, "convert": convert, "reuse": reuse or None,
+            "pipeline_kind": pipeline_kind, "convert": convert, "reuse": reuse or None, "back": back,
             "covered": sorted({x for s in picked for x in s["covered_by"]} - {pid}),
             "previous_source_ids": prev.get("source_ids") or [], "previous_table": prev.get("table"),
             "source_info": picked}, errors
+
+
+def last_switch(cfg, pid: str) -> Path | None:
+    """The folder of the latest switch of ``pid`` to dbt that installed it and kept a backup of the
+    pipeline it replaced (the way back), or None."""
+    best = None
+    for d in sorted(Path(cfg.jobs_dir).glob("g-*")) if Path(cfg.jobs_dir).is_dir() else []:
+        try:
+            j = json.loads((d / "job.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if (j.get("pipeline_id") == pid and j.get("switch_of") and j.get("installed") and j.get("pipeline_kind") == "dbt"
+                and (d / "backup" / "contracts" / f"{pid}.yaml").is_file()):
+            best = d
+    return best
 
 
 def _is_dbt(contract: Path) -> bool:
@@ -543,6 +571,7 @@ class JobManager:
                    "prompt": req["prompt"], "brief": "", "covered_by": req["covered"],
                    "previous_source_ids": req["previous_source_ids"], "previous_table": req["previous_table"],
                    "pipeline_kind": req["pipeline_kind"], "convert": req["convert"], "switch_of": None,
+                   "back": bool(req.get("back")),
                    "conversion": None, "awaiting_approval": False,
                    "actor": actor(self.cfg.user), "channel": self.cfg.channel, "created_at": now_iso(),
                    "started_at": None, "finished_at": None, "status": "queued", "exit_code": None,
@@ -576,8 +605,9 @@ class JobManager:
             pid = src["pipeline_id"]
             if src.get("staged_fingerprint") != staged_fingerprint(self.job_dir(convert_job_id)):
                 raise Refused([f"The files of conversion {convert_job_id} changed after they were validated."])
-            if _is_dbt(self.cfg.manifests / f"{pid}.yaml"):
-                raise Refused([f"Pipeline “{pid}” is a dbt pipeline already."])
+            if _is_dbt(self.cfg.manifests / f"{pid}.yaml") != bool(src.get("back")):
+                raise Refused([f"Pipeline “{pid}” is a Python pipeline already." if src.get("back") else
+                               f"Pipeline “{pid}” is a dbt pipeline already."])
             if contract_fingerprint(self.cfg.manifests, pid) != src.get("converted_from"):
                 raise Refused([f"Pipeline “{pid}” changed since conversion {convert_job_id} was made: convert it again."])
             job_id = self._new_id()
@@ -588,6 +618,7 @@ class JobManager:
             shutil.copy2(self.job_dir(convert_job_id) / "request.json", d / "request.json")
             job = {**{k: src[k] for k in ("pipeline_id", "sources", "prompt", "brief", "covered_by",
                                           "previous_source_ids", "previous_table", "pipeline_kind")},
+                   "back": bool(src.get("back")),
                    "job_id": job_id, "kind": "replace", "convert": True, "switch_of": convert_job_id,
                    "conversion": None, "awaiting_approval": False,
                    "actor": actor(self.cfg.user), "channel": self.cfg.channel, "created_at": now_iso(),
@@ -775,7 +806,9 @@ class JobManager:
         try:
             deadline = time.monotonic() + self.cfg.time_limit_s
             job = self._update(job_id, status="preparing", started_at=now_iso())
-            verb = ("switching to the converted" if job.get("switch_of") else "converting" if job.get("convert")
+            verb = ("going back to the Python" if job.get("switch_of") and job.get("back") else
+                    "switching to the converted" if job.get("switch_of") else
+                    "making the way back to the Python" if job.get("back") else "converting" if job.get("convert")
                     else "replacing" if job["kind"] == "replace" else "generating")
             self._log(job_id, f"{verb} pipeline '{pid}' (time limit {self.cfg.time_limit_s / 60:g} min)"
                       + (f"; approved by {job['actor']}, from conversion {job['switch_of']}" if job.get("switch_of") else ""))
@@ -785,7 +818,8 @@ class JobManager:
             if not job.get("switch_of"):                       # a switch runs no agent: its files were validated
                 req = {k: job[k] for k in ("kind", "pipeline_id", "sources", "prompt", "previous_source_ids",
                                            "previous_table", "actor", "channel")}
-                req.update(pipeline_kind=job.get("pipeline_kind") or "python", convert=bool(job.get("convert")))
+                req.update(pipeline_kind=job.get("pipeline_kind") or "python", convert=bool(job.get("convert")),
+                           back=bool(job.get("back")))
                 req["deny_read"] = list(self.cfg.deny_read)
                 if job.get("convert"):
                     self._update(job_id, converted_from=contract_fingerprint(self.cfg.manifests, pid))
@@ -817,7 +851,7 @@ class JobManager:
                 self._update(job_id, awaiting_approval=True, staged_fingerprint=staged_fingerprint(jd))
                 self._log(job_id, f"the conversion passed: {(rep.conversion or {}).get('rows', 0):,} row(s), equal to "
                                   f"{(rep.conversion or {}).get('compared_with')}; every one of the "
-                                  f"{(rep.conversion or {}).get('checks')} check(s) of the Python pipeline has a "
+                                  f"{(rep.conversion or {}).get('checks')} check(s) of the pipeline it replaces has a "
                                   "counterpart that passed. The workspace is unchanged.")
                 self._log(job_id, f"a person approves the switch with: pa pipelines convert {pid} --approve {job_id}")
                 status = "succeeded"

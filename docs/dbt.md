@@ -229,6 +229,26 @@ when that conversion started from the same Python pipeline and contract byte for
 `context/previous`); otherwise the job fails and says which file differs. Steps 3 and 4 are the
 same: the files are proven equal to this workspace's live table and wait for a person's approval.
 
+### The way back
+
+`pa pipelines convert <pipeline> --back` goes back from a dbt pipeline to the Python pipeline its
+switch replaced. No agent runs: the files are the switch job's backup (the Python pipeline and its
+contract exactly as they were), and the platform writes the DAG file. It is a conversion like any
+other, the other way round:
+
+1. Refused unless the pipeline is a dbt pipeline that a switch installed and that switch kept its
+   backup; and refused when the dbt pipeline changed since that switch installed it.
+2. The contract must be the one the dbt contract was made from: converted, it gives the dbt contract
+   exactly (so every source and every check stays).
+3. The Python pipeline is validated, run in the test area and proven equal to the live table; every
+   check of the dbt pipeline has a passing counterpart. The workspace is unchanged.
+4. A person approves: `pa pipelines convert <pipeline> --approve <job>`, which installs it, runs it once in
+   the test area through Airflow and then loads live. The dbt pipeline is kept in that job's backup.
+
+To take a whole workspace back, run it for each pipeline (`for p in ...; do pa pipelines convert $p
+--back; done`, then approve each). The raw and cleaned tables the dbt pipelines kept stay where they
+are; nothing reads them once no dbt pipeline does (`pa pipelines remove` of a dbt pipeline drops them).
+
 ### What running it for real showed (2026-12-12, bike-share fixture, real agent, real Airflow)
 
 Each of these was seen by a person as a failed or empty job, and is now a test:

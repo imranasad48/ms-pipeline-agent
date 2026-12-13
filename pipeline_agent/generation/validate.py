@@ -246,7 +246,8 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
 def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: Path, restricted=(),
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
                     python: str | None = None, source_names: bool = False, trial=None,
-                    kind: str | None = None, previous: Path | None = None, shared_proven=()) -> Report:
+                    kind: str | None = None, previous: Path | None = None, shared_proven=(),
+                    back: bool = False) -> Report:
     """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
     workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out.
     The test run loads into ``trial`` (a scope of the test area), never into ``warehouse`` (live),
@@ -277,7 +278,18 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         rep.errors.append("contract: this job makes a " + ("dbt pipeline: the contract needs `kind: dbt`" if kind == "dbt"
                           else "Python pipeline: the contract must not say `kind: dbt`"))
     old_raw = None
-    if previous is not None:                             # a conversion: the contract is the old one, as dbt
+    if previous is not None and back:                    # the way back: the Python contract the dbt one was made from
+        from ..dbt import convert as DC
+        try:
+            old_raw = SH.resolve(yaml.safe_load((Path(previous) / "contract.yaml").read_text()),
+                                 SH.declarations(cpath.parent))
+            made = yaml.safe_load(DC.contract_text(cpath.read_text())) if cpath.is_file() else None
+            if made != yaml.safe_load((Path(previous) / "contract.yaml").read_text()):
+                rep.errors.append(f"contract: contracts/{pid}.yaml is not the Python contract the dbt pipeline was "
+                                  "made from (converted, it must give the dbt contract exactly)")
+        except (OSError, ValueError, yaml.YAMLError, SH.SharedError) as e:
+            rep.errors.append(f"contract: the way back cannot be checked: {e}")
+    elif previous is not None:                           # a conversion: the contract is the old one, as dbt
         from ..dbt import convert as DC
         try:
             want = yaml.safe_load(DC.contract_text((Path(previous) / "contract.yaml").read_text()))
@@ -388,7 +400,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         said = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[dbt]", "[validate]"))]
         rep.lines += ["  " + ln[:400] for ln in said[-40:]]
     if previous is not None and old_raw is not None and (res.get("results") or {}).get("step:load") == "pass":
-        _converted(rep, staging, pid, raw or {}, old_raw, Path(previous), data_root, restricted, python, trial,
+        _converted(rep, staging, pid, raw or {}, old_raw, Path(previous), data_root, restricted, python, trial, back,
                    warehouse)
     if warehouse is not None and rep.table and (res.get("results") or {}).get("step:load") == "pass":
         rep.compare = beside_live(trial if trial is not None else Path(staging) / "scratch" / "warehouse.db",
@@ -399,7 +411,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
 
 
 def _converted(rep: Report, staging: Path, pid: str, raw: dict, old_raw: dict, previous: Path, data_root: Path,
-               restricted, python, trial, warehouse) -> None:
+               restricted, python, trial, back, warehouse) -> None:
     """A conversion's two conditions: every old check has a passing counterpart, and the table is
     the table the Python pipeline keeps. Compared with live when there is a live storage (the
     platform's validation); else with a run of the Python pipeline on the same files (the
@@ -416,6 +428,11 @@ def _converted(rep: Report, staging: Path, pid: str, raw: dict, old_raw: dict, p
             rep.errors.append(f"conversion: {table} is not loaded in live, so there is nothing to compare the "
                               "converted pipeline's table with: load the Python pipeline first")
             return
+    elif back:
+        # the dbt pipeline cannot be run here (its models are not in the staging folder): the way back is
+        # compared with live by the platform's validation, which has the live storage
+        rep.lines.append("conversion: the way back is compared with the live table by the platform's validation")
+        return
     else:
         files = Path(staging) / "scratch" / "previous" / "files"
         shutil.rmtree(files.parent, ignore_errors=True)
