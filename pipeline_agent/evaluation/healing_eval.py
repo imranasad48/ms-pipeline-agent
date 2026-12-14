@@ -1075,9 +1075,21 @@ def remove_scratch_storage(ctx: Ctx) -> list:
     return gone
 
 
+def remove_case_storage(ctx: Ctx, folder: Path) -> list:
+    """Remove the areas one case's scratch workspaces keep in a cloud warehouse, once the case is
+    judged (brief T2: the areas of a run's cases were left behind, and on a project without billing
+    they filled its free storage until a real load was refused)."""
+    from .. import workspace as W
+    from ..runtime.storage import workspace as SWS
+    gone = []
+    for f in sorted(Path(folder).glob("ws*/workspace.yaml")):
+        gone += SWS.remove_areas(W.load(f.parent), ctx.ws)
+    return gone
+
+
 def run(types: list, seed: int | None = None, stage: str = "all", scratch: Path | None = None,
         cases: Path | None = None, out: Path | None = None, max_agent_runs: int | None = None,
-        storage: str | None = None) -> str | None:
+        storage: str | None = None, keep_storage: bool = False) -> str | None:
     ctx = Ctx(seed, scratch, out, cases, storage=storage)
     if stage == "clean":
         gone = remove_scratch_storage(ctx)
@@ -1102,7 +1114,15 @@ def run(types: list, seed: int | None = None, stage: str = "all", scratch: Path 
             heal(ctx, t)
         if stage in ("all", "judge") and (ctx.root(t) / "heal_run.json").exists():
             judge(ctx, t)
+            if stage == "all" and not keep_storage:
+                gone = remove_case_storage(ctx, ctx.root(t))
+                if gone:
+                    print(f"[healing] {t}: scratch storage removed ({len(gone)} area(s))")
     if stage in ("all", "judge", "report"):
         collect(ctx, types)
-        return report(ctx, types)
+        text = report(ctx, types)
+        if stage == "all" and not keep_storage:
+            gone = remove_scratch_storage(ctx)
+            print(f"[healing] scratch storage removed: {', '.join(gone) or 'nothing was kept outside this machine'}")
+        return text
     return None

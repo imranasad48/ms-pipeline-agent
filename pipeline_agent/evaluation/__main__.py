@@ -60,6 +60,9 @@ def main(argv=None) -> int:
     p.add_argument("--scratch", type=Path, default=None, help="scratch workspaces here (default: results/healing_eval/work)")
     p.add_argument("--out", type=Path, default=None, help="tables and evidence here (default: results/healing_eval)")
     p.add_argument("--max-agent-runs", type=int, default=None, help="stop before exceeding this many agent runs")
+    p.add_argument("--keep-storage", action="store_true",
+                   help="keep the scratch workspaces' cloud datasets after a full run (default: each case's are "
+                        "removed once it is judged, and the rest when the report is written)")
     p = sub.add_parser("demo", help="put one evaluated case into the current workspace's data root, and take it out")
     p.add_argument("action", choices=["list", "inject", "restore", "sweep"])
     p.add_argument("type", nargs="?", help="the failure type to inject")
@@ -102,7 +105,8 @@ def main(argv=None) -> int:
             run_healing(t, a.seed, a.repeats, a.no_manifest, **({} if a.pipeline_ref is None else {"pipeline_ref": a.pipeline_ref}))
     elif a.cmd == "healing":
         from .healing_eval import run
-        text = run(_types(a), a.seed, a.stage, a.scratch, a.cases, a.out, a.max_agent_runs, storage=a.storage)
+        text = run(_types(a), a.seed, a.stage, a.scratch, a.cases, a.out, a.max_agent_runs, storage=a.storage,
+                   keep_storage=a.keep_storage)
         if text:
             print(text)
     elif a.cmd == "demo":
