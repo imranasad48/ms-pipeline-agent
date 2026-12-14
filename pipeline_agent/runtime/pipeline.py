@@ -147,7 +147,9 @@ class Pipeline:
         try:
             step = {"extract": self._extract, "transform": self._transform_phase,
                     "validate": self._validate, "load": self._load}[phase]
-            return step(loc, raw, run_id, log)
+            from .. import timeline as TL
+            with TL.span(f"phase: {phase}", pipeline=self.id):
+                return step(loc, raw, run_id, log)
         except H.Held:
             raise
         except Exception as e:

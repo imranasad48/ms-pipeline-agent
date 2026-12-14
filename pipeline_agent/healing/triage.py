@@ -109,6 +109,19 @@ def destination(contract_path: Path) -> tuple[str, tuple]:
 
 
 # ------------------------------------------------------------------ triage
+def plan_file(case) -> Path:
+    """The file of the counterfactual read of the case's findings. Fixed by the findings alone, so
+    the load that reads it may start before the unpatched run has ended; written only when its
+    content changes (that load may be reading it)."""
+    incs = case.targets or [case.incident]
+    path = case.work / "triage_plan.json"
+    text = json.dumps(plan(incs), indent=1, default=str)
+    case.work.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+    return path
+
+
 def triage(settings, case, baseline: dict, run_pipeline) -> dict:
     """The triage record of one case (written to the case and to the triage folder)."""
     incs = case.targets or [case.incident]
@@ -121,8 +134,7 @@ def triage(settings, case, baseline: dict, run_pipeline) -> dict:
     if not all_pass(baseline["pipeline"]):
         bad = sorted(k for k, v in baseline["pipeline"].items() if v != PASS)
         return {**rec, "why": "the unpatched pipeline does not pass on the incident's data: " + ", ".join(bad[:6])}
-    plan_path = case.work / "triage_plan.json"
-    plan_path.write_text(json.dumps(plan(incs), indent=1, default=str))
+    plan_path = plan_file(case)
     res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
                        "counterfactual", rewrite=plan_path)
     rec["counterfactual_run"] = res["results"]
@@ -243,18 +255,14 @@ def quarantined(db: Path, pid: str) -> dict:
     return {rel: {k: sorted(v) for k, v in d.items()} for rel, d in out.items()}
 
 
-def containment_proof(settings, case, run_pipeline) -> dict:
-    """A CONTAIN proposal is proven when (a) the rows the patched run set aside are exactly the rows
-    the findings select, and (b) the patched table equals what the UNPATCHED pipeline builds from
-    the same files without those rows (so the good rows load and nothing else changed)."""
+def containment_plan(settings, case) -> dict:
+    """What a containment is compared with, fixed by the findings alone: {"want": the rows they
+    select, "unselectable", "plan": the file of the counterfactual read that leaves exactly those
+    rows out (None when they select none)}. The same every time it is asked for one case; the file
+    is written only when its content changes (a load started ahead may be reading it)."""
     want, unselectable = expected_rows(settings, case)
-    got = quarantined(_trial(settings, case.work, "patched"), case.pipeline_id)
-    rec = {"expected": want, "quarantined": got, "exact": bool(want) and want == got,
-           "unselectable": unselectable}
     if not want:
-        return {**rec, "ok": False, "why": "the findings select no rows: there is nothing to contain"}
-    if want != got:
-        return {**rec, "ok": False, "why": "the rows set aside are not exactly the rows the findings select"}
+        return {"want": want, "unselectable": unselectable, "plan": None}
     by_source: dict = {}
     for inc in case.targets or [case.incident]:
         for rel in files_of(inc):
@@ -265,7 +273,25 @@ def containment_proof(settings, case, run_pipeline) -> dict:
         ops.append({"op": "drop_rows", "source": sid, "rows": rows,
                     "lines": any(want[rel].get("lines") for rel in rows)})
     plan_path = case.work / "contain_plan.json"
-    plan_path.write_text(json.dumps(ops, indent=1))
+    text = json.dumps(ops, indent=1)
+    if not plan_path.exists() or plan_path.read_text() != text:
+        plan_path.write_text(text)
+    return {"want": want, "unselectable": unselectable, "plan": plan_path}
+
+
+def containment_proof(settings, case, run_pipeline) -> dict:
+    """A CONTAIN proposal is proven when (a) the rows the patched run set aside are exactly the rows
+    the findings select, and (b) the patched table equals what the UNPATCHED pipeline builds from
+    the same files without those rows (so the good rows load and nothing else changed)."""
+    made = containment_plan(settings, case)
+    want, unselectable, plan_path = made["want"], made["unselectable"], made["plan"]
+    got = quarantined(_trial(settings, case.work, "patched"), case.pipeline_id)
+    rec = {"expected": want, "quarantined": got, "exact": bool(want) and want == got,
+           "unselectable": unselectable}
+    if not want:
+        return {**rec, "ok": False, "why": "the findings select no rows: there is nothing to contain"}
+    if want != got:
+        return {**rec, "ok": False, "why": "the rows set aside are not exactly the rows the findings select"}
     res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
                        "without_rows", rewrite=plan_path)
     rec["without_rows_run"] = res["results"]

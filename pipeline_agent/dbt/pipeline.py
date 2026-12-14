@@ -43,6 +43,7 @@ from . import checking as CHK
 from . import cleaned as CL
 from . import engine as E
 from . import project as P
+from .. import timeline as TL
 
 COST_DDL = """
 CREATE TABLE IF NOT EXISTS _pa_run_cost (
@@ -86,7 +87,8 @@ class DbtPipeline(Pipeline):
 
     def _project(self, loc, raw, run_id) -> tuple:
         d = self._scratch(loc, run_id) / "dbt"
-        return d, P.assemble(d, {self.id: raw}, {self.id: self.folder})
+        with TL.span("project: written", pipeline=self.id):
+            return d, P.assemble(d, {self.id: raw}, {self.id: self.folder})
 
     def _engine(self, loc, run_id, kept=()) -> E.Engine:
         return E.engine_for(self.stores(loc), self.id, self._scratch(loc, run_id) / "build", kept)
@@ -122,7 +124,9 @@ class DbtPipeline(Pipeline):
         files, landed = {}, {}
         for s in raw["sources"]:
             sid = str(s["id"])
-            got = self._land(s, asked, run_id, loc, stores[K.RAW], log)
+            with TL.span("landing: raw", source=sid) as note:
+                got = self._land(s, asked, run_id, loc, stores[K.RAW], log)
+                note.update(files=len(got["files"]), rows=got["rows"], plan=got["plan"]["kind"])
             files[sid], landed[sid] = got["files"], got
             other = {c: [n] if isinstance(n, str) else list(n) for c, n in (s.get("aliases") or {}).items()}
             for rel, cols in got["columns"]:
@@ -139,7 +143,9 @@ class DbtPipeline(Pipeline):
                 f"({got['plan']['reason']})"
                 + (f", {len(bad)} not readable: " + ", ".join(f"{f.rel} ({f.status})" for f in bad[:5]) if bad else ""))
         project = self._scratch(loc, run_id) / "dbt"
-        build, kept, why = CL.plan(stores[K.RAW], stores[K.CLEANED], sorted(files), project, run_id, log)
+        with TL.span("cleaned: planned") as note:
+            build, kept, why = CL.plan(stores[K.RAW], stores[K.CLEANED], sorted(files), project, run_id, log)
+            note.update(build=sorted(build), kept=sorted(kept))
         for sid in sorted(build):
             log(f"[extract] cleaned.{sid} is built by this run: {why[sid]}")
         if kept:
@@ -208,7 +214,8 @@ class DbtPipeline(Pipeline):
         project, made = self._project(loc, raw, run_id)
         cl = self._cleaned(loc, run_id)
         eng = self._engine(loc, run_id, cl["kept"])
-        eng.start({str(s["id"]): s for s in raw["sources"]}, log)
+        with TL.span("build area: made ready", engine=eng.name):
+            eng.start({str(s["id"]): s for s in raw["sources"]}, log)
         log(f"[transform] dbt builds {self.id} in {eng.name}"
             + (f"; it reads {', '.join('cleaned.' + s for s in cl['kept'])} where kept" if cl["kept"] else ""))
         skip = [P.cleaned_name(s) for s in cl["kept"]]
@@ -224,7 +231,8 @@ class DbtPipeline(Pipeline):
                     raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
                 results += out["results"]
             if not [r for r in results if r.get("status") != "success"]:
-                self._set_aside(loc, raw, run_id, project, log)
+                with TL.span("set aside: rules applied to the delivered rows"):
+                    self._set_aside(loc, raw, run_id, project, log)
                 out = E.run_dbt(project, ["run", "--exclude", "path:models/cleaned"], eng.env(), eng.variables(), log)
                 self._note_cost(loc, run_id, eng, out["results"], "run")
                 if out["results"] is None:
@@ -396,7 +404,9 @@ class DbtPipeline(Pipeline):
         names = sorted(n for n, c in checks.items()
                        if c["pipeline_id"] == self.id or (c["pipeline_id"] is None and c["table"] in cl["build"]))
         eng = self._engine(loc, run_id, cl["kept"])
-        answers, results, asked = CHK.run(project, names, eng, log)
+        with TL.span("tests: asked", tests=len(names)) as note:
+            answers, results, asked = CHK.run(project, names, eng, log)
+            note["queries"] = asked
         self._note_cost(loc, run_id, eng, results, "test", asked)
         rows, found = {}, []
         for name in names:
@@ -471,21 +481,24 @@ class DbtPipeline(Pipeline):
             eng = self._engine(loc, run_id, cl["kept"])
             if True:      # a load that fails keeps the build area: Airflow tries the load again, and
                           # the next run of the pipeline clears the area before it builds
-                frames = [(layer, t, eng.frame(layer, t)) for layer in (K.CLEANED, K.READY)
-                          for t in built["tables"][layer]]
+                with TL.span("publish: built tables read back", tables=sum(len(built["tables"][x]) for x in (K.CLEANED, K.READY))):
+                    frames = [(layer, t, eng.frame(layer, t)) for layer in (K.CLEANED, K.READY)
+                              for t in built["tables"][layer]]
                 for layer, t, frame in frames:                # every built table read back before any is published
                     if (layer, t) == (K.READY, table):
                         continue
                     stores[layer].ensure()
-                    rows = stores[layer].replace_table(t, frame)
+                    with TL.span("publish: table loaded", table=f"{layer}.{t}", rows=len(frame)):
+                        rows = stores[layer].replace_table(t, frame)
                     if layer == K.CLEANED and t in cl["build"]:
                         CL.record(stores[K.CLEANED], t, cl["build"][t], run_id, layer_tests(d, t))
                     log(f"[load] {layer}.{t}: {rows} row(s)")
                 stores[K.READY].ensure()
                 frame = next(f for layer, t, f in frames if (layer, t) == (K.READY, table))
                 frame = self._stamped(frame, ltc, built["load_time"])
-                n = INC.load_full(loc.warehouse, self.id, run_id, table, frame, None, {}, plan, files,
-                                  self._quarantine(loc, run_id)["entries"], built["load_time"], ltc)
+                with TL.span("publish: table loaded", table=f"{K.READY}.{table}", rows=len(frame)):
+                    n = INC.load_full(loc.warehouse, self.id, run_id, table, frame, None, {}, plan, files,
+                                      self._quarantine(loc, run_id)["entries"], built["load_time"], ltc)
                 log(f"[load] {n} row(s) now in {table}")
             eng.finish()
             M.record_table_state(loc.warehouse, self.id, run_id, table, raw.get("version"))

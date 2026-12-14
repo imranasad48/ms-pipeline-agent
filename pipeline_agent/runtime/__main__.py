@@ -36,7 +36,9 @@ def run(pipelines: Path, pid: str, locations, run_id: str | None = None, log=pri
     results, errors, declared = {}, {}, []
     try:
         from .pipeline import PHASES
-        pipe = pipeline_object(pid)
+        from .. import timeline as TL
+        with TL.span("import: the pipeline", pipeline=pid):
+            pipe = pipeline_object(pid)
         from . import quarantine as Q
         raw = pipe.contract(locations)
         declared = [c["id"] for c in raw.get("validation_checks") or []] + Q.check_ids(raw)

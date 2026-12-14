@@ -131,7 +131,9 @@ class Steady:
             return fn
 
         def call(*a, **k):
-            return self._again(lambda: fn(*a, **k))
+            from ... import timeline as TL
+            with TL.span(f"warehouse: {name}", **({"table": a[0]} if a and isinstance(a[0], str) else {})):
+                return self._again(lambda: fn(*a, **k))
         return call
 
     def _again(self, fn, landed=None):
@@ -155,7 +157,9 @@ class Steady:
             if replace:
                 return None
             return {"bytes": 0} if identity_of(self.get_table(name)) != before else None
-        return self._again(lambda: self._inner.load(name, schema, rows, replace), landed)
+        from ... import timeline as TL
+        with TL.span("warehouse: load job", table=name, rows=len(rows)):
+            return self._again(lambda: self._inner.load(name, schema, rows, replace), landed)
 
 
 # ---------------------------------------------------------------------------------------- the API
@@ -177,6 +181,30 @@ def timed_session(credentials):
     return Timed(credentials)
 
 
+CLIENT_AGE_S = 600.0              # a connection is kept this long, then made again (a replaced key is picked up)
+_CLIENTS: dict = {}               # (project, location, thread) -> (made at, client)
+
+
+def _client(bq, project: str, location: str | None, credentials=None):
+    """The BigQuery client of this thread for a project. A run opens a storage object for every
+    layer, scope and build area it touches; each used to sign in and open its own connection
+    (about a second before its first call, brief T3). The connection says nothing about a dataset,
+    so one serves them all. Credentials given by the caller are used as they are, unshared."""
+    import threading
+    from . import credentials as CR
+    if credentials is not None:
+        return bq.Client(project=project, credentials=credentials, location=location or None,
+                         _http=timed_session(credentials))
+    key = (project, location or "", threading.get_ident())
+    had = _CLIENTS.get(key)
+    if had and time.monotonic() - had[0] < CLIENT_AGE_S:
+        return had[1]
+    creds = CR.for_project(project)
+    client = bq.Client(project=project, credentials=creds, location=location or None, _http=timed_session(creds))
+    _CLIENTS[key] = (time.monotonic(), client)
+    return client
+
+
 class GoogleApi:
     """The calls this backend makes, on google-cloud-bigquery. One instance per dataset."""
 
@@ -187,9 +215,7 @@ class GoogleApi:
         from . import credentials as CR
         self.bq = bq
         self.project, self.dataset_id, self.location = project, dataset, location
-        creds = credentials or CR.for_project(project)
-        self.client = bq.Client(project=project, credentials=creds, location=location or None,
-                                _http=timed_session(creds))
+        self.client = _client(bq, project, location, credentials)
         self.ref = bq.DatasetReference(project, dataset)
 
     def now_ms(self) -> int:

@@ -10,7 +10,7 @@ import anyio
 
 from . import agent as agent_mod
 from .case import Case, assemble_case, sha256
-from .checks import clean_trials, detection_failures, run_pipeline
+from .checks import Ahead, at_once, can_wait, clean_trials, detection_failures, run_pipeline, slot
 from .checks import trial as _trial
 from . import redefined as R
 from .proposals import (manifest_policy, render_proposal, unified_diff, update_index,
@@ -137,11 +137,14 @@ def _control_cannot_run(baseline_res: dict, ctl: dict) -> bool:
                for k, v in ctl["results"].items())
 
 
-def run_baseline(settings: Settings, case: Case) -> dict:
-    """Step 2: unpatched pipeline on the case data + detection checks."""
-    res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps,
-                       case.scoped_root, case.work, "baseline")
-    det = detection_failures(settings, case.originals / case.contract_rel, case.day)
+def run_baseline(settings: Settings, case: Case, early=None, ahead: Ahead | None = None) -> dict | None:
+    """Step 2: unpatched pipeline on the case data + detection checks, and the control.
+
+    ``early``: asked with the unpatched run's result as soon as that run has ended. When it answers
+    True the case ends there without the agent (triage: no change needed), and the control, which
+    only a validation reads, is not needed: it is ended if it was started, never started otherwise,
+    and None is returned. ``ahead``: the loads started ahead of need for this case (the triage's
+    counterfactual): the control then lets them go first."""
     # CONTROL: same scope minus the incident's own files. Whatever fails here is an
     # artifact of the case being a partial slice, not of the incident or the patch.
     control_root = case.work / "control_root"
@@ -149,8 +152,21 @@ def run_baseline(settings: Settings, case: Case) -> dict:
     shutil.copytree(case.scoped_root, control_root)
     for f in case.affected_files:
         (control_root / f.split("#", 1)[0]).unlink(missing_ok=True)
-    ctl = run_pipeline(settings, case.originals, case.pipeline_id, case.steps,
-                       control_root, case.work, "control")
+    # the two loads read different folders and load different scopes: neither needs the other's result
+    ahead = ahead or Ahead(settings, run_pipeline)
+    control = (settings, case.originals, case.pipeline_id, case.steps, control_root, case.work, "control")
+    ahead.start(*control, later=ahead.started("counterfactual"))
+    try:
+        res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps,
+                           case.scoped_root, case.work, "baseline")
+        if early is not None and early(res):
+            ahead.drop("control")
+            return None
+        ctl = ahead.run(*control)
+    except BaseException:
+        ahead.drop("control")
+        raise
+    det = detection_failures(settings, case.originals / case.contract_rel, case.day)
     control_mode = "removed"
     if _control_cannot_run(res["results"], ctl):
         # The incident's files were the only files of their source, so removing them leaves the
@@ -209,13 +225,63 @@ def run_baseline(settings: Settings, case: Case) -> dict:
     return baseline
 
 
-def test_area_evidence(settings: Settings, case: Case, verdict: str) -> list:
+def full_load(settings: Settings, case: Case, stop=None):
+    """The proposed pipeline loaded from ALL the files into the proposal's ``preview`` scope of the
+    test area and compared with the table in live (generation/validate.py). Its report."""
+    from ..generation.validate import validate_staged
+    stage = case.work / "preview_staging"
+    with slot(settings, stop):
+        shutil.rmtree(stage, ignore_errors=True)
+        try:
+            shutil.copytree(case.staging / "pipelines" / case.pipeline_id, stage / "pipelines" / case.pipeline_id,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(case.staging / "contracts", stage / "contracts")
+            contracts = settings.contracts_dir or settings.live_path(case.contract_rel).parent
+            return validate_staged(stage, case.pipeline_id, contracts, settings.data_root, settings.restricted_files,
+                                   warehouse=settings.warehouse_db, replacing=case.pipeline_id,
+                                   python=settings.python, trial=_trial(settings, case.work, "preview"), stop=stop)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+class FullLoadAhead:
+    """The load of all files started while the proposal is still being validated. It reads the
+    staged files the validation reads and loads its own scope, so it needs nothing the validation
+    produces; only whether its result is USED depends on the verdict. A proposal that is not ready
+    for approval drops it: the load is ended and its scope is removed with the proposal's others."""
+
+    def __init__(self, settings: Settings, case: Case, later: bool = False):
+        import contextlib
+        import threading
+        self.stop, self.box = threading.Event(), {}
+
+        def go():
+            try:
+                # ``later``: the validation starts two loads of its own, which take their places first
+                with (can_wait() if later else contextlib.nullcontext()):
+                    self.box["report"] = full_load(settings, case, self.stop)
+            except BaseException as e:                        # noqa: BLE001  (raised where the result is asked)
+                self.box["error"] = e
+        self.thread = threading.Thread(target=go, name="test-load-all-files", daemon=True)
+        self.thread.start()
+
+    def result(self):
+        self.thread.join()
+        if "error" in self.box:
+            raise self.box["error"]
+        return self.box["report"]
+
+    def drop(self) -> None:
+        self.stop.set()
+        self.thread.join()
+
+
+def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullLoadAhead | None = None) -> list:
     """What this proposal did in the workspace's test area, in plain sentences: the test loads it
     ran there, and (for a proposal a person can approve) the proposed pipeline loaded from ALL the
     files, compared with the table in live. Nothing here writes to live. [] outside a workspace."""
     if not case.runtime or not getattr(settings, "workspace_root", None):
         return []
-    from ..generation.validate import validate_staged
     from ..runtime.storage import open_storage
     try:
         table, _ = T.destination(case.originals / case.contract_rel)
@@ -232,23 +298,15 @@ def test_area_evidence(settings: Settings, case: Case, verdict: str) -> list:
         said.append(f"{what} loaded {info['rows']:,} row(s)" if info else f"{what} loaded no table")
     lines.append(f"On the incident's files (other incidents' files left out): {said[0]}; {said[1]}.")
     if verdict != READY:
+        if full is not None:
+            full.drop()                   # started beside the validation; nobody can approve this proposal
         return lines
-    stage = case.work / "preview_staging"
-    shutil.rmtree(stage, ignore_errors=True)
     try:
-        shutil.copytree(case.staging / "pipelines" / case.pipeline_id, stage / "pipelines" / case.pipeline_id,
-                        ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(case.staging / "contracts", stage / "contracts")
-        contracts = settings.contracts_dir or settings.live_path(case.contract_rel).parent
-        rep = validate_staged(stage, case.pipeline_id, contracts, settings.data_root, settings.restricted_files,
-                              warehouse=settings.warehouse_db, replacing=case.pipeline_id, python=settings.python,
-                              trial=_trial(settings, case.work, "preview"))
+        rep = full.result() if full is not None else full_load(settings, case)
     except Exception as ex:                                   # noqa: BLE001
         lines.append(f"The proposed pipeline could not be loaded from all the files in the test area "
                      f"({type(ex).__name__}: {str(ex)[:200]}).")
         return lines
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
     if rep.compare:
         lines.append("The proposed pipeline was then loaded from ALL the files, as live would be loaded after "
                      "approval. " + rep.compare["text"])
@@ -321,8 +379,25 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
     aside and nothing else changed (contain:* / contain_pending:*), a contract that marks a column
     optional that nothing uses it (optional:*), and a FIX for a finding about cell values that the
     delivery itself states the basis of the change (``basis``, from the agent's decision; fix:*)."""
-    res = run_pipeline(settings, case.staging, case.pipeline_id, case.steps,
-                       case.scoped_root, case.work, "patched")
+    ahead = Ahead(settings, run_pipeline)
+    contain_plan = None
+    if decision in CONTAINS and case.runtime and contract_only(settings, case):
+        # what the proof compares the patched table with is fixed by the findings, not by the patched
+        # load: the unpatched pipeline without the selected rows. It can load while the patched one does
+        contain_plan = T.containment_plan(settings, case)
+        if contain_plan["plan"] is not None:
+            ahead.start(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
+                        "without_rows", rewrite=contain_plan["plan"])
+    try:
+        return _validation(settings, case, baseline, decision, basis, ahead)
+    finally:
+        ahead.drop()                     # nothing of this proposal is still loading when its verdict is used
+
+
+def _validation(settings: Settings, case: Case, baseline: dict, decision: str, basis: dict | None,
+                ahead: Ahead) -> dict:
+    res = ahead.run(settings, case.staging, case.pipeline_id, case.steps,
+                    case.scoped_root, case.work, "patched")
     mrel = case.contract_rel
     after_failing = detection_failures(
         settings, (case.staging if (case.staging / mrel).exists() else case.originals) / mrel,
@@ -346,7 +421,7 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
             before[key], after[key] = FAIL, FAIL
             proofs["containment"] = {"ok": False, "why": f"a {decision} proposal changes the contract only"}
         else:
-            proofs["containment"] = T.containment_proof(settings, case, run_pipeline)
+            proofs["containment"] = T.containment_proof(settings, case, ahead.run)
             before[key], after[key] = FAIL, PASS if proofs["containment"]["ok"] else FAIL
             carry_contained(before, after, f"validate:{Q.BLOCK}:", proofs["containment"]["ok"])
             if proofs["containment"]["ok"]:
@@ -360,11 +435,11 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
         else:
             before[BASIS_KEY], after[BASIS_KEY] = PASS, PASS if proofs["basis"]["ok"] else FAIL
     if case.runtime and T.added_optional(case) and res["results"].get("step:load") == PASS:
-        proofs["optional"] = T.optional_proof(settings, case, run_pipeline)
+        proofs["optional"] = T.optional_proof(settings, case, ahead.run)
         for name, p in proofs["optional"].items():
             before[f"optional:{name}:unused"], after[f"optional:{name}:unused"] = PASS, PASS if p["ok"] else FAIL
     if decision == FIX and case.runtime and res["results"].get("step:load") == PASS:
-        proofs["column"] = T.column_proof(settings, case, run_pipeline)
+        proofs["column"] = T.column_proof(settings, case, ahead.run)
         if not proofs["column"]:
             proofs.pop("column")
         for name, p in (proofs.get("column") or {}).items():
@@ -379,7 +454,7 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
         allowed = SH.path(Path(mrel).parent).as_posix() in case.live_files
         before[SHARED_KEY], after[SHARED_KEY] = PASS, PASS if same or allowed else FAIL
         if not same and allowed and sh_new.is_file():
-            proofs["shared"] = shared_proof(settings, case, sh_old, sh_new, run_pipeline)
+            proofs["shared"] = shared_proof(settings, case, sh_old, sh_new, ahead.run)
             for other, p in proofs["shared"].items():
                 key = f"shared:{other}:table_unchanged"
                 before[key], after[key] = PASS, PASS if p["ok"] else FAIL
@@ -477,7 +552,9 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     if policy_quarantine:
         from .policy_rule import stage_rules
         agent, agent_fn = True, (lambda s, c: stage_rules(s, c, policy_quarantine))
-    case = assemble_case(settings, incident_id)
+    from .. import timeline as TL
+    with TL.span("heal: case assembled"):
+        case = assemble_case(settings, incident_id)
     incident_id = case.incident["incident_id"]
     if on_case:
         on_case(case)
@@ -490,10 +567,41 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         clean_trials(settings, case.proposal_id)
         print(f"[5/5] verdict: {POLICY} (no triage possible, no agent by policy)")
         return case, POLICY
-    baseline = run_baseline(settings, case)
-    failing = [k for k, v in baseline["pipeline"].items() if v == FAIL]
-    print(f"[2/5] baseline: failing={failing}  errors={baseline['errors']}")
     reported = any((t.get("check_family") or "") == "person" for t in (case.targets or [case.incident]))
+    instructed = bool(policy_quarantine) or any(t.get("instruction") for t in (case.targets or [case.incident]))
+    ahead, triaged = Ahead(settings, run_pipeline), {}
+    if case.runtime and can_triage and not reported:
+        # what the triage compares the unpatched table with is fixed by the findings: the unpatched
+        # pipeline's read without the deviation. It can load while the unpatched run does
+        ahead.start(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
+                    "counterfactual", rewrite=T.plan_file(case))
+
+    def early(res: dict) -> bool:
+        """The triage, as soon as the unpatched run has ended: True when the case ends with it."""
+        failing = [k for k, v in res["results"].items() if v == FAIL]
+        print(f"[2/5] baseline: failing={failing}  errors={res['errors']}")
+        if reported or not case.runtime:
+            return False
+        with TL.span("heal: triage") as note:
+            triaged["rec"] = T.triage(settings, case, {"pipeline": res["results"]}, ahead.run)
+            note["outcome"] = triaged["rec"]["outcome"]
+        ahead.drop("counterfactual")                # not asked for (the unpatched run did not pass): ended
+        return (triaged["rec"]["outcome"] == "no_change" and not instructed) or not agent
+
+    try:
+        with TL.span("heal: baseline and control"):
+            baseline = run_baseline(settings, case, early, ahead)
+    finally:
+        ahead.drop()
+    if baseline is None:
+        rec = triaged["rec"]
+        record_triage(settings, case, rec)
+        print(f"[triage] {rec['outcome']}: {rec['why']}")
+        verdict = NO_CHANGE if rec["outcome"] == "no_change" else POLICY
+        shutil.rmtree(case.root, ignore_errors=True)        # no agent, no proposal
+        clean_trials(settings, case.proposal_id)
+        print(f"[5/5] verdict: {verdict}")
+        return case, verdict
     if reported:
         # reported by a person: triage does not apply (no check fired, and only a person closes it)
         (case.staging / "case" / "triage.json").write_text(json.dumps(
@@ -504,29 +612,23 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
             print(f"[5/5] verdict: {POLICY} (reported by a person, no agent by policy)")
             return case, POLICY
     elif case.runtime:
-        rec = T.triage(settings, case, baseline, run_pipeline)
+        rec = triaged["rec"]
         record_triage(settings, case, rec)
         print(f"[triage] {rec['outcome']}: {rec['why']}")
         (case.staging / "case" / "triage.json").write_text(json.dumps(rec, indent=1, default=str))
-        instructed = bool(policy_quarantine) or any(t.get("instruction") for t in (case.targets or [case.incident]))
-        if (rec["outcome"] == "no_change" and not instructed) or not agent:
-            verdict = NO_CHANGE if rec["outcome"] == "no_change" else POLICY
-            shutil.rmtree(case.root, ignore_errors=True)        # no agent, no proposal
-            clean_trials(settings, case.proposal_id)
-            print(f"[5/5] verdict: {verdict}")
-            return case, verdict
 
     before_snap = _live_snapshot(settings, case)
     agent_fn = agent_fn or (lambda s, c: anyio.run(agent_mod.run_agent, s, c))
     print("[3/5] agent session ...")
-    session = agent_fn(settings, case)
+    with TL.span("heal: agent session"):
+        session = agent_fn(settings, case)
     violations = [k for k, v in _live_snapshot(settings, case).items() if before_snap.get(k) != v]
 
     decision = agent_mod.read_decision(case)
     diag_path = case.staging / "agent_out" / "diagnosis.md"
     diagnosis = diag_path.read_text() if diag_path.exists() else ""
     diff = unified_diff(settings, case.root)
-    notes, validation = [], None
+    notes, validation, full = [], None, None
 
     if violations:
         verdict = FAILED
@@ -561,13 +663,25 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         print(f"[4/5] no change proposed ({verdict})")
     else:
         print("[4/5] validating patched pipeline ...")
-        validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"))
+        if (at_once(settings) > 1 and case.runtime and getattr(settings, "workspace_root", None)
+                and diff.strip()):
+            full = FullLoadAhead(settings, case, later=decision["decision"] in CONTAINS)
+        try:
+            with TL.span("heal: validation", decision=decision["decision"]):
+                validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"))
+        except BaseException:
+            if full is not None:
+                full.drop()
+            raise
         verdict = validation["verdict"]
         if not diff.strip():                    # an empty diff is never ready for approval
             verdict = FAILED
             notes.append(f"Agent said {decision['decision']} but staged files are identical to live.")
     red = (validation or {}).get("redefined") or (redefined_by(case) if diff.strip() else {})
-    area = test_area_evidence(settings, case, verdict)
+    with TL.span("heal: test-area evidence (load of all files, compared with live)"):
+        area = test_area_evidence(settings, case, verdict, full)
+    if full is not None:
+        full.drop()                       # ended, whatever became of it, before the proposal's scopes are judged
     proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes, red, test_area=area)
     (case.root / "proposal.md").write_text(proposal)
     if verdict != READY:                        # nothing here can be approved: its tries are over

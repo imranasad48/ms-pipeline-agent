@@ -1,9 +1,11 @@
 """Steps 2 & 4 -- run a pipeline package + detection and return flat check results."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 from pipeline_agent.detection.checks.context import Context
@@ -56,12 +58,14 @@ def clean_trials(settings: Settings, proposal_id: str) -> list:
     from .. import workspace as W
     from ..runtime.storage import workspace as SW
     ws = W.load(root)
-    mine = [s for s in SW.scopes(ws) if s.startswith(f"{SW.scope_name(proposal_id)}__")]
-    for s in mine:
-        try:
-            SW.clean(ws, s)
-        except Exception as ex:                               # noqa: BLE001  (cleaning never fails a decision)
-            print(f"[test area] could not remove {s}: {type(ex).__name__}: {ex}")
+    from .. import timeline as TL
+    with TL.span("test area: the proposal's scopes removed"):
+        mine = [s for s in SW.scopes(ws) if s.startswith(f"{SW.scope_name(proposal_id)}__")]
+        for s in mine:
+            try:
+                SW.clean(ws, s)
+            except Exception as ex:                           # noqa: BLE001  (cleaning never fails a decision)
+                print(f"[test area] could not remove {s}: {type(ex).__name__}: {ex}")
     return mine
 
 
@@ -91,21 +95,212 @@ def runner_argv(settings: Settings, pipeline_root: Path, pid: str, steps: list,
             "--staging-dir", str(work / f"{tag}_stage"), "--out", str(out)]
 
 
+# ------------------------------------------------------------------ test loads side by side
+# A proposal's test loads are processes of their own, each loading its own scope of the test area
+# from its own copy of the files, so two that do not need each other's result can run at the same
+# moment. What is proven does not change: the same loads run, on the same inputs, and every
+# comparison waits for both of its sides. ``Settings.loads_at_once`` says how many (1: one after
+# another, exactly as before brief T3).
+_SLOTS: dict = {}
+_SLOTS_LOCK = threading.Lock()
+
+
+class Stopped(Exception):
+    """A test load started ahead of need was told its result is not needed."""
+
+
+def at_once(settings) -> int:
+    return max(1, int(getattr(settings, "loads_at_once", 1) or 1))
+
+
+class Places:
+    """``n`` places for test loads. A load that can wait (``later``: the control beside a triage, the
+    load of all files beside a validation) lets the loads the verdict waits for go first: it does
+    not ask for a place in its first ``LATER_S`` seconds, nor while one of those is waiting."""
+    LATER_S = 3.0
+
+    def __init__(self, n: int):
+        self.free, self.first, self.cond = n, 0, threading.Condition()
+
+    def take(self, stop=None, later: bool = False) -> None:
+        import time
+        if later:
+            end = time.monotonic() + self.LATER_S
+            while time.monotonic() < end:
+                if stop is not None and stop.wait(0.2):
+                    raise Stopped()
+                if stop is None:
+                    time.sleep(0.2)
+        with self.cond:
+            if not later:
+                self.first += 1
+            try:
+                while self.free <= 0 or (later and self.first > 0):
+                    self.cond.wait(0.5)
+                    if stop is not None and stop.is_set():
+                        raise Stopped()
+                self.free -= 1
+            finally:
+                if not later:
+                    self.first -= 1
+                    self.cond.notify_all()
+
+    def give(self) -> None:
+        with self.cond:
+            self.free += 1
+            self.cond.notify_all()
+
+
+_LATER = threading.local()
+
+
+@contextlib.contextmanager
+def can_wait():
+    """Test loads this thread starts inside the block let the others go first (``Places``)."""
+    _LATER.on = True
+    try:
+        yield
+    finally:
+        _LATER.on = False
+
+
+@contextlib.contextmanager
+def slot(settings, stop=None):
+    """One of the ``loads_at_once`` places a test load runs in. ``stop``: an event that ends the wait."""
+    n = at_once(settings)
+    with _SLOTS_LOCK:
+        places = _SLOTS.setdefault(n, Places(n))
+    if stop is not None and stop.is_set():
+        raise Stopped()
+    places.take(stop, later=bool(getattr(_LATER, "on", False)))
+    try:
+        if stop is not None and stop.is_set():
+            raise Stopped()
+        yield
+    finally:
+        places.give()
+
+
+def together(settings, *jobs) -> list:
+    """The results of ``jobs`` (callables, each one test load), in their order. Run side by side
+    when the settings allow it; every job is finished before this returns, also when one raised."""
+    if at_once(settings) <= 1 or len(jobs) < 2:
+        return [j() for j in jobs]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+        futures = [ex.submit(j) for j in jobs]
+    return [f.result() for f in futures]
+
+
+class Ahead:
+    """Test loads started before their result is asked for. ``start`` begins a load whose inputs are
+    already fixed; ``run`` (given to a proof in place of run_pipeline) returns that load's result
+    when the proof asks for exactly it, and runs anything else then and there. With one load at a
+    time nothing is started ahead: a load is then never run that a failed step would have spared."""
+
+    def __init__(self, settings, run):
+        import inspect
+        self.settings, self._run, self._started = settings, run, {}
+        try:
+            self._stoppable = "stop" in inspect.signature(run).parameters
+        except (TypeError, ValueError):
+            self._stoppable = False
+
+    @staticmethod
+    def _key(pipeline_root, pid, data_root, tag, rewrite) -> tuple:
+        plan = Path(rewrite).read_bytes() if rewrite else b""
+        return (str(pipeline_root), pid, str(data_root), tag, plan)
+
+    def start(self, settings, pipeline_root, pid, steps, data_root, work, tag, rewrite=None,
+              later: bool = False) -> None:
+        """``later``: the load lets the others take their places first (``Places``)."""
+        if at_once(self.settings) <= 1:
+            return
+        box, stop = {}, threading.Event()
+        more = {"stop": stop} if self._stoppable else {}
+
+        def go():
+            try:
+                with (can_wait() if later else contextlib.nullcontext()):
+                    box["result"] = self._run(settings, pipeline_root, pid, steps, data_root, work, tag,
+                                              rewrite=rewrite, **more)
+            except BaseException as e:                        # noqa: BLE001  (raised where the result is asked)
+                box["error"] = e
+        t = threading.Thread(target=go, name=f"test-load-{tag}", daemon=True)
+        self._started[self._key(pipeline_root, pid, data_root, tag, rewrite)] = (t, box, stop)
+        t.start()
+
+    def run(self, settings, pipeline_root, pid, steps, data_root, work, tag, rewrite=None) -> dict:
+        had = self._started.pop(self._key(pipeline_root, pid, data_root, tag, rewrite), None)
+        if had is None:
+            self.wait(tag)                                    # never two loads into one scope
+            return self._run(settings, pipeline_root, pid, steps, data_root, work, tag, rewrite=rewrite)
+        t, box, _stop = had
+        t.join()
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
+
+    def started(self, tag: str) -> bool:
+        return any(k[3] == tag for k in self._started)
+
+    def wait(self, tag: str | None = None) -> None:
+        """Until every load started ahead (of this tag, or any) has ended; its result is dropped."""
+        for key in [k for k in self._started if tag is None or k[3] == tag]:
+            self._started.pop(key)[0].join()
+
+    def drop(self, tag: str | None = None) -> None:
+        """Every load started ahead (of this tag, or any) whose result was not asked for is ended:
+        nothing of it is used, and its scope goes with the proposal's others."""
+        mine = [self._started.pop(k) for k in [k for k in self._started if tag is None or k[3] == tag]]
+        for _t, _box, stop in mine:
+            stop.set()
+        for t, _box, _stop in mine:
+            t.join()
+
+
+def _child(argv: list, env: dict, timeout: float, stop):
+    """The test load's process run to its end (as subprocess.run), or ended when ``stop`` is set."""
+    if stop is None:
+        return subprocess.run(argv, capture_output=True, text=True, env=env, timeout=timeout)
+    import time
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            out, err = proc.communicate(timeout=1.0)
+            return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            late = time.monotonic() > deadline
+            if not late and not stop.is_set():
+                continue
+            subprocess.run(["pkill", "-P", str(proc.pid)], capture_output=True)   # what it started (dbt) first
+            proc.kill()
+            proc.communicate()
+            if late:
+                raise subprocess.TimeoutExpired(argv, timeout) from None
+            raise Stopped() from None
+
+
 def run_pipeline(settings: Settings, pipeline_root: Path, pid: str, steps: list,
-                 data_root: Path, work: Path, tag: str, rewrite: Path | None = None) -> dict:
-    """Run the pipeline in a subprocess into its own scope of the test area (emptied first)."""
+                 data_root: Path, work: Path, tag: str, rewrite: Path | None = None, stop=None) -> dict:
+    """Run the pipeline in a subprocess into its own scope of the test area (emptied first).
+    ``stop``: an event; when it is set the load is ended (``Stopped``): its result is not needed."""
     from ..runtime.storage import open_storage
+    from .. import timeline as TL
     work.mkdir(parents=True, exist_ok=True)
     out = work / f"{tag}_result.json"
     out.unlink(missing_ok=True)
-    if is_runtime_root(pipeline_root, pid):
-        open_storage(trial(settings, work, tag)).destroy()
-    else:
-        (work / f"{tag}_warehouse.db").unlink(missing_ok=True)
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
-           "PYTHONPATH": str(REPO) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
-    proc = subprocess.run(runner_argv(settings, pipeline_root, pid, steps, data_root, work, tag, out, rewrite),
-                          capture_output=True, text=True, env=env, timeout=900)
+    with slot(settings, stop), TL.span("test load", tag=tag, pipeline=pid):
+        with TL.span("test area: emptied", tag=tag):
+            if is_runtime_root(pipeline_root, pid):
+                open_storage(trial(settings, work, tag)).destroy()
+            else:
+                (work / f"{tag}_warehouse.db").unlink(missing_ok=True)
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+               "PYTHONPATH": str(REPO) + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+        proc = _child(runner_argv(settings, pipeline_root, pid, steps, data_root, work, tag, out, rewrite),
+                      TL.env_for(tag, env), 900, stop)
     if not out.exists():
         return {"results": {f"step:{s}": FAIL for s in steps},
                 "errors": {"runner": (proc.stderr or proc.stdout)[-800:]}}
@@ -116,6 +311,7 @@ def run_pipeline(settings: Settings, pipeline_root: Path, pid: str, steps: list,
 
 def detection_failures(settings: Settings, manifest_path: Path, day) -> set:
     """Detection check ids ('<source>:<check>') firing for the case's day, source-level only."""
+    from .. import timeline as TL
     cfg = settings.detection_config()
     ctx = Context(settings.data_root, settings.warehouse_db, cfg)
     try:
@@ -123,5 +319,6 @@ def detection_failures(settings: Settings, manifest_path: Path, day) -> set:
     except ContractError as e:          # a patched contract that is not valid v2 is a failure
         print(f"[detection] {e}")
         return {"contract:invalid"}
-    return {f"{i.source_id}:{i.check_id}" for i in run_date([m], day, ctx)
-            if i.check_family != "run_health"}
+    with TL.span("detection: the case's day, on the files"):
+        return {f"{i.source_id}:{i.check_id}" for i in run_date([m], day, ctx)
+                if i.check_family != "run_health"}

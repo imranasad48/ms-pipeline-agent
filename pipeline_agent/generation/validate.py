@@ -205,11 +205,34 @@ def contract_problems(raw, pid: str, others: dict, data_root: Path, restricted=(
     return errors, warnings, lines
 
 
+def _run_until(argv: list, env: dict, cwd: str, timeout: float, stop):
+    """The child process run to its end, or ended when ``stop`` is set (returns None then) or when
+    it takes longer than ``timeout`` (raises as subprocess.run does)."""
+    import time
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=cwd)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            out, err = proc.communicate(timeout=1.0)
+            return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            late = time.monotonic() > deadline
+            if not late and not stop.is_set():
+                continue
+            subprocess.run(["pkill", "-P", str(proc.pid)], capture_output=True)   # what it started (dbt) first
+            proc.kill()
+            proc.communicate()
+            if late:
+                raise subprocess.TimeoutExpired(argv, timeout) from None
+            return None
+
+
 def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: str | None = None,
                timeout: int = 1800, source_names: bool = False, trial=None, files: Path | None = None,
-               sub: str = "scratch") -> dict:
+               sub: str = "scratch", stop=None) -> dict:
     """A full run through the runtime (a child process) into ``trial``: the address of a scope of
-    the workspace's test area. Without one (no workspace), into staging/scratch/warehouse.db."""
+    the workspace's test area. Without one (no workspace), into staging/scratch/warehouse.db.
+    ``stop``: an event; when it is set the run is ended and reported as stopped."""
     from ..runtime.storage import address_text, open_storage
     scratch = Path(staging) / sub                      # ``files``: the folder holding pipelines/ and contracts/
     files = Path(files) if files is not None else Path(staging)
@@ -217,7 +240,9 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
     scratch.mkdir(parents=True)
     out = scratch / "result.json"
     trial = trial if trial is not None else scratch / "warehouse.db"
-    open_storage(trial).destroy()                      # a test load starts from nothing
+    from .. import timeline as TL
+    with TL.span("test area: emptied", tag=sub):
+        open_storage(trial).destroy()                  # a test load starts from nothing
     argv = [python or sys.executable, "-m", "pipeline_agent.runtime", "run",
             "--pipelines", str(files / "pipelines"), "--pid", pid,
             "--contracts", str(files / "contracts"), "--data-root", str(data_root),
@@ -232,8 +257,15 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
     if source_names:
         env["PA_RT_SOURCE_NAMES"] = "1"
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=timeout,
-                              cwd=str(staging))
+        with TL.span("test load", tag=f"all files ({sub})", pipeline=pid):
+            if stop is None:
+                proc = subprocess.run(argv, capture_output=True, text=True,
+                                      env=TL.env_for(f"all files ({sub})", env), timeout=timeout, cwd=str(staging))
+            else:
+                proc = _run_until(argv, TL.env_for(f"all files ({sub})", env), str(staging), timeout, stop)
+                if proc is None:
+                    return {"results": {}, "errors": {"runner": "the test run was stopped: its result is not needed"},
+                            "checks": [], "output": ""}
     except subprocess.TimeoutExpired:
         return {"results": {}, "errors": {"runner": f"the test run took longer than {timeout}s"}, "checks": [],
                 "output": ""}
@@ -247,7 +279,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
                     python: str | None = None, source_names: bool = False, trial=None,
                     kind: str | None = None, previous: Path | None = None, shared_proven=(),
-                    back: bool = False) -> Report:
+                    back: bool = False, stop=None) -> Report:
     """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
     workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out.
     The test run loads into ``trial`` (a scope of the test area), never into ``warehouse`` (live),
@@ -368,7 +400,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
             rep.lines.append("test run: not started (fix the errors above first)")
         return rep
     res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names and not is_dbt,
-                     trial=trial)
+                     trial=trial, stop=stop)
     rep.run = res.get("run")
     for k, v in (res.get("results") or {}).items():
         if k.startswith("step:") and v != "pass":
@@ -403,8 +435,10 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         _converted(rep, staging, pid, raw or {}, old_raw, Path(previous), data_root, restricted, python, trial, back,
                    warehouse)
     if warehouse is not None and rep.table and (res.get("results") or {}).get("step:load") == "pass":
-        rep.compare = beside_live(trial if trial is not None else Path(staging) / "scratch" / "warehouse.db",
-                                  warehouse, raw or {})
+        from .. import timeline as TL
+        with TL.span("compare: test table beside live"):
+            rep.compare = beside_live(trial if trial is not None else Path(staging) / "scratch" / "warehouse.db",
+                                      warehouse, raw or {})
         if rep.compare:
             rep.lines.append("beside live: " + rep.compare["text"])
     return rep

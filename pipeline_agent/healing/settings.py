@@ -46,6 +46,9 @@ class Settings:
     # the workspace whose TEST AREA every test load of a proposal goes to (runtime/storage/workspace.py).
     # None (a bare repository, a unit test): test loads go to files in the proposal's own work folder
     workspace_root: Path | None = None
+    # how many of a proposal's test loads may run at the same moment (healing/checks.py `together`);
+    # 1: one after another, and nothing is started before it is known to be needed
+    loads_at_once: int = 1
 
     @classmethod
     def from_workspace(cls, ws, **over) -> "Settings":
@@ -55,7 +58,8 @@ class Settings:
                   thresholds=ws.thresholds, learned=ws.learned,
                   airflow_snapshot=ws.airflow_snapshot,
                   restricted_files=ws.restricted_files, actor=ws.user,
-                  parse_cache=ws.state / "test_run_cache", workspace_root=ws.root)
+                  parse_cache=ws.state / "test_run_cache", workspace_root=ws.root,
+                  loads_at_once=max(1, int(ws.limits.get("test_loads_at_once") or 1)))
         kw.update(over)
         return cls(**kw)
 

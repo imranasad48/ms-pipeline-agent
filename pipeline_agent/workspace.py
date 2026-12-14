@@ -57,7 +57,10 @@ DEFAULTS: dict = {
                "digest_time": "08:00",        # the daily digest, local time ("off": none)
                "smtp": {"host": None, "port": 587, "user": None, "from": None, "to": None}},
     "limits": {"generation_time_limit_min": 40, "heal_time_limit_min": 30, "verify_time_limit_min": 30,
-               "heal_max_attempts": 2, "agent_jobs": 1},
+               "heal_max_attempts": 2, "agent_jobs": 1,
+               # how many of one proposal's test loads may run at the same moment (each is a process of
+               # its own plus dbt's): 1 runs them one after another
+               "test_loads_at_once": 3},
     # detection starts when a file is ready (pipeline_agent/readiness.py); the timed pass is for what
     # only the clock can tell (missing, late, silent, incomplete past tolerance) and a safety net
     "detection": {"interval_minutes": 15, "settle_seconds": 10, "trigger_on_ready": True, "watch_seconds": 2,

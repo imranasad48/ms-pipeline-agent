@@ -262,9 +262,13 @@ async def run_agent(settings: Settings, case: Case) -> dict:
             for block in getattr(msg, "content", []) or []:
                 text = getattr(block, "text", None)
                 if text:
+                    from .. import timeline as TL
+                    TL.mark("agent: says", chars=len(text))
                     print(text)
                     log.append(text)
                 if getattr(block, "name", None):
+                    from .. import timeline as TL
+                    TL.mark("agent: tool call", tool=block.name, input=str(getattr(block, "input", ""))[:80])
                     line = f"  [tool] {block.name}: {str(getattr(block, 'input', ''))[:110]}"
                     print(line.replace("\n", " "))
                     log.append(line)

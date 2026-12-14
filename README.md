@@ -110,6 +110,16 @@ pa down                      # stops the service and Airflow (docker compose sto
   same durable queue, run by the worker inside the service (agent jobs one at a time unless
   `limits.agent_jobs` says otherwise, each with a time limit). Jobs survive a restart: they are
   retried or marked interrupted, never duplicated.
+* **A proposal's test loads run side by side.** Every proof of a healing proposal is a load into
+  its own scope of the test area, built on the warehouse the pipeline runs on and compared there.
+  Loads that do not need each other's result run at the same moment (`limits.test_loads_at_once`,
+  default 3; 1 runs them one after another): the unpatched run beside the triage's counterfactual
+  and the control, the patched run beside the containment's comparison load and the load of all
+  files. A load started before it is known to be needed is ended when it is not (the control once
+  triage says "no change needed", the load of all files once a proposal is not ready). Where a
+  heal's seconds went is in `state/heal_jobs/<job>/timeline.jsonl`; `python -m
+  pipeline_agent.timeline <file>` prints it (each load, its phases, every dbt start with its
+  models, every warehouse call, the agent's turns).
 * **Health pages.** The dashboard's *Health* area answers four questions without a terminal:
   **Ingestion** (per source: what arrived, on time, late, missing, incomplete or held, as a grid
   of sources by period; rows, bytes and files per period against the learned normal band; pipeline

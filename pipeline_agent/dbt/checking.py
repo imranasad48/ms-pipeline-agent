@@ -18,6 +18,12 @@ from pathlib import Path
 from . import engine as E
 
 SAMPLE = 8
+# Neither command builds or replaces a table, so dbt need not list every table of the build's
+# datasets before it starts (about two seconds on BigQuery, brief T3). Compiling asks the warehouse
+# nothing, but dbt opens a connection for each test, a second each, four at a time by the profile:
+# compiled sixteen at a time, twenty tests take two rounds and not five.
+QUIET_START = ("--no-populate-cache",)
+COMPILE_THREADS = 16
 
 
 class Answer(dict):
@@ -52,8 +58,8 @@ def compiled(project: Path, names: list) -> dict:
 
 def _show(project: Path, sql: str, eng, log) -> tuple:
     """(rows or None, dbt's words, run results) of one query asked through dbt."""
-    got = E.run_dbt(project, ["show", "--inline", "{% raw %}" + sql + "{% endraw %}", "--limit", "100000",
-                              "--output", "json", "--quiet"], eng.env(), eng.variables(), log, timeout=1800)
+    got = E.run_dbt(project, ["show", *QUIET_START, "--inline", "{% raw %}" + sql + "{% endraw %}", "--limit",
+                              "100000", "--output", "json", "--quiet"], eng.env(), eng.variables(), log, timeout=1800)
     text = got["output"]
     try:
         doc = json.loads(text[text.index("{"):text.rindex("}") + 1])
@@ -88,7 +94,8 @@ def run(project: Path, names: list, eng, log=print) -> tuple:
     project = Path(project)
     if not names:
         return {}, [], 0
-    got = E.run_dbt(project, ["compile", "--select", *sorted(names)], eng.env(), eng.variables(), log)
+    got = E.run_dbt(project, ["compile", *QUIET_START, "--threads", str(COMPILE_THREADS), "--select",
+                              *sorted(names)], eng.env(), eng.variables(), log)
     parts = compiled(project, names)
     out = {n: Answer(status="error", failures=0, sample=[],
                      message="dbt could not compile this test: " + _words(got["output"]))

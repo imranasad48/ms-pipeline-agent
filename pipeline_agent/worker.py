@@ -231,7 +231,7 @@ class Worker:
         if job["payload"].get("policy_quarantine"):   # the treatment policy: the rule the finding points at
             argv += ["--policy-quarantine", json.dumps(job["payload"]["policy_quarantine"]["max_fraction"])]
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
-               "PA_WORKSPACE": str(self.ws.root),
+               "PA_WORKSPACE": str(self.ws.root), "PA_TIMELINE": str(d / "timeline.jsonl"),
                "PYTHONPATH": str(PKG.parent) + (os.pathsep + os.environ["PYTHONPATH"]
                                                 if os.environ.get("PYTHONPATH") else "")}
         with open(log, "a") as out:

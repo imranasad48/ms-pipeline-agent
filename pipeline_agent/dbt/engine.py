@@ -79,18 +79,26 @@ def run_dbt(project: Path, command: list, env: dict, variables: dict, log=print,
     cmd = [str(home / "bin" / "dbt"), "--no-version-check", "--no-use-colors", *command,
            "--project-dir", str(project), "--profiles-dir", str(project), "--target-path", str(target),
            "--log-path", str(project / "logs"), "--vars", json.dumps(variables, sort_keys=True)]
-    try:
-        p = subprocess.run(cmd, cwd=str(project), env=full_env, stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise DbtFailed(f"dbt {command[0]} did not finish in {timeout:.0f} seconds") from None
-    out = scrub((p.stdout or "") + (p.stderr or ""), full_env)
-    doc = None
-    if results.exists():
+    from .. import timeline as TL
+    with TL.span(f"dbt: {command[0]}", args=" ".join(map(str, command[1:]))[:120]) as note:
         try:
-            doc = json.loads(results.read_text()).get("results")
-        except ValueError:
-            doc = None
+            p = subprocess.run(cmd, cwd=str(project), env=full_env, stdin=subprocess.DEVNULL, capture_output=True,
+                               text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise DbtFailed(f"dbt {command[0]} did not finish in {timeout:.0f} seconds") from None
+        out = scrub((p.stdout or "") + (p.stderr or ""), full_env)
+        doc = None
+        if results.exists():
+            try:
+                doc = json.loads(results.read_text()).get("results")
+            except ValueError:
+                doc = None
+        if TL.on() and doc:                    # what dbt itself says each node took, and what it built
+            note["nodes"] = {str(r.get("unique_id", "")).split(".")[-1]: round(float(r.get("execution_time") or 0), 1)
+                             for r in doc}
+            note["in_nodes"] = round(sum(note["nodes"].values()), 1)
+            if command[0] == "run":
+                note["built"] = sorted(n for n, r in zip(note["nodes"], doc) if r.get("status") == "success")
     return {"code": p.returncode, "results": doc, "output": out[-6000:]}
 
 
