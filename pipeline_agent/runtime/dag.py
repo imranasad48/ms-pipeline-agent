@@ -53,12 +53,26 @@ def run_task(pipeline_id: str, phase: str, **context):
         raise AirflowSkipException(str(held)) from None
 
 
+def contracts_folder():
+    """The contracts folder, found without opening the workspace's storage. Every task process
+    parses its DAG file first, under Airflow's import timeout (30 s); opening a BigQuery storage
+    loads its client and pandas, which several tasks starting together on a busy machine did not
+    finish in time (brief T2: ten loads of the supply-chain copy failed so, at midnight)."""
+    import os
+    from pathlib import Path
+
+    from .context import ENV
+    if os.environ.get(ENV["contracts"]):
+        return Path(os.environ[ENV["contracts"]])
+    from .. import workspace as W
+    return W.resolve().contracts
+
+
 def orchestration(pipeline_id: str, contracts=None) -> dict:
     from pathlib import Path
 
     from ..detection.manifest import read_contract
-    from .context import resolve
-    folder = Path(contracts) if contracts else resolve().contracts
+    folder = Path(contracts) if contracts else contracts_folder()
     raw = read_contract(folder / f"{pipeline_id}.yaml")
     orch = raw.get("orchestration")
     if not orch:
