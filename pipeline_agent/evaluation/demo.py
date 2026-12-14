@@ -2,8 +2,9 @@
 again (`pa evaluation demo list | inject <type> | restore`).
 
 The case per failure type is the one the healing evaluation used (the newest results folder with a
-`cases.json` and a `table.csv`), so what the demonstration should show is known: the check that
-raised the incident and the way the incident ended.
+`cases.json` and a `table.csv`, evaluated on the kind of pipeline the workspace runs: its
+`evaluated.json`; a folder without one was evaluated on Python pipelines), so what the demonstration
+should show is known: the check that raised the incident and the way the incident ended.
 
   inject   takes the case's files from the built scenario and delivers them into the data root of
            the current workspace: written beside the destination and moved into place, carrying
@@ -37,18 +38,44 @@ STATE = "demo"                     # <workspace>/state/demo/
 
 
 # ------------------------------------------------------------------ what was evaluated
-def latest_results() -> Path:
-    """The newest healing results folder that holds both the selection and the table."""
+EVALUATED = "evaluated.json"       # in a results folder: the kinds of pipeline the evaluation ran on
+
+
+def pipeline_kinds(contracts) -> list:
+    """The kinds of pipeline a workspace runs (python, dbt), from its contracts."""
+    import yaml
+    return sorted({str((yaml.safe_load(c.read_text()) or {}).get("kind") or "python")
+                   for c in Path(contracts).glob("*.yaml")})
+
+
+def results_kinds(d: Path) -> list:
+    """The kinds of pipeline a results folder was evaluated on (one made before this was recorded:
+    the workspace's pipelines were all Python then)."""
+    try:
+        return list(json.loads((d / EVALUATED).read_text())["pipelines"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ["python"]
+
+
+def latest_results(kinds=None) -> Path:
+    """The newest healing results folder that holds both the selection and the table, evaluated on
+    the kinds of pipeline the workspace runs (``kinds``) when there is one (brief T2: a dbt pipeline's
+    outcome can differ from a Python one's for the same case); else the newest of all."""
     found = [d for d in S.require("RESULTS_DIR").iterdir()
              if (d / "cases.json").is_file() and (d / "table.csv").is_file()]
     if not found:
         raise SystemExit("demo: no healing results with cases.json and table.csv; run `pa evaluation healing` first")
-    return max(found, key=lambda d: (d / "table.csv").stat().st_mtime)
+    same = [d for d in found if kinds is not None and results_kinds(d) == list(kinds)]
+    return max(same or found, key=lambda d: (d / "table.csv").stat().st_mtime)
 
 
 def cases() -> tuple[dict, dict, Path]:
     """(case per type, results row per type, the results folder)."""
-    d = latest_results()
+    try:
+        kinds = pipeline_kinds(_ws().contracts)
+    except Exception:                                          # noqa: BLE001  (no workspace: the newest)
+        kinds = None
+    d = latest_results(kinds)
     rows = {r["type"]: r for r in csv.DictReader(open(d / "table.csv", newline=""))}
     return json.loads((d / "cases.json").read_text()), rows, d
 

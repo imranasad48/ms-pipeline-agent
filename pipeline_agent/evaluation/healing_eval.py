@@ -245,8 +245,8 @@ def base(ctx: Ctx) -> dict:
     store, life, _ = _life(ws)
     out = _detection_pass(ws, store, life)
     (b / "clean_pass.json").write_text(json.dumps(out, indent=1))
-    kinds = sorted({str((yaml.safe_load(c.read_text()) or {}).get("kind") or "python")
-                    for c in ctx.ws.contracts.glob("*.yaml")})
+    from .demo import pipeline_kinds
+    kinds = pipeline_kinds(ctx.ws.contracts)
     print(f"[healing] workspace evaluated: {ctx.ws_root} (pipelines: {', '.join(kinds) or 'none'})")
     print(f"[healing] base: clean pass {out['stats']} {out['summary']}; findings on clean data: {len(out['findings'])}")
     return out
@@ -996,6 +996,9 @@ def report(ctx: Ctx, types: list) -> str:
                          "outcome_class": "NOT_DETECTED", "correct_i": "not detected", "correct_ii": "not detected"})
     ctx.out.mkdir(parents=True, exist_ok=True)
     cols = sorted({k for r in rows for k in r}, key=lambda k: (k not in COLS, COLS.index(k) if k in COLS else 0, k))
+    from .demo import EVALUATED, pipeline_kinds
+    (ctx.out / EVALUATED).write_text(json.dumps({"workspace": str(ctx.ws_root),
+                                                 "pipelines": pipeline_kinds(ctx.ws.contracts)}, indent=1))
     with open(ctx.out / "table.csv", "w", newline="") as fh:
         w = csv.DictWriter(fh, cols)
         w.writeheader()
