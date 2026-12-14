@@ -159,6 +159,24 @@ class Steady:
 
 
 # ---------------------------------------------------------------------------------------- the API
+HTTP_TIMEOUT = (30, 300)          # seconds to connect, and to wait for a response once the request is sent
+
+
+def timed_session(credentials):
+    """The HTTP session of a BigQuery client: a call that names no timeout gets HTTP_TIMEOUT. The
+    client library names none for most calls, and a connection that dies without closing then
+    blocks the thread for good (brief T2: the supply-chain service's Airflow poller stopped for two
+    days, its thread waiting on such a read, and no failed load could have raised an incident)."""
+    from google.auth.transport.requests import AuthorizedSession
+
+    class Timed(AuthorizedSession):
+        def request(self, method, url, *args, **kwargs):
+            if kwargs.get("timeout") is None:
+                kwargs["timeout"] = HTTP_TIMEOUT
+            return super().request(method, url, *args, **kwargs)
+    return Timed(credentials)
+
+
 class GoogleApi:
     """The calls this backend makes, on google-cloud-bigquery. One instance per dataset."""
 
@@ -169,8 +187,9 @@ class GoogleApi:
         from . import credentials as CR
         self.bq = bq
         self.project, self.dataset_id, self.location = project, dataset, location
-        self.client = bq.Client(project=project, credentials=credentials or CR.for_project(project),
-                                location=location or None)
+        creds = credentials or CR.for_project(project)
+        self.client = bq.Client(project=project, credentials=creds, location=location or None,
+                                _http=timed_session(creds))
         self.ref = bq.DatasetReference(project, dataset)
 
     def now_ms(self) -> int:

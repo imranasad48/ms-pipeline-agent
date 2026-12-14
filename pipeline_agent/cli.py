@@ -166,6 +166,22 @@ def cmd_down(a) -> int:
     return 0 if compose.stop(ws) else 1
 
 
+def poller_stale(last_ok_at, now=None, limit_s: float = 600) -> str:
+    """A warning when the Airflow poller has not polled for longer than ``limit_s``: failed loads
+    raise no incident while it is stopped (brief T2: it stood still for two days, unseen)."""
+    import datetime as dt
+    if not last_ok_at:
+        return ""
+    try:
+        age = ((now or dt.datetime.now()) - dt.datetime.fromisoformat(str(last_ok_at))).total_seconds()
+    except ValueError:
+        return ""
+    if age <= limit_s:
+        return ""
+    return (f"  STALE: no poll for {age / 3600:.1f} h; a failed load raises no incident until it polls again "
+            "(restart the service: pa down, then pa up)")
+
+
 def cmd_status(a) -> int:
     from . import clock as CK
     from .airflow import compose
@@ -202,7 +218,7 @@ def cmd_status(a) -> int:
         print(f"  alerting        {parts['alerts']}")
         ap_ = parts["airflow_poller"]
         print(f"  Airflow poller  " + (f"last poll {ap_['last_ok_at']}" if ap_["last_ok_at"] else "no poll yet")
-              + (f"  ({ap_['error']})" if ap_["error"] else ""))
+              + (f"  ({ap_['error']})" if ap_["error"] else "") + poller_stale(ap_.get("last_ok_at")))
         q = st["queue"]
         print("queue       " + (", ".join(f"{k}={v}" for k, v in sorted(q["counts"].items())) or "empty"))
         for j in q["open"]:
