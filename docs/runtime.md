@@ -307,6 +307,8 @@ pipeline: the run builds the table both ways and compares. If they differ, the t
 files together is loaded (the result of a full rebuild), the difference is recorded
 (`_pa_load_state.proof`, shown on the ingestion page), and every later run builds from all files
 together until the code or contract changes or a backfill of everything proves independence again.
+A load with all files together records no period's rows, so a period is never loaded alone into a
+table whose record does not hold that period's rows: the run rebuilds in full instead.
 And an incremental run whose table check fails rebuilds in full before it gives up, to rule out
 that the new files made periods depend on each other. Incremental loading is never trusted further
 than it was proven.

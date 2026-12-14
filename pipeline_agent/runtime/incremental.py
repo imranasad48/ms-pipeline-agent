@@ -269,6 +269,15 @@ def periods_of(files: dict, specs: dict) -> list:
     return sorted({f.period for sid, fl in files.items() if specs[sid].dated for f in fl if f.period is not None})
 
 
+def unrecorded_periods(state: dict) -> list:
+    """Periods whose files the last loads took in, but of which the load record holds no rows (the
+    table was loaded with all files together): a load of those periods alone would find nothing to
+    take out, and would add their rows a second time (brief T2)."""
+    loaded = {r.get("period") for r in state["files"].values()
+              if r.get("period") is not None and r.get("status") not in NOT_READY and r.get("status") != REMOVED}
+    return sorted(p for p in loaded if p not in state["periods"])
+
+
 def changed_files(files: dict, state: dict) -> list:
     """[(source_id, FileRead)] ready and new or changed since the last successful load, and files
     that were loaded and are not ready now (their rows leave the table until they are)."""
@@ -312,9 +321,16 @@ def make_plan(raw: dict, specs: dict, files: dict, state: dict, fp: str, request
     elif (meta.get("proof") or "ok") != "ok":
         plan.kind, plan.reason = "together", ("all files together: periods were found not to be independent "
                                               f"({meta['proof'][:300]})")
-        return plan
+        plan.proof = meta["proof"]           # carried: together until the code or contract changes or a
+        return plan                          # backfill of everything proves independence again (a "together"
+                                             # load records no period, so a period load after it would add a
+                                             # period's rows without taking out the ones it holds)
     elif meta.get("table_check") != check_now:
         plan.reason = "the destination table is not as the last load left it"
+    elif unrecorded_periods(state):
+        gone = unrecorded_periods(state)
+        plan.reason = (f"the table holds no record of the rows of {len(gone)} period(s) loaded before "
+                       f"(e.g. {gone[0]}), so a period cannot be replaced alone")
     else:
         whole = [f"{sid} ({f.rel})" for sid, f in changed if not specs[sid].dated]
         if whole:

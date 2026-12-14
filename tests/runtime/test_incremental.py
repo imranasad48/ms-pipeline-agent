@@ -557,6 +557,34 @@ def test_periods_found_to_depend_on_each_other_later_stop_incremental_loading(ri
     r.arrive(D(32), ("rides",))
     assert r.run()["ok"] and r.plan()[0] == "together"                 # every run now builds from all files
     assert r.equals_full_rebuild()
+    r.arrive(D(33), ("rides",))                                        # and the run after it too (brief T2:
+    assert r.run()["ok"] and r.plan()[0] == "together"                 # a together load used to write the
+    assert r.equals_full_rebuild()                                     # proof back as "ok")
+
+
+def test_a_period_is_never_loaded_alone_into_a_table_loaded_with_all_files_together(rig):
+    """Brief T2: a table loaded with all files together holds no record of its periods' rows. A load
+    of one period after it found nothing to take out and added the period's rows a second time. Here
+    the load record is the one an earlier version left (proof "ok" after the together load): the next
+    run rebuilds in full, and the table stays a full rebuild's."""
+    r = rig("rides_plain", days=20)
+    assert r.run()["ok"]
+    r.rewrite_rides(D(20), lambda rows: None)
+    good = r.path("rides", D(20)).read_text()
+    text = good.replace("fare_eur", "fare_eur;promo_code", 1)
+    r.path("rides", D(20)).write_text("\n".join(ln + (";X1" if i else "") for i, ln in enumerate(text.splitlines())) + "\n")
+    assert r.run()["ok"], r.log                                        # the proof fails: one period has a column
+    r.arrive(D(21), ("rides",))
+    assert r.run()["ok"] and r.plan()[0] == "together"
+    con = sqlite3.connect(r.loc.warehouse)                             # as an earlier version left it
+    con.execute("UPDATE _pa_load_state SET proof='ok'")
+    con.commit()
+    con.close()
+    r.path("rides", D(20)).write_text(good)                            # the period's file as it was
+    assert r.run()["ok"], r.log
+    assert r.plan()[0] == "full"
+    assert "holds no record of the rows" in r.q("SELECT reason FROM _pa_run_plans ORDER BY rowid DESC")[0][0]
+    assert r.equals_full_rebuild()
 
 
 def test_a_frame_that_does_not_fit_the_table_as_loaded_rebuilds_it(rig):

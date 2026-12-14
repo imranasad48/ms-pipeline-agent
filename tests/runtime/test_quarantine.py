@@ -63,8 +63,9 @@ def rt(tmp_path):
     yield types.SimpleNamespace(world=w, contracts=contracts, pipes=pipes, loc=loc, tmp=tmp_path)
     for m in mods:
         sys.modules.pop(m, None)
-    if str(pipes) in sys.path:
-        sys.path.remove(str(pipes))
+    for folder in {str(pipes), str(pipes.resolve())}:     # a run puts the resolved folder on the path, once
+        while folder in sys.path:                          # per run: left there, its pings/ package would be
+            sys.path.remove(folder)                        # imported by a later test's pipeline "pings"
 
 
 def _run(rt, pid="trips", run_id="r1", loc=None):
