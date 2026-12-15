@@ -137,7 +137,7 @@ table.t{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
 .chip{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:999px;font-size:14px;font-weight:500;border:1px solid var(--line-strong);background:var(--card);color:var(--ink);text-decoration:none}
 .chip[aria-current]{background:var(--blue);border-color:var(--blue);color:#FFFFFF}
 .entry summary{font-weight:600;color:var(--ink)}
-.entry summary .sum{display:flex;flex-wrap:wrap;gap:10px;align-items:center;min-width:0;padding:8px 0}
+.entry summary .sum{flex:1 1 auto;display:flex;flex-wrap:wrap;gap:10px;align-items:center;min-width:0;padding:8px 0}
 .entry .at{flex:0 0 52px;color:var(--muted);font-weight:500}
 .pill{font-size:12px;font-weight:600;border:1px solid currentColor;border-radius:999px;padding:2px 10px;white-space:nowrap}
 .pill.needs{color:var(--amber)}.pill.handled{color:var(--green)}.pill.loaded{color:var(--muted)}.pill.business,.pill.approved{color:var(--blue-dark)}

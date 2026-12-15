@@ -407,20 +407,10 @@ class World:
         return int(FREE_QUERY_BYTES_PER_MONTH)
 
     def _asked(self):
-        import sqlite3
-        db = self.paths.query_log_db
-        if not Path(db).exists():
-            return 0
+        """Queries run through the engineer view's query box in the last days (its own log)."""
+        from .. import query as Q
         since = (self.now - dt.timedelta(days=RECENT_DAYS)).isoformat(timespec="seconds")
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        try:
-            cols = [r[1] for r in con.execute("PRAGMA table_info(queries)")]
-            at = next((c for c in ("at", "asked_at", "ts", "started_at") if c in cols), None)
-            if at is None:
-                return con.execute("SELECT COUNT(*) FROM queries").fetchone()[0]
-            return con.execute(f"SELECT COUNT(*) FROM queries WHERE {at} >= ?", (since,)).fetchone()[0]
-        finally:
-            con.close()
+        return int(Q.load_log(self.paths.query_log_db, since, limit=1)["totals"]["queries"] or 0)
 
     # ------------------------------------------------------------------ the one status line
     def status_line(self) -> dict:

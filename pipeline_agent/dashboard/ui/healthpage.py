@@ -83,7 +83,7 @@ def render(w: M.World, eng: bool) -> str:
     elif g["backend"] == "local":
         tiles += U.tile("none", "query allowance: the tables are on this computer")
     if g.get("asked") is not None:
-        tiles += U.tile(f"{g['asked']:,}", f"questions asked in the query box, last {M.RECENT_DAYS} days")
+        tiles += U.tile(f"{g['asked']:,}", f"queries run through the query box, last {M.RECENT_DAYS} days")
     extra += ('<div class="note">How fast the tables answer your reports, and which reports read them, is not recorded: '
               "no dashboard tool is connected yet.</div>")
     querying = _section("querying", g, tiles, "", "", '<p>The query box and its log: <a href="/health/querying">Querying in '

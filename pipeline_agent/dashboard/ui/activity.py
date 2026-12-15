@@ -22,6 +22,9 @@ FILTERS = (("all", "Everything"), ("needs", "Needs you"), ("handled", "Handled f
            ("business", "In your business"), ("decisions", "Your decisions"))
 
 
+PILL = {"needs": "needs", "handled": "handled", "loads": "loaded", "business": "business", "decisions": "approved"}
+
+
 def entries(w: M.World) -> list:
     """[{at: datetime, group, tag, title, text, actions}] newest first."""
     out = []
@@ -107,9 +110,9 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
     cards = ""
     for d in order:
         rows = "".join(
-            f'<details class="entry"><summary><span class="time">{x["at"]:%H:%M}</span>'
-            f'<span class="pill {"warn" if x["group"] == "needs" or x["tag"] == "Load failed" else x["group"]}">{e(x["tag"])}</span>'
-            f'<span class="what">{e(x["title"])}</span></summary><p>{e(x["text"])}</p>{x["actions"]}</details>'
+            f'<details class="entry"><summary><span class="sum"><span class="at">{x["at"]:%H:%M}</span>'
+            f'<span class="pill {"needs" if x["tag"] == "Load failed" else PILL[x["group"]]}">{e(x["tag"])}</span>'
+            f'<span class="text">{e(x["title"])}</span></span></summary><p>{e(x["text"])}</p>{x["actions"]}</details>'
             for x in days[d])
         cards += U.card(W.day_word(d, w.now.date()), rows)
     if not listed:

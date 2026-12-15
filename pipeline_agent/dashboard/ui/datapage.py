@@ -25,12 +25,12 @@ def _rowlink(href: str, name: str, word: str, tone: str, current: bool = False) 
 
 def flow(w: M.World, current: str = "") -> str:
     """The three columns. ``current``: "table:<name>" or "source:<id>" of the page being shown."""
-    come = "".join(_rowlink(f"/data/in/{quote(s['id'])}", s["name"],
+    come = "".join(_rowlink(f"/data/in/{quote(s['id'])}#table", s["name"],
                             s["state"] if s["state"] != W.ON_TIME else W.cadence(s["cadence"]), W.tone(s["state"]),
                             current == "source:" + s["id"]) for s in w.sources)
     clean = "".join(_rowlink(f"/data/in/{quote(c['source_id'])}#cleaned", c["name"], c["state"], W.tone(c["state"]))
                     for c in w.cleaned)
-    ready = "".join(_rowlink(f"/data/{quote(t['table'])}", t["name"], t["state"], W.tone(t["state"]),
+    ready = "".join(_rowlink(f"/data/{quote(t['table'])}#table", t["name"], t["state"], W.tone(t["state"]),
                              current == "table:" + t["table"]) for t in w.tables)
     cols = [f'<div class="box"><div class="cap">Coming in</div><div class="note">Kept exactly as delivered</div>'
             f'{come or "<div class=note>No source yet.</div>"}</div>']
@@ -39,7 +39,7 @@ def flow(w: M.World, current: str = "") -> str:
                     f'source</div>{clean}</div>')
     cols.append('<div class="box ready"><div class="cap">Ready to use</div><div class="note">What your reports read</div>'
                 f'{ready or "<div class=note>No table yet.</div>"}</div>')
-    return f'<div class="grid3" style="grid-template-columns:repeat({len(cols)},minmax(0,1fr))" data-flow>{"".join(cols)}</div>'
+    return f'<div class="grid{len(cols)}" data-flow>{"".join(cols)}</div>'
 
 
 def _first_sentences(text: str, n: int = 2) -> str:
