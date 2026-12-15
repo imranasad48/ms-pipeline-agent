@@ -32,3 +32,14 @@ def test_write_settings_replaces_longer_text_completely(tmp_path):
     ino = f.stat().st_ino
     W.write_settings(tmp_path, "name: b\n")
     assert f.read_text() == "name: b\n" and f.stat().st_ino == ino
+
+
+def test_a_quota_refusal_is_not_called_a_key_problem():
+    from pipeline_agent.runtime.storage.bigquery import plain_error
+
+    class Forbidden(Exception):
+        pass
+    said = plain_error(Forbidden("403 Quota exceeded: Your project exceeded quota for free storage for projects. "
+                                 "reason: quotaExceeded, location: free.storage"))
+    assert "free storage limit" in said and "key" not in said
+    assert "permission denied" in plain_error(Forbidden("403 Access Denied: Table x: User does not have permission"))

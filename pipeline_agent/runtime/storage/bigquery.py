@@ -91,6 +91,11 @@ def plain_error(e: Exception) -> str:
     low = text.lower()
     if "billing" in low and ("not been enabled" in low or "not enabled" in low or "free tier" in low):
         return "this project has no billing: BigQuery refused a statement that needs it"
+    if "quota exceeded" in low or "quotaexceeded" in low:           # a 403 too, but not a matter of the key
+        if "free storage" in low or "free.storage" in low:
+            return ("the project is over its free storage limit: BigQuery refuses to store more until it is under "
+                    "the limit again (quota exceeded)")
+        return "the project is over one of its limits: BigQuery refused this (quota exceeded)"
     if "not found" in low or "notfound" in type(e).__name__.lower():
         return "BigQuery does not have it (not found)"
     if "access denied" in low or "permission" in low or "forbidden" in type(e).__name__.lower():
