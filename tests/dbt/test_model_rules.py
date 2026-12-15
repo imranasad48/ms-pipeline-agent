@@ -43,6 +43,8 @@ def test_the_platform_macros_are_allowed_and_no_others():
     ("select regexp_replace(ride_ref, 'a', 'b') from {{ ref('cleaned_rides') }}", "regexp functions"),
     ("select date_trunc('day', started_at) from {{ ref('cleaned_rides') }}", "date arithmetic"),
     ("select string_agg(ride_ref, ',') from {{ ref('cleaned_rides') }}", "pa_string_agg"),
+    ("select trim(ride_ref) as r from {{ ref('cleaned_rides') }}", "pa_strip"),
+    ("select rtrim(ride_ref) as r from {{ ref('cleaned_rides') }}", "pa_strip"),
     ("select * from {{ ref('cleaned_rides') }} qualify row_number() over (order by 1) = 1", "qualify"),
     ("select {{ env_var('PA_DBT_TOKEN') }} as t from {{ ref('cleaned_rides') }}", "is not allowed"),
 ])

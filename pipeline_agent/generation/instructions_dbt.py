@@ -111,8 +111,15 @@ HOW THE PYTHON PIPELINE READS, AND WHAT THAT MEANS IN SQL
 - pandas drops nulls in `sum`, `first`, `last`, `count` and in group keys; a comparison with a null
   is false. SQL differs in places: check each (a group of only nulls sums to null in SQL, 0 in
   pandas; `first` in pandas is the first NON-NULL value).
+- `sort_values` puts missing values LAST whatever the direction, so with keep="last" (or `.last()`,
+  `.tail(1)`) a row whose sort value is missing wins. Engines differ on where nulls sort: say it
+  (`order by case when x is null then 1 else 0 end, x`), never leave it to the engine.
 - A text function on a null gives null in both. `astype("Int64")` is a whole number, `Float64` and
   `float` a float, `"string"` and `object` text.
+- White space is wider in Python than in SQL: `str.strip()`, `str.split()` and `\\s` in Python's
+  `re` take tabs, line ends and non-breaking spaces; an engine's `trim` and its `\\s` leave some of
+  them, each engine a different set. Strip with {{ pa_strip('x') }} (it removes what `strip()`
+  removes), and where the Python code uses `\\s` or `split()`, name the characters it means.
 
 WORKFLOW
 1. Read context/previous/pipeline.py and contracts/@@PID@@.yaml, and the SOURCE PROFILE below (you
@@ -125,6 +132,14 @@ WORKFLOW
    run of the Python pipeline on the same files, and then compares the two tables: columns, types,
    row count and every row. It prints what differs. Read its output, fix, run it again. At most
    @@ATTEMPTS@@ runs.
+   When the tables are equal it repeats the comparison ON MESSY VARIANTS of the same files, made
+   from the files themselves: white space of every kind around the values (spaces, tabs,
+   non-breaking spaces), text in capital and in small letters, a value emptied or absent, a row
+   delivered twice, the columns in another order, numbers and dates spelled other ways. On each
+   variant the two pipelines must load the same table, or both refuse the files. A variant they
+   disagree on is printed with the rows that differ and its files are kept under
+   scratch/messy/<variant>/data: the real files did not show that your SQL and the Python code
+   treat such values differently, and they must not.
 4. Finish with exactly one line: `FINAL STATUS: SUCCESS` (the self-test passed: the tables are
    equal and every check passes) or `FINAL STATUS: FAILED <reason>`, after a summary of at most
    five lines.

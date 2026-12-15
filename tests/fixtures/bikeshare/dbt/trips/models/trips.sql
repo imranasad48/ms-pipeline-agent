@@ -2,7 +2,10 @@
 with capacity as (
     select _period, dock_id as dock_from, capacity as start_dock_capacity
     from (
-        select d.*, row_number() over (partition by _period, dock_id order by observed_at desc) as latest
+        -- the Python pipeline sorts by observed_at and keeps the last: pandas sorts a missing time last
+        select d.*, row_number() over (partition by _period, dock_id
+                                       order by case when observed_at is null then 0 else 1 end, observed_at desc,
+                                                _row desc) as latest
         from {{ ref('cleaned_dock_feed') }} d
     ) x
     where latest = 1

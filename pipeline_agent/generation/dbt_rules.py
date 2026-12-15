@@ -29,12 +29,14 @@ ENGINE_ONLY = {            # what one engine has and the other does not, and wha
     r"\bqualify\b": "qualify: filter a window function in an outer select",
     r"\bilike\b": "ilike: compare lower(x) with like",
     r"//": "`//`: write {{ pa_div('a', 'b') }}",
+    r"\b[lr]?trim\s*\(": "trim: each engine removes different characters (one leaves tabs and line ends, the "
+                         "other removes them); write {{ pa_strip('x') }}",
     r"\b(exclude|except)\s*\(": "select * except/exclude: name the columns",
 }
 TAG = re.compile(r"\{\{(.*?)\}\}", re.S)
 REF = re.compile(r"^\s*ref\(\s*(['\"])([A-Za-z0-9_]+)\1\s*\)\s*$")
 MACRO = re.compile(r"^\s*(pa_[a-z_]+)\s*\(.*\)\s*$", re.S)
-NOT_FOR_MODELS = {"pa_cleaned", "pa_misfits"}              # the platform's own, for the tables it writes
+NOT_FOR_MODELS = {"pa_cleaned", "pa_misfits", "pa_space"}              # the platform's own, for the tables it writes
 
 
 def macros() -> set:

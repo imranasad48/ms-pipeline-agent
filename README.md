@@ -110,6 +110,11 @@ pa down                      # stops the service and Airflow (docker compose sto
   same durable queue, run by the worker inside the service (agent jobs one at a time unless
   `limits.agent_jobs` says otherwise, each with a time limit). Jobs survive a restart: they are
   retried or marked interrupted, never duplicated.
+* **A conversion is proven on messy data too** (docs/dbt.md). A converted pipeline that equals live
+  is compared with the Python pipeline again on variants of the real files (white space of every
+  kind, letter case, empty and absent values, repeated rows, reordered columns, other spellings of
+  numbers and dates): they must load the same table or both refuse the files. `pa pipelines messy`
+  runs it for pipelines already converted.
 * **A proposal's test loads run side by side.** Every proof of a healing proposal is a load into
   its own scope of the test area, built on the warehouse the pipeline runs on and compared there.
   Loads that do not need each other's result run at the same moment (`limits.test_loads_at_once`,

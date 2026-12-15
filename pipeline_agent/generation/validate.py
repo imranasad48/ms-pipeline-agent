@@ -279,7 +279,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
                     python: str | None = None, source_names: bool = False, trial=None,
                     kind: str | None = None, previous: Path | None = None, shared_proven=(),
-                    back: bool = False, stop=None) -> Report:
+                    back: bool = False, stop=None, messy_trial=None) -> Report:
     """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
     workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out.
     The test run loads into ``trial`` (a scope of the test area), never into ``warehouse`` (live),
@@ -433,7 +433,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         rep.lines += ["  " + ln[:400] for ln in said[-40:]]
     if previous is not None and old_raw is not None and (res.get("results") or {}).get("step:load") == "pass":
         _converted(rep, staging, pid, raw or {}, old_raw, Path(previous), data_root, restricted, python, trial, back,
-                   warehouse)
+                   warehouse, messy_trial)
     if warehouse is not None and rep.table and (res.get("results") or {}).get("step:load") == "pass":
         from .. import timeline as TL
         with TL.span("compare: test table beside live"):
@@ -445,7 +445,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
 
 
 def _converted(rep: Report, staging: Path, pid: str, raw: dict, old_raw: dict, previous: Path, data_root: Path,
-               restricted, python, trial, back, warehouse) -> None:
+               restricted, python, trial, back, warehouse, messy_trial=None) -> None:
     """A conversion's two conditions: every old check has a passing counterpart, and the table is
     the table the Python pipeline keeps. Compared with live when there is a live storage (the
     platform's validation); else with a run of the Python pipeline on the same files (the
@@ -493,9 +493,36 @@ def _converted(rep: Report, staging: Path, pid: str, raw: dict, old_raw: dict, p
     if same["equal"]:
         rep.lines.append(f"conversion: the table equals {where}: {same['rows_new']:,} row(s), the same columns "
                          f"in the same order, the same types, the same rows (floats to {DC.FLOAT_DIGITS} digits)")
+        if not rep.errors:
+            _on_messy_data(rep, staging, pid, raw, previous, data_root, restricted, python, back, messy_trial)
     else:
         rep.errors.append(f"conversion: the table is not {where}: " + same["differences"][0])
         rep.lines += [f"conversion: differs from {where}:"] + ["  " + d for d in same["differences"]]
+
+
+def _on_messy_data(rep: Report, staging: Path, pid: str, raw: dict, previous: Path, data_root: Path, restricted,
+                   python, back, messy_trial) -> None:
+    """A conversion's third condition (dbt/messy.py): on messy variants of the real deliveries the
+    two pipelines load the same table or both refuse the files. A disagreement is an error that
+    carries the rows that differ."""
+    from ..dbt import messy as MS
+    if back or not (Path(previous) / "pipeline.py").is_file():
+        rep.lines.append("conversion: not compared on messy data (the pipeline it goes back to is the one the "
+                         "switch replaced, kept as it was)")
+        return
+    dest = raw.get("destination") or {}
+    try:
+        got = MS.compare(staging, pid, previous, list(raw.get("sources") or []), dest.get("table"),
+                         tuple(c for c in [dest.get("load_time_column")] if c), data_root, restricted, python,
+                         trial=messy_trial)
+    except Exception as e:                             # noqa: BLE001  (a comparison that cannot be made is not a pass)
+        rep.errors.append(f"conversion: the comparison on messy data could not be made ({type(e).__name__}: "
+                          f"{str(e)[:300]})")
+        return
+    rep.lines += ["conversion: " + ln for ln in got.lines()]
+    rep.errors += ["conversion: " + e for e in got.errors()]
+    rep.conversion["messy"] = [{"kind": r["kind"], "agree": r["agree"], "text": r["text"],
+                                "rows_changed": r["rows_changed"]} for r in got.rows]
 
 
 def row_key(raw: dict) -> list:

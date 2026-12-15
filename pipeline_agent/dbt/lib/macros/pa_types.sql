@@ -8,10 +8,14 @@
 
 {%- macro pa_quote(text) -%}'{{ text | replace("\\", "\\\\") | replace("'", "\\'") if target.type == 'bigquery' else text | replace("'", "''") }}'{%- endmacro -%}
 
+{#- one character of white space, as Python's str.strip() counts it: the engines' own trim and
+    their \s each leave some of these (a non-breaking space, a tab), and each a different set -#}
+{%- macro pa_space() -%}[\t\n\x0B\f\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]{%- endmacro -%}
+
 {#- the text without the white space around it -#}
 {%- macro pa_strip(x) -%}
-  {%- if target.type == 'bigquery' -%} trim({{ x }})
-  {%- else -%} regexp_replace({{ x }}, '^\s+|\s+$', '', 'g')
+  {%- if target.type == 'bigquery' -%} regexp_replace({{ x }}, r'^{{ pa_space() }}+|{{ pa_space() }}+$', '')
+  {%- else -%} regexp_replace({{ x }}, '^{{ pa_space() }}+|{{ pa_space() }}+$', '', 'g')
   {%- endif -%}
 {%- endmacro -%}
 

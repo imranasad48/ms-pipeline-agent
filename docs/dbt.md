@@ -221,7 +221,8 @@ run the image with dbt: `pa dbt enable` records that, and the next `pa up` build
 3. The platform validates in the test area and accepts the conversion only if
    **the table is the live table** (the same columns in the same order, the same kinds of type
    under each storage's mapping, the same number of rows, and the same rows whatever their order;
-   floats compared to 12 significant digits) and **every check of the old contract ran and passed**.
+   floats compared to 12 significant digits), **every check of the old contract ran and passed**,
+   and **the two pipelines agree on messy data** (below).
 4. The job ends there with the workspace unchanged. **A person approves the switch**:
    `pa pipelines convert <pipeline> --approve <job>`. The approved files are exactly the validated
    ones (their fingerprint is checked, and so is that the pipeline did not change meanwhile); they
@@ -234,6 +235,49 @@ the models and tests an earlier conversion's agent wrote (on a copy of the works
 when that conversion started from the same Python pipeline and contract byte for byte (the job's
 `context/previous`); otherwise the job fails and says which file differs. Steps 3 and 4 are the
 same: the files are proven equal to this workspace's live table and wait for a person's approval.
+
+### A conversion on messy data
+
+Equal on the files that are there is not equal. Real files are tidy in ways two pipelines can treat
+differently without anybody noticing: `trim` in one engine leaves a tab that Python's `strip()`
+removes, `\s` in SQL does not take a non-breaking space that `\s` in Python takes, an empty text is
+null in one place and `''` in another. So a conversion that equals live is compared once more, on
+**messy variants of the real deliveries** (`pipeline_agent/dbt/messy.py`), and is accepted only if
+on every variant both pipelines **load the same table or both refuse the files**.
+
+A variant is the last 14 days of every source of the pipeline (an undated source: its file), copied
+with every second row changed in one way; the first row of each file stays as delivered, so both
+spellings meet in one file. They are made from the files and the contract's column types and from
+nothing else, and the same files always give the same variants:
+
+| variant | what changes in a row |
+|---|---|
+| `spaces`, `tabs`, `nbsp` | a space, a tab, a non-breaking space before and after every text value |
+| `upper`, `lower` | every text value of a text column in capital, in small letters |
+| `empty` | one value emptied (a different column from row to row) |
+| `missing` | one value absent: the key left out of a JSON record, a null cell in a sheet or a database table (a CSV row cannot omit a cell: skipped there, and the result says so) |
+| `repeated` | the row delivered twice |
+| `reordered` | the columns in the opposite order (the whole file) |
+| `numbers` | every number spelled another way the reader accepts, the same number: in text `+5`, `05`, `5.50`, `5.5e0`; where values are typed, a whole number as a float (`5` as `5.0`) and back |
+| `dates` | every date and time spelled another way the reader accepts, the same moment: a space for the `T`, a fraction of a second, no seconds, a day as its midnight |
+
+Both pipelines run on each variant with the local engine, each into a file of its own, beside each
+other. Many variants are refused by both (a repeated row breaks a uniqueness check, an emptied key a
+not-null check): that is agreement, and the result says where each stopped. In the
+platform's validation the dbt pipeline is then built once **on the warehouse it will run on**, in
+the test area, from one set of files that mixes every variant both pipelines loaded, and compared
+with the Python pipeline's table: the engines differ exactly in this kind of thing.
+
+A disagreement fails the conversion. The error names the variant and carries the rows that differ;
+the agent's self-test prints the same and keeps the variant's files under
+`scratch/messy/<variant>/data` to look at. `pa pipelines messy [ID ...]` runs the comparison for
+pipelines already converted, against the Python pipeline each switch kept in its backup
+(`--local`: without the build on the warehouse); it changes nothing.
+
+Two rules came out of the first run of this on a workspace: `{{ pa_strip('x') }}` removes exactly
+what Python's `strip()` removes on every engine (it used the engines' own idea of white space
+before, and typing a number with a non-breaking space beside it failed in one engine only), and a
+model may not call `trim` (the model rules refuse it and name the macro).
 
 ### The way back
 

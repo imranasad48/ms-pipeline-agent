@@ -502,12 +502,48 @@ def held_run(warehouse, pid: str, run_id: str) -> str | None:
     return " ".join(str(run.get("error") or "the load is held").split())
 
 
+def _messy(ws, pids: list, local: bool) -> int:
+    """`pa pipelines messy [ID ...]`: every converted pipeline against the Python pipeline it
+    replaced, on messy variants of the real deliveries (pipeline_agent/dbt/messy.py)."""
+    import tempfile
+
+    from .dbt import messy as MS
+    worst, table = 0, []
+    with tempfile.TemporaryDirectory(prefix="pa-messy-") as tmp:
+        for pid in pids:
+            print(f"{pid}:", flush=True)
+            got = MS.check_pipeline(ws, pid, Path(tmp) / pid, warehouse=not local,
+                                    log=lambda line: print("  " + line, flush=True))
+            if isinstance(got, str):
+                print(f"  not compared: {got}")
+                table.append((pid, "not compared", got))
+                continue
+            for e in got.errors():
+                print("  " + e)
+            bad = [r["kind"] for r in got.rows if not r["agree"] and r.get("compared", True)]
+            unknown = [r["kind"] for r in got.rows if not r.get("compared", True)]
+            refused = [r["kind"] for r in got.rows if r["agree"] and not r["python"].loaded]
+            verdict = ("DIFFER: " + ", ".join(bad)) if bad else "agree"
+            if unknown:
+                verdict += ("; " if bad else " where compared; ") + "NOT COMPARED: " + ", ".join(unknown)
+            table.append((pid, verdict,
+                          f"{len(got.rows) - len(bad) - len(unknown) - len(refused)} same table, {len(refused)} both refuse"
+                          + (f" ({', '.join(refused)})" if refused else "")))
+            worst = max(worst, 0 if got.ok else 1)
+    print()
+    for pid, verdict, detail in table:
+        print(f"{pid:<24} {verdict:<40} {detail}")
+    return worst
+
+
 def cmd_pipelines(a) -> int:
     from .dashboard import airflow as afl
     ws = _ws(a)
     if a.action in ("generate", "replace", "remove", "convert"):
         return _pipeline_job(ws, a)
     ids = _pipeline_ids(ws)
+    if a.action == "messy":
+        return _messy(ws, [p for p in (a.ids or ids)], a.local)
     if a.action == "list":
         for pid in ids:
             print(f"{pid:<28} -> {_destination(ws, pid) or '?':<26} rows={_rows(ws, _destination(ws, pid))}")
@@ -960,7 +996,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_clock)
     p = sub.add_parser("pipelines", help="list / enable / generate / replace / remove workspace pipelines")
     p.add_argument("action", choices=["list", "enable", "generate", "replace", "convert", "remove", "load-mode",
-                                      "backfill"])
+                                      "backfill", "messy"])
+    p.add_argument("--local", action="store_true",
+                   help="messy: compare on this machine only (no test load on the warehouse)")
     p.add_argument("--kind", choices=["python", "dbt"], help="generate: the kind of pipeline (default python)")
     p.add_argument("--approve", metavar="JOB", help="convert: approve the switch to the pipeline that conversion "
                                                     "JOB made and validated")

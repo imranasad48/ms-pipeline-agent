@@ -53,7 +53,7 @@ Write plain SQL that both accept, and use the platform's macros wherever the two
 Safe in both: `select`, `with`, `join` (inner, left, full, cross), `where`, `group by`, `having`,
 `union all`, `case`, `coalesce`, `nullif`, `count`, `sum`, `min`, `max`, `avg`, `count(distinct x)`,
 window functions (`row_number`, `rank`, `lag`, `lead`, `first_value`, `last_value`, `sum(...) over`),
-`lower`, `upper`, `trim`, `length`, `substr(x, start, n)`, `replace(x, a, b)`, `concat(a, b)`,
+`lower`, `upper`, `length`, `substr(x, start, n)`, `replace(x, a, b)`, `concat(a, b)`,
 `round(x, n)`, `abs`, `exists`, `in`, `between`, `is null`, `like`, `cast(x as <type from pa_type>)`.
 
 Use the macro, never the engine's own function:
@@ -68,7 +68,7 @@ Use the macro, never the engine's own function:
 | seconds (a float) from one ISO date-time text to another | `{{ pa_seconds_between('earlier', 'later') }}` |
 | does text contain a match of a regular expression (anchor with `^` and `$` for the whole value) | `{{ pa_matches('x', '^[A-Z]{2}-[0-9]+$') }}` |
 | replace every match of a regular expression | `{{ pa_regex_replace('x', '\\s+', ' ') }}` |
-| trim spaces, tabs and line ends | `{{ pa_strip('x') }}` |
+| the text without the white space around it (spaces, tabs, line ends, non-breaking spaces: what Python's `strip()` removes). Never `trim`: each engine removes different characters | `{{ pa_strip('x') }}` |
 | null or blank text | `{{ pa_is_empty('x') }}` |
 | whole-number division (towards zero) | `{{ pa_div('a', 'b') }}` |
 | values of a group joined into one text, in an order | `{{ pa_string_agg('x', "', '", 'order_col') }}` |

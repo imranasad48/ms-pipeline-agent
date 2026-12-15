@@ -115,6 +115,18 @@ def is_transient(e: BaseException) -> bool:
         k.__name__ in TRANSIENT for k in type(e).__mro__)
 
 
+FAULTS = ("quota exceeded", "quotaexceeded", "ratelimitexceeded", "rate limit", "billing", "access denied",
+          "permission", "unauthenticated", "invalid_grant", "storageunavailable", "forbidden: 403")
+
+
+def warehouse_fault(text: str) -> bool:
+    """Is this error text about the warehouse (its quota, its access, the connection to it) and
+    not about what was asked of it? A load that stopped on one of these says nothing about the
+    files it was given."""
+    low = str(text or "").lower()
+    return any(k in low for k in FAULTS) or any(k.lower() in low for k in TRANSIENT)
+
+
 class Steady:
     """The API with every call tried again when the connection drops (``RETRY_WAITS``). A call
     that changes nothing or replaces something is simply sent again. An APPEND that failed this

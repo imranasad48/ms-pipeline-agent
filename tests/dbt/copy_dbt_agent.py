@@ -6,6 +6,7 @@ one there (a conversion).
 DIR holds <id>/models/*.sql, <id>/tests/*.sql and <id>.yaml (the dbt contract).
 --break place       the model names a dataset (a rule the job refuses)
 --break wrong       the model builds another table than the Python pipeline (a conversion is refused)
+--break messy       the model equals the Python pipeline on the files as delivered, not on messy ones
 --break contract    the agent rewrites the contract the platform wrote (a conversion is refused)
 """
 import argparse
@@ -39,6 +40,11 @@ def main():
         model.write_text(model.read_text().replace("{{ ref('cleaned_rides') }}", "raw.rides"))
     if a.brk == "wrong":
         model.write_text(model.read_text().replace("r.minutes,", "r.minutes + 1 as minutes,"))
+    if a.brk == "messy":
+        text = model.read_text()                      # "the latest observation", leaving a missing time to the engine
+        cut = "order by case when observed_at is null then 0 else 1 end, observed_at desc,"
+        assert cut in text
+        model.write_text(text.replace(cut, "order by observed_at desc,"))
     print("FINAL STATUS: SUCCESS")
     return 0
 
