@@ -105,10 +105,13 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
                         f'{cmp_.get("rows_b")} rows. The two tables are {"identical" if cmp_.get("equal") else "different"}.</p>'
                         if cmp_ else ""))
     ev = F.evidence(inc)
-    files = ", ".join(e(Path(str(f)).name) for f in (ev.get("affected_files") or [])) or "none"
-    evidence = U.card("The evidence", f'<p>Files: {files}</p>'
+    # a real file has a name with an ending; the system's own markers for "a load" or "a table" are not files
+    real = [Path(str(f)).name for f in (ev.get("affected_files") or []) if ":" not in str(f) and "." in Path(str(f)).name]
+    files = ", ".join(e(f) for f in real)
+    evidence = U.card("The files", f'<p>{files}</p>') if real else ""
+    compared = U.for_engineers('<p>What the check compared, as it recorded it.</p>'
                       f'<details><summary>What was expected</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("expected"))))}</pre></details>'
-                      f'<details open><summary>What was found</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("observed"))))}</pre></details>')
+                      f'<details open><summary>What was found</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("observed"))))}</pre></details>', eng)
     events = read_only(w.paths.incidents, "SELECT * FROM events WHERE incident_id=? ORDER BY id", (iid,))
     history = U.card("Everything that happened", U.table(
         ["When", "What happened"], [[W.when(x["at"], w.now), W.scrub(x["reason"] or str(x["to_status"]).replace("_", " "))]
@@ -117,5 +120,5 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
                                f'<code>{e(inc["check_id"])}</code>, status <code>{e(str(inc.get("status")))}</code>'
                                + (f', proposal <a href="/proposal/{quote(inc["proposal_id"])}"><code>{e(inc["proposal_id"])}</code></a>'
                                   if inc.get("proposal_id") else "") + ".</p>", eng)
-    body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}.") + summary + tri + evidence + history + engineer)
+    body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}.") + summary + tri + evidence + history + compared + engineer)
     return U.page("Evidence", "activity", body, eng, f"/evidence/{quote(iid)}", now=w.now)
