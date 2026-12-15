@@ -117,7 +117,7 @@ details .acts{margin-bottom:14px}
 details.eng>summary{font-size:13px;color:var(--muted)}
 details.eng .engbody{font-size:13px;line-height:1.6;color:var(--muted);margin:0 0 8px;overflow-x:auto}
 details.eng code,.mono{font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
-details.ask{border-top:0}details.ask>summary{min-height:0;display:inline-flex}details.ask>summary::after{content:""}
+details.ask{border-top:0}details.ask>summary{min-height:44px;display:inline-flex}details.ask>summary::after{content:""}
 details.ask[open]>summary{border-color:var(--line-strong);background:var(--card);color:var(--ink)}
 .askbox{margin-top:10px;padding:14px;border:1px solid var(--line-strong);border-radius:10px;max-width:560px;display:flex;flex-direction:column;gap:10px}
 .askbox p{margin:0;font-size:14px;line-height:1.5;color:var(--ink)}

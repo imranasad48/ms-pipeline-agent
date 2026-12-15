@@ -171,7 +171,7 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, ru
     groups = w.business_groups()
     if groups:
         items = "".join(
-            f'<details><summary>{e(g["name"])} <span class="count">{g["open"]:,} open</span></summary>'
+            f'<details><summary><span>{e(g["name"])} <span class="count">{g["open"]:,} open</span></span></summary>'
             + "".join(f"<p>{e(m)}</p>" for m in g["newest"])
             + (f'<p class="note">These are the newest {len(g["newest"])} of {g["open"]:,}.</p>' if g["open"] > len(g["newest"]) else "")
             + "</details>" for g in groups[:BUSINESS_SHOWN])
