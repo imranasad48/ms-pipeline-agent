@@ -1001,16 +1001,20 @@ class Sweep:
             st = self.clean_state()
             for c in st["ready"]:                             # a proposal that became ready meanwhile
                 self.dash.post("/reject", proposal_id=c["proposal"], reason=self.reason)
-            if not st["clean"]:
-                return None
-            p = self.dash.pipeline(tg["pipeline"])
-            if p["run_status"] in ("running", "queued", "failed") or self.table_rows(tg["pipeline"]) != base["rows"]:
-                return None
             # the restored file's own load has finished, for every pipeline that reads it: until then the
             # case is not over, whatever the pages and the table say (a table the injection left as it
             # was, or changed back to, says nothing about a load that is still to come)
             looked["why"] = self.load_to_come(base, restored)
             if looked["why"]:
+                return None
+            if not st["clean"]:
+                looked["why"] = "still open on the pages: " + ", ".join(k for k, v in st.items() if k != "clean" and v)
+                return None
+            p = self.dash.pipeline(tg["pipeline"])
+            if p["run_status"] in ("running", "queued", "failed") or self.table_rows(tg["pipeline"]) != base["rows"]:
+                looked["why"] = (f"the latest run of {tg['pipeline']} is {p['run_status']}" if p["run_status"] in
+                                 ("running", "queued", "failed") else
+                                 f"{tg['pipeline']}'s table does not have the rows it had before the injection")
                 return None
             if base.get("content") is not None:               # the same number of rows is not the same rows:
                 if time.time() - looked["at"] < self.content_every_s:      # an injection may keep the count
