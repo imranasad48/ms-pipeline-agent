@@ -128,9 +128,12 @@ class FakeApi:
     def dataset_access(self):
         return [dict(a) for a in self.p.access]
 
-    def create_dataset(self, description: str = ""):
+    def create_dataset(self, description: str = "", time_travel_hours=None):
         if self._d is None:
+            if time_travel_hours is not None and not 48 <= time_travel_hours <= 168:
+                raise ValueError("BigQuery accepts a time-travel window of 48 to 168 hours")
             self.p.datasets[self.dataset_id] = {
+                "time_travel_hours": time_travel_hours or 168,
                 "location": self.location or "US", "tables": {}, "created_ms": self.p.tick(),
                 "default_expiration_ms": None if self.p.billing else SANDBOX_DAYS * DAY_MS}
         return self.dataset()

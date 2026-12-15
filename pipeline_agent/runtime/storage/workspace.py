@@ -111,14 +111,15 @@ def _bigquery(ws, bq: dict, area: str, scope: str | None, layer: str = READY) ->
         raise ValueError("workspace.yaml names no BigQuery project: run `pa storage connect bigquery --project "
                          "<id> --location <location>` first")
     from . import layer_file
+    brief = bool(ws.cfg.get("scratch"))          # a scratch copy (the evaluation makes them): nothing kept
     names = {k: dataset_of(bq, area, k) for k in LAYERS}                 # this area's dataset of each layer,
     names.update({f"build:{k}": dataset_of(bq, TEST, k) for k in LAYERS})  # and where each layer is built
     if area == LIVE:
         return BigQueryStorage(bq["project"], names[layer], layer_file(ws.warehouse_dir / "bigquery_live.db", layer),
-                               bq.get("location"), "", bq.get("expiry_days"), names)
+                               bq.get("location"), "", bq.get("expiry_days"), names, brief)
     s = scope_name(scope)
     return BigQueryStorage(bq["project"], names[layer], layer_file(ws.warehouse_dir / TEST / f"{s}.bq.db", layer),
-                           bq.get("location"), f"{s}__", bq.get("expiry_days"), names)
+                           bq.get("location"), f"{s}__", bq.get("expiry_days"), names, brief)
 
 
 def storage(ws, area: str = LIVE, scope: str | None = None, backend: str | None = None,

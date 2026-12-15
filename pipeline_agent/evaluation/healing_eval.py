@@ -188,7 +188,7 @@ def _make_ws(ctx: Ctx, root: Path, data: Path, name: str) -> None:
         if (ctx.ws_root / f).is_file():
             shutil.copy2(ctx.ws_root / f, root / f)
     cfg = yaml.safe_load((ctx.ws_root / "workspace.yaml").read_text())
-    cfg.update(data_root=str(data), name=name, alerts={"enabled": False})
+    cfg.update(data_root=str(data), name=name, alerts={"enabled": False}, scratch=True)
     cfg.pop("evaluation_dir", None)
     from ..runtime.storage import workspace as SWS
     try:

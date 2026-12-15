@@ -243,11 +243,13 @@ class GoogleApi:
         return {"location": d.location, "default_expiration_ms": d.default_table_expiration_ms,
                 "created_ms": int(d.created.timestamp() * 1000) if d.created else None}
 
-    def create_dataset(self, description: str = "") -> dict:
+    def create_dataset(self, description: str = "", time_travel_hours: int | None = None) -> dict:
         d = self.bq.Dataset(self.ref)
         if self.location:
             d.location = self.location
         d.description = description or None
+        if time_travel_hours:                    # how long BigQuery keeps what was deleted or replaced
+            d.max_time_travel_hours = int(time_travel_hours)
         self.client.create_dataset(d, exists_ok=True)
         return self.dataset()
 
@@ -353,14 +355,19 @@ def api_for(project: str, dataset: str, location: str | None):
 
 
 # ------------------------------------------------------------------------------------ the backend
+SHORTEST_TIME_TRAVEL_HOURS = 48      # BigQuery accepts 48 to 168 hours; 168 is its default
+
+
 class BigQueryStorage(Storage):
     label = "BigQuery"
     mapping = T.BIGQUERY
 
     def __init__(self, project: str, dataset: str, companion, location: str | None = None, prefix: str = "",
-                 expiry_days: float | None = None, datasets: dict | None = None):
+                 expiry_days: float | None = None, datasets: dict | None = None, brief: bool = False):
         self.project, self.dataset, self.location = project, dataset, location or None
         self.companion, self.prefix = Path(companion), prefix or ""
+        # a scratch workspace's storage: nothing in it is kept, its live area included
+        self.brief = bool(brief)
         self.expiry_days = float(expiry_days) if expiry_days else None
         # {layer: its dataset in this storage's area} and {"build:<layer>": where that layer is
         # built}, when the workspace's settings name them; else found from this dataset's name
@@ -388,6 +395,8 @@ class BigQueryStorage(Storage):
             q["expiry_days"] = f"{self.expiry_days:g}"
         if self.datasets:
             q["datasets"] = json.dumps(self.datasets, sort_keys=True)
+        if self.brief:
+            q["brief"] = "1"
         return f"bigquery://{self.project}/{self.dataset}?{urllib.parse.urlencode(q)}"
 
     @classmethod
@@ -397,7 +406,8 @@ class BigQueryStorage(Storage):
         if not u.netloc or not u.path.strip("/") or not q.get("companion"):
             raise ValueError("a BigQuery address is bigquery://<project>/<dataset>?companion=<file>")
         return cls(u.netloc, u.path.strip("/"), q["companion"], q.get("location"), q.get("prefix", ""),
-                   q.get("expiry_days"), json.loads(q["datasets"]) if q.get("datasets") else None)
+                   q.get("expiry_days"), json.loads(q["datasets"]) if q.get("datasets") else None,
+                   q.get("brief") == "1")
 
     # ---------------------------------------------------------------- layers and building (docs/dbt.md)
     def _dataset_of(self, layer: str, build: bool = False) -> str:
@@ -422,7 +432,7 @@ class BigQueryStorage(Storage):
     def sibling(self, layer: str) -> "BigQueryStorage":
         from . import layer_file
         return BigQueryStorage(self.project, self._dataset_of(layer), layer_file(self.companion, layer), self.location,
-                               self.prefix, self.expiry_days, self.datasets)
+                               self.prefix, self.expiry_days, self.datasets, self.brief)
 
     def sql_target(self) -> dict | None:
         if not getattr(self.api, "runs_sql", False):
@@ -437,7 +447,7 @@ class BigQueryStorage(Storage):
         layer = self.layer
         return BigQueryStorage(self.project, self._dataset_of(layer, build=True),
                                Path(scratch) / f"build.{layer}.bq.db" if layer != "ready" else Path(scratch) / "build.bq.db",
-                               self.location, f"{self.prefix}build__{key}__", self.expiry_days, self.datasets)
+                               self.location, f"{self.prefix}build__{key}__", self.expiry_days, self.datasets, self.brief)
 
     def place(self) -> dict:
         return {"schema": self.dataset, "prefix": self.prefix}
@@ -910,10 +920,18 @@ class BigQueryStorage(Storage):
         self.copy.destroy()
 
     # ---------------------------------------------------------------- the dataset and its limits
+    @property
+    def time_travel_hours(self) -> int | None:
+        """How long a dataset this storage creates keeps what was deleted or replaced in it: the
+        shortest BigQuery allows for a test area (a storage with a scope is one) and for a scratch
+        workspace, whose tables are made to be thrown away; BigQuery's own default for a
+        workspace's live area. Deleted tables are stored, and counted, for this long."""
+        return SHORTEST_TIME_TRAVEL_HOURS if (self.prefix or self.brief) else None
+
     def ensure_dataset(self) -> dict:
         d = self.api.dataset()
         if d is None:
-            d = self.api.create_dataset("pipeline-agent workspace tables")
+            d = self.api.create_dataset("pipeline-agent workspace tables", self.time_travel_hours)
         return d
 
     def ensure(self) -> None:
