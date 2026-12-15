@@ -21,6 +21,7 @@ NOT_A_WAREHOUSE = {
     "detection/readers.py": "a SOURCE that is a SQLite file in the data root",
     "profiling/catalog.py": "a SOURCE that is a SQLite file in the data root",
     "readiness.py": "a SOURCE that is a SQLite file in the data root (is it being written?)",
+    "dbt/messy.py": "a COPY of a source that is a SQLite file, rewritten as a messy variant for a conversion's check",
     "dashboard/query.py": "the query page's own log of statements people ran",
     "dashboard/data.py": "the incident store",
     "dashboard/health_data.py": "the incident store",
