@@ -15,6 +15,7 @@ mounts and never opens those files.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -74,6 +75,7 @@ class Service:
         self.triggers: list = []                     # the detection runs started because files became ready
         self.loads: list = []                        # the pipeline runs started because their files arrived
         self._trig_lock = threading.Lock()
+        self.arrivals_deciding = 0                   # detection reports applied whose loads are not started yet
         self._warehouse_lock = threading.Lock()
         self._requests_lock = threading.Lock()
         self._stop = threading.Event()
@@ -392,6 +394,7 @@ class Service:
                       "airflow_poller": {k: self.poller[k] for k in ("last_ok_at", "error")}},
             "queue": {"counts": s.queue_summary(), "open": waiting},
             "clock": self.clock().to_doc(),
+            "arrivals_deciding": self.arrivals_deciding,
             "detection": {"interval_minutes": detection_interval(self.ws),
                           "trigger_on_ready": self.trigger_on_ready,
                           "arriving": {rel: {"source_id": sid, **r.to_doc()}
@@ -453,6 +456,17 @@ class Service:
         return rec
 
     # ------------------------------------------------------------------ load on arrival
+    @contextlib.contextmanager
+    def deciding_arrivals(self):
+        """Around one detection report: applying it and starting the loads of the files it saw."""
+        with self._trig_lock:
+            self.arrivals_deciding += 1
+        try:
+            yield
+        finally:
+            with self._trig_lock:
+                self.arrivals_deciding -= 1
+
     def load_arrivals(self, result: dict) -> list:
         """After a detection pass is applied: every pipeline that consumes a source whose new or
         changed files the pass evaluated is run now, through Airflow, unless its load is held. One

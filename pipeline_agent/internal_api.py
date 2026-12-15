@@ -179,13 +179,17 @@ class Api:
                 svc.note_run(urllib.parse.unquote(path.rsplit("/", 1)[1]) if path.count("/") > 3 else None, "plan_at")
                 return 200, {"clock": svc.clock().to_doc(), "ledger": svc.store.ledger()}
             if (method, path) == ("POST", "/internal/detect/report"):
-                doc = svc.apply_pass(body or {})
-                svc.note_run((body or {}).get("run_id"), "report_at", summary=doc,
-                             pass_started_at=(body or {}).get("started_at"))
-                try:                                   # the pass is applied; starting loads never fails it
-                    svc.load_arrivals(body or {})
-                except Exception as ex:                # noqa: BLE001
-                    svc.log(f"loads: {type(ex).__name__}: {ex}")
+                # from before the pass is applied until the loads of its files are started (or found
+                # not to be needed), the pass is "being decided": whoever reads what the pass
+                # recorded and then sees nothing being decided knows its loads have been started
+                with svc.deciding_arrivals():
+                    doc = svc.apply_pass(body or {})
+                    svc.note_run((body or {}).get("run_id"), "report_at", summary=doc,
+                                 pass_started_at=(body or {}).get("started_at"))
+                    try:                               # the pass is applied; starting loads never fails it
+                        svc.load_arrivals(body or {})
+                    except Exception as ex:            # noqa: BLE001
+                        svc.log(f"loads: {type(ex).__name__}: {ex}")
                 return 200, doc
             if (method, path) == ("POST", "/internal/pipelines/submit"):
                 return 200, svc.submit_pipeline_job(body or {})

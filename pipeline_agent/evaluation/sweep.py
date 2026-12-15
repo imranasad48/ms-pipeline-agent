@@ -13,7 +13,13 @@ For each failure type of the demo list (demo.py), on the workspace that is runni
   clean up  as a person would, through the dashboard's own forms: every proposal is rejected (never
             approved), a report the sweep filed and the business alerts it caused are closed with a
             note; then the demo tool restores the data root and proves it identical;
-  confirm   the workspace is back to no open data incident, no held load and no waiting proposal.
+  confirm   the case is over: no open data incident, no held load, no waiting proposal; the
+            restored files' OWN LOADS HAVE FINISHED (detection evaluated the files as restored, the
+            service started the loads that pass called for, each of them succeeded, and every
+            pipeline that reads a restored file is on record as loaded from the files it was loaded
+            from before the injection); and EVERY destination table of the workspace holds what it
+            held before the injection. A table that looks untouched says nothing about a load that
+            is still to come: the next case's injection would meet it (`load_to_come`).
 
 A case passes when four things hold, all fixed before any run:
   1. the outcome seen live equals the outcome the demo list expects (the healing evaluation's);
@@ -405,6 +411,18 @@ class Sweep:
                 "expected": expectation(row.get("outcome", "")), "severities": sev,
                 "business_expected": str(row.get("business_alerts") or "").strip()}
 
+    def baseline(self, tg: dict) -> dict:
+        """The workspace as it is before a case's injection: what the case is measured against, and
+        what it must leave behind."""
+        rows, _, _ = self.dash.incidents()
+        return {"open_ids": {r["id"] for r in rows}, "pipeline": self.dash.pipeline(tg["pipeline"]),
+                "feed": {_entry(x) for x in self.dash.feed()},
+                "emails": self.email_keys(), "rows": self.table_rows(tg["pipeline"]),
+                "content": self.content(tg["pipeline"]),
+                "business": self.dash.business() if tg["synthetic"] else None,
+                "live": self.live_state(), "warehouse": self.warehouse_findings(),
+                **self.before_injection()}
+
     def clean_state(self) -> dict:
         """What must be empty between cases, as the pages show it."""
         rows, held, wait = self.dash.incidents()
@@ -621,6 +639,128 @@ class Sweep:
         return {"state": what, "held": p["held"], "rows_before": was, "rows": rows, "run_id": p["run_id"],
                 "run_status": p["run_status"], "error": p["run_error"][:300]}
 
+    # -- when a case is over: the restored files' own loads have finished and every table is what it was
+    def file_ledger(self) -> dict:
+        """{data-root-relative file: (size, modification time, content digest)} as detection last saw it."""
+        from ..state import read_only
+        return {r["rel"]: (r["size"], r["mtime_ns"], r["sha"])
+                for r in read_only(self.ws.incidents_db, "SELECT rel, size, mtime_ns, sha FROM files")}
+
+    def loaded_from(self, pids) -> dict:
+        """{pipeline: {(source, file): digest}} each table is on record as loaded from."""
+        from ..runtime import incremental as INC
+        return {pid: INC.loaded_digests(self.ws.warehouse, pid) for pid in pids}
+
+    def table_digests(self, was: dict | None = None) -> dict:
+        """{destination table: {"written", "content"}} of the live area, read from the warehouse.
+        Where the storage itself says when a table was last written (a warehouse does; a local
+        file does not), a table not written since ``was`` is not read again: its content is taken
+        from there. Anywhere else every table is read every time."""
+        from ..contracts import shared as SH
+        out = {}
+        for path in sorted(self.ws.contracts.glob("*.yaml")):
+            d = (SH.load(path) or {}).get("destination") or {}
+            t = d.get("table")
+            if not t:
+                continue
+            info = self.ws.storage.info(t)
+            written = [info["rows"], info["modified"]] if info and info.get("modified") is not None else None
+            if written is not None and was and (was.get(t) or {}).get("written") == written:
+                out[t] = was[t]
+            else:
+                out[t] = {"written": written,
+                          "content": content_of(self.ws.storage.fetch(t), d.get("load_time_column")) if info else None}
+        return out
+
+    def before_injection(self) -> dict:
+        from ..lifecycle import source_pipelines
+        pids = sorted({p for ps in source_pipelines(self.ws.contracts).values() for p in ps})
+        self._tables = self.table_digests(getattr(self, "_tables", None))
+        return {"ledger": self.file_ledger(), "loaded_from": self.loaded_from(pids), "tables": dict(self._tables)}
+
+    def restoring(self) -> dict:
+        """What is about to be restored: the files, and the pipelines that read them."""
+        from ..contracts import periods as P
+        from ..contracts import shared as SH
+        files = [r["file"] for r in (demo._active(self.ws) or {}).get("files") or []]
+        reads: dict = {}
+        for path in sorted(self.ws.contracts.glob("*.yaml")):
+            raw = SH.load(path) or {}
+            for s in raw.get("sources") or []:
+                try:
+                    rx = P.compile_pattern(s["path_pattern"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                for rel in files:
+                    if rx.fullmatch(rel) or P.relative(s["path_pattern"]) == rel:
+                        reads.setdefault(str(raw.get("pipeline_id") or path.stem), set()).add((str(s["id"]), rel))
+        return {"files": files, "pipelines": {p: sorted(v) for p, v in reads.items()}, "at": time.time()}
+
+    def loads_since(self, restored: dict) -> list:
+        """The loads the service started, since the restore, for a pipeline that reads a restored file."""
+        try:
+            doc = json.loads((self.ws.state / "internal" / "loads.json").read_text())
+        except (OSError, ValueError):
+            return []
+        since = dt.datetime.fromtimestamp(restored["at"]).isoformat(timespec="milliseconds")
+        return [f"{r['pipeline_id']}: {r['run_id']}" for r in doc.get("loads") or []
+                if r.get("run_id") and r.get("pipeline_id") in restored["pipelines"]
+                and str(r.get("pass_reported_at") or "") >= since]
+
+    def run_status(self, pid: str, run_id: str) -> str | None:
+        def q(con):
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_runs'").fetchone():
+                return None
+            r = con.execute("SELECT status FROM _pa_runs WHERE pipeline_id=? AND run_id=?", (pid, run_id)).fetchone()
+            return r[0] if r else None
+        st = self.ws.storage
+        return st.read(q) if st.exists() else None
+
+    def load_to_come(self, base: dict, restored: dict) -> str | None:
+        """Why the restored files' own loads are not over (None: they are). In the order things
+        happen after a restore: detection evaluates the restored files; the service starts the
+        loads that pass calls for; each load finishes; and every pipeline that reads a restored
+        file is on record as loaded from the very files it was loaded from before the injection."""
+        from ..internal_api import Client
+        now, was = self.file_ledger(), base.get("ledger") or {}
+        for rel in restored["files"]:
+            p = Path(self.ws.data_root) / rel
+            if not p.is_file():
+                if rel in now:
+                    return f"detection has not seen yet that {rel} is gone again"
+                continue
+            st = p.stat()
+            if rel not in now or now[rel][:2] != (st.st_size, st.st_mtime_ns) or (rel in was and now[rel] != was[rel]):
+                return f"detection has not evaluated the restored file {rel} yet"
+        deciding = Client.for_workspace(self.ws, timeout=30).get("/internal/status").get("arrivals_deciding")
+        if deciding is None:
+            return ("the running service does not say whether it is starting loads (it runs an older version: "
+                    "restart it)")
+        if deciding:
+            return "the service is starting the loads of the pass that saw the restored files"
+        for line in self.loads_since(restored):
+            pid, run_id = line.split(": ", 1)
+            status = self.run_status(pid, run_id)
+            if status != "succeeded":
+                return (f"the load of the restored file(s) into {pid} (run {run_id}) "
+                        + ("failed" if status == "failed" else "has not finished"))
+        loaded = self.loaded_from(restored["pipelines"])
+        for pid, reads in restored["pipelines"].items():
+            if self.dash.pipeline(pid)["run_status"] in ("running", "queued"):
+                return f"a load of {pid} is running"
+            before = (base.get("loaded_from") or {}).get(pid) or {}
+            for key in reads:
+                if (loaded.get(pid) or {}).get(tuple(key)) != before.get(tuple(key)):
+                    return (f"{pid}'s table is not on record as loaded from {key[1]} as it was before the injection "
+                            "(the restored file is still to be loaded)")
+        return None
+
+    def tables_changed(self, base: dict) -> list:
+        """The destination tables whose content is not what it was before the injection."""
+        self._tables = self.table_digests(getattr(self, "_tables", None) or base.get("tables"))
+        return sorted(t for t, v in (base.get("tables") or {}).items()
+                      if (self._tables.get(t) or {}).get("content") != v["content"])
+
     def content(self, pid: str):
         """What the pipeline's live table holds, read from the warehouse itself (not from a page or
         a copy): one digest of its rows in any order, the load time left out. None without a table."""
@@ -666,13 +806,7 @@ class Sweep:
         if not before["clean"] or demo._active(self.ws):
             raise Stop(f"the workspace is not clean before {t}: " + json.dumps(
                 {k: v for k, v in before.items() if k != "clean" and v}, default=str)[:800])
-        rows, _, _ = self.dash.incidents()
-        base = {"open_ids": {r["id"] for r in rows}, "pipeline": self.dash.pipeline(tg["pipeline"]),
-                "feed": {_entry(x) for x in self.dash.feed()},
-                "emails": self.email_keys(), "rows": self.table_rows(tg["pipeline"]),
-                "content": self.content(tg["pipeline"]),
-                "business": self.dash.business() if tg["synthetic"] else None,
-                "live": self.live_state(), "warehouse": self.warehouse_findings()}
+        base = self.baseline(tg)
         self._scopes = set()
         injected = False
         try:
@@ -853,6 +987,7 @@ class Sweep:
             if fresh:
                 done.append(f"closed {closed} of {len(fresh)} business alert(s)")
         t0 = time.time()
+        restored = self.restoring()
         said = demo.restore()
         verified = "verified: all" in said and "NOT what it was" not in said
         rec["restore"] = {"verified": verified, "said": next((ln for ln in said.splitlines() if "verified" in ln or "NOT" in ln),
@@ -871,19 +1006,35 @@ class Sweep:
             p = self.dash.pipeline(tg["pipeline"])
             if p["run_status"] in ("running", "queued", "failed") or self.table_rows(tg["pipeline"]) != base["rows"]:
                 return None
+            # the restored file's own load has finished, for every pipeline that reads it: until then the
+            # case is not over, whatever the pages and the table say (a table the injection left as it
+            # was, or changed back to, says nothing about a load that is still to come)
+            looked["why"] = self.load_to_come(base, restored)
+            if looked["why"]:
+                return None
             if base.get("content") is not None:               # the same number of rows is not the same rows:
-                if time.time() - looked["at"] < self.content_every_s:      # an injection may keep the count, and
-                    return None                               # the restored file is loaded a moment later
+                if time.time() - looked["at"] < self.content_every_s:      # an injection may keep the count
+                    return None
                 looked["at"] = time.time()
                 looked["same"] = self.content(tg["pipeline"]) == base["content"]
                 if not looked["same"]:
+                    looked["why"] = f"the live table of {tg['pipeline']} is not what it was before the injection"
+                    return None
+            if base.get("tables") is not None:                # and every other table is what it was
+                looked["other"] = self.tables_changed(base)
+                if looked["other"]:
+                    looked["why"] = "not what it was before the injection: " + ", ".join(looked["other"])
                     return None
             return st
-        looked = {"at": 0.0, "same": None}
+        looked = {"at": 0.0, "same": None, "why": None, "other": []}
         st = self.wait_for(clean, self.clean_timeout_s, "the workspace to be clean again")
         left = None if st else self.clean_state()
         rec["restore"].update(clean=bool(st), clean_s=round(time.time() - t0, 1),
-                              rows_after=self.table_rows(tg["pipeline"]), rows_before=base["rows"])
+                              rows_after=self.table_rows(tg["pipeline"]), rows_before=base["rows"],
+                              restored_files=len(restored["files"]), read_by=sorted(restored["pipelines"]),
+                              loads_waited_for=self.loads_since(restored))
+        if not st and looked["why"]:
+            rec["restore"]["not_clean_because"] = looked["why"]
         if left is not None:
             rec["restore"]["left"] = {k: [json.dumps(x, default=str)[:200] for x in v] for k, v in left.items()
                                       if k != "clean" and v}
@@ -895,6 +1046,8 @@ class Sweep:
             again = self.wait_for(clean, 300, "the workspace to be clean after closing by hand")
             if not again:
                 rec["cleanup"] = done
+                if looked["why"] and looked["same"] is not False:
+                    raise Stop(f"the workspace is not clean after restoring {tg['type']}: {looked['why']}")
                 if looked["same"] is False:
                     raise Stop(f"after restoring {tg['type']} the live table of {tg['pipeline']} has the row count it "
                                "had before the injection and other content")

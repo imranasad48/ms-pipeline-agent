@@ -32,12 +32,22 @@ class LiveSys(Sys):
 
 @pytest.fixture
 def live(tmp_path, monkeypatch):
+    yield from _live(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def live_on_arrival(tmp_path, monkeypatch):
+    """The same, with the service starting a pipeline's load when its files arrive (as a workspace runs)."""
+    yield from _live(tmp_path, monkeypatch, on_arrival=True)
+
+
+def _live(tmp_path, monkeypatch, on_arrival=False):
     """The bike-share workspace with its service, and an evaluation home with three evaluated cases:
     a renamed column (a fix), a dock feed that never came (a held load) and rides sent newest first
     (nothing to change)."""
     for m in ("trips", "trips.pipeline"):
         sys.modules.pop(m, None)
-    s = LiveSys(tmp_path / "sys")
+    s = LiveSys(tmp_path / "sys", on_arrival=on_arrival)
     s.detect()                                                  # the history's own findings: backlog
     s.af.trigger("trips", "first")
     h = tmp_path / "home"
@@ -233,3 +243,120 @@ def test_the_same_number_of_rows_is_not_the_same_table():
     assert a != content_of((cols, [(1, "a", "t1"), (2, "a", "t1")]), "loaded_at")
     assert a != content_of((cols, [(1, "a", "t1"), (2, "b", "t1")]), None)
     assert content_of(None) is None
+
+
+# ------------------------------------------------------------------ a case is over when the restored file's load is
+def clean_as_it_was_judged_before(sw, tg, base) -> bool:
+    """The check the sweep made until brief T3, in what it looked at: nothing open on the pages, no
+    run of the case's pipeline going or failed, and the case's table with the rows and the content
+    it had before the injection."""
+    if not sw.clean_state()["clean"]:
+        return False
+    p = sw.dash.pipeline(tg["pipeline"])
+    if p["run_status"] in ("running", "queued", "failed") or sw.table_rows(tg["pipeline"]) != base["rows"]:
+        return False
+    return sw.content(tg["pipeline"]) == base["content"]
+
+
+def _hold_loads(s):
+    """Airflow accepts a run of trips and executes it when the test says so."""
+    held, gate, real = [], {"hold": False}, s.af.trigger
+
+    def trigger(dag_id, run_id):
+        if gate["hold"] and dag_id == "trips":
+            held.append((dag_id, run_id))
+            return None
+        return real(dag_id, run_id)
+    s.af.trigger = trigger
+    return held, gate, real
+
+
+def test_a_case_is_not_clean_while_the_load_of_the_restored_file_is_still_to_come(live_on_arrival):
+    """Rides delivered newest first load the same rows: the table is what it was before the
+    injection while the injected file is loaded, and still is once the file is put back. The old
+    check called the case clean at that moment, with the load of the restored file accepted by
+    Airflow and not yet run: the next case's injection then met that load. Now the case is clean
+    only when that load has finished."""
+    s, sw, rel = live_on_arrival
+    tg = sw.target("t_reversed")
+    base = sw.baseline(tg)
+    key = ("rides", rel["rides"])
+    before = base["loaded_from"]["trips"][key]
+    demo.inject("t_reversed")
+    assert sw.wait_for(lambda: sw.loaded_from(["trips"])["trips"].get(key) not in (None, before)
+                       and sw.clean_state()["clean"], 60, "the injected file to be loaded and judged")
+    held, gate, run = _hold_loads(s)
+    gate["hold"] = True
+    restored = sw.restoring()
+    assert restored["files"] == [rel["rides"]] and restored["pipelines"] == {"trips": [key]}
+    assert "verified: all" in demo.restore()
+    assert sw.wait_for(lambda: held, 60, "the service to start the load of the restored file")
+    assert sw.wait_for(lambda: sw.clean_state()["clean"], 30, "the pages to be empty")
+
+    assert clean_as_it_was_judged_before(sw, tg, base)             # the hole: the load is still to come
+    why = sw.load_to_come(base, restored)
+    assert why and held[0][1] in why and "has not finished" in why, why
+    assert sw.loads_since(restored) == [f"trips: {held[0][1]}"]
+
+    gate["hold"] = False
+    run(*held[0])                                                  # Airflow runs it
+    assert sw.load_to_come(base, restored) is None
+    assert sw.tables_changed(base) == []
+    assert sw.loaded_from(["trips"])["trips"][key] == before
+
+
+def test_the_clean_up_of_a_case_waits_for_the_load_of_the_restored_file(live_on_arrival):
+    """The whole case through the sweep, with Airflow taking two seconds to run what it accepted
+    after the restore: the case ends only after that run."""
+    s, sw, rel = live_on_arrival
+    held, gate, run = _hold_loads(s)
+    finished, restoring = [], sw.restoring
+
+    def late():
+        while not held:
+            time.sleep(0.05)
+        time.sleep(2)
+        run(*held[0])
+        finished.append(held[0][1])
+
+    def at_restore():
+        gate["hold"] = True
+        threading.Thread(target=late, daemon=True).start()
+        return restoring()
+    sw.restoring = at_restore
+    rec = sw.run_case("t_reversed", 1)
+    gate["hold"] = False
+    assert rec["pass"] and rec["restore"]["clean"], rec
+    assert finished and rec["restore"]["loads_waited_for"] == [f"trips: {finished[0]}"]
+    assert rec["restore"]["read_by"] == ["trips"] and rec["restore"]["restored_files"] == 1
+
+
+def test_a_table_other_than_the_cases_own_that_changed_is_not_clean(live):
+    """Every table is compared with what it held before the injection, not the case's alone. A
+    table is not read again only where the storage itself says it was not written since."""
+    s, sw, rel = live
+    tg = sw.target("t_reversed")
+    base = sw.baseline(tg)
+    assert set(base["tables"]) == {"trips", "fleet_health", "safety_log"}   # every destination of the workspace
+    assert base["tables"]["fleet_health"]["content"] is None and sw.tables_changed(base) == []
+    st, kind = s.ws.storage, type(s.ws.storage)
+    reads, fetch, info = [], kind.fetch, kind.info
+    kind.fetch = lambda self, t: (reads.append(t), fetch(self, t))[1]
+    try:
+        assert sw.tables_changed(base) == [] and reads == ["trips"]    # a local file does not say: read again
+        st.write(lambda con: con.execute('UPDATE trips SET minutes = minutes + 1 WHERE rowid = 1'))
+        assert sw.tables_changed(base) == ["trips"]                # the same number of rows, other content
+        st.write(lambda con: con.execute('UPDATE trips SET minutes = minutes - 1 WHERE rowid = 1'))
+        assert sw.tables_changed(base) == []
+        # a warehouse says when each table was last written
+        stamp = {"trips": 1000}
+        kind.info = lambda self, t: (lambda i: i and {**i, "modified": stamp.get(t, 1)})(info(self, t))
+        sw._tables = None
+        base = sw.baseline(tg)
+        reads.clear()
+        assert sw.tables_changed(base) == [] and reads == []       # not written since: not read
+        st.write(lambda con: con.execute('UPDATE trips SET minutes = minutes + 1 WHERE rowid = 1'))
+        stamp["trips"] = 2000
+        assert sw.tables_changed(base) == ["trips"] and reads == ["trips"]
+    finally:
+        kind.fetch, kind.info = fetch, info
