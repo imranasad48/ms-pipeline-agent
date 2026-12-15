@@ -55,7 +55,7 @@ def _inc_status(toy, iid):
 
 def test_page_shows_ready_card_with_buttons_diff_validation_and_refresh(live):
     toy, pid, port = live
-    status, _, html = _req(port, "GET", "/")
+    status, _, html = _req(port, "GET", "/overview")
     assert status == 200
     assert "Awaiting your approval" in html and pid in html
     assert 'action="/approve"' in html and 'action="/reject"' in html
@@ -75,7 +75,7 @@ def test_approve_applies_and_starts_verification_of_the_incident(live):
     assert _inc_status(toy, "inc_aaaa1111") == "applied"             # not resolved: verified first
     [job] = toy.store.jobs(kind="verify")
     assert job["status"] == "queued" and job["payload"]["proposal_id"] == pid
-    _, _, html = _req(port, "GET", "/")                              # next refresh shows it
+    _, _, html = _req(port, "GET", "/overview")                              # next refresh shows it
     assert "Awaiting your approval" not in html
     assert ">applied<" in html and "APPLIED" in html
 
@@ -132,7 +132,7 @@ def test_approve_refused_while_generation_job_active_reject_still_allowed(live, 
     d.mkdir(parents=True)
     (d / "job.json").write_text(json.dumps({"job_id": d.name, "pipeline_id": "newpipe",
                                             "status": "generating", "pid": os.getpid()}))
-    _, _, html = _req(port, "GET", "/")
+    _, _, html = _req(port, "GET", "/overview")
     card = html.split("Awaiting your approval", 1)[1].split("</section>", 1)[0]
     assert "approve after it finishes" in card and 'action="/approve"' not in card
     assert 'action="/reject"' in card and "/jobs/g-20261128-010101-abcd" in card

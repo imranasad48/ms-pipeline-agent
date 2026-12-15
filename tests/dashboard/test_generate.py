@@ -382,7 +382,7 @@ def test_new_page_lists_catalog_and_nav_cta(server):
     assert html.index("crm/customers_*.csv") < html.index("crm/sales_orders_*.csv")   # uncovered first
     assert "error_manifest" not in html.replace("error_manifest.*", "")              # only the rule text
     assert 'class="btn primary cta" href="/new"' in html
-    assert 'class="btn primary cta"' in _req(port, "GET", "/")[2]
+    assert 'class="btn primary cta"' in _req(port, "GET", "/overview")[2]   # the Overview, at its address
     assert not re.search(r"\b(alert|confirm|prompt)\(", html)
 
 

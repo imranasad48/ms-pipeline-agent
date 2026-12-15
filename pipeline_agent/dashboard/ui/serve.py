@@ -1,0 +1,126 @@
+"""The everyday pages as the live server gives them: which address is which page, and what a
+person is told, in plain words, after a button of one of these pages was used.
+
+Addresses: "/" Home, "/data" (and "/data/<table>", "/data/in/<source>"), "/health", "/activity",
+"/governance" (and "/governance/record.csv"), "/settings", "/review/<proposal>", "/evidence/<finding>".
+The technical pages keep their addresses; the two whose address an everyday page took are at
+"/overview" (was "/") and "/governance/audit" (was "/governance"; "/governance?open=<pipeline>"
+still opens that pipeline's contract there).
+"""
+from __future__ import annotations
+
+import re
+from urllib.parse import unquote
+
+from . import frame as U
+from . import model as M
+from . import words as W
+
+MOVED = {"/overview": "/", "/governance/audit": "/governance"}       # address -> what pages.route calls it
+BACK = re.compile(r"/(?:$|data(?:/|$)|health$|activity(?:\?show=[a-z]+)?$|governance$|settings$|review/|evidence/)")
+
+
+def back_of(form: dict) -> str | None:
+    """Where a form of an everyday page wants its answer shown (None: not one of these pages)."""
+    b = (form.get("back") or [""])[0].strip()
+    return b if b.startswith("/") and not b.startswith("//") and BACK.match(b) and "\n" not in b and "\r" not in b else None
+
+
+def safe_back(form: dict) -> str:
+    """Where to return after the engineer switch: any address of this dashboard."""
+    b = (form.get("back") or ["/"])[0].strip()
+    return b if re.fullmatch(r"/[\w\-./?=&%#~+]*", b) and not b.startswith("//") else "/"
+
+
+SAID = {
+    ("/incident-action", "load_column"): "I am working out how to load the new column. The change will be shown to you "
+                                         "for approval; nothing is changed until then.",
+    ("/incident-action", "ignore_column"): "The column is written down as known and is not loaded. You will not be "
+                                           "asked about it again. Recorded with your name.",
+    ("/incident-action", "confirm"): "The rows stay out of the table, and this is closed. Recorded with your name.",
+    ("/incident-action", "release"): "The rule was removed; the rows load with the next load. Recorded with your name.",
+    ("/incident-action", "rebuild_table"): "The table is being loaded again from its sources. Recorded with your name.",
+    ("/incident-action", "meant_table"): "Recorded as made on purpose. The next full load replaces the change with what "
+                                         "the sources give.",
+    ("/incident-action", "resolve"): "Closed, with your name.",
+    ("/incident-action", "heal_this"): "I am looking into it. I will come back with a change for you to approve, or "
+                                       "tell you why nothing needs to change.",
+    ("/approve", ""): "Approved. The change is installed and is being checked now: the table is loaded again and what "
+                      "was seen is looked for once more. Recorded with your name.",
+    ("/reject", ""): "Rejected. Nothing was changed; what was seen stays open and waits for you. Recorded with your name.",
+    ("/load-anyway", ""): "The table is loaded at its next load although the period is not complete. What was found "
+                          "stays open. Recorded with your name.",
+    ("/feed/ack", ""): "Noted: marked as seen by you.",
+    ("/feed/treat", ""): "Sent back with your instruction. I am looking at it again and will come back with a change "
+                         "for you to approve, or tell you why it cannot be done.",
+    ("/business/close", ""): "Closed, with your name. The data was not changed.",
+}
+
+
+def said(path: str, form: dict, msg: str, err: bool) -> str:
+    """What happened, in plain words, for a button of an everyday page."""
+    if err:
+        why = re.sub(r"^(?:Refused|Not done|Not saved|Error): ?", "", str(msg))
+        return "That was not done. " + W.scrub(why)
+    action = (form.get("action") or [""])[0].strip() if path == "/incident-action" else ""
+    return SAID.get((path, action)) or W.scrub(msg)
+
+
+def get(paths, path: str, query: dict, eng: bool, generating=None):
+    """(code, body, content type) for an everyday page, or None when the address is not one."""
+    p = path.rstrip("/") or "/"
+    if p == "/index.html":
+        p = "/"
+    flash = W.scrub((query.get("msg") or [""])[0])
+    err = "err" in query
+    html = "text/html; charset=utf-8"
+
+    def world():
+        return M.world(paths)
+
+    def page(body, missing):
+        return (200, body, html) if body is not None else (404, U.not_found(missing, eng), html)
+
+    if p == "/":
+        from . import home
+        return 200, home.render(world(), eng, flash, err), html
+    if p == "/data":
+        from . import datapage
+        return 200, datapage.render(world(), eng), html
+    if p.startswith("/data/in/"):
+        from . import datapage
+        return page(datapage.render_source(world(), unquote(p[len("/data/in/"):]), eng), "There is no source with this name.")
+    if p.startswith("/data/"):
+        from . import datapage
+        return page(datapage.render_table(world(), unquote(p[len("/data/"):]), eng), "There is no table with this name.")
+    if p == "/health":
+        from . import healthpage
+        return 200, healthpage.render(world(), eng), html
+    if p == "/activity":
+        from . import activity
+        return 200, activity.render(world(), eng, (query.get("show") or ["all"])[0], flash, err), html
+    if p == "/governance" and "open" not in query:
+        from . import governancepage
+        return 200, governancepage.render(world(), eng, flash, err), html
+    if p == "/governance/record.csv":
+        from . import governancepage
+        return 200, governancepage.record_csv(world()), "text/csv; charset=utf-8"
+    if p == "/settings":
+        from . import settingspage
+        return 200, settingspage.render(world(), eng, flash, err), html
+    if p.startswith("/review/"):
+        from . import review
+        return page(review.render_review(world(), unquote(p[len("/review/"):]), eng, generating), "There is no such change to review.")
+    if p.startswith("/evidence/"):
+        from . import review
+        return page(review.render_evidence(world(), unquote(p[len("/evidence/"):]), eng), "Nothing is recorded under this address.")
+    return None
+
+
+def dress(page: str, eng: bool, here: str) -> str:
+    """A technical page with the top bar as this browser has it (engineer view on or off)."""
+    from ..layout import TOPBAR_CLOSE, TOPBAR_OPEN
+    a, b = page.find(TOPBAR_OPEN), page.find(TOPBAR_CLOSE)
+    if a < 0 or b < a:
+        return page
+    return page[:a] + U.topbar("", eng, here) + page[b + len(TOPBAR_CLOSE):]

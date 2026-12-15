@@ -159,10 +159,35 @@ HELD_NOTE = "the load of this source period is held"
 ASK_NOTE, BLOCK_NOTE = "says to ask first", "the load is blocked until a person decides"
 
 
+def incident_choices(r: dict) -> list:
+    """What a person can decide about one incident, as [(action, case)]: the one rule of which
+    decisions an incident offers, read by every page that shows them. ``action`` is what
+    ``/incident-action`` takes; ``case`` says which of its uses it is. Empty: nothing to decide."""
+    status = str(r.get("status") or "")
+    check = str(r.get("check_id") or "")
+    reason = str(r.get("reason") or "")
+    if status == "contained_pending":
+        return [("confirm", "set_aside"), ("release", "set_aside")]
+    if check.startswith("warehouse.") and status != "resolved":
+        if "rebuild from the sources: chosen by" in reason or not int(r.get("needs_human") or 0):
+            return []                                   # being rebuilt: nothing left to decide
+        return [("rebuild_table", "table"), ("meant_table", "table")]
+    if str(r.get("check_family") or "") == "person" and status != "resolved":
+        return [("resolve", "reported")]
+    if check.startswith("schema.new_column:") and status in ("open", "escalated", "heal_failed") \
+            and int(r.get("needs_human") or 0):
+        return [("load_column", "column"), ("ignore_column", "column")]
+    if status in ("open", "escalated") and any(n in reason for n in (ASK_NOTE, BLOCK_NOTE)):
+        return [("heal_this", "policy"), ("resolve", "policy")]
+    if status == "open" and int(r.get("backlog") or 0) or (status == "escalated" and HELD_NOTE in reason):
+        return [("heal_this", "queue")]
+    return []
+
+
 def incident_action(r: dict) -> Raw:
     """What a person can decide about one incident, as forms (the live server; lifecycle.py says
     what each does). Empty when there is nothing to decide here."""
-    iid, status = e(str(r["incident_id"])), str(r.get("status") or "")
+    iid = e(str(r["incident_id"]))
 
     def form(action: str, label: str, text: str, note: str | None, cls: str = "secondary") -> str:
         field = "" if note is None else (
@@ -173,44 +198,39 @@ def incident_action(r: dict) -> Raw:
                 f'<input type="hidden" name="action" value="{action}">{field}'
                 f'<button class="{cls}" type="submit">{e(label)}</button></form></div></details>')
 
+    col = e(str(r.get("check_id") or "").split(":", 1)[1]) if ":" in str(r.get("check_id") or "") else ""
+    said = {
+        ("confirm", "set_aside"): ("Confirm bad", "The rows this incident's rule set aside are bad. They stay set "
+                                   "aside and the incident is closed. Recorded with your name.", "Why (optional)", "secondary"),
+        ("release", "set_aside"): ("Release rows", "<b>These values are real.</b> The rule is taken out of the contract "
+                                   "again (validated on the full data first) and the rows load with the pipeline's next run. "
+                                   "Refused, with the reason, if a check of the pipeline rejects them.",
+                                   "Your statement: why the values are real (required)", "approve"),
+        ("rebuild_table", "table"): ("Rebuild from sources", "The table is loaded again from its sources by its "
+                                     "pipeline's normal load, and holds what its loads write. Recorded with your name.", None,
+                                     "approve"),
+        ("meant_table", "table"): ("I made this change on purpose", "Recorded with your name; the table stays as "
+                                   "it is for now. <b>The next full load of the pipeline replaces it</b> with what its sources "
+                                   "give.", "What was changed, and why (optional)", "secondary"),
+        ("resolve", "reported"): ("Close", "You reported this incident; only a person closes it. Recorded with your "
+                                  "name.", "What was done about it (optional)", "secondary"),
+        ("load_column", "column"): ("Load it", f"The system works out how to add <b>{col}</b> to the pipeline and "
+                                    "its table, with the values as delivered, and shows you the change. Nothing is installed "
+                                    "until you approve it.", None, "approve"),
+        ("ignore_column", "column"): ("Ignore it", f"<b>{col}</b> is recorded in the pipeline's contract as known "
+                                      "and not loaded. The table stays as it is and this is not raised again. Recorded with your "
+                                      "name.", None, "secondary"),
+        ("heal_this", "policy"): ("Propose a fix", "The system examines it and proposes a change you approve or "
+                                  "reject. Nothing is installed without you.", None, "secondary"),
+        ("resolve", "policy"): ("Close", "Nothing needs to change. The finding is closed with your name and is "
+                                "not raised again for the same data.", "Why (optional)", "secondary"),
+        ("heal_this", "queue"): ("Heal this", "Send this incident through the normal queue: triage, then the "
+                                 "healing agent, then a proposal you approve or reject.", None, "secondary"),
+    }
     out = []
-    if status == "contained_pending":
-        out.append(form("confirm", "Confirm bad", "The rows this incident's rule set aside are bad. They stay set "
-                        "aside and the incident is closed. Recorded with your name.", "Why (optional)"))
-        out.append(form("release", "Release rows", "<b>These values are real.</b> The rule is taken out of the contract "
-                        "again (validated on the full data first) and the rows load with the pipeline's next run. "
-                        "Refused, with the reason, if a check of the pipeline rejects them.",
-                        "Your statement: why the values are real (required)", "approve"))
-    elif str(r.get("check_id") or "").startswith("warehouse.") and status != "resolved":
-        if "rebuild from the sources: chosen by" in str(r.get("reason") or "") or not int(r.get("needs_human") or 0):
-            return Raw("")                              # being rebuilt: nothing left to decide
-        out.append(form("rebuild_table", "Rebuild from sources", "The table is loaded again from its sources by its "
-                        "pipeline's normal load, and holds what its loads write. Recorded with your name.", None,
-                        "approve"))
-        out.append(form("meant_table", "I made this change on purpose", "Recorded with your name; the table stays as "
-                        "it is for now. <b>The next full load of the pipeline replaces it</b> with what its sources "
-                        "give.", "What was changed, and why (optional)"))
-    elif str(r.get("check_family") or "") == "person" and status != "resolved":
-        out.append(form("resolve", "Close", "You reported this incident; only a person closes it. Recorded with your "
-                        "name.", "What was done about it (optional)"))
-    elif str(r.get("check_id") or "").startswith("schema.new_column:") and status in ("open", "escalated", "heal_failed") \
-            and int(r.get("needs_human") or 0):
-        col = e(str(r["check_id"]).split(":", 1)[1])
-        out.append(form("load_column", "Load it", f"The system works out how to add <b>{col}</b> to the pipeline and "
-                        "its table, with the values as delivered, and shows you the change. Nothing is installed "
-                        "until you approve it.", None, "approve"))
-        out.append(form("ignore_column", "Ignore it", f"<b>{col}</b> is recorded in the pipeline's contract as known "
-                        "and not loaded. The table stays as it is and this is not raised again. Recorded with your "
-                        "name.", None))
-    elif status in ("open", "escalated") and any(n in str(r.get("reason") or "") for n in (ASK_NOTE, BLOCK_NOTE)):
-        out.append(form("heal_this", "Propose a fix", "The system examines it and proposes a change you approve or "
-                        "reject. Nothing is installed without you.", None))
-        out.append(form("resolve", "Close", "Nothing needs to change. The finding is closed with your name and is "
-                        "not raised again for the same data.", "Why (optional)"))
-    elif status == "open" and int(r.get("backlog") or 0) or (
-            status == "escalated" and HELD_NOTE in str(r.get("reason") or "")):
-        out.append(form("heal_this", "Heal this", "Send this incident through the normal queue: triage, then the "
-                        "healing agent, then a proposal you approve or reject.", None))
+    for choice in incident_choices(r):
+        label, text, note, cls = said[choice]
+        out.append(form(choice[0], label, text, note, cls))
     return Raw("".join(out))
 
 

@@ -88,9 +88,15 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             self.end_headers()
             self.wfile.write(body)
 
+        _back = None            # set per POST: the everyday page (dashboard/ui) whose button was used
+        _form: dict = {}
+
         def _redirect(self, msg: str, err: bool = False, to: str = "/"):
+            if self._back:      # a button of an everyday page: back to that page, told in plain words
+                from .ui import serve as UI
+                to, msg = self._back, UI.said(urllib.parse.urlparse(self.path).path, self._form, msg, err)
             q = urllib.parse.urlencode({"msg": msg, **({"err": "1"} if err else {})})
-            self._send(303, b"", headers=[("Location", f"{to}?{q}")])
+            self._send(303, b"", headers=[("Location", f"{to}{'&' if '?' in to else '?'}{q}")])
 
         def _generating(self) -> dict | None:
             """The active generation job (this server's, or one recorded on disk by another process)."""
@@ -148,22 +154,32 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             if url.path.startswith("/internal/"):
                 return self._internal("GET")
             q = urllib.parse.parse_qs(url.query)
+            from .ui import frame as UF, serve as UI
+            eng = UF.engineer_on(self.headers.get("Cookie"))
             try:
                 gen = self._gen_get(url.path.rstrip("/") or "/", q)
                 if gen is not None:
                     code, page, ctype = gen
+                    if not ctype:
+                        page = UI.dress(page, eng, self.path)
                     return self._send(code, page.encode(), *( [ctype] if ctype else []))
-                code, page = route(paths, url.path, q, live=True, flash=(q.get("msg") or [""])[0],
+                new = UI.get(paths, url.path, q, eng,                 # the everyday pages (dashboard/ui)
+                             generating=self._generating() if url.path.startswith("/review/") else None)
+                if new is not None:
+                    return self._send(new[0], new[1].encode(), new[2])
+                rpath = UI.MOVED.get(url.path.rstrip("/"), url.path)  # the technical pages, at their addresses
+                code, page = route(paths, rpath, q, live=True, flash=(q.get("msg") or [""])[0],
                                    flash_error="err" in q,
-                                   generating=self._generating() if (url.path in ("/", "/index.html")
-                                                                      or url.path.startswith("/pipeline/")) else None,
+                                   generating=self._generating() if (rpath in ("/", "/index.html")
+                                                                      or rpath.startswith("/pipeline/")) else None,
                                    airflow=airflow_status.get() if airflow_status is not None else None,
                                    runtime=service.status() if service is not None else None)
                 msg = (q.get("msg") or [""])[0]
-                if msg and url.path.rstrip("/") not in ("", "/index.html"):   # the overview shows its own
+                if msg and rpath.rstrip("/") not in ("", "/index.html"):   # the overview shows its own
                     from html import escape
                     page = page.replace("<main>", f'<main><section class="card notice{" err" if "err" in q else ""}">'
                                                   f'{escape(msg)}</section>', 1)
+                page = UI.dress(page, eng, self.path)
             except Exception as ex:                # never a traceback in the browser
                 self.log_error("GET %s failed: %s: %s", url.path, type(ex).__name__, ex)
                 code, page = 500, not_found("This page could not be rendered; see the server log.", Links(True))
@@ -183,6 +199,15 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(413, b"request body too large", "text/plain")
             form = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", errors="replace"),
                                          keep_blank_values=True)
+            from .ui import frame as UF, serve as UI
+            self._form, self._back = form, UI.back_of(form)
+            from . import health_data as _HD
+            _HD.clear_cache()                                  # the page shown next says what is true after this
+            if self.path == "/engineer-view":                  # remembered by this browser, in a cookie
+                on = (form.get("on") or [""])[0] == "1"
+                return self._send(303, b"", headers=[("Location", UI.safe_back(form)), ("Set-Cookie", UF.cookie_for(on))])
+            if self.path == "/settings/notify":
+                return self._notify_post(form)
             if jobs is not None and (self.path == "/generate" or _JOB.match(self.path) or _ORCH.match(self.path)):
                 return self._gen_post(form)
             if self.path == "/health/query":
@@ -281,6 +306,32 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._redirect(f"{n} business alert(s) closed. Recorded with your name.", to="/business")
             except (B.RuleError, ValueError, SystemExit) as ex:
                 return self._redirect(f"Not saved: {ex}", True, to="/business")
+
+        def _notify_post(self, form: dict):
+            """A person changes how they are told (notify_settings.py): validated, written, logged."""
+            from .. import notify_settings as NS
+            def f(k):
+                return (form.get(k) or [""])[0].strip()
+            key, value = f("key"), f("value")
+            to = "/settings"
+            try:
+                if key == "enabled":
+                    if value not in ("on", "off"):
+                        raise NS.SettingError("emails are either on or off")
+                    value = value == "on"
+                elif key == "digest":                          # the switch: off, or on again at the usual time
+                    from .. import digest as D
+                    key, value = "digest_time", ("off" if value == "off" else D.DEFAULT_TIME)
+                elif key != "digest_time":
+                    raise NS.SettingError("this is not a setting that can be changed here")
+                if service is not None:
+                    out = service.set_notification(key, value, channel="dashboard")
+                else:
+                    out = NS.change(paths.root or Path(paths.manifests).parent, key, value,
+                                    decision_record("dashboard", settings.actor))
+                return self._redirect(out["said"] + " The change is logged with your name.", to=to)
+            except (NS.SettingError, OSError, ValueError) as ex:
+                return self._redirect(f"Not saved: {ex}", True, to=to)
 
         def _policy_post(self, form: dict):
             """A person changes the treatment policy (treatment.py): validated, versioned, logged."""

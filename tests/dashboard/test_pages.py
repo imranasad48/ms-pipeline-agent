@@ -63,7 +63,7 @@ def test_nav_highlights_current_page(world):  # noqa: F811
 
 def test_live_routes_over_http(live):  # noqa: F811
     toy, pid, port = live
-    for path in ["/", "/pipelines", "/incidents", "/proposals", "/governance", "/incidents?severity=warn"]:
+    for path in ["/overview", "/pipelines", "/incidents", "/proposals", "/governance/audit", "/incidents?severity=warn"]:
         status, _, html = _req(port, "GET", path)
         assert status == 200 and _nav_ok(html), path
     assert pid in _req(port, "GET", "/proposals")[2]
@@ -160,7 +160,7 @@ def test_approve_without_confirm_step_is_refused(live):  # noqa: F811
 
 def test_approve_is_a_two_step_inline_control(live):  # noqa: F811
     _, pid, port = live
-    html = _req(port, "GET", "/")[2]
+    html = _req(port, "GET", "/overview")[2]
     card = html.split("Awaiting your approval", 1)[1].split("</section>", 1)[0]
     step = card.split('<details class="confirm">', 1)[1].split("</details>", 1)[0]
     assert "Approve &amp; apply" in step.split("</summary>")[0]                 # first click opens it
@@ -175,12 +175,12 @@ def test_reject_without_reason_still_refused_and_textarea_required(live):  # noq
     _, loc, _ = _req(port, "POST", "/reject", {"proposal_id": pid})
     assert "err=1" in loc and "reason is required" in urllib.parse.unquote_plus(loc)
     assert {p["proposal_id"]: p["status"] for p in list_proposals(toy.settings)}[pid] == "READY_FOR_APPROVAL"
-    assert re.search(r'<textarea name="reason"[^>]*required', _req(port, "GET", "/")[2])
+    assert re.search(r'<textarea name="reason"[^>]*required', _req(port, "GET", "/overview")[2])
 
 
 def test_refresh_script_pauses_for_input_and_keeps_scroll(live):  # noqa: F811
     _, _, port = live
-    html = _req(port, "GET", "/")[2]
+    html = _req(port, "GET", "/overview")[2]
     js = html.split("<script>", 1)[1].split("</script>", 1)[0]
     assert "activeElement" in js and ".value" in js and "details[open]" in js    # pause conditions
     assert "scrollTo" in js and "location.reload" not in js and "http-equiv" not in html

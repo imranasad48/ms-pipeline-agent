@@ -14,9 +14,9 @@ APP_NAME = "Pipeline Agent"
 
 # ------------------------------------------------------------------ CSS (the one source)
 CSS = """
-:root{color-scheme:dark;
---bg:#0f141a;--surface:#161d25;--surface-2:#1c2530;--line:#273240;--ink:#e3e8ee;--ink-2:#b4beca;--muted:#8794a3;
---link:#8bb8f0;--ok:#4cc38a;--warn:#e8b04a;--critical:#ef6b5b;--info:#6aa5f5;--business:#c79bf2;
+:root{color-scheme:light;
+--bg:#F6F7F9;--surface:#FFFFFF;--surface-2:#EEF0F3;--line:#E2E5EA;--ink:#0F172A;--ink-2:#334155;--muted:#475569;
+--link:#1D4ED8;--ok:#166534;--warn:#9A3412;--critical:#B91C1C;--info:#1E3A8A;--business:#6D28D9;
 --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;
 --t-xs:12px;--t-sm:13px;--t-md:14px;--t-lg:16px;--t-xl:20px;--t-2xl:26px;
 --radius:6px;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -26,10 +26,12 @@ a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
 code{font:var(--t-xs) var(--mono);overflow-wrap:break-word}
 h1{font-size:var(--t-xl);margin:0 0 var(--s1)}h2{font-size:var(--t-lg);margin:0 0 var(--s3)}
 h3{font-size:var(--t-md);margin:var(--s4) 0 var(--s2);color:var(--ink-2)}
-.top{background:var(--surface);border-bottom:1px solid var(--line)}
-.top .in,main,.foot{max-width:1240px;margin:0 auto;padding-left:var(--s5);padding-right:var(--s5)}
-.top .in{display:flex;align-items:center;gap:var(--s6);height:52px}
-.top .cta{margin-left:auto}.primary{background:#2f6fd0;color:#fff}.primary:hover{background:#3a7de0;text-decoration:none}
+.top{background:var(--bg)}
+.top .in,main,.foot{max-width:1280px;margin:0 auto;padding-left:var(--s6);padding-right:var(--s6)}
+.top .in{padding-top:20px}
+.top .in.tech{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3);padding-top:var(--s3)}
+.top .in.tech .lab{color:var(--muted);font-weight:600;font-size:var(--t-sm)}
+.top .cta{margin-left:auto}.top .brand{margin-right:var(--s3)}.primary{background:#1D4ED8;color:#fff}.primary:hover{background:#1E3A8A;text-decoration:none}
 .primary[aria-current]{box-shadow:0 0 0 2px var(--ink-2)}
 .brand{font-weight:600;font-size:var(--t-lg);color:var(--ink)}
 .nav{display:flex;gap:var(--s1);flex-wrap:wrap}
@@ -39,7 +41,7 @@ h3{font-size:var(--t-md);margin:var(--s4) 0 var(--s2);color:var(--ink-2)}
 main{padding-top:var(--s5);padding-bottom:var(--s5)}
 .head{margin-bottom:var(--s5)}.sub{color:var(--muted);margin:0 0 var(--s4)}
 .foot{color:var(--muted);font-size:var(--t-xs);padding-top:var(--s4);padding-bottom:var(--s6);border-top:1px solid var(--line)}
-.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:var(--s4);margin-bottom:var(--s4);min-width:0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:var(--s4);margin-bottom:var(--s4);min-width:0}
 .card>h2 .more{float:right;font-size:var(--t-sm);font-weight:400}
 .grid{display:grid;gap:var(--s3)}.two{grid-template-columns:repeat(auto-fit,minmax(320px,1fr))}
 .tiles{grid-template-columns:repeat(6,minmax(0,1fr));margin-bottom:var(--s4)}
@@ -71,7 +73,7 @@ pre.diff .add{color:var(--ok)}pre.diff .del{color:var(--critical)}pre.diff .hunk
 button,.btn{font:inherit;font-size:var(--t-sm);border:1px solid transparent;border-radius:var(--radius);padding:6px var(--s4);cursor:pointer;color:#fff;display:inline-block;list-style:none}
 .btn::-webkit-details-marker{display:none}
 .approve{background:#23734f}.approve:hover{background:#2a8a5f}.reject{background:#9b3a30}.reject:hover{background:#b04236}
-.secondary{background:transparent;border-color:var(--line);color:var(--ink-2)}
+.secondary{background:var(--surface);border-color:#CBD2DB;color:var(--ink)}
 details.confirm[open]>summary{background:transparent;border-color:var(--line);color:var(--ink-2)}
 details.confirm[open]>summary::after{content:" (cancel)"}
 .confirm-box{margin-top:var(--s3);padding:var(--s3);border:1px solid var(--warn);border-radius:var(--radius);max-width:560px}
@@ -103,18 +105,18 @@ input[type=text]{min-width:280px}input[type=checkbox]{margin:2px 0 0}
 button:disabled{opacity:.5;cursor:not-allowed}
 svg.chart{display:block;max-width:100%;height:auto}svg.spark{display:inline-block;vertical-align:middle}
 svg .grid{stroke:var(--line);stroke-width:1}svg .ax{fill:var(--muted);font-size:11px}svg .val{fill:var(--ink);font-size:12px}
-svg .rowlab{fill:var(--ink-2);font-size:12px}svg a .rowlab{fill:var(--link)}svg .celltext{fill:#0f141a;font-size:10px;font-weight:700;pointer-events:none}
+svg .rowlab{fill:var(--ink-2);font-size:12px}svg a .rowlab{fill:var(--link)}svg .celltext{fill:#FFFFFF;font-size:10px;font-weight:700;pointer-events:none}
 svg .ln{fill:none;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}svg .hit{fill:transparent}
 svg .band{fill:var(--info);opacity:.14}svg .cell{stroke:none}svg a:hover .cell,svg a:hover .bar-r{opacity:.75}
 .c-ok{fill:var(--ok);stroke:var(--ok)}.c-warn{fill:var(--warn);stroke:var(--warn)}.c-critical{fill:var(--critical);stroke:var(--critical)}
-.c-info{fill:var(--info);stroke:var(--info)}.c-muted{fill:#3a4757;stroke:#5d6b7c}.c-alt{fill:#b48ead;stroke:#b48ead}
-.c-arriving{fill:#2d5f8a;stroke:#2d5f8a}.c-incomplete{fill:#d97f3a;stroke:#d97f3a}.c-none{fill:#222c38;stroke:#222c38}.c-band{fill:var(--info);opacity:.35}
+.c-info{fill:var(--info);stroke:var(--info)}.c-muted{fill:#CBD2DB;stroke:#94A3B8}.c-alt{fill:#b48ead;stroke:#b48ead}
+.c-arriving{fill:#2d5f8a;stroke:#2d5f8a}.c-incomplete{fill:#d97f3a;stroke:#d97f3a}.c-none{fill:#E6E9EE;stroke:#E6E9EE}.c-band{fill:var(--info);opacity:.35}
 svg .ln.c-ok,svg .ln.c-warn,svg .ln.c-critical,svg .ln.c-info,svg .ln.c-muted,svg .ln.c-alt{fill:none}
 .legend{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s4);font-size:var(--t-xs);color:var(--ink-2);margin:var(--s2) 0 0}
 .legend span{display:inline-flex;align-items:center;gap:var(--s1)}.legend .sw{display:inline-block;width:11px;height:11px;border-radius:2px}
 i.sw.c-ok{background:var(--ok)}i.sw.c-warn{background:var(--warn)}i.sw.c-critical{background:var(--critical)}i.sw.c-info{background:var(--info)}
-i.sw.c-muted{background:#3a4757}i.sw.c-alt{background:#b48ead}i.sw.c-arriving{background:#2d5f8a}i.sw.c-incomplete{background:#d97f3a}
-i.sw.c-none{background:#222c38}i.sw.c-band{background:var(--info);opacity:.35}
+i.sw.c-muted{background:#CBD2DB}i.sw.c-alt{background:#b48ead}i.sw.c-arriving{background:#2d5f8a}i.sw.c-incomplete{background:#d97f3a}
+i.sw.c-none{background:#E6E9EE}i.sw.c-band{background:var(--info);opacity:.35}
 .chartbox{min-width:0}.chart-note{color:var(--muted);font-size:var(--t-xs);margin:var(--s1) 0 0}
 .subnav{display:flex;gap:var(--s1);border-bottom:1px solid var(--line);margin:0 0 var(--s4)}
 .subnav a{color:var(--ink-2);padding:var(--s2) var(--s4);border-bottom:2px solid transparent;margin-bottom:-1px}
@@ -126,6 +128,9 @@ table.result{width:auto;min-width:100%}table.result th{white-space:nowrap}
 table.result td{max-width:340px;min-width:60px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:var(--t-xs) var(--mono)}
 .rules li{margin:3px 0}.stat{display:inline-block;margin:0 var(--s5) var(--s1) 0}.stat b{font-size:var(--t-lg)}
 """
+
+# the markers around the top bar of a live page: the server shows the engineer switch as this browser has it
+TOPBAR_OPEN, TOPBAR_CLOSE = "<!--pa-topbar-->", "<!--/pa-topbar-->"
 
 NAV = [("overview", "Overview"), ("handled", "Handled"), ("pipelines", "Pipelines"), ("incidents", "Incidents"),
        ("proposals", "Proposals"), ("health", "Health"), ("business", "Business"), ("policy", "Policy"), ("governance", "Governance")]
@@ -149,7 +154,8 @@ class Links:
         self.known = pipelines          # when given, links to unknown pipeline ids are omitted
 
     def overview(self) -> str:
-        return "/" if self.live else "index.html"
+        """Today's technical overview. Live, the address "/" is the Home page (dashboard/ui)."""
+        return "/overview" if self.live else "index.html"
 
     def pipelines(self) -> str:
         return "/pipelines" if self.live else "pipelines.html"
@@ -176,8 +182,9 @@ class Links:
 
     def governance(self, pid: str = "") -> str:
         anchor = f"#contract-{static_name(pid)}" if pid else ""
-        if self.live:
-            return "/governance" + (f"?{urllib.parse.urlencode({'open': pid})}" if pid else "") + anchor
+        if self.live:      # live, "/governance" alone is the everyday page (dashboard/ui); with a contract
+            # to open it is today's audit page, as it always was, and "/governance/audit" is that page
+            return (f"/governance?{urllib.parse.urlencode({'open': pid})}" if pid else "/governance/audit") + anchor
         return "governance.html" + anchor
 
     def health(self, sub: str = "ingestion", **params) -> str | None:
@@ -389,15 +396,19 @@ def diff_files(diff: str) -> list[str]:
 def page(title: str, active: str, body: str, links: Links, now: dt.datetime | None = None,
          head_extra: str = "", foot_note: str = "", body_end: str = "") -> str:
     """The one base layout: top bar with app name + nav, <main>, footer with generated-at."""
+    from .ui import frame as UF
     now = now or dt.datetime.now()
+    top = (f'<div class="in">{TOPBAR_OPEN}{UF.topbar("", True, "/overview")}{TOPBAR_CLOSE}</div>' if links.live else "")
     nav = "".join(f'<a href="{e(links.nav(k))}"{" aria-current=page" if k == active else ""}>{e(label)}</a>'
                   for k, label in NAV)
     full_title = APP_NAME if active == "overview" and title == APP_NAME else f"{title} \u00b7 {APP_NAME}"
     return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>{e(full_title)}</title><style>{CSS}</style>{head_extra}</head><body>"
-            f'<header class="top"><div class="in"><a class="brand" href="{e(links.overview())}">{APP_NAME}</a>'
-            f'<nav class="nav" aria-label="Main">{nav}</nav>'
+            f"<title>{e(full_title)}</title><style>{CSS}{UF.TOP_CSS}</style>{head_extra}</head><body>"
+            f'<header class="top">{top}<div class="in tech">'
+            + ('<span class="lab">For engineers</span>' if links.live
+               else f'<a class="brand" href="{e(links.overview())}">{APP_NAME}</a>')
+            + f'<nav class="nav" aria-label="Technical pages">{nav}</nav>'
             + (f'<a class="btn primary cta" href="/new"{" aria-current=page" if active == "new" else ""}>New pipeline</a>'
                if links.live else "")
             + '</div></header>'

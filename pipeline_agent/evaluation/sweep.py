@@ -289,7 +289,11 @@ class Dash:
         return feed_entries(self.get("/handled?show=all"))
 
     def ready(self) -> list:
-        return ready_cards(self.get("/"))
+        """What waits for approval, as a person sees it on Home ("/", under "What needs you"). Home
+        names no identifiers, so those are read from the engineers' Overview; a proposal counts
+        only when Home lists it too."""
+        home = self.get("/")
+        return [c for c in ready_cards(self.get("/overview")) if f'data-need="proposal:{c["proposal"]}"' in home]
 
     def business(self) -> dict:
         """{"open": {rule id: n}, "names": {rule id: name}, "alerts": {alert id: {...}}}, every page of every rule."""

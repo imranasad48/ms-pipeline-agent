@@ -239,6 +239,27 @@ class Service:
         self.log(f"feed: {n} entr{'y' if n == 1 else 'ies'} acknowledged via {channel}")
         return {"acknowledged": n}
 
+    def set_notification(self, key: str, value, channel: str = "dashboard") -> dict:
+        """A person changes how they are told (notify_settings.py): written to workspace.yaml,
+        logged, and in force at once in this service."""
+        from . import notify_settings as NS
+        from .healing.proposals import decision_record
+        out = NS.change(self.ws.root, key, value, decision_record(channel, self.settings.actor))
+        self.ws.cfg.setdefault("alerts", {})
+        self.ws.cfg["alerts"] = {**(self.ws.cfg["alerts"] or {}), key: out["value"]}
+        if key == "enabled" and not out["value"] and self.alerter is not None:
+            self._alerter_off, self.alerter = self.alerter, None
+            self.alerts_note = "off (alerts.enabled: false in workspace.yaml)"
+        elif key == "enabled" and out["value"] and self.alerter is None:
+            try:
+                from .alerts.alerter import for_workspace
+                self.alerter = getattr(self, "_alerter_off", None) or for_workspace(self.ws, self.settings, self.store)
+                self.alerts_note = f"on  {self.alerter.describe()}"
+            except Exception as ex:                                   # noqa: BLE001
+                self.alerts_note = f"disabled (could not initialise: {type(ex).__name__}: {ex})"
+        self.log(f"settings: alerts.{key} = {out['value']} via {channel}")
+        return out
+
     def treat_differently(self, incident_id: str, instruction: str, channel: str = "dashboard") -> dict:
         """A person wants something the system handled by itself treated differently (lifecycle.py)."""
         from .healing.proposals import decision_record

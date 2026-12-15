@@ -469,6 +469,14 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
     """(status, html) for a logical path; unknown paths and pipeline ids give a 404 page."""
     query = query or {}
     path = urllib.parse.unquote(path.rstrip("/")) or "/"
+    if live:        # the live server's other addresses (dashboard/ui/serve.py): the two technical pages
+        # that moved, and the everyday pages that have an address of their own
+        from .ui import serve as UI
+        path = UI.MOVED.get(path, path)
+        if path in ("/data", "/activity", "/settings") or path.startswith(("/data/", "/review/", "/evidence/")):
+            new = UI.get(paths, path, query, False)
+            if new is not None:
+                return new[0], new[1]
     if path in ("/", "/index.html"):
         return 200, render(assemble(paths), now, live, flash, flash_error, generating, runtime)
     if path == "/health" or path.startswith("/health/"):
