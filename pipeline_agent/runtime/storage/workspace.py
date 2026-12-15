@@ -299,9 +299,8 @@ def _write_block(ws, block: dict) -> None:
     while out and not out[-1].strip():
         out.pop()
     text = "\n".join(out) + "\n" + yaml.safe_dump({"storage": block}, sort_keys=False)
-    tmp = f.with_suffix(".yaml.tmp")
-    tmp.write_text(text)
-    tmp.replace(f)
+    from ... import workspace as W
+    W.write_settings(ws.root, text)         # in place: a running Airflow mounts this very file
 
 
 def save(ws, backend: str | None = None, bigquery: dict | None = None):

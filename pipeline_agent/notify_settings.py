@@ -2,7 +2,8 @@
 alerts.enabled) and when the daily digest goes out (alerts.digest_time, "HH:MM" local or "off").
 
 A change is validated, written into workspace.yaml (that one line only: the rest of the file, its
-comments and its order stay as they are; the result is read back and must differ from what was
+comments and its order stay as they are, and the file itself stays the same file, which a
+running Airflow has mounted; the result is read back and must differ from what was
 there in that one setting and nothing else), and logged with who made it, through which channel
 and when (state/settings.log.jsonl). The running service applies it at once (service.py).
 """
@@ -101,9 +102,8 @@ def change(root, key: str, value, decided: dict) -> dict:
     want["alerts"] = {**(want["alerts"] or {}), key: new}
     if json.loads(json.dumps(got, default=str)) != want:
         raise SettingError("workspace.yaml could not be changed safely; nothing was written")
-    tmp = f.with_name(f.name + ".tmp")
-    tmp.write_text(out)
-    tmp.replace(f)
+    from . import workspace as W
+    W.write_settings(root, out)             # in place: a running Airflow mounts this very file
     log = log_file(root)
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a") as h:

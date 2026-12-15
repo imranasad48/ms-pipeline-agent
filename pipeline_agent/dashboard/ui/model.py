@@ -12,6 +12,9 @@ THE STATUS LINE OF HOME (`status_line`)
     "Your data is healthy" when EVERY ready-to-use table is fresh: its last load succeeded,
     nothing holds its loads, and no file one of its sources owed is missing or incomplete right
     now. Otherwise "Your data needs attention", naming the tables that are not fresh and why.
+    When the system itself has stopped looking (`not_watching`: no check for new files for three
+    of its intervals, or the scheduler cannot be reached), the line says that and is not healthy:
+    what the pages show is then only what was true when it last looked.
     Things waiting for a decision do not by themselves make the data unhealthy (the tables keep
     loading as before until the person decides); they are counted in the same line.
 """
@@ -413,8 +416,31 @@ class World:
         return int(Q.load_log(self.paths.query_log_db, since, limit=1)["totals"]["queries"] or 0)
 
     # ------------------------------------------------------------------ the one status line
-    def status_line(self) -> dict:
-        """{"healthy", "title", "text", "rule"}: see the top of this file for the rule."""
+    def not_watching(self, runtime: dict | None) -> str:
+        """Why the system itself is not doing its work right now, in one sentence ("" when it is,
+        or when this process is not the running service and cannot know). ``runtime``: what the
+        service says about itself (Service.status)."""
+        if not runtime:
+            return ""
+        det = runtime.get("detection") or {}
+        last = W.parse_time(det.get("last_pass_at"))
+        every = float(det.get("interval_minutes") or 5)
+        if last is not None and (self.now - last).total_seconds() > max(3 * every, STALE_MINUTES) * 60:
+            return (f"The system has not checked for new files since {W.when(last, self.now).lower()}: its checking "
+                    "job is not running.")
+        err = str(((runtime.get("parts") or {}).get("airflow_poller") or {}).get("error") or "")
+        if err and err != "not polled yet":
+            return "The system cannot reach the scheduler that runs its loads right now."
+        return ""
+
+    def status_line(self, runtime: dict | None = None) -> dict:
+        """{"healthy", "title", "text", "bad"}: see the top of this file for the rule."""
+        stopped = self.not_watching(runtime)
+        if stopped:
+            n = len(self.needs)
+            return {"healthy": False, "title": "Your data needs attention", "bad": [],
+                    "text": stopped + " What is shown below is what was true when it last looked."
+                            + ("" if n == 0 else " One thing is waiting for you." if n == 1 else f" {n} things are waiting for you.")}
         tables = self.tables
         bad = [t for t in tables if t["state"] != W.FRESH]
         n = len(self.needs)
@@ -434,7 +460,10 @@ class World:
 
 RULE = ("Healthy means every ready-to-use table is fresh: its last load succeeded, nothing holds its loads, and no "
         "file one of its sources owed is missing or incomplete right now. Anything else is “needs attention”. "
-        "Things waiting for a decision are counted in the line but do not change it.")
+        "Things waiting for a decision are counted in the line but do not change it. Before all of that: when the "
+        "system itself has stopped looking (no check for new files for three of its intervals, at least "
+        f"{20} minutes, or the scheduler cannot be reached), the line says so and is never “healthy”.")
+STALE_MINUTES = 20
 
 KIND_ORDER = ["Structure", "Completeness", "Valid values", "References", "No repeats", "Other rules"]
 CHECK_KINDS = {"columns": "Structure", "types_hold": "Structure", "lines_parsed": "Structure", "schema": "Structure",

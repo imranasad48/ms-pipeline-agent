@@ -22,8 +22,11 @@ def _section(key: str, h: dict, tiles: str, cap: str, bars: str, eng_body: str, 
             + U.for_engineers(eng_body, eng) + "</section>")
 
 
-def render(w: M.World, eng: bool) -> str:
+def render(w: M.World, eng: bool, runtime: dict | None = None) -> str:
     h = w.health
+    stopped = w.not_watching(runtime)
+    if stopped:                                     # the system is not looking: ingestion cannot be called good
+        h = {**h, "ingestion": {**h["ingestion"], "state": W.LOOK, "why": [stopped.rstrip(".")] + h["ingestion"]["why"]}}
     day = w.clock_now.strftime("%d %B %Y").lstrip("0")
     replay = w.scope.replay
 

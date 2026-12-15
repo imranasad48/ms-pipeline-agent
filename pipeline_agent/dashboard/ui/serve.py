@@ -66,7 +66,7 @@ def said(path: str, form: dict, msg: str, err: bool) -> str:
     return SAID.get((path, action)) or W.scrub(msg)
 
 
-def get(paths, path: str, query: dict, eng: bool, generating=None):
+def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None):
     """(code, body, content type) for an everyday page, or None when the address is not one."""
     p = path.rstrip("/") or "/"
     if p == "/index.html":
@@ -83,7 +83,7 @@ def get(paths, path: str, query: dict, eng: bool, generating=None):
 
     if p == "/":
         from . import home
-        return 200, home.render(world(), eng, flash, err), html
+        return 200, home.render(world(), eng, flash, err, runtime), html
     if p == "/data":
         from . import datapage
         return 200, datapage.render(world(), eng), html
@@ -95,7 +95,7 @@ def get(paths, path: str, query: dict, eng: bool, generating=None):
         return page(datapage.render_table(world(), unquote(p[len("/data/"):]), eng), "There is no table with this name.")
     if p == "/health":
         from . import healthpage
-        return 200, healthpage.render(world(), eng), html
+        return 200, healthpage.render(world(), eng, runtime), html
     if p == "/activity":
         from . import activity
         return 200, activity.render(world(), eng, (query.get("show") or ["all"])[0], flash, err), html

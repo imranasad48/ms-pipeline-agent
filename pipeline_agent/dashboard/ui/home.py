@@ -104,8 +104,8 @@ def feed_text(x: dict) -> str:
 
 
 # ------------------------------------------------------------------ the page
-def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False) -> str:
-    st = w.status
+def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, runtime: dict | None = None) -> str:
+    st = w.status_line(runtime)
     back = "/"
     status = (f'<div class="status{"" if st["healthy"] else " attention"}" id="top"><div><h1>{e(st["title"])}</h1>'
               f'<p>{e(st["text"])}</p></div><div class="when">Last checked {e(W.ago(w.now, w.now))}</div></div>')

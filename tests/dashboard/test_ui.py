@@ -4,6 +4,7 @@ technical page's does and is logged, the engineer view switches the technical de
 nothing internal shows in the plain view, no page uses the network, and old addresses answer."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import socket
@@ -166,6 +167,14 @@ def test_the_status_line_follows_its_rule(system):
                                "text": "The one ready-to-use table is up to date. Nothing is waiting for you."}
     w.needs = [{}, {}]                                                   # waiting decisions are counted, not judged
     assert w.status_line()["healthy"] and w.status_line()["text"].endswith("2 things are waiting for you.")
+    rt = s.svc.status()                                                  # ... and the system itself must be looking
+    assert w.not_watching(rt) == "" and w.not_watching(None) == ""
+    old = (w.now - dt.timedelta(hours=6)).isoformat(timespec="seconds")
+    stopped = w.status_line({**rt, "detection": {**rt["detection"], "last_pass_at": old}})
+    assert not stopped["healthy"] and "has not checked for new files since" in stopped["text"]
+    assert "cannot reach the scheduler" in w.status_line(
+        {**rt, "parts": {**rt["parts"], "airflow_poller": {"last_ok_at": None, "error": "connection refused"}}})["text"]
+    w = M.World(paths)
     s.rides().unlink()                                                   # a file that was due is gone
     s.detect()
     w = M.World(paths)
@@ -405,9 +414,11 @@ def test_a_setting_is_written_into_its_own_line_only(tmp_path):
             "limits:\n  agent_jobs: 1\n")
     f.write_text(text)
     who = {"decided_by": "A Person", "decided_via": "test", "decided_at": "2027-01-01T00:00:00"}
+    same_file = f.stat().st_ino
     NS.change(tmp_path, "digest_time", "9:05", who)
     NS.change(tmp_path, "enabled", False, who)
     now = f.read_text()
+    assert f.stat().st_ino == same_file and not list(tmp_path.glob("*.tmp"))     # written in place: Airflow mounts this file
     assert now == text.replace("alerts:\n", 'alerts:\n  digest_time: "09:05"\n').replace("enabled: true   # emails",
                                                                                          "enabled: false   # emails")
     assert yaml.safe_load(now)["alerts"] == {"digest_time": "09:05", "enabled": False, "backend": "file"}

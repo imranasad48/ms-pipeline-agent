@@ -259,6 +259,22 @@ def mentions_restricted(text: str, patterns) -> bool:
 
 
 # ---------------------------------------------------------------------- resolution
+def write_settings(root, text: str) -> None:
+    """Write workspace.yaml IN PLACE: the same file, new contents. A running Airflow mounts this
+    one file into its containers; replacing it with another file (write a copy, rename it over)
+    leaves the containers holding a file that is gone, and every DAG then fails to load until
+    Airflow is restarted. The text is complete before the file is opened, so the moment in which
+    the file is short is as brief as a write can be."""
+    f = Path(root) / WORKSPACE_FILE
+    data = text.encode("utf-8")
+    with open(f, "r+b" if f.exists() else "wb") as h:
+        h.seek(0)
+        h.write(data)
+        h.truncate()
+        h.flush()
+        os.fsync(h.fileno())
+
+
 def load(root) -> Workspace:
     root = Path(root).expanduser().resolve()
     f = root / WORKSPACE_FILE

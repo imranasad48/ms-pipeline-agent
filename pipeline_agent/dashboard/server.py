@@ -164,7 +164,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         page = UI.dress(page, eng, self.path)
                     return self._send(code, page.encode(), *( [ctype] if ctype else []))
                 new = UI.get(paths, url.path, q, eng,                 # the everyday pages (dashboard/ui)
-                             generating=self._generating() if url.path.startswith("/review/") else None)
+                             generating=self._generating() if url.path.startswith("/review/") else None,
+                             runtime=service.status() if service is not None and url.path.rstrip("/") in ("", "/health") else None)
                 if new is not None:
                     return self._send(new[0], new[1].encode(), new[2])
                 rpath = UI.MOVED.get(url.path.rstrip("/"), url.path)  # the technical pages, at their addresses
