@@ -211,3 +211,20 @@ def test_a_finding_is_told_with_the_columns_friendly_name():
     assert P.where(inc) == "rides, 2027-04-26" and P.where(inc, words) == "Ride ledger, 2027-04-26"
     renamed = {**inc, "check_id": "schema.renamed:ride_ref->rideRef"}
     assert "“Ride number” now arrives as “rideRef”" in P.seen(renamed, words)
+
+
+def test_a_sentence_written_with_ids_is_said_with_the_names():
+    names = N.Names({"sources": {"day_book": {"name": "Day book", "columns": {"entry_no": {"name": "Entry number"}}}},
+                     "tables": {"all_entries": {"name": "All entries", "columns": {
+                         "booked_at": {"name": "Booked at"}, "entry_no": {"name": "Entry number"}}}}})
+    assert N.reword(names, "booked_at is an ISO datetime", "table", "all_entries") == "Booked at is an ISO datetime"
+    assert N.reword(names, "Every row of all_entries has its entry_no.", "table", "all_entries") == \
+        "Every row of all entries has its entry number."
+    # what is not an id of the workspace, and what has no underscore, stays as written
+    assert N.reword(names, "Every amount is a number; unknown_thing stays", "table", "all_entries") == \
+        "Every amount is a number; unknown_thing stays"
+    assert N.reword(None, "booked_at is set") == "booked_at is set"
+    from pipeline_agent import plain as P
+    inc = {"check_id": "referential.orphan:entry_no->day_book.entry_no", "source_id": "day_book", "observed": "{}"}
+    assert "(Entry number, looked up in Day book)" in P.seen(inc, names)
+    assert "entry_no->day_book.entry_no" in P.seen(inc)            # without names: as before

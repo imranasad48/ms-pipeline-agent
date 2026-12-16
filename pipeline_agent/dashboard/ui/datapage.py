@@ -11,6 +11,7 @@ from html import escape as e
 from urllib.parse import quote
 
 from ... import plain as P
+from ... import names as N
 from . import frame as U
 from . import model as M
 from . import words as W
@@ -132,6 +133,10 @@ def render_table(w: M.World, table: str, eng: bool) -> str | None:
     if t is None:
         return None
     by_col, whole, result = _table_checks(w, t)
+
+    def said(c):                                   # a check's own description; its ids only in the engineer view
+        text = _sentence(c.get("description") or c.get("type"))
+        return text if eng else N.reword(w.names, text, "table", t["table"])
     st = next((x for x in w.sto.get("tables") or [] if x.get("table") == t["table"]), None) or {}
     rows = []
     for col, typ in st.get("columns") or []:
@@ -139,7 +144,7 @@ def render_table(w: M.World, table: str, eng: bool) -> str | None:
         word, tone = _status(checks, result)
         rows.append([_column_cell(w.column_name("table", t["table"], col), w.column_meaning("table", t["table"], col), col, eng),
                      W.type_word(typ),
-                     U.Raw("<br>".join(e(_sentence(c.get("description") or c.get("type"))) for c in checks) or "&mdash;"),
+                     U.Raw("<br>".join(e(said(c)) for c in checks) or "&mdash;"),
                      (word, tone)])
     passed, total = t["checks"]
     tiles = ('<div class="grid3" style="gap:10px">'
@@ -152,7 +157,7 @@ def render_table(w: M.World, table: str, eng: bool) -> str | None:
         f'<a class="step" style="color:inherit;text-decoration:none" href="/data/in/{quote(s["source_id"])}">'
         f'{e(s["name"])}{", cleaned" if s["cleaned"] else ""}</a>' for s in steps) + (
         f'<span class="join">gives</span><span class="step end">{e(t["name"])}</span></div>') if steps else ""
-    whole_rows = [[_sentence(c.get("description") or c.get("type")), _status([c], result)] for c in whole]
+    whole_rows = [[said(c), _status([c], result)] for c in whole]
     engineer = ""
     if eng:
         run = t["run"] or {}

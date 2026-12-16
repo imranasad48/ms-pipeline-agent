@@ -118,6 +118,10 @@ def seen(inc: dict, names=None) -> str:
     if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": said as words
         old, new = col.split("->", 1)
         col = f"“{column_word(inc, old, names)}” now arrives as “{new}”"
+    elif k.startswith("referential.") and "->" in col and names:   # "<column>-><source>.<its column>": said as words
+        child, parent = col.split("->", 1)
+        src = parent.rsplit(".", 1)[0]
+        col = f"{column_word(inc, child, names)}, looked up in {names.name('source', src) or src.replace('_', ' ')}"
     else:
         col = column_word(inc, col, names)
     text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")

@@ -116,6 +116,25 @@ class Names:
         return found.pop() if len(found) == 1 else ""
 
 
+def reword(names, text: str, kind: str | None = None, ident: str | None = None) -> str:
+    """A sentence written with ids (a check's description, a finding's detail), said with the
+    workspace's names: an id that can only be an id (it has an underscore) and that names a column
+    of ``ident`` (else a column every source and table agree on), a source or a table is replaced by
+    its friendly name. Anything else is left as it is."""
+    if not names or not text:
+        return text
+
+    def swap(m):
+        word = m.group(0)
+        found = (names.column(kind, ident, word) if kind and ident else "") or names.name("table", word) \
+            or names.name("source", word) or names.column_anywhere(word)
+        if not found:
+            return word
+        start = m.start() == 0 or text[:m.start()].rstrip().endswith((".", ":", "(", "“"))
+        return found if start or not found[:1].isupper() or found[:2].isupper() else found[:1].lower() + found[1:]
+    return re.sub(r"(?<![\w.`])[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+(?![\w`])", swap, text)
+
+
 def load(contracts_dir) -> Names:
     """The workspace's names; empty when there is no file or it cannot be read (a page then shows
     the ids as words, as before)."""
