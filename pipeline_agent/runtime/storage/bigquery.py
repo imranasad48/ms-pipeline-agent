@@ -928,10 +928,10 @@ class BigQueryStorage(Storage):
     @property
     def time_travel_hours(self) -> int | None:
         """How long a dataset this storage creates keeps what was deleted or replaced in it: the
-        shortest BigQuery allows for a test area (a storage with a scope is one) and for a scratch
-        workspace, whose tables are made to be thrown away; BigQuery's own default for a
-        workspace's live area. Deleted tables are stored, and counted, for this long."""
-        return SHORTEST_TIME_TRAVEL_HOURS if (self.prefix or self.brief) else None
+        shortest BigQuery allows, for every dataset the system creates, live areas included. What
+        was deleted or replaced is stored, and counted against the project's storage limit, for
+        this long: a table rewritten at every load fills a project many times over in a week."""
+        return SHORTEST_TIME_TRAVEL_HOURS
 
     def ensure_dataset(self) -> dict:
         d = self.api.dataset()

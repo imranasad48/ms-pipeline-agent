@@ -1,7 +1,7 @@
 """What BigQuery deletes or replaces it keeps, and counts as stored, for the dataset's time-travel
 window. Test areas and scratch workspaces are made to be thrown away, so the datasets the system
-creates for them get the shortest window BigQuery allows; a workspace's live datasets keep
-BigQuery's default."""
+creates for them get the shortest window BigQuery allows. So do a workspace's live datasets: a table that
+is rewritten at every load would otherwise be stored many times over for a week."""
 from __future__ import annotations
 
 import pandas as pd
@@ -13,7 +13,6 @@ from pipeline_agent.runtime.storage import workspace as SW
 from pipeline_agent.runtime.storage.bigquery import SHORTEST_TIME_TRAVEL_HOURS
 
 PROJECT = "fake-project"
-DEFAULT = 168
 
 
 def make(tmp_path, name, **more):
@@ -34,7 +33,7 @@ def test_the_shortest_window_is_the_shortest_bigquery_allows():
     assert SHORTEST_TIME_TRAVEL_HOURS == 48
 
 
-def test_a_workspace_keeps_the_default_for_live_and_the_shortest_for_its_test_area(tmp_path, fake_project):
+def test_a_workspace_has_the_shortest_window_in_its_live_area_and_in_its_test_area(tmp_path, fake_project):
     ws = make(tmp_path, "real")
     SW.ensure_areas(ws)
     for layer in SW.LAYERS:                                  # every layer's dataset, both areas
@@ -42,9 +41,8 @@ def test_a_workspace_keeps_the_default_for_live_and_the_shortest_for_its_test_ar
         SW.storage(ws, SW.TEST, "try1", layer=layer).ensure()
     got = windows(fake_project)
     assert len(got) == 2 * len(SW.LAYERS)
-    assert {n: h for n, h in got.items() if n.endswith("_live")} and all(
-        h == DEFAULT for n, h in got.items() if n.endswith("_live"))
-    assert all(h == SHORTEST_TIME_TRAVEL_HOURS for n, h in got.items() if n.endswith("_test"))
+    assert sum(n.endswith("_live") for n in got) == len(SW.LAYERS) == sum(n.endswith("_test") for n in got)
+    assert set(got.values()) == {SHORTEST_TIME_TRAVEL_HOURS}                 # live datasets too
 
 
 def test_where_a_layer_is_built_has_the_shortest_window_even_when_made_from_the_live_storage(tmp_path, fake_project):
@@ -54,7 +52,7 @@ def test_where_a_layer_is_built_has_the_shortest_window_even_when_made_from_the_
     area.ensure()
     assert windows(fake_project) == {"pa_real_test": SHORTEST_TIME_TRAVEL_HOURS}
     again = open_storage(area.address)                        # and the address carries it to another process
-    assert again.time_travel_hours == SHORTEST_TIME_TRAVEL_HOURS and open_storage(live.address).time_travel_hours is None
+    assert again.time_travel_hours == SHORTEST_TIME_TRAVEL_HOURS and open_storage(live.address).time_travel_hours == SHORTEST_TIME_TRAVEL_HOURS
 
 
 def test_every_dataset_of_a_scratch_workspace_has_the_shortest_window(tmp_path, fake_project):
