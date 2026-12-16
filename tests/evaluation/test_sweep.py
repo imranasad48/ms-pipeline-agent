@@ -300,6 +300,9 @@ def test_a_case_is_not_clean_while_the_load_of_the_restored_file_is_still_to_com
 
     gate["hold"] = False
     run(*held[0])                                                  # Airflow runs it
+    # the service's arrival pass that started this load ends on its own thread: on a busy machine
+    # it may still be ending here, so the case becomes clean once it has (and must, within 30 s)
+    assert sw.wait_for(lambda: sw.load_to_come(base, restored) is None, 30, "the restored file's load to be over")
     assert sw.load_to_come(base, restored) is None
     assert sw.tables_changed(base) == []
     assert sw.loaded_from(["trips"])["trips"][key] == before
