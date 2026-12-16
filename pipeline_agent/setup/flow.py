@@ -121,7 +121,8 @@ class Setup:
             if add and not fresh:
                 self.note("Connect", "Opened the setup conversation again to add more data", "", "confirmation")
             doc = self.session.reset("add" if has_pipelines(self.ws) else "new")
-            self.session.say("system", "Welcome. First tell me where your data is and where the tables should be kept."
+            self.session.say("system", "Welcome. Tell me about your business and the data you have, in your own words. "
+                                       "First, on the right: where your data is, and where the tables should be kept."
                              if doc["mode"] == "new" else
                              "Welcome back. I will look for data in your folder that no table is built from yet.")
             if not pending(self.ws):
@@ -269,6 +270,8 @@ class Setup:
                 error = fn() or ""
             except Exception as ex:                       # noqa: BLE001  (never leave the page waiting)
                 error = f"{type(ex).__name__}: {ex}"
+                self.session.say("system", "Something went wrong on my side while I was working on that. Nothing was "
+                                           "changed. Please try once more.")
             with self.session.change() as doc:
                 doc["work"] = {**doc.get("work", {}), "status": "failed" if error else "done", "error": error,
                                "finished_at": S.now()}
@@ -291,6 +294,7 @@ class Setup:
                 d["sources"][k]["sample"] = SV.sample(self.ws.data_root, {**d["sources"][k], "facts": f},
                                                       self.ws.restricted_files)
             d["profiled_at"] = S.now()
+            d["profiled_sig"] = SV.signature(self.ws.data_root, self.ws.restricted_files)
         (S.folder(self.ws) / "profile.md").write_text(text)
         return text, facts
 
@@ -306,8 +310,9 @@ class Setup:
                 "current.json": current}
 
     def _understand(self, correction: dict | None = None) -> str:
-        text = (S.folder(self.ws) / "profile.md").read_text() if self.doc().get("profiled_at") and correction \
-            else self._facts()[0]
+        same = self.doc().get("profiled_sig") == SV.signature(self.ws.data_root, self.ws.restricted_files)
+        text = (S.folder(self.ws) / "profile.md").read_text() if self.doc().get("profiled_at") and correction and same \
+            else self._facts()[0]                         # the files changed since they were read: read again
         doc = self.doc()
         ctx = self._context(text, doc)
         if correction:

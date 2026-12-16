@@ -29,7 +29,7 @@ import yaml
 
 from .. import treatment as T
 
-LATE = {"1h": "1 hour after it is due", "day": "By the end of the day it is due", "per_source": "Set it per source"}
+LATE = {"1h": "1 hour after it is due", "day": "End of the same day", "per_source": "Set it per source"}
 TWICE = {T.PROPOSE: "Work out a fix that keeps one copy, and ask me to approve it",
          T.ASK: "Stop and ask me",
          T.RECORD: "Load it as it is, and tell me in the daily summary",
@@ -172,7 +172,7 @@ def apply(ws, d: dict, decided: dict, source_ids: dict, sources: dict, alerts: l
     late, hours, own = d["late"], {}, []
     for key, sid in source_ids.items():
         sch = declared.get(sid) or {}
-        if sch.get("cadence") in (None, "static"):
+        if sch.get("cadence") in (None, "static", "irregular"):        # nothing is due at a fixed hour
             continue
         h = late_hours(late["choice"], sch.get("available_after_hours"), late["per_source"].get(key))
         if h is None:

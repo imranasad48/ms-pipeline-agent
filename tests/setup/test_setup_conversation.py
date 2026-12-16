@@ -140,11 +140,15 @@ def test_a_correction_of_what_was_understood_changes_what_is_built(fresh):
     s = fresh()
     s.explained()
     text = plain(s.post("/setup/correct", key=RIDES, text="Call it Trip book. One row is one paid trip. "
-                                                           "It is identified by ride_ref and bike_ref."))
+                                                           "It is identified by bike_ref and dock_from."))
     assert "Trip book" in text and "One row is one paid trip." in text
     # the key the person named is not one the data supports: said in the engineer view, not taken
     assert s.doc()["sources"][RIDES]["understanding"]["key"] == ["ride_ref"]
     assert "does not identify a row in the data" in s.get("/setup", eng=True)
+    # a key the data supports together with another column of the source is taken as the person says it
+    s.post("/setup/correct", key=RIDES, text="It is identified by ride_ref and bike_ref.")
+    assert s.doc()["sources"][RIDES]["understanding"]["key"] == ["ride_ref", "bike_ref"]
+    s.post("/setup/correct", key=RIDES, text="It is identified by ride_ref.")
     s.post("/setup/correct", key=DOCKS, text="not linked to anything; call it Dock reports")
     assert s.doc()["sources"][DOCKS]["understanding"]["links"] == []
     s.post("/setup/confirm")
@@ -354,7 +358,7 @@ def test_what_the_agent_claims_beyond_the_data_is_dropped(fresh):
     assert [t["id"] for t in plan["tables"]] == ["trips", "bike_list"]
     phantom = next(c for c in plan["tables"][0]["columns"] if c["id"] == "phantom")
     assert phantom["from"] is None                                  # shown as worked out, not as a source column
-    assert [a["rule"]["id"] for a in plan["alerts"]] == ["long_ride"]
+    assert [a["rule"]["id"] for a in plan["alerts"]] == ["long_ride", "costly_ride"]   # one proposed twice: once
     assert any("ghost" in x for x in s.doc()["dropped"]["plan"])
     assert "Ghost" not in plain(s.get("/setup"))
 
@@ -446,3 +450,31 @@ def test_the_names_the_setup_saves_never_change_the_data(fresh):
     changed = {k for k in set(before[1]) | set(after[1]) if before[1].get(k) != after[1].get(k)}
     assert changed <= {"contracts/shared/names.yaml", "contracts/shared/names.log.jsonl"}, changed
     assert "Something else entirely" in plain(s.get("/"))
+
+
+def test_a_column_the_reader_delivers_under_a_normalised_header_keeps_its_name():
+    from pipeline_agent.setup import build as BD
+    doc = {"sources": {"books/sheet_*.xlsx": {"understanding": {"name": "Price sheet", "columns": {
+        "Unit Price": {"name": "Price per unit"}, "sku": {"name": "Article"}, "Gone": {"name": "Gone"}}}}}, "plan": {}}
+    out = BD.names_doc(doc, {"books/sheet_*.xlsx": "sheet"}, [], {"sheet": {"unit_price", "sku"}})
+    assert out["sources"]["sheet"]["columns"] == {"unit_price": {"name": "Price per unit"}, "sku": {"name": "Article"},
+                                                  "Gone": {"name": "Gone"}}
+
+
+def test_lateness_is_not_set_for_a_source_with_no_fixed_schedule(tmp_path):
+    from pipeline_agent.setup import decisions as D
+    assert D.late_hours("day", 22) == 2.0 and D.late_hours("day", 0) == 24.0 and D.late_hours("1h", 22) is None
+    assert D.late_hours("per_source", 22, "6") == 6.0 and D.late_hours("per_source", 22, None) is None
+    (tmp_path / "data").mkdir()
+    ws = W.init(tmp_path / "ws", tmp_path / "data", name="w", timezone="UTC", git=False)
+    (ws.contracts / "t.yaml").write_text(yaml.safe_dump({"pipeline_id": "t", "sources": [
+        {"id": "daily_one", "schedule": {"cadence": "daily", "available_after_hours": 20}},
+        {"id": "now_and_then", "schedule": {"cadence": "irregular"}},
+        {"id": "always_there", "schedule": {"cadence": "static"}}]}))
+    d = {**D.defaults(), "late": {"choice": "day", "per_source": {}}}
+    keys = {"a": "daily_one", "b": "now_and_then", "c": "always_there"}
+    out = D.apply(ws, d, {"decided_by": "t", "decided_via": "test", "decided_at": S.now()}, keys,
+                  {k: {"name": v} for k, v in keys.items()}, [], set())
+    th = yaml.safe_load(Path(ws.thresholds).read_text())
+    assert th["sources"] == {"daily_one": {"freshness": {"late_tolerance_hours": 4.0}}}
+    assert out[0]["ok"] and "now_and_then" not in out[0]["said"]

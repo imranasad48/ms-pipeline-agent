@@ -100,7 +100,9 @@ def understood_line(src: dict, sources: dict) -> str:
     """One source read back: what a row is, how often it arrives, what identifies a row, what it
     links to. Facts from the profile; words as confirmed."""
     u, f = src.get("understanding") or {}, src.get("facts") or {}
-    parts = [u.get("row") or "", f"Arrives {f['arrives']}." if f.get("arrives") else ""]
+    arrives = str(f.get("arrives") or "")
+    parts = [u.get("row") or "", "" if not arrives else (arrives[:1].upper() + arrives[1:] + ".") if f.get("cadence") == "static"
+             else f"Arrives {arrives}."]
     if u.get("key"):
         parts.append("A row is identified by " + " and ".join(col_name(src, c) for c in u["key"]) + ".")
     elif f:
@@ -151,7 +153,7 @@ def _data_card(doc: dict, ws, eng: bool, busy: bool, fixed: bool) -> str:
     if sources:
         listing = '<ul class="plain">' + "".join(
             f'<li><b>{e((s.get("understanding") or {}).get("name") or s["id"].replace("_", " "))}</b>: '
-            f'{W.count(s["files"], "file")}, {e(s["format_words"])}, {e(SV.ARRIVES.get(s["cadence"], s["cadence"]))}'
+            f'{W.count(s["files"], "file")}, {e(s["format_words"])}, {e((s.get("facts") or {}).get("arrives") or SV.ARRIVES.get(s["cadence"], s["cadence"]))}'
             + (f' <code class="mono">{e(s["key"])}</code>' if eng else "") + "</li>" for s in sources.values()) + "</ul>"
     bad = ""
     if doc.get("unreadable"):
@@ -283,7 +285,7 @@ def _decisions(doc: dict, eng: bool) -> str:
     dated = {k: s for k, s in sources.items() if (s.get("facts") or {}).get("cadence") not in (None, "static")}
     late = d["late"]
     seen = "; ".join(f'{(s.get("understanding") or {}).get("name") or k} usually arrives about '
-                     f'{s["facts"]["arrival_hours"]:g} h after its period ends'
+                     f'{W.count(max(1, round(s["facts"]["arrival_hours"])), "hour")} after its period ends'
                      for k, s in dated.items() if s["facts"].get("arrival_hours") is not None)
     per = "".join(f'<label>{e((s.get("understanding") or {}).get("name") or k)}, hours after it is due'
                   f'<input type="number" name="late_{i}" min="0" max="336" step="0.5" form="dec" '

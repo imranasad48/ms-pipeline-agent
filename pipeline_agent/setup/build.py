@@ -141,13 +141,18 @@ def source_ids(ws, doc: dict) -> dict:
     return out
 
 
-def names_doc(doc: dict, ids: dict, built: list) -> dict:
-    """The confirmed words as a names document for what exists now."""
+def names_doc(doc: dict, ids: dict, built: list, declared: dict | None = None) -> dict:
+    """The confirmed words as a names document for what exists now. ``declared``: {source id:
+    columns} of the contracts; a column a reader delivers under a normalised header (a workbook's
+    "Unit Price" as unit_price) is named under the header the contract knows."""
+    from ..profiling.profile import _snake
     out = {"sources": {}, "tables": {}}
     for key, sid in ids.items():
         u = doc["sources"][key].get("understanding") or {}
+        have = set((declared or {}).get(sid) or ())
         out["sources"][sid] = {"name": u.get("name"), "meaning": u.get("meaning") or None, "row": u.get("row") or None,
-                               "columns": {c: dict(v) for c, v in (u.get("columns") or {}).items()}}
+                               "columns": {(_snake(c) if c not in have and _snake(c) in have else c): dict(v)
+                                           for c, v in (u.get("columns") or {}).items()}}
     for t in (doc.get("plan") or {}).get("tables") or []:
         if t["id"] in built:
             out["tables"][t["id"]] = {"name": t["name"], "meaning": t["meaning"] or None, "row": t["row"] or None,
@@ -160,8 +165,9 @@ def apply_names(setup, built: list) -> dict:
     """Save the confirmed names for the sources and tables that exist. {"saved", "left_out", "error"}."""
     ws = setup.ws
     doc = setup.doc()
-    want = names_doc(doc, source_ids(ws, doc), built)
-    kept, dropped = N.pruned(want, N.declared(ws.contracts))
+    known = N.declared(ws.contracts)
+    want = names_doc(doc, source_ids(ws, doc), built, known["sources"])
+    kept, dropped = N.pruned(want, known)
     merged = N.merged(N.load(ws.contracts).doc(), kept)
     seen: dict = {}
     for section in ("sources", "tables"):                 # a name another source or table has already: say which

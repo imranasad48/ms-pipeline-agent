@@ -164,7 +164,7 @@ def facts(prof: dict, entry: dict) -> dict:
                       "share": r.get("child_values_inside")})
     rows = (prof.get("rows") or {})
     return {"cadence": cadence, "arrives": ARRIVES[cadence] + (f", on {weekday}s" if weekday and cadence == "weekly" else ""),
-            "arrival_hours": hours, "first": per.get("first"), "last": per.get("last"),
+            "arrival_hours": hours if isinstance(hours, (int, float)) and 0 <= hours <= 24 * 21 else None, "first": per.get("first"), "last": per.get("last"),
             "rows_per_file": (rows.get("per_file") or {}).get("median"), "rows_total": rows.get("estimated_total"),
             "columns": cols, "keys": keys, "links": links,
             "delivery": str((prof.get("delivery") or {}).get("reading") or ""),
@@ -196,3 +196,19 @@ def sample(data_root, source: dict, restricted=(), n: int = SAMPLE_ROWS) -> dict
     cols = [c["name"] for c in f.get("columns") or [] if c["name"] in (got.columns or [])] or list(got.columns or [])
     rows = [["" if r.get(c) is None else str(r.get(c)) for c in cols] for r in (got.records or [])[:n]]
     return {"columns": cols, "rows": rows, "file": Path(rel).name}
+
+
+def signature(data_root, restricted=()) -> str:
+    """What the folder holds now, as one short value: it changes when a file is added, removed,
+    rewritten or re-dated (the profile is then taken again)."""
+    import hashlib
+    from ..workspace import is_restricted
+    h, root, n = hashlib.sha256(), Path(data_root), 0
+    for p in sorted(root.rglob("*")):
+        if n >= 50000:
+            break
+        if p.is_file() and not is_restricted(p.name, restricted):
+            st = p.stat()
+            h.update(f"{p.relative_to(root).as_posix()}|{st.st_size}|{int(st.st_mtime)}\n".encode())
+            n += 1
+    return h.hexdigest()[:20]

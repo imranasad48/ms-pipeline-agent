@@ -55,7 +55,7 @@ HARD RULES
   values. Never state anything about the data that the profile or the files do not show. Never
   invent a figure, a value, a column or a file.
 - You choose only among what the profile found. An identifying column set must be one of the
-  source's "keys" in facts.json. A link must be one of the source's "links" in facts.json. A column
+  source's "keys" in facts.json, or contain one of them (with other columns of the source). A link must be one of the source's "links" in facts.json. A column
   must be one of the source's columns, spelled exactly as in facts.json.
 - Words are for a person who knows the business and no data engineering: short, plain, concrete.
   No jargon (no "schema", "primary key", "foreign key", "dimension", "fact table", "ETL",
@@ -75,8 +75,9 @@ For EVERY source in context/facts.json write, under "sources" keyed by the sourc
   "meaning"  one short sentence: what it is and where it comes from, as far as the data and the
              person's words show
   "row"      "One row is ..." (what a single record stands for)
-  "key"      the list of columns that identifies a row: exactly one of that source's "keys" in
-             facts.json, or [] when it has none
+  "key"      the list of columns that identifies a row: one of that source's "keys" in
+             facts.json (or that key with further columns of the source, when the business
+             identifies a record that way), or [] when nothing identifies a row
   "links"    the links that are real relationships of the business, each copied from that source's
              "links" in facts.json as {"column", "to", "to_column"} (leave out the ones that are a
              coincidence of values)
@@ -191,7 +192,12 @@ def run(cfg: AgentConfig, task: str, context: dict, cancelled=lambda: False) -> 
     started = time.monotonic()
     log = d / "log.txt"
     with open(log, "w") as out:
-        proc = subprocess.Popen(cfg.argv + ["--dir", str(d)], cwd=str(d), stdin=subprocess.DEVNULL,
+        import os
+        repo = str(Path(__file__).resolve().parents[2])     # the session runs in its staging folder: the package by its full path
+        env = {**os.environ, "PYTHONUNBUFFERED": "1",
+               "PYTHONPATH": os.pathsep.join([repo] + [str(Path(x).resolve()) for x in
+                                                       os.environ.get("PYTHONPATH", "").split(os.pathsep) if x])}
+        proc = subprocess.Popen(cfg.argv + ["--dir", str(d)], cwd=str(d), stdin=subprocess.DEVNULL, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
         try:
             import threading
@@ -330,8 +336,10 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
             key_cols = [str(c) for c in a["key"]] if isinstance(a.get("key"), list) else None
             if key_cols == []:
                 u["key"] = []
-            elif key_cols is not None and any(sorted(key_cols) == sorted(c) for c in f.get("keys") or []):
-                u["key"] = key_cols
+            elif key_cols is not None and len(set(key_cols)) == len(key_cols) <= 4 \
+                    and set(key_cols) <= {c["name"] for c in f.get("columns") or []} \
+                    and any(set(c) <= set(key_cols) for c in f.get("keys") or []):
+                u["key"] = key_cols                      # a key the profile found, or one with more of the source's columns
             else:
                 dropped.append(f"{key}: {a.get('key')!r} does not identify a row in the data (the profile found: "
                                f"{f.get('keys') or 'no key'})")
@@ -441,7 +449,7 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
         if not used <= have:
             dropped.append(f"alert {shaped['id']}: {t['id']} has no column {', '.join(sorted(used - have))}")
             continue
-        if any(x["id"] == shaped["id"] for x in alerts):
+        if any(x["rule"]["id"] == shaped["id"] for x in alerts):
             continue
         alerts.append({"rule": shaped, "why": _one_line(a.get("why"), N.LINE_MAX), "on": True})
     return {"tables": tables, "alerts": alerts}, dropped

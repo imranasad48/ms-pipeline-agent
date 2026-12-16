@@ -50,7 +50,12 @@ PLAN = {
     "alerts": [
         {"id": "long_ride", "name": "A very long ride", "kind": "limit", "table": "trips", "column": "minutes",
          "direction": "above", "limit": {"value": 100000}, "message": "A ride took longer than a bike is ever out.",
-         "per": ["ride_ref"], "why": "A bike that is out this long is usually lost."}],
+         "per": ["ride_ref"], "why": "A bike that is out this long is usually lost."},
+        {"id": "costly_ride", "name": "A very costly ride", "kind": "limit", "table": "trips", "column": "fare_eur",
+         "direction": "above", "limit": {"value": 100000}, "message": "A ride cost more than any ride should.",
+         "per": ["ride_ref"], "why": "A fare this high is a mistake at the till."},
+        {"id": "long_ride", "name": "The same again", "kind": "limit", "table": "trips", "column": "minutes",
+         "direction": "above", "limit": {"value": 5}, "message": "Proposed twice.", "per": ["ride_ref"]}],
 }
 
 
