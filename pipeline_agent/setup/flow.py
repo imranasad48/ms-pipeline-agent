@@ -184,9 +184,7 @@ class Setup:
         """Where the tables are kept. BigQuery: the project, its location and the path of a key file
         (stored in the Keychain by the existing code; its contents are never kept, logged or shown),
         then the existing storage test. Returns the test in plain words."""
-        from ..runtime.storage import StorageUnavailable
         from ..runtime.storage import connect as CN
-        from ..runtime.storage import credentials as CR
         from ..runtime.storage import workspace as SW
         self._need_free()
         if backend not in SW.BACKENDS:
@@ -195,32 +193,11 @@ class Setup:
         if has_pipelines(self.ws) and backend != now["backend"]:
             raise Refused("This workspace already keeps tables. Moving them to another storage is done with the "
                           "storage commands while the system is stopped, not from here.")
-        lines = []
-        if backend == "bigquery":
-            project, location = project.strip(), location.strip()
-            if not SW.PROJECT_RE.match(project):
-                raise Refused("That is not a BigQuery project id (lower-case letters, digits and hyphens).")
-            if not location:
-                raise Refused("Give the location of the project, for example EU or US.")
-            if key_file.strip():
-                p = Path(key_file.strip().strip('"')).expanduser()
-                try:
-                    kd = CR.check_key_text(p.read_text())
-                    CR.keychain_set(kd["project_id"], p.read_text())
-                except OSError:
-                    raise Refused("The key file could not be read at that path.") from None
-                except (ValueError, StorageUnavailable) as ex:
-                    raise Refused(f"The key was not stored: {ex}") from None
-                if kd["project_id"] != project:
-                    raise Refused(f"That key belongs to another project ({kd['project_id']}), not to {project}.")
-                lines.append("The key is stored in this computer's Keychain. You may delete the file now.")
-            elif not CR.key_summary(project):
-                raise Refused("There is no key for this project in the Keychain yet. Give the path of the key file.")
-            cfg = now["bigquery"]
-            self.ws = SW.save(self.ws, bigquery={"project": project, "location": location,
-                                                 "live_dataset": cfg["live_dataset"], "test_dataset": cfg["test_dataset"]})
-        self.note("Connect", "Where the tables are kept", "BigQuery, project " + project if backend == "bigquery"
-                  else "this computer")
+        try:
+            self.ws, lines, project, where = CN.settle(self.ws, backend, project, location, key_file)
+        except ValueError as ex:
+            raise Refused(str(ex)) from None
+        self.note("Connect", "Where the tables are kept", where)
         test = CN.check(self.ws, backend)
         from ..dashboard.ui import words as UW
         said = [UW.scrub(ln["text"]) for ln in test["lines"] if not ln["ok"]][:4]
@@ -236,10 +213,10 @@ class Setup:
         self.agent.ws = self.ws
         with self.session.change() as doc:
             doc["storage"] = {"backend": backend, "tested": True, "tested_at": S.now(), "chosen": True,
-                              "project": project if backend == "bigquery" else "",
+                              "project": project,
                               "lines": [UW.scrub(ln["text"]) for ln in test["lines"]][:12]}
         said = ("The storage test passed: I can create, load, read and remove a table "
-                + (f"in project {project}." if backend == "bigquery" else "on this computer.") + " " + " ".join(lines)).strip()
+                + (f"in project {project}." if project else "on this computer.") + " " + " ".join(lines)).strip()
         self.session.say("system", said)
         if changed and self.restart:
             self.restart()

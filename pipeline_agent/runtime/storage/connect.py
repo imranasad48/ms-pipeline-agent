@@ -235,6 +235,42 @@ def _check_bigquery(ws, bq: dict, say, limits: list) -> tuple:
     return ok, expiry_days
 
 
+def settle(ws, backend: str, project: str = "", location: str = "", key_file: str = "") -> tuple:
+    """What a chosen storage needs before it can be tested, from what a person gave: for a warehouse
+    its project, its location and (once) the path of a key file, which goes to the Keychain and is
+    never kept, logged or shown. Returns (workspace, plain lines, project or "", where in plain
+    words); ValueError says in plain words what is missing."""
+    from pathlib import Path
+    from . import StorageUnavailable
+    from . import credentials as CR
+    from . import workspace as SW
+    if backend == "local":
+        return ws, [], "", "this computer"
+    project, location, lines = project.strip(), location.strip(), []
+    if not SW.PROJECT_RE.match(project):
+        raise ValueError("That is not a BigQuery project id (lower-case letters, digits and hyphens).")
+    if not location:
+        raise ValueError("Give the location of the project, for example EU or US.")
+    if key_file.strip():
+        p = Path(key_file.strip().strip('"')).expanduser()
+        try:
+            kd = CR.check_key_text(p.read_text())
+            CR.keychain_set(kd["project_id"], p.read_text())
+        except OSError:
+            raise ValueError("The key file could not be read at that path.") from None
+        except (ValueError, StorageUnavailable) as ex:
+            raise ValueError(f"The key was not stored: {ex}") from None
+        if kd["project_id"] != project:
+            raise ValueError(f"That key belongs to another project ({kd['project_id']}), not to {project}.")
+        lines.append("The key is stored in this computer's Keychain. You may delete the file now.")
+    elif not CR.key_summary(project):
+        raise ValueError("There is no key for this project in the Keychain yet. Give the path of the key file.")
+    cfg = SW.config(ws)["bigquery"]
+    ws = SW.save(ws, bigquery={"project": project, "location": location,
+                               "live_dataset": cfg["live_dataset"], "test_dataset": cfg["test_dataset"]})
+    return ws, lines, project, "BigQuery, project " + project
+
+
 def last_check(ws) -> dict | None:
     try:
         return json.loads(result_file(ws).read_text())
