@@ -149,7 +149,8 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
     period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
     facts = [("What happened" if fail else "What was seen", fail["what"] if fail else P.seen(inc)),
              ("Where", w.where(inc) + (f", {period}" if period else "")),
-             ("Where it stands", P.state(inc))]
+             ("Where it stands", "closed: a later load succeeded" if fail and inc.get("status") == "resolved"
+              and inc.get("resolution") == "condition_gone" else P.state(inc))]
     if fail:
         facts.append(("What it means for the data", fail["means"]))
     if why:

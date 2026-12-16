@@ -170,8 +170,14 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
     raw = str(obs.get("text") or "")
     m = re.match(r"The load of (\S+) ", raw)
     table = table or (m.group(1) if m else "") or "the table"
-    unchanged = (f"{table[:1].upper() + table[1:]} in use is unchanged: it still holds what its last good load left, without the data "
+    big = table[:1].upper() + table[1:]
+    unchanged = (f"{big} in use is unchanged: it still holds what its last good load left, without the data "
                  "this load would have added.")
+    if inc.get("status") == "resolved":                      # over: said in the past, without what comes next
+        later = " until a later load succeeded" if inc.get("resolution") == "condition_gone" else ""
+        past = f"{big} in use was not changed by the failed load: it kept what its last good load left{later}."
+        f = load_failure({**inc, "status": "open"}, table)
+        return {**f, "means": past}
     m = re.search(r"stopped at its checks: (\d+) of (\d+) failed \((.*)\)\. Nothing was loaded", raw, re.S)
     if m:
         bad, total = int(m.group(1)), int(m.group(2))

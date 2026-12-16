@@ -620,6 +620,12 @@ def test_a_failed_loads_evidence_says_what_it_means_and_keeps_the_warehouses_wor
     assert "quotaExceeded" in eng and "https://cloud.google.com/bigquery/docs/troubleshoot-quotas" in eng
     for path in ("/", "/activity", "/activity?show=needs"):                    # nowhere else either
         assert "quotaExceeded" not in visible(get(s, path)[1]), path
+    s.store.transition(iid, "resolved", "the condition is gone: the data changed and the check passes now",
+                       resolution="condition_gone")
+    text = visible(get(s, f"/evidence/{iid}")[1])                               # over: said in the past
+    assert "closed: a later load succeeded" in text
+    assert "Trips in use was not changed by the failed load: it kept what its last good load left until a later load succeeded." in text
+    assert "are refused until space is freed" not in text and not leaks(get(s, f"/evidence/{iid}")[1])
 
 
 # ------------------------------------------------------------------ the storage figure means what it says
