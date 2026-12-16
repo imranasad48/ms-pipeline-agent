@@ -45,7 +45,7 @@ def _incident_entry(inc: dict, acks: dict) -> dict:
         kind = "was waiting for you, no longer present"
     return {"key": key, "type": "incident", "kind": kind, "at": inc.get("resolved_at") or inc.get("updated_at") or "",
             "pipeline_id": inc["pipeline_id"], "source_id": inc["source_id"], "period": inc["period"],
-            "title": P.name(inc["check_id"]), "seen": P.seen(inc), "why": why, "effect": effect,
+            "title": P.name(inc["check_id"]), "seen": P.said(inc), "why": why, "effect": effect,
             "incident_id": inc["incident_id"], "check_id": inc["check_id"], "link": f"/incident/{inc['incident_id']}",
             "acknowledged": acks.get(key), "can_treat": True}
 

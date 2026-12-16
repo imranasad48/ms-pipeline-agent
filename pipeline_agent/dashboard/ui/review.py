@@ -3,6 +3,7 @@ change, how it was tested, approve or reject) and the evidence of one finding. B
 technical pages say, in plain words; the approve and reject buttons send the same forms."""
 from __future__ import annotations
 
+import re
 from html import escape as e
 from pathlib import Path
 from urllib.parse import quote
@@ -11,6 +12,7 @@ from ... import feed as F
 from ... import plain as P
 from ...state import read_only
 from ..layout import diff_files, diff_html, markdown_to_html
+from . import change as C
 from . import frame as U
 from . import model as M
 from . import words as W
@@ -33,34 +35,69 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                          '<a href="/governance#record">Governance</a>.</p>'))
         return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now)
     r, inc = n["proposal"], n["incident"]
-    table = w.table_name(w.pipeline_table(r["pipeline_id"]))
+    pid = r["pipeline_id"]
+    table = w.table_name(w.pipeline_table(pid))
     contain = n["kind"] == "set_aside_proposal"
-    files = diff_files(r.get("diff") or "")
+    pending = str(r.get("decision") or "") == "CONTAIN_PENDING"
+    files = [re.sub(r"^(?:live|staged)/", "", f) for f in diff_files(r.get("diff") or "")]
+    files = list(dict.fromkeys(files))
     from ..render import redefined_card, redefined_names
-    need = redefined_names(r.get("redefined") or {})
+    red = r.get("redefined") or {}
+    need = redefined_names(red)
+    rec = C.records(w.paths, w.ws, proposal_id)
+    desc = {str(c.get("id")): str(c.get("description") or "") for c in (w.contracts.get(pid) or {}).get("checks") or []
+            if isinstance(c, dict) and c.get("description")}
     back = "/"
-    seen = U.card("What was seen", f'<p>{e(P.seen(inc))}</p><p class="note">Found in {e(w.where(inc))}'
-                  + (f', for {e(str(inc.get("period")))}' if inc.get("period") not in (None, "", "-") else "") + ".</p>"
-                  + (f'<div class="md">{_md(r.get("diagnosis"))}</div>' if r.get("diagnosis") else ""))
+
+    def sentences(lines, cls=""):
+        return "".join(f'<p{f" class={cls}" if cls else ""}>{e(x)}</p>' for x in lines)
+
+    period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
+    seen = U.card("What was seen", f"<p>{e(P.seen(inc))}</p>"
+                  + f'<p class="note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ".</p>"
+                  + U.for_engineers(f'<p>The agent\'s diagnosis, as written:</p><div class="md">{_md(r.get("diagnosis"))}</div>'
+                                    if r.get("diagnosis") else "", eng, "For engineers: the diagnosis"))
+    what = C.parts(files, table)
+    rewrites = C.rewritten(red, table, w.source_name, desc)
+    rules = ("" if not rewrites else
+             f"<p><b>The fix also changes {W.count(len(rewrites), 'check')} that decide{'s' if len(rewrites) == 1 else ''} "
+             "whether the data is right.</b> A check the fix changes is not counted as proof that the fix works, "
+             "so you are asked to confirm each one when you approve:</p><ul class=plain>"
+             + "".join(f"<li><b>{e(label)}</b>: {e('; '.join(x))}.</li>" for _, label, x in rewrites) + "</ul>")
     change = U.card(
         "What would change",
-        (f"<p>A rule is added that keeps the affected rows out of {e(table)}. The good rows load; the others are "
-         "kept, with the reason, for you to look at.</p>" if contain else
-         f"<p>The way {e(table)} is built changes in {W.count(len(files), 'file')}. Nothing is changed until you approve.</p>")
-        + (redefined_card(r.get("redefined") or {}) if need else "")
-        + (f'<details data-exact><summary>The exact change</summary>{diff_html(r["diff"])}</details>' if r.get("diff") else
-           '<p class="empty">No change to a file is recorded.</p>'))
-    tested = U.card("How it was tested", f'<div class="md" data-exact>{_md(r.get("validation"))}</div>' if r.get("validation")
-                    else '<p class="empty">No test result is recorded.</p>',
-                    lead="The change was tried in the test area first, on a copy. Your live tables were not touched.")
+        f"<p>{e(C.purpose(inc, contain, pending, table))}</p>"
+        + ("<p>To do that, it changes:</p><ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in what) + "</ul>" if what else
+           ("<p>A rule is added that sets those rows aside.</p>" if contain else ""))
+        + rules
+        + "<p class=note>Nothing is changed until you approve.</p>"
+        + U.for_engineers((redefined_card(red) if need else "")
+                          + (f"<p>Files: {', '.join(f'<code>{e(f)}</code>' for f in files)}.</p>" if files else "")
+                          + (f'<details data-exact><summary>The exact change</summary>{diff_html(r["diff"])}</details>'
+                             if r.get("diff") else '<p class="empty">No change to a file is recorded.</p>'),
+                          eng, "For engineers: the exact change"))
+    tested = U.card("How it was tested",
+                    sentences(C.tested(rec["validation"], rec["trial"], w.source_name, desc, rec["full_load_failed"]))
+                    + U.for_engineers((f'<div class="md" data-exact>{_md(r.get("validation"))}</div>' if r.get("validation") else "")
+                                      + ("<p>In the test area, as recorded:</p><ul>"
+                                         + "".join(f"<li>{e(x)}</li>" for x in rec["test_area"]) + "</ul>"
+                                         if rec["test_area"] else ""), eng, "For engineers: every check, before and after"),
+                    lead="The fix was tried in the test area first, on a copy. Your live tables were not touched.")
+    cmp_lines = C.compared(rec["compare"], table)
+    compared = U.card("Compared with the table in use",
+                      sentences(cmp_lines) if cmp_lines else
+                      '<p class="empty">The fixed table was not compared with the table in use.</p>',
+                      lead=f"The fix was also loaded from all the files in the test area, as {table} would be loaded "
+                           "after you approve." if cmp_lines else "")
     if generating:
         approve = ('<p class="note warn">A new pipeline is being built right now. You can approve when it has finished; '
                    "rejecting is possible now.</p>")
     else:
-        checks = ("<p><b>This change also rewrites " + W.count(len(need), "check") + ".</b> Tick each one to confirm "
-                  "you have read it before and after:</p>"
+        labels = {x[0]: x[1] for x in rewrites}
+        checks = ("<p><b>A second confirmation:</b> this fix changes " + W.count(len(need), "check")
+                  + ". Tick each one to say you have read what changes in it:</p>"
                   + "".join(f'<label class="tick"><input type="checkbox" name="confirm_check" value="{e(x)}" required> '
-                            f'{e(x)}</label>' for x in need)) if need else ""
+                            f'{e(labels.get(x) or W.name(x))}</label>' for x in need)) if need else ""
         approve = U.ask("Approve", f"<b>This changes your live data pipeline.</b> The change is installed, {e(table)} is "
                         "loaded again, and the system checks that what was seen is gone. It is closed only if that "
                         "check is clean. Recorded with your name.", "/approve",
@@ -72,13 +109,32 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
     decide = U.card("Your decision", f'<div class="acts">{approve}{reject}</div>', hid="decide")
     engineer = U.for_engineers(
         f'<p>Proposal <a href="/proposal/{quote(r["proposal_id"])}"><code>{e(r["proposal_id"])}</code></a>, pipeline '
-        f'<a href="/pipeline/{quote(r["pipeline_id"])}"><code>{e(r["pipeline_id"])}</code></a>, check '
+        f'<a href="/pipeline/{quote(pid)}"><code>{e(pid)}</code></a>, check '
         f'<code>{e(str(r.get("check_id")))}</code>, agent decision <code>{e(str(r.get("decision")))}</code>. Files: '
-        + (", ".join(f"<code>{e(f)}</code>" for f in files) or "none") + ".</p>", eng)
+        + (", ".join(f"<code>{e(f)}</code>" for f in files) or "none") + ".</p>"
+        + (f'<p>Compared with live, as recorded: {e(str(rec["compare"].get("text") or ""))}</p>' if rec["compare"] else ""),
+        eng)
     body = (U.heading("A rule to set rows aside, for your approval" if contain else "A fix, for your approval",
                       f"{P.name(inc.get('check_id') or '')} in {w.where(inc)}.")
-            + seen + change + tested + decide + engineer)
+            + seen + change + tested + compared + decide + engineer)
     return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now)
+
+
+EVENT_WORDS = ((r"^raised$", "Found."),
+               (r"^policy: this check is not healed automatically$", "Your rules say this kind of problem is not fixed "
+                                                                       "automatically: it is recorded for you."),
+               (r"^the condition is gone: ", "It went away: "),
+               (r"^reopened: the condition returned$", "It came back."),
+               (r"^policy: ", "Your rules: "))
+
+
+def _event(x: dict) -> str:
+    """One recorded event of a finding, in words."""
+    text = W.scrub(x.get("reason") or str(x.get("to_status") or "").replace("_", " "))
+    for pattern, words in EVENT_WORDS:
+        if re.search(pattern, text):
+            return re.sub(pattern, words, text, count=1)
+    return text
 
 
 def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
@@ -89,13 +145,29 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
     from ..handled import _pretty, _triage
     quiet = F.is_quiet(inc)
     why, effect = P.handled(inc) if quiet and inc.get("status") == "resolved" else ("", "")
-    facts = [("What was seen", P.seen(inc)),
-             ("Where", w.where(inc) + (f", {inc.get('period')}" if inc.get("period") not in (None, "", "-") else "")),
+    fail = P.load_failure(inc, w.where(inc))
+    period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
+    facts = [("What happened" if fail else "What was seen", fail["what"] if fail else P.seen(inc)),
+             ("Where", w.where(inc) + (f", {period}" if period else "")),
              ("Where it stands", P.state(inc))]
+    if fail:
+        facts.append(("What it means for the data", fail["means"]))
     if why:
-        facts += [("Why nothing more was done", why), ("What it means for the data", effect)]
+        facts += [("Why nothing more was done", why)] + ([] if fail else [("What it means for the data", effect)])
+    stopped = ""
+    if fail and fail["checks"]:
+        pid = str(inc.get("pipeline_id") or "")
+        desc = {str(c.get("id")): str(c.get("description") or "") for c in (w.contracts.get(pid) or {}).get("checks") or []
+                if isinstance(c, dict) and c.get("description")}
+        from . import change as C
+        names = [C.check_words("validate:" + c, w.source_name, desc) for c in fail["checks"]]
+        stopped = ('<div class="setting"><div><b>The checks that stopped it</b><ul class="plain">'
+                   + "".join(f"<li>{e(x[:1].upper() + x[1:])}</li>" for x in names)
+                   + ("<li>and more</li>" if "..." in fail["raw"] else "") + "</ul></div></div>")
     summary = U.card("In short", "".join(f'<div class="setting"><div><b>{e(k)}</b><div class="note">{e(v)}</div></div></div>'
-                                         for k, v in facts))
+                                         for k, v in facts) + stopped
+                     + U.for_engineers(f'<p>As the load recorded it:</p><pre class="diff">{e(fail["raw"])}</pre>'
+                                       if fail and fail["raw"] else "", eng, "For engineers: the error as recorded"))
     tri = ""
     recs = _triage(w.paths, iid)
     if recs:
@@ -114,7 +186,7 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
                       f'<details open><summary>What was found</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("observed"))))}</pre></details>', eng)
     events = read_only(w.paths.incidents, "SELECT * FROM events WHERE incident_id=? ORDER BY id", (iid,))
     history = U.card("Everything that happened", U.table(
-        ["When", "What happened"], [[W.when(x["at"], w.now), W.scrub(x["reason"] or str(x["to_status"]).replace("_", " "))]
+        ["When", "What happened"], [[W.when(x["at"], w.now), _event(x)]
                                     for x in events], empty="Nothing is recorded.", widths=("24%", "76%")))
     engineer = U.for_engineers(f'<p>Incident <a href="/incident/{quote(iid)}"><code>{e(iid)}</code></a>, check '
                                f'<code>{e(inc["check_id"])}</code>, status <code>{e(str(inc.get("status")))}</code>'

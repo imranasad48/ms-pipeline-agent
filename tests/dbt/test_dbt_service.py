@@ -118,6 +118,11 @@ def test_a_person_sees_the_tables_of_each_layer_and_what_queries_cost(system):
     assert "not used yet" not in said and "2 table(s) loaded" in said
     if s.backend != "bigquery":
         return
+    doc = CN.describe(s.ws)                                         # the storage figure counts every layer of live
+    assert sorted(doc["held"]) == ["cleaned", "raw", "ready"] and all(v > 0 for v in doc["held"].values())
+    from pipeline_agent.dashboard.ui.settingspage import stored
+    from pipeline_agent.dashboard.ui.words import size
+    assert f"<b>{size(sum(doc['held'].values()))} of" in stored(doc)
     s.ws.storage.count_queries(3, 3 * 10_485_760)                   # what three small queries are billed
     said = "\n".join(CN.text(CN.describe(s.ws)))
     assert "Queries: 3, reading 31,457,280 bytes of the 1 TiB a month that are free (0.00% of it" in said

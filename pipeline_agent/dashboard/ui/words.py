@@ -161,6 +161,14 @@ INTERNAL_PATTERNS = (
     r"warehouse|person)\.[a-z_]+\b",                  # check ids
     r"(?<![\w.])/(?:Users|home|private|tmp|var)/[\w./-]+",       # file paths of this machine
     r"\$\{DATA_ROOT\}",
+    r"\b(?:step|validate|detect|output|policy|contain|contain_pending|load_column|optional|shared|fix):[a-z_]\w*",
+    # a proposal's own check keys (healing/verdict.py)
+    r"\b(?:live|staged|pipelines|contracts)/[\w./-]+\.(?:py|sql|ya?ml)\b",   # the workspace's files, by path
+    r"\b(?:validation|decision|case|baseline|redefined|preview_compare)\.json\b|\bdiff\.patch\b|\bproposal\.md\b",
+    r"\bTARGET\b|\bREGRESSION\b|\bUNMASKED FAILURE\b|\bscope artifact\b|\bREDEFINED by\b",   # the verdict's notes
+    r"\{\s*&quot;\w+&quot;\s*:|\{\s*\"\w+\"\s*:",                 # raw JSON
+    r"\bquotaExceeded\b|\brateLimitExceeded\b|\baccessDenied\b|\bForbidden: 40\d\b|\bErrno\b|Traceback",
+    r"https?://(?!localhost\b|127\.0\.0\.1\b)[\w.-]+\.\w+/\S*",  # a link out of this dashboard (an error's help page)
 )
 
 

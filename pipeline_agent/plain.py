@@ -103,11 +103,105 @@ def seen(inc: dict) -> str:
     if k == "run_health.airflow_run_failed" and obs.get("text"):
         return str(obs["text"])                       # the run record says where the load stopped and why
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
+    if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": said as words
+        old, new = col.split("->", 1)
+        col = f"“{old}” now arrives as “{new}”"
     text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")
     text = text.replace("{col}", col or "a column")
     n = next((obs[x] for x in ("failing_rows", "rows_affected", "count", "affected_rows", "n_bad", "bad_rows")
               if isinstance(obs.get(x), int)), None)
     return text + (f" {n:,} row(s) are affected." if n else "")
+
+
+# Why a load failed, from what the warehouse or the step said, in the order they are tried. Each:
+# (pattern on the recorded error, what happened, what more it means). The first that matches wins.
+FAILED_BECAUSE = (
+    (r"quotaExceeded.*free\.storage|exceeded quota for free storage|storage quota|free storage",
+     "The warehouse refused to store the data because its free storage is full.",
+     "Loads that write data are refused until space is freed. The warehouse also counts earlier versions of "
+     "changed tables for some days, so space can stay taken after tables are removed."),
+    (r"free query bytes|query bytes.*quota|quota.*query bytes",
+     "The warehouse refused the work because its free monthly allowance for reading data is used up.",
+     "Loads that need that allowance are refused until it renews next month."),
+    (r"billingNotEnabled|Billing has not been enabled|requires billing",
+     "The warehouse refused the work because what it was asked to do is not part of this project's free use.",
+     "Loads that ask for it are refused while the project has no billing."),
+    (r"rateLimitExceeded|Too Many Requests|\b429\b|rate limit",
+     "The warehouse refused it for a while because too many requests were sent in a short time.",
+     "The next load tries again."),
+    (r"\b40[13] [A-Z]|Forbidden|Unauthori[sz]ed|PermissionDenied|Permission denied|Access Denied|accessDenied|"
+     r"invalid_grant|credentials|not have permission",
+     "The warehouse did not accept this system's access: its key was refused or lacks a permission.",
+     "Loads cannot run until the access is put right."),
+    (r"\b404 Not found|Not found: (?:Dataset|Table|Project)|(?-i:\bNotFound\b)",
+     "The warehouse could not find the place where the table is kept.",
+     "Loads cannot run until that place exists again."),
+    (r"ConnectionError|ConnectTimeout|ReadTimeout|timed out|Timeout|Temporary failure in name resolution|"
+     r"Name or service not known|Max retries exceeded|ServiceUnavailable|\b50[0234] (?:Server|Internal|Bad|"
+     r"Service|Gateway)|Connection reset|Connection refused|network is unreachable",
+     "The warehouse could not be reached, or did not answer in time.",
+     "The next load tries again."),
+    (r"MemoryError|out of memory|(?-i:\bOOM\b)|(?-i:\bKilled\b)|SIGKILL|exit code -9|negsignal",
+     "This computer ran out of memory while the load ran, and the load was stopped.",
+     "The next load tries again; it may fail the same way while the computer is busy."),
+    (r"FileNotFoundError|No such file",
+     "A file the load needed was not there.",
+     "The next load tries again once the file is there."),
+    (r"UnicodeDecodeError|ParserError|JSONDecodeError|Error tokenizing|could not be parsed|cannot be read|"
+     r"Unreadable|malformed|BadZipFile|not a zip file",
+     "A delivered file could not be read.",
+     "The next load stops the same way until that file is replaced or set aside."),
+)
+
+STEPS = {"extract": "reading the delivered files", "transform": "building the table",
+         "validate": "checking the table", "load": "loading the table"}
+
+
+def load_failure(inc: dict, table: str | None = None) -> dict | None:
+    """A failed load, in plain words, for the everyday pages: {"what": what happened, "means":
+    what it means for the data, "checks": the ids of the checks that stopped it ([] when none),
+    "raw": the recorded text, for the engineer view}. None when ``inc`` is not a failed load.
+
+    The warehouse's own error text is never in "what" or "means": only the kind of failure is."""
+    import re
+    if kind_of(inc.get("check_id") or "") != "run_health.airflow_run_failed":
+        return None
+    obs = _obs(inc)
+    raw = str(obs.get("text") or "")
+    m = re.match(r"The load of (\S+) ", raw)
+    table = table or (m.group(1) if m else "") or "the table"
+    unchanged = (f"{table[:1].upper() + table[1:]} in use is unchanged: it still holds what its last good load left, without the data "
+                 "this load would have added.")
+    m = re.search(r"stopped at its checks: (\d+) of (\d+) failed \((.*)\)\. Nothing was loaded", raw, re.S)
+    if m:
+        bad, total = int(m.group(1)), int(m.group(2))
+        ids = re.findall(r"(?:^|; )([\w.\-]+) \(", m.group(3))
+        what = (f"The load of {table} stopped because {bad} of its {total} checks found a problem in the new data."
+                if bad != 1 else f"The load of {table} stopped because one of its {total} checks found a problem in "
+                "the new data.")
+        return {"what": what, "means": unchanged + " The next load stops the same way until the data or the checks "
+                "change.", "checks": ids, "raw": raw}
+    m = re.search(r"failed while ([a-z ]+): (.*) Nothing was loaded", raw, re.S)
+    if m:
+        step, err = m.group(1), m.group(2)
+        step = {"reading the sources": STEPS["extract"]}.get(step, step)
+        for pattern, why, more in FAILED_BECAUSE:
+            if re.search(pattern, err, re.I):
+                return {"what": f"The load of {table} failed while {step}. {why}", "means": unchanged + " " + more,
+                        "checks": [], "raw": raw}
+        return {"what": f"The load of {table} failed while {step}, with an error the system does not know how to "
+                        "put in plain words.", "means": unchanged + " The next load tries again.", "checks": [], "raw": raw}
+    tasks = [str(t) for t in obs.get("failed_tasks") or []]
+    where = (" while " + " and ".join(STEPS.get(t, t.replace("_", " ")) for t in tasks)) if tasks else ""
+    return {"what": f"The load of {table} failed{where}, and it stopped before it could record why.",
+            "means": unchanged + " The next load tries again.", "checks": [], "raw": raw}
+
+
+def said(inc: dict, table: str | None = None) -> str:
+    """What was seen, for the everyday pages: ``seen``, except that a failed load is told by what
+    happened, never by the warehouse's own error text (that is for engineers)."""
+    f = load_failure(inc, table)
+    return f["what"] if f else seen(inc)
 
 
 def where(inc: dict) -> str:

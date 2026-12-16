@@ -28,6 +28,36 @@ def storage_facts(w: M.World) -> dict | None:
         return None
 
 
+LAYER_WORDS = {"raw": "raw", "cleaned": "cleaned", "ready": "ready to use"}
+
+
+def stored(d: dict) -> str:
+    """The free-storage figure, saying exactly what it counts: the tables of every layer of the live
+    area (as the read copies last knew them). The test area's tables and the warehouse's own copies
+    of earlier versions are not in it, and the card says so."""
+    try:
+        from ...runtime.storage.bigquery import FREE_STORAGE_BYTES
+    except Exception:                                                  # noqa: BLE001
+        return ""
+    by = {k: int(v or 0) for k, v in (d.get("held") or {}).items()}
+    if not by:                                                         # an older description: the ready tables only
+        by = {"ready": sum(int(t.get("bytes") or 0) for t in d.get("tables") or [])}
+    held = sum(by.values())
+    share = held / FREE_STORAGE_BYTES
+    parts = ", ".join(f"{LAYER_WORDS.get(k, k)} {W.size(v)}" for k, v in by.items())
+    tries = len(d.get("test_scopes") or [])
+    test = ("The test area holds no tables now." if not tries else
+            f"The test area holds the tables of {W.count(tries, 'try', 'tries')} right now; they are not counted here.")
+    return ('<div class="cap">Free storage used by your live tables</div>'
+            f'<div class="line"><b>{W.size(held)} of {W.size(FREE_STORAGE_BYTES)}</b> '
+            f'<span class="{"warn" if share >= 0.8 else "good"}">{share:.1%}</span></div>'
+            f'<div class="meter"><i class="{"amber" if share >= 0.8 else ""}" style="width:{max(1.0, min(100.0, share * 100)):.0f}%"></i></div>'
+            f'<div class="note">Counted: every table of the live area ({e(parts)}), as last recorded. {e(test)}</div>'
+            '<div class="note">The warehouse counts more than this figure can show, such as earlier versions of '
+            "replaced tables that it keeps for some days, so it can refuse loads for lack of free storage before "
+            "this figure reaches the limit.</div>")
+
+
 def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False) -> str:
     back = "/settings"
     groups = {}
@@ -69,15 +99,8 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False) ->
                    f'<div class="meter"><i class="{"amber" if q.get("warn") else ""}" style="width:{min(100.0, share * 100):.0f}%"></i></div>'
                    f'<div class="note">{q["queries"]:,} queries this month. You are warned at {float(q.get("warn_fraction") or 0):.0%}. '
                    "Beyond the allowance the warehouse refuses queries until next month.</div>")
-            held = sum(int(t.get("bytes") or 0) for t in d.get("tables") or [])
-            try:
-                from ...runtime.storage.bigquery import FREE_STORAGE_BYTES
-                st += ('<div class="cap">Free storage used</div>'
-                       f'<div class="line"><b>{W.size(held)} of {W.size(FREE_STORAGE_BYTES)}</b> <span class="good">{held / FREE_STORAGE_BYTES:.1%}</span></div>'
-                       f'<div class="meter"><i style="width:{max(1.0, min(100.0, held / FREE_STORAGE_BYTES * 100)):.0f}%"></i></div>'
-                       '<div class="note">The live tables only, as last recorded.</div>')
-            except Exception:                                          # noqa: BLE001
-                pass
+        if cloud:
+            st += stored(d)
         last = d.get("last_check") or {}
         if last.get("limits"):
             st += ('<details><summary>The limits of this project</summary>'

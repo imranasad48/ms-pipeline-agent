@@ -138,7 +138,7 @@ class World:
             out.append({"key": "proposal:" + r["proposal_id"], "kind": "set_aside_proposal" if contain else "fix",
                         "title": ("A rule to set rows aside is ready for your approval" if contain
                                   else "A fix is ready for your approval"),
-                        "text": f"{P.seen(inc)} Found in {self.where(inc)}. "
+                        "text": f"{P.said(inc, self.where(inc))} Found in {self.where(inc)}. "
                                 + ("I tested the rule in the test area: the good rows load and the others are kept for you."
                                    if contain else "I tested a fix in the test area and it passed every check."),
                         "at": r.get("created_at") or inc.get("detected_at"), "pipeline_id": r.get("pipeline_id"),
@@ -164,8 +164,8 @@ class World:
                      "table": f"{self.where(inc)} was changed outside a load",
                      "reported": f"A problem was reported in {self.where(inc)}"}.get(kind, f"{P.name(inc['check_id'])}: {self.where(inc)}")
             text = {"column": f"It is called {col}. Your tables keep loading as before until you decide.",
-                    "set_aside": P.seen(inc) + " The good rows loaded; these are kept until you say whether they are bad or real.",
-                    }.get(kind, P.seen(inc))
+                    "set_aside": P.said(inc, self.where(inc)) + " The good rows loaded; these are kept until you say whether they are bad or real.",
+                    }.get(kind, P.said(inc, self.where(inc)))
             if hold is not None:
                 text += f" {self.table_name(self.pipeline_table(hold[0]))} is on hold: it keeps what it had until you decide."
             elif kind == "stuck":

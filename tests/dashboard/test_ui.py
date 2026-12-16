@@ -95,11 +95,9 @@ def post(s, path, headers=None, **form):
 
 
 def visible(html: str) -> str:
-    """What a person reads on a page: no markup, no addresses, and not the exact change of a
-    proposal or its test table (shown as evidence, written by and for the pipeline's code)."""
+    """What a person reads on a page: no markup and no addresses. Everything else counts, the
+    review page's tests and changes included: the exact change is in the engineer view only."""
     html = re.sub(r"(?s)<(script|style)\b.*?</\1>", " ", html)
-    html = re.sub(r"(?s)<details data-exact>.*?</details>", " ", html)
-    html = re.sub(r"(?s)<div class=\"md\" data-exact>.*?</div>", " ", html)
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
 
 
@@ -249,10 +247,11 @@ def test_load_it_leads_to_a_fix_to_review_and_reject_is_recorded(system):
     assert "A fix is ready for your approval" in home and f'href="/review/{p["proposal_id"]}"' in home
     assert f'data-need="proposal:{p["proposal_id"]}"' in home
     review = get(s, f"/review/{p['proposal_id']}")[1]
-    for part in ("What was seen", "What would change", "The exact change", "How it was tested", "Your decision",
-                 "Yes, approve and apply it", "Reject it"):
+    for part in ("What was seen", "What would change", "How it was tested", "Compared with the table in use",
+                 "Your decision", "Yes, approve and apply it", "Reject it"):
         assert part in review, part
     assert not leaks(review), leaks(review)
+    assert "The exact change" not in review and "The exact change" in get(s, f"/review/{p['proposal_id']}", ENG)[1]
     status, where, msg, err, _ = post(s, "/reject", proposal_id=p["proposal_id"], back="/")       # no reason: refused
     assert err and where == "/" and _ready(s)["proposal_id"] == p["proposal_id"]
     status, where, msg, err, _ = post(s, "/reject", proposal_id=p["proposal_id"], reason="not now", back="/")
@@ -458,3 +457,186 @@ def test_the_demo_sweep_reads_what_waits_for_approval_from_the_new_home(system):
     [card] = dash.ready()
     assert card["proposal"] == p["proposal_id"] and card["incidents"]
     assert dash.feed() == [] and isinstance(dash.incidents(), tuple)
+
+
+# ------------------------------------------------------------------ the review page, engineer view off
+def test_the_review_page_says_what_the_fix_changes_how_it_was_tested_and_how_it_compares(system):
+    """A fix that also rewrites a check: the plain view says what was seen, what the fix is for and
+    which parts it changes, the rewritten check in words, how it was tried and what came out, and
+    how its table compares with the one in use. The second confirmation is asked in plain words
+    and sends the check's name exactly as before; approving without it is refused."""
+    from tests.healing.test_redefined import alias_and_redefine_agent
+    s = system
+    s.agent = alias_and_redefine_agent
+    rename(s.rides())
+    s.detect()
+    s.work()
+    p = _ready(s)
+    review = get(s, f"/review/{p['proposal_id']}")[1]
+    text = visible(review)
+    assert "A column appears under another name: “fare_eur” now arrives as “fare”." in text
+    assert "Trips reads the column now delivered as “fare” as the column it knows as “fare_eur”." in text
+    assert "the steps that build Trips" in text and "what Trips expects of its sources, and the checks it must pass" in text
+    assert "The fix also changes 1 check that decides whether the data is right." in text
+    assert "“minutes are never negative”" in text or "The check of Trips" in text
+    assert "the lowest allowed value: “0” becomes “-5”" in text                   # the rewrite, said as a change
+    assert "A second confirmation:" in text
+    assert 'name="confirm_check" value="minutes_not_negative" required' in review   # the form sends what it sent
+    assert re.search(r"\d+ checks ran on that copy, once without the fix and once with it\.", text)
+    assert "What had to come right: building the table: did not pass before and passes with the fix." in text
+    assert "No check that passed before fails with the fix." in text
+    assert "Checks the fix itself rewrites are not counted as proof that it works." in text
+    assert re.search(r"Loaded from all the files with the fix, Trips would have [\d,]+ rows; the table in use has "
+                     r"[\d,]+ rows\.", text)
+    assert not leaks(review), leaks(review)
+    assert "For engineers" not in review and "minutes_not_negative" not in text
+    eng = get(s, f"/review/{p['proposal_id']}", ENG)[1]
+    for part in ("The exact change", "pipelines/trips/pipeline.py", "This proposal changes check definitions",
+                 "step:transform", p["proposal_id"], "In the test area, as recorded"):
+        assert part in eng, part
+    status, where, msg, err, _ = post(s, "/approve", proposal_id=p["proposal_id"], confirm="apply", back=f"/review/{p['proposal_id']}")
+    assert err and _ready(s)["proposal_id"] == p["proposal_id"]                    # not ticked: refused, as before
+    status, where, msg, err, _ = post(s, "/approve", proposal_id=p["proposal_id"], confirm="apply",
+                                     confirm_check="minutes_not_negative", back="/")
+    assert (where, err) == ("/", False) and msg.startswith("Approved.")
+    idx = json.loads(s.svc.settings.index_path.read_text())[p["proposal_id"]]
+    assert (idx["status"], idx["confirmed_redefined"]) == ("APPLIED", ["minutes_not_negative"])
+
+
+def test_the_plain_words_of_a_change_come_from_its_records():
+    from pipeline_agent.dashboard.ui import change as C
+    name = lambda sid: WD.name(sid)                                                      # noqa: E731
+    assert C.parts(["live/pipelines/t/models/t.sql", "staged/pipelines/t/models/t.sql", "contracts/t.yaml",
+                    "pipelines/t/tests/x.sql", "contracts/shared/sources.yaml"], "T") == [
+        "the steps that build T", "what T expects of its sources, and the checks it must pass",
+        "a check that T must pass", "what several tables expect of the sources they share"]
+    cmp_ = {"test_rows": 10, "live_rows": 9, "columns_added": ["c"], "columns_removed": [], "added": 1, "removed": 0,
+            "changed": 2, "same": 7, "identical": False, "text": "..."}
+    assert C.compared(cmp_, "T") == ["Loaded from all the files with the fix, T would have 10 rows; the table in use has 9 rows.",
+                                     "A new column: c.",
+                                     "Rows (compared on the columns both have): 1 row added, 0 rows removed, 2 rows "
+                                     "changed, 7 rows the same."]
+    unkeyed = {**cmp_, "columns_added": [], "text": "No column names a row here, so ..."}
+    said = C.compared(unkeyed, "T")
+    assert "changed" not in said[1] and said[2].startswith("No column names a row in this table")
+    assert C.compared({**cmp_, "identical": True}, "T")[1].startswith("The two hold exactly the same rows and columns")
+    assert "approving creates it" in C.compared({**cmp_, "live_rows": None}, "T")[0]
+    for key in ("step:extract", "validate:cleaned.src_a.types_hold", "validate:raw.src_a.lines_parsed", "validate:x_y",
+                "detect:src_a:nulls.spike:c", "output:src_a:duplicates.key:id", "contain:exactly_the_failing_rows",
+                "fix:changed_values_have_a_stated_basis", "load_column:added_as_delivered_nothing_else_changed:src_a.c",
+                "policy:dbt_model_rules", "optional:c:unused", "shared:other:table_unchanged", "contract:invalid"):
+        words = C.check_words(key, name, {"x_y": "an order occurs once"})
+        assert words and not [m for p in WD.INTERNAL_PATTERNS for m in re.findall(p, words)], (key, words)
+    red = {"checks": [{"id": "cols", "change": "changed",
+                       "before": json.dumps({"type": "columns", "description": "the designed columns", "params": {"columns": ["a", "b"]}}),
+                       "after": json.dumps({"type": "columns", "description": "the designed columns", "params": {"columns": ["a", "b", "c"]}})}],
+           "sources": [{"id": "src_a", "fields": ["expected_schema"], "before": json.dumps({"expected_schema": {"a": "string"}}),
+                        "after": json.dumps({"expected_schema": {"a": "string", "c": "string"}})}]}
+    [(c1, l1, w1), (c2, l2, w2)] = C.rewritten(red, "T", name, {})
+    assert (c1, l1, w1) == ("cols", "The check of T “the designed columns”", ["“c” added to the columns"])
+    assert (c2, l2, w2) == ("source:src_a", "What Src a is expected to deliver", ["c in the expected columns: set to “string”"])
+
+
+# ------------------------------------------------------------------ a failed load, in plain words
+FAILURES = [   # (where it stopped, what the warehouse or the step said, what a person reads)
+    ("extract", "Forbidden: 403 Quota exceeded: Your project exceeded quota for free storage for projects. For more "
+                "information, see https://cloud.google.com/bigquery/docs/troubleshoot-quotas; reason: quotaExceeded, "
+                "location: free.storage", "its free storage is full"),
+    ("load", "403 Exceeded rate limits: too many table update operations for this table; reason: rateLimitExceeded",
+     "too many requests were sent in a short time"),
+    ("load", "403 Access Denied: Table p:d.t: Permission bigquery.tables.updateData denied; reason: accessDenied",
+     "its key was refused or lacks a permission"),
+    ("load", "404 Not found: Dataset p:d was not found in location US", "could not find the place where the table is kept"),
+    ("extract", "HTTPSConnectionPool(host='bigquery.googleapis.com', port=443): Max retries exceeded with url: /x",
+     "could not be reached"),
+    ("transform", "MemoryError", "ran out of memory"),
+    ("extract", "FileNotFoundError: [Errno 2] No such file or directory: '/Users/someone/data/x_2027-04-26.csv'",
+     "A file the load needed was not there"),
+    ("extract", "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0", "A delivered file could not be read"),
+    ("load", "400 Billing has not been enabled for this project. DML queries are not allowed in the free tier.",
+     "not part of this project's free use"),
+    ("load", "403 Quota exceeded: Your project exceeded quota for free query bytes scanned", "free monthly allowance"),
+    ("transform", "Compilation Error in model x: a room of its own", "does not know how to put in plain words"),
+]
+
+
+def _failed_load_text(monkeypatch, run: dict) -> str:
+    """The text the service records for a failed load (runtime/metadata.failure_words), for ``run``."""
+    from pipeline_agent.runtime import metadata as RM
+    monkeypatch.setattr(RM, "latest_run", lambda db, pid: run)
+    return RM.failure_words(None, "trips", run["run_id"])
+
+
+@pytest.mark.parametrize("phase,error,words", FAILURES)
+def test_every_way_a_load_fails_is_told_in_plain_words(monkeypatch, phase, error, words):
+    from pipeline_agent import plain as P
+    raw = _failed_load_text(monkeypatch, {"run_id": "r1", "status": "failed", "destination_table": "trips",
+                                          "phase": phase, "error": error, "checks": []})
+    inc = {"check_id": "run_health.airflow_run_failed", "observed_json": json.dumps({"text": raw, "run_id": "r1"})}
+    f = P.load_failure(inc, "Trips")
+    told = f["what"] + " " + f["means"]
+    assert words in told, told
+    assert "Trips in use is unchanged" in f["means"] and f["raw"] == raw
+    assert not [m for p in WD.INTERNAL_PATTERNS for m in re.findall(p, told)], told
+    for piece in re.findall(r"[A-Za-z]+Error|\b\d{3}\b|https?://\S+|reason:", error):  # none of the warehouse's own words
+        assert piece not in told, (piece, told)
+    assert P.said(inc, "Trips") == f["what"]
+
+
+def test_a_load_stopped_by_its_checks_or_without_a_record_is_told_in_plain_words(monkeypatch):
+    from pipeline_agent import plain as P
+    checks = [{"check_id": "ride_ref_unique", "passed": 0, "failing_rows": 2},
+              {"check_id": "cleaned.rides.types_hold", "passed": 0, "failing_rows": 1},
+              {"check_id": "minutes_not_negative", "passed": 1}]
+    raw = _failed_load_text(monkeypatch, {"run_id": "r2", "status": "failed", "destination_table": "trips",
+                                          "phase": "validate", "checks": checks})
+    f = P.load_failure({"check_id": "run_health.airflow_run_failed", "observed_json": json.dumps({"text": raw})}, "Trips")
+    assert f["what"] == "The load of Trips stopped because 2 of its 3 checks found a problem in the new data."
+    assert f["checks"] == ["ride_ref_unique", "cleaned.rides.types_hold"]
+    none = P.load_failure({"check_id": "run_health.airflow_run_failed",
+                           "observed_json": json.dumps({"failed_tasks": ["load"], "state": "failed"})}, "Trips")
+    assert none["what"] == "The load of Trips failed while loading the table, and it stopped before it could record why."
+    assert "unchanged" in none["means"]
+    assert P.load_failure({"check_id": "schema.new_column:x", "observed_json": "{}"}) is None
+
+
+def test_a_failed_loads_evidence_says_what_it_means_and_keeps_the_warehouses_words_for_engineers(system, monkeypatch):
+    s = system
+    error = FAILURES[0][1]
+    raw = _failed_load_text(monkeypatch, {"run_id": "r9", "status": "failed", "destination_table": "trips",
+                                          "phase": "load", "error": error, "checks": []})
+    iid = s.store.insert_incident(pipeline_id="trips", source_id="airflow.trips", check_id="run_health.airflow_run_failed",
+                                  period="-", severity="critical", observed={"text": raw, "run_id": "r9"},
+                                  files=["dag:trips"])
+    code, ev = get(s, f"/evidence/{iid}")
+    text = visible(ev)
+    assert code == 200 and "What happened" in text and "What it means for the data" in text
+    assert ("The load of Trips failed while loading the table. The warehouse refused to store the data because its "
+            "free storage is full.") in text
+    assert "Trips in use is unchanged: it still holds what its last good load left" in text
+    assert not leaks(ev), leaks(ev)
+    assert "quotaExceeded" not in text and "403" not in text and "cloud.google.com" not in text
+    eng = get(s, f"/evidence/{iid}", ENG)[1]
+    assert "quotaExceeded" in eng and "https://cloud.google.com/bigquery/docs/troubleshoot-quotas" in eng
+    for path in ("/", "/activity", "/activity?show=needs"):                    # nowhere else either
+        assert "quotaExceeded" not in visible(get(s, path)[1]), path
+
+
+# ------------------------------------------------------------------ the storage figure means what it says
+def test_the_storage_figure_counts_every_layer_and_says_what_it_cannot_see(empty, monkeypatch):
+    from pipeline_agent.dashboard.ui import settingspage as SP
+    from pipeline_agent.runtime.storage.bigquery import FREE_STORAGE_BYTES
+    mb = 1024 ** 2
+    facts = {"backend": "bigquery", "bigquery": {"project": "a-project"}, "queries": None, "areas": {},
+             "held": {"raw": 75 * mb, "cleaned": 67 * mb, "ready": 46 * mb}, "test_scopes": [],
+             "tables": [{"table": "t", "bytes": 46 * mb}]}
+    monkeypatch.setattr(SP, "storage_facts", lambda w: facts)
+    html = UI.get(empty, "/settings", {}, False)[1]
+    text = visible(html)
+    assert "Free storage used by your live tables" in text and f"188 MB of {WD.size(FREE_STORAGE_BYTES)}" in text
+    assert "Counted: every table of the live area (raw 75.0 MB, cleaned 67.0 MB, ready to use 46.0 MB), as last recorded." in text
+    assert "The test area holds no tables now." in text
+    assert "it can refuse loads for lack of free storage before this figure reaches the limit" in text
+    facts["test_scopes"] = ["p-1", "p-2"]
+    assert "The test area holds the tables of 2 tries right now; they are not counted here." in visible(
+        UI.get(empty, "/settings", {}, False)[1])

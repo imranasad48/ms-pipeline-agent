@@ -308,6 +308,14 @@ def describe(ws) -> dict:
         for t in live.table_states():
             left = (t["expires_ms"] - now) / DAY_MS if t.get("expires_ms") else None
             tables.append({**t, "days_left": left})
+    held = {}                                         # bytes per layer of the live area, as its read copies last knew
+    for layer in SW.LAYERS:
+        try:
+            st = SW.live(ws, layer)
+            if hasattr(st, "table_states") and st.exists():
+                held[layer] = sum(int(t.get("bytes") or 0) for t in st.table_states())
+        except Exception:                             # noqa: BLE001  (not connected: nothing is known)
+            pass
     last = last_check(ws)
     from . import keep as KP
     kept = KP.read(ws) if live is not None and live.capabilities.tables_expire else {}
@@ -317,7 +325,7 @@ def describe(ws) -> dict:
                  if bq.get("project") else "not connected")
     usage = live.usage() if live is not None and live.exists() else []
     return {"backend": cfg["backend"], "facts": facts, "areas": areas, "key": key, "tables": tables,
-            "layers": layers(ws), "query_warn_fraction": cfg["query_warn_fraction"],
+            "layers": layers(ws), "held": held, "query_warn_fraction": cfg["query_warn_fraction"],
             "queries": queries(ws, usage, cfg["query_warn_fraction"]) if cfg["backend"] == "bigquery" else None,
             "bigquery_unused": other, "keep": kept,
             "usage": usage,
@@ -425,7 +433,7 @@ def usage_text(doc: dict) -> list:
             for f in ("n", "bytes", "rows"):
                 k[f] += u[f]
     ld, ls, q = tot.get("load job", {}), tot.get("rows listed", {}), tot.get("query", {})
-    held = sum(t.get("bytes") or 0 for t in doc.get("tables") or [])
+    held = sum((doc.get("held") or {}).values()) or sum(t.get("bytes") or 0 for t in doc.get("tables") or [])
     return [f"In {month}: {ld.get('n', 0):,} load job(s) wrote {ld.get('rows', 0):,} row(s) "
             f"({ld.get('bytes', 0) / 1e6:.1f} MB sent, compressed); load jobs are free and are not counted as queries.",
             f"{ls.get('n', 0):,} table(s) were read back through the row-listing API ({ls.get('rows', 0):,} row(s)); "
@@ -433,7 +441,10 @@ def usage_text(doc: dict) -> list:
             *(queries_text(doc["queries"]) if doc.get("queries") else [
                 f"Queries: {q.get('n', 0):,}, reading {q.get('bytes', 0):,} bytes of the "
                 f"{FREE_QUERY_BYTES_PER_MONTH / 1024 ** 4:g} TiB a month that are free."]),
-            f"Stored now: {held / 1e6:.1f} MB of the {FREE_STORAGE_BYTES / 1024 ** 3:g} GiB that are free."]
+            f"Stored now in the live area's tables (every layer, as last recorded): {held / 1e6:.1f} MB of the "
+            f"{FREE_STORAGE_BYTES / 1024 ** 3:g} GiB that are free. The warehouse also counts what this cannot see "
+            "(the test area's tables, earlier versions of replaced tables), so it can refuse loads before this "
+            "reaches the limit."]
 
 
 def text(doc: dict) -> list:
