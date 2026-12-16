@@ -72,3 +72,18 @@ def test_the_healing_evaluation_marks_its_copies_as_scratch(tmp_path, fake_proje
     import inspect
     from pipeline_agent.evaluation import healing_eval
     assert "scratch=True" in inspect.getsource(healing_eval._make_ws)
+
+
+def test_the_datasets_the_storage_check_creates_have_the_shortest_window_too(tmp_path, fake_project, monkeypatch):
+    """`pa storage test` is what creates a new project's live and test datasets, before any load."""
+    import json
+
+    from pipeline_agent.runtime.storage import connect as CN
+    from pipeline_agent.runtime.storage import credentials as CR
+    key = {"type": "service_account", "project_id": PROJECT, "private_key": "x", "client_email": f"l@{PROJECT}.iam"}
+    monkeypatch.setattr(CR, "keychain_get", lambda project: key)
+    ws = make(tmp_path, "real")
+    CN.check(ws, "bigquery")
+    got = windows(fake_project)
+    assert {"pa_real_live", "pa_real_test"} <= set(got), json.dumps(got)
+    assert set(got.values()) == {SHORTEST_TIME_TRAVEL_HOURS}

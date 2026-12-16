@@ -169,7 +169,7 @@ def _check_bigquery(ws, bq: dict, say, limits: list) -> tuple:
             if made:
                 from .bigquery import SHORTEST_TIME_TRAVEL_HOURS
                 d = api.create_dataset(f"pipeline-agent: the {area} area of workspace {ws.name}",
-                                       SHORTEST_TIME_TRAVEL_HOURS if area == SW.TEST or ws.cfg.get("scratch") else None)
+                                       SHORTEST_TIME_TRAVEL_HOURS)     # live too: see BigQueryStorage.time_travel_hours
             if area == SW.LIVE:
                 say(True, f"The key works: BigQuery accepted it for {who['client_email']} in project {project}.")
             keep = (f"tables in it expire {d['default_expiration_ms'] / DAY_MS:g} days after they are made"
