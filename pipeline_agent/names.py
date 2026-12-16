@@ -7,11 +7,11 @@ in ONE file of the contracts folder,
     <contracts>/shared/names.yaml
         sources:
           <source id>:
-            name: Rides                               # short, one line
-            meaning: Every ride a customer took.      # one line
-            row: One row is one ride.                 # one line
+            name: Visits                              # short, one line
+            meaning: Every visit a customer made.     # one line
+            row: One row is one visit.                # one line
             columns:
-              <column>: {name: Ride number, meaning: The number printed on the receipt.}
+              <column>: {name: Visit number, meaning: The number printed on the receipt.}
         tables:
           <ready-to-use table>:
             name: ...   meaning: ...   row: ...   columns: {...}

@@ -1,6 +1,6 @@
 """`pa`: the one command for the whole system. Run `bin/pa` (no install needed) or `python -m pipeline_agent`.
 
-    pa init PATH --data-root DIR [--name N] [--timezone TZ] [--user U] [--restricted GLOB ...]
+    pa init PATH [--data-root DIR] [--name N] [--timezone TZ] [--user U] [--restricted GLOB ...]
     pa up [--detach] [--port N]      the one command: start Airflow, then the service (dashboard, internal
                                      API, worker, alerting, Airflow poller). Nothing else is started by hand.
     pa down                          stop the service and Airflow (docker compose stop; nothing removed)
@@ -63,12 +63,17 @@ def _ws(args) -> W.Workspace:
 
 # ------------------------------------------------------------------ init
 def cmd_init(a) -> int:
-    ws = W.init(a.path, a.data_root, name=a.name, timezone=a.timezone, user=a.user,
-                restricted_files=a.restricted or [])
+    extra, data = None, a.data_root
+    if data is None:                               # the folder is named in the setup conversation
+        data = Path(a.path).expanduser().resolve() / "data"
+        data.mkdir(parents=True, exist_ok=True)
+        extra = {"setup": {"pending": True}}
+    ws = W.init(a.path, data, name=a.name, timezone=a.timezone, user=a.user,
+                restricted_files=a.restricted or [], extra=extra)
     print(f"workspace {ws.name} created at {ws.root}")
-    print(f"  data_root  {ws.data_root}")
+    print(f"  data_root  {ws.data_root}" if extra is None else "  data_root  not set yet: the setup conversation asks for it")
     print(f"  timezone   {ws.timezone}   restricted_files {list(ws.restricted_files) or 'none'}")
-    print(f"next: cd {ws.root} && pa up")
+    print(f"next: cd {ws.root} && pa up" + ("" if extra is None else f", then open http://localhost:{ws.dashboard_port}/"))
     return 0
 
 
@@ -90,12 +95,17 @@ def cmd_up(a) -> int:
         return 1
     ws.ensure_dirs()
     internal_api.ensure(ws, a.port)                # the container mounts it: it must exist before Airflow starts
-    if not compose.up(ws):
-        print("Airflow did not start; the service was not started.")
-        return 1
-    _enable_system_dag(ws)
-    dags = _pipeline_ids(ws)
-    print(f"pipelines: {len(dags)} in {ws.pipelines}  (enable with: pa pipelines enable --all)")
+    from .setup import flow as setup_flow
+    if setup_flow.pending(ws):                     # no data yet: the scheduler starts when the first tables are built
+        print(f"setup: this workspace has no data yet. Open http://localhost:{a.port or ws.dashboard_port}/ and tell it "
+              "about your data; Airflow is started when you confirm what to build.")
+    else:
+        if not compose.up(ws):
+            print("Airflow did not start; the service was not started.")
+            return 1
+        _enable_system_dag(ws)
+        dags = _pipeline_ids(ws)
+        print(f"pipelines: {len(dags)} in {ws.pipelines}  (enable with: pa pipelines enable --all)")
     if not a.detach:
         return run_service(ws, a.port)
     import subprocess
@@ -725,6 +735,30 @@ def cmd_names(a) -> int:
     from . import names as N
     from .healing.proposals import decision_record
     ws = _ws(a)
+    if a.action == "propose":                      # the setup agent proposes; a person reads the file and applies it
+        from .setup import words as SW
+        if not a.out:
+            print("give where to write the proposal: pa names propose --out <names.yaml>")
+            return 2
+        print("the setup agent is reading the contracts and the sources (one session, a few minutes) ...", flush=True)
+        res = SW.propose(ws)
+        print(f"session: {res['dir']}  ({res['seconds']:.0f} s)")
+        if res["dropped"]:
+            print("dropped by the rules:\n  " + "\n  ".join(res["dropped"]))
+        if not res["doc"]:
+            print(f"no proposal: {res['error']}")
+            return 1
+        Path(a.out).expanduser().write_text(_yaml.safe_dump(res["doc"], sort_keys=False, allow_unicode=True, width=200))
+        n = N.counts(res["doc"])
+        print(f"proposed: names for {n['sources']} source(s), {n['tables']} table(s), {n['columns']} column(s) -> {a.out}")
+        if res["missing"]:
+            print(f"without a name yet ({len(res['missing'])}): " + "; ".join(res["missing"][:12])
+                  + (" ..." if len(res["missing"]) > 12 else ""))
+        if res["error"]:
+            print(f"NOT VALID as it is: {res['error']}")
+            return 1
+        print(f"read it, correct it, then: pa names apply --file {a.out}")
+        return 0
     if a.action == "apply":
         if not a.file:
             print("give the file: pa names apply --file <names.yaml>")
@@ -1038,7 +1072,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("init", help="create a workspace")
     p.add_argument("path", type=Path)
-    p.add_argument("--data-root", required=True, type=Path)
+    p.add_argument("--data-root", type=Path,
+                   help="the folder the data lies in (leave out to say it in the setup conversation)")
     p.add_argument("--name")
     p.add_argument("--timezone", help="IANA zone of the data's file times (default: this machine's)")
     p.add_argument("--user", help="actor name for decisions (default: the OS user)")
@@ -1091,7 +1126,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true")
     p.set_defaults(fn=cmd_contracts)
     p = sub.add_parser("names", help="friendly names and meanings of sources, tables and columns (words only)")
-    p.add_argument("action", choices=["show", "validate", "apply"], nargs="?", default="show")
+    p.add_argument("action", choices=["show", "validate", "apply", "propose"], nargs="?", default="show")
+    p.add_argument("--out", help="propose: where the setup agent's proposal is written (nothing is applied)")
     p.add_argument("--file", help="apply: a names file (sources/tables: name, meaning, row, columns)")
     p.add_argument("--replace", action="store_true", help="apply: the file is the whole set (default: put over what is there)")
     p.add_argument("--verbose", action="store_true")

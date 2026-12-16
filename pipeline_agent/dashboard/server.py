@@ -71,6 +71,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
     if lifecycle is None and service is not None:
         lifecycle = service.life
 
+    _setup_box: dict = {}
+
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "PipelineAgentDashboard"
 
@@ -157,6 +159,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             from .ui import frame as UF, serve as UI
             eng = UF.engineer_on(self.headers.get("Cookie"))
             try:
+                first = self._setup_get(url.path.rstrip("/") or "/", q, eng)
+                if first is not None:
+                    return first
                 gen = self._gen_get(url.path.rstrip("/") or "/", q)
                 if gen is not None:
                     code, page, ctype = gen
@@ -209,6 +214,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(303, b"", headers=[("Location", UI.safe_back(form)), ("Set-Cookie", UF.cookie_for(on))])
             if self.path == "/settings/notify":
                 return self._notify_post(form)
+            if self.path.startswith("/setup/"):
+                return self._setup_post(form)
             if jobs is not None and (self.path == "/generate" or _JOB.match(self.path) or _ORCH.match(self.path)):
                 return self._gen_post(form)
             if self.path == "/health/query":
@@ -276,6 +283,100 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
                 self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+
+        # ---------------------------------------------------------- the setup conversation (setup/)
+        def _setup(self):
+            """The setup conversation of this workspace (None: this server shows no workspace)."""
+            if service is not None:
+                return service.setup_flow()
+            if "flow" not in _setup_box:
+                _setup_box["flow"] = None
+                root = paths.root
+                if root is not None and (Path(root) / "workspace.yaml").is_file():
+                    from .. import workspace as WS
+                    from ..setup.flow import Setup
+                    _setup_box["flow"] = Setup(WS.load(root), jobs=jobs)
+            return _setup_box["flow"]
+
+        def _setup_get(self, path: str, q: dict, eng: bool):
+            """The setup page; and Home of a workspace with no pipelines is the setup conversation."""
+            if path not in ("/", "/index.html", "/setup"):
+                return None
+            flow = self._setup()
+            if flow is None:
+                return None
+            from ..setup import flow as SF
+            if path != "/setup":
+                if SF.wanted(flow.ws) and "home" not in q:
+                    return self._send(303, b"", headers=[("Location", "/setup")])
+                return None
+            from .ui import setuppage, words as UW
+            doc = flow.open(add="add" in q)
+            if "add" in q:
+                return self._send(303, b"", headers=[("Location", "/setup")])
+            page = setuppage.render(doc, flow.ws, eng, UW.scrub((q.get("msg") or [""])[0]), "err" in q,
+                                    has_pipelines=SF.has_pipelines(flow.ws))
+            return self._send(200, page.encode())
+
+        def _setup_post(self, form: dict):
+            """A button or a message of the setup conversation (setup/flow.py does it)."""
+            from ..setup.flow import Refused as SetupRefused
+            from .ui import setuppage
+            flow = self._setup()
+            if flow is None:
+                return self._send(404, b"not found", "text/plain")
+            def f(k):
+                return (form.get(k) or [""])[0].strip()
+            action = self.path[len("/setup/"):].strip("/")
+            said, restarts = "", []
+            flow.restart = (lambda: restarts.append(1)) if service is not None else None
+            try:
+                if action == "open":
+                    flow.open(add=True)
+                elif action == "data":
+                    said = flow.connect_data(f("path"))
+                elif action == "storage":
+                    said = flow.choose_storage(f("backend"), f("project"), f("location"), f("key_file"))
+                elif action == "say":
+                    text = f("text")
+                    doc = flow.doc()
+                    if text[:1] in ("/", "~") and "\n" not in text and not doc.get("understood_at") and not flow.has_pipelines():
+                        said = flow.connect_data(text)           # a path typed into the conversation
+                    else:
+                        flow.describe(text)
+                elif action == "correct":
+                    flow.correct(f("key"), f("text"))
+                elif action == "confirm":
+                    flow.confirm_explain()
+                elif action == "go":
+                    flow.go(int(f("step") or 0))
+                elif action == "plan":
+                    flow.plan_again()
+                elif action in ("decide", "table", "build"):
+                    given = setuppage.given(form, flow.doc())
+                    if action == "table":
+                        flow.keep_draft(given)
+                        if f("rename"):
+                            flow.edit_table(f("rename"), name=f("name_" + f("rename")))
+                        elif f("drop") or f("keep"):
+                            flow.edit_table(f("drop") or f("keep"), keep=bool(f("keep")))
+                    else:
+                        flow.decide(given)
+                        if action == "build":
+                            flow.confirm_build()
+                elif action == "retry":
+                    flow.retry(f("id"))
+                else:
+                    return self._send(404, b"not found", "text/plain")
+            except SetupRefused as ex:
+                return self._redirect(str(ex), True, to="/setup")
+            except (ValueError, OSError) as ex:
+                self.log_error("POST %s failed: %s: %s", self.path, type(ex).__name__, ex)
+                return self._redirect("That did not work, and nothing was changed.", True, to="/setup")
+            if restarts:                                       # a new folder or storage: a fresh service reads it
+                self._send(200, setuppage.wait_page(said).encode())
+                return service.request_restart()
+            return self._redirect(said, to="/setup") if said else self._send(303, b"", headers=[("Location", "/setup")])
 
         def _business_post(self, form: dict):
             """A person adds, changes or removes a business rule, or closes business alerts."""

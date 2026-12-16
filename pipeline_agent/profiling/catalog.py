@@ -106,6 +106,13 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
         tokenised, granularity, text = P.infer_pattern(name)
         pattern = name.replace(text, "*", 1) if text else name
         key = f"{folder}/{pattern}" if folder else pattern
+        if not text and folder:                       # the date may be in the folders: 2027/03/01/file, 2027-03-01/file
+            ftok, granularity, text = dated_folder(folder)
+            if text:
+                head, tail = folder.split(text, 1)
+                folder, pattern = head.rstrip("/"), f"*{tail}/{name}"
+                key = f"{head}{pattern}"
+                tokenised = f"{ftok[len(head):]}/{name}"
         g = groups.setdefault(key, {"key": key, "kind": "files", "folder": folder, "name": pattern,
                                     "path_pattern": "${DATA_ROOT}/" + (f"{folder}/{tokenised}" if folder
                                                                         else tokenised),
@@ -128,6 +135,26 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
         s["suggest"] = suggest_id(s)
     out.sort(key=lambda s: (bool(s["covered_by"]), s["key"]))
     return out
+
+
+_NESTED = re.compile(r"(?:^|(?<=/))(\d{4})/(\d{2})/(\d{2})(?:/(\d{2}))?(?=/|$)")
+
+
+def dated_folder(folder: str) -> tuple[str, str | None, str | None]:
+    """(tokenised folder, granularity, the matched text) for a folder path that carries the period:
+    as nested folders (2027/03/01, with an hour folder below or not) or in one folder's name."""
+    import datetime as dt
+    for m in _NESTED.finditer(folder):
+        y, mo, d, h = m.groups()
+        try:
+            dt.date(int(y), int(mo), int(d))
+        except ValueError:
+            continue
+        if not 1990 <= int(y) <= 2100 or (h is not None and int(h) > 23):
+            continue
+        tok = "{YYYY}/{MM}/{DD}" + ("/{HH}" if h is not None else "")
+        return folder[:m.start()] + tok + folder[m.end():], "hour" if h is not None else "day", m.group(0)
+    return P.infer_pattern(folder)
 
 
 def _matcher(pat: str):

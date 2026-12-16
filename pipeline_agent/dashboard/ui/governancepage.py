@@ -81,6 +81,18 @@ def record(w: M.World) -> list:
                         "decision": "Changed", "who": str(h.get("by") or "")})
     except Exception:                                                  # noqa: BLE001
         pass
+    try:
+        from ...setup import session as SS
+        for h in SS.history(w.root):
+            if h.get("kind") == "applied":
+                continue                              # the setting's own log tells it
+            value = h.get("value")
+            said = value if isinstance(value, str) else "; ".join(str(x) for x in value) if isinstance(value, list) else ""
+            out.append({"at": h.get("at"), "what": "Setup, " + str(h.get("step") or "").lower() + ": " + str(h.get("what") or "")
+                        + (f": {W.scrub(said)[:300]}" if said else ""),
+                        "decision": "Confirmed" if h.get("kind") == "confirmation" else "Answered", "who": str(h.get("by") or "")})
+    except Exception:                                                  # noqa: BLE001
+        pass
     out = [x for x in out if W.parse_time(x["at"]) is not None]
     out.sort(key=lambda x: W.parse_time(x["at"]), reverse=True)
     return out

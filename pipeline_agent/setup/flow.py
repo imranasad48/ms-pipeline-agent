@@ -1,0 +1,556 @@
+"""The steps of the setup conversation: what each button and each message does.
+
+``Setup`` holds no state of its own: everything is in the session document (session.py), so a
+person can leave and come back, and the page, the background work and a restarted service all read
+the same thing. Every action records the person's answer or confirmation in the decision record
+before it does anything else.
+
+What an action may change, and when:
+
+    step 1  connect_data      workspace.yaml `data_root` (only while the workspace has no pipeline)
+            choose_storage    workspace.yaml `storage` through runtime/storage (the storage test
+                              runs first; a key is named by its file path and stored in the Keychain
+                              by the existing command's code; nothing of it is kept or shown)
+    step 2  describe/correct  nothing in the workspace: the profile is read, the agent proposes
+    step 3  decide            nothing: the answers are kept in the session
+    step 4  edit a table      nothing: the plan in the session
+    step 5  confirm_build     everything, in build.py, through the existing paths
+
+A change of the folder or of the storage is read by a fresh service only (the running one holds
+the old values in many places), so those two actions ask for a restart of the service
+(``restart``); the page says so and comes back by itself.
+"""
+from __future__ import annotations
+
+import re
+import threading
+from pathlib import Path
+
+import yaml
+
+from .. import workspace as W
+from ..healing.proposals import decision_record
+from . import agent as A
+from . import decisions as D
+from . import session as S
+from . import survey as SV
+
+SAID_MAX = 4000
+REPLY_MAX = 600
+
+
+class Refused(ValueError):
+    """The action was not done; the message says why, in plain words, for the person."""
+
+
+def has_pipelines(ws) -> bool:
+    return any(Path(ws.contracts).glob("*.yaml")) if Path(ws.contracts).is_dir() else False
+
+
+def pending(ws) -> bool:
+    """Is this a workspace whose data is not connected yet (created without a data folder)?"""
+    return bool((ws.cfg.get("setup") or {}).get("pending")) if isinstance(ws.cfg.get("setup"), dict) else False
+
+
+def wanted(ws) -> bool:
+    """Does this workspace open on the setup conversation instead of Home?"""
+    return not has_pipelines(ws)
+
+
+def set_keys(root, changes: dict) -> None:
+    """Set (or, with None, remove) top-level keys of workspace.yaml, written in place."""
+    f = Path(root) / W.WORKSPACE_FILE
+    text = f.read_text()
+    cfg = yaml.safe_load(text) or {}
+    for k, v in changes.items():
+        if v is None:
+            cfg.pop(k, None)
+        else:
+            cfg[k] = v
+    head = "".join(ln + "\n" for ln in text.splitlines() if ln.startswith("#"))
+    W.write_settings(root, head + yaml.safe_dump(cfg, sort_keys=False))
+
+
+def grounded(reply: str, corpus: str) -> bool:
+    """Does every figure in the agent's reply appear in what was measured? A reply that states a
+    number the profile does not hold is not shown."""
+    return all(n in corpus for n in re.findall(r"\d[\d,.]*\d|\d", reply) if len(n.replace(",", "").replace(".", "")) >= 2)
+
+
+class Setup:
+    def __init__(self, ws, jobs=None, service=None, agent_argv=None, restart=None, start_airflow=None,
+                 background: bool = True, channel: str = "dashboard"):
+        self.ws, self.jobs, self.service = ws, jobs, service
+        self.session = S.Session(ws)
+        self.agent = A.AgentConfig(ws, agent_argv)
+        self.restart = restart                     # called after a change only a fresh service reads
+        self.start_airflow = start_airflow
+        self.background = background
+        self.channel = channel
+        self.threads: list = []
+
+    # ------------------------------------------------------------------ small things
+    def decided(self) -> dict:
+        return decision_record(self.channel, self.ws.user)
+
+    def doc(self) -> dict:
+        return self.session.read()
+
+    def note(self, step: str, what: str, value, kind: str = "answer") -> None:
+        S.record(self.ws.root, step, what, value, self.decided(), kind)
+
+    def has_pipelines(self) -> bool:
+        return has_pipelines(self.ws)
+
+    def busy(self) -> bool:
+        return (self.doc().get("work") or {}).get("status") == "running"
+
+    def _need_free(self) -> None:
+        if self.busy():
+            raise Refused("I am still reading. This takes a minute or two; the page shows when I am done.")
+        if (self.doc().get("build") or {}).get("status") == "running":
+            raise Refused("The tables are being built. Changes can be made when that has finished.")
+
+    def open(self, add: bool = False) -> dict:
+        """The session as the page opens it. ``add``: "start again" from Settings, to add more data
+        to a workspace that has some."""
+        doc = self.doc()
+        fresh = not self.session.exists()
+        done = (doc.get("build") or {}).get("status") in ("done", "partial")
+        if fresh or (add and (done or doc["step"] == S.CONNECT)):
+            if add and not fresh:
+                self.note("Connect", "Opened the setup conversation again to add more data", "", "confirmation")
+            doc = self.session.reset("add" if has_pipelines(self.ws) else "new")
+            self.session.say("system", "Welcome. First tell me where your data is and where the tables should be kept."
+                             if doc["mode"] == "new" else
+                             "Welcome back. I will look for data in your folder that no table is built from yet.")
+            if not pending(self.ws):
+                self._survey()
+        return self.doc()
+
+    def go(self, step: int) -> None:
+        """Back to an earlier step (never forward past what was confirmed)."""
+        self._need_free()
+        with self.session.change() as doc:
+            if 1 <= step < doc["step"] and (doc.get("build") or {}).get("status") != "running":
+                doc["step"] = step
+
+    # ------------------------------------------------------------------ step 1: connect
+    def _survey(self) -> dict:
+        ws = self.ws
+        found = SV.survey(ws.data_root, ws.contracts, ws.restricted_files, only=(self.doc().get("data") or {}).get("only"))
+        with self.session.change() as doc:
+            old = doc.get("sources") or {}
+            doc["sources"] = {s["key"]: {**s, **{k: v for k, v in (old.get(s["key"]) or {}).items()
+                                                 if k in ("facts", "understanding", "sample")}} for s in found["sources"]}
+            doc["unreadable"], doc["covered"] = found["unreadable"], [c["key"] for c in found["covered"]]
+            doc["data"] = {**(doc.get("data") or {}), "path": str(ws.data_root), "surveyed_at": S.now()}
+        return found
+
+    def connect_data(self, text: str) -> str:
+        """The folder (or database file) the data is in. Returns what to tell the person."""
+        self._need_free()
+        if has_pipelines(self.ws):
+            raise Refused("This workspace already builds tables from its folder. More data is added by putting it in "
+                          "that folder; another folder needs a workspace of its own.")
+        try:
+            at = SV.locate(text)
+        except SV.ConnectError as ex:
+            raise Refused(str(ex)) from None
+        self.note("Connect", "Where the data comes from", at["root"] + (f" ({at['only']})" if at["only"] else ""))
+        changed = Path(at["root"]) != Path(self.ws.data_root).resolve() or pending(self.ws)
+        if changed:
+            set_keys(self.ws.root, {"data_root": at["root"], "setup": None})
+            self.ws = W.load(self.ws.root)
+            self.agent.ws = self.ws
+        with self.session.change() as doc:
+            doc["data"] = {"path": at["root"], "only": at["only"], "said": at["said"], "connected_at": S.now()}
+            doc["sources"], doc["confirmed"], doc["plan"] = {}, {}, {}
+        found = self._survey()
+        n, bad = len(found["sources"]), len(found["unreadable"])
+        said = (f"I looked in {at['said']} and found {n} source{'s' if n != 1 else ''} I can read"
+                + (f", and {bad} thing{'s' if bad != 1 else ''} I cannot read yet (listed on the right, with the reason)" if bad else "")
+                + ".")
+        if not n:
+            said = (f"I looked in {at['said']} and found nothing I can read yet"
+                    + (" (what is there is listed on the right, with the reason)." if bad else ": it is empty."))
+        self.session.say("system", said)
+        if changed and self.restart:
+            self.restart()
+        return said
+
+    def choose_storage(self, backend: str, project: str = "", location: str = "", key_file: str = "") -> str:
+        """Where the tables are kept. BigQuery: the project, its location and the path of a key file
+        (stored in the Keychain by the existing code; its contents are never kept, logged or shown),
+        then the existing storage test. Returns the test in plain words."""
+        from ..runtime.storage import StorageUnavailable
+        from ..runtime.storage import connect as CN
+        from ..runtime.storage import credentials as CR
+        from ..runtime.storage import workspace as SW
+        self._need_free()
+        if backend not in SW.BACKENDS:
+            raise Refused("Choose where the tables are kept: on this computer, or BigQuery.")
+        now = SW.config(self.ws)
+        if has_pipelines(self.ws) and backend != now["backend"]:
+            raise Refused("This workspace already keeps tables. Moving them to another storage is done with the "
+                          "storage commands while the system is stopped, not from here.")
+        lines = []
+        if backend == "bigquery":
+            project, location = project.strip(), location.strip()
+            if not SW.PROJECT_RE.match(project):
+                raise Refused("That is not a BigQuery project id (lower-case letters, digits and hyphens).")
+            if not location:
+                raise Refused("Give the location of the project, for example EU or US.")
+            if key_file.strip():
+                p = Path(key_file.strip().strip('"')).expanduser()
+                try:
+                    kd = CR.check_key_text(p.read_text())
+                    CR.keychain_set(kd["project_id"], p.read_text())
+                except OSError:
+                    raise Refused("The key file could not be read at that path.") from None
+                except (ValueError, StorageUnavailable) as ex:
+                    raise Refused(f"The key was not stored: {ex}") from None
+                if kd["project_id"] != project:
+                    raise Refused(f"That key belongs to another project ({kd['project_id']}), not to {project}.")
+                lines.append("The key is stored in this computer's Keychain. You may delete the file now.")
+            elif not CR.key_summary(project):
+                raise Refused("There is no key for this project in the Keychain yet. Give the path of the key file.")
+            cfg = now["bigquery"]
+            self.ws = SW.save(self.ws, bigquery={"project": project, "location": location,
+                                                 "live_dataset": cfg["live_dataset"], "test_dataset": cfg["test_dataset"]})
+        self.note("Connect", "Where the tables are kept", "BigQuery, project " + project if backend == "bigquery"
+                  else "this computer")
+        test = CN.check(self.ws, backend)
+        from ..dashboard.ui import words as UW
+        said = [UW.scrub(ln["text"]) for ln in test["lines"] if not ln["ok"]][:4]
+        if not test["ok"]:
+            with self.session.change() as doc:
+                doc["storage"] = {"backend": now["backend"], "tested": False, "wanted": backend,
+                                  "problems": said, "tested_at": S.now()}
+            raise Refused("The storage test did not pass, so nothing was switched. " + " ".join(said))
+        changed = backend != now["backend"]
+        if changed:
+            self.ws = SW.save(self.ws, backend=backend)
+        self.ws = W.load(self.ws.root)
+        self.agent.ws = self.ws
+        with self.session.change() as doc:
+            doc["storage"] = {"backend": backend, "tested": True, "tested_at": S.now(), "chosen": True,
+                              "project": project if backend == "bigquery" else "",
+                              "lines": [UW.scrub(ln["text"]) for ln in test["lines"]][:12]}
+        said = ("The storage test passed: I can create, load, read and remove a table "
+                + (f"in project {project}." if backend == "bigquery" else "on this computer.") + " " + " ".join(lines)).strip()
+        self.session.say("system", said)
+        if changed and self.restart:
+            self.restart()
+        return said
+
+    def to_explain(self, quiet: bool = False) -> None:
+        doc = self.doc()
+        if not doc.get("sources"):
+            raise Refused("Connect a folder with data I can read first.")
+        if not (doc.get("storage") or {}).get("chosen"):
+            raise Refused("Choose where the tables are kept first.")
+        self.note("Connect", "Confirmed: this data, kept in this storage",
+                  {"sources": len(doc["sources"]), "storage": doc["storage"]["backend"]}, "confirmation")
+        with self.session.change() as d:
+            d["step"] = max(d["step"], S.EXPLAIN) if d["step"] != S.CONNECT else S.EXPLAIN
+        if not doc.get("description") and not quiet:
+            self.session.say("system", "Now tell me about your business and this data, in your own words: what you do, "
+                                       "where each of these comes from, and what you call things.")
+
+    # ------------------------------------------------------------------ step 2: explain
+    def _work(self, task: str, fn) -> None:
+        with self.session.change() as doc:
+            doc["work"] = {"task": task, "status": "running", "started_at": S.now()}
+
+        def run():
+            error = ""
+            try:
+                error = fn() or ""
+            except Exception as ex:                       # noqa: BLE001  (never leave the page waiting)
+                error = f"{type(ex).__name__}: {ex}"
+            with self.session.change() as doc:
+                doc["work"] = {**doc.get("work", {}), "status": "failed" if error else "done", "error": error,
+                               "finished_at": S.now()}
+        if not self.background:
+            return run()
+        t = threading.Thread(target=run, name=f"setup-{task}", daemon=True)
+        self.threads.append(t)
+        t.start()
+
+    def _facts(self) -> tuple[str, dict]:
+        """Profile the surveyed sources (once per survey) and keep each source's facts."""
+        from ..profiling.profile import render_markdown
+        doc = self.doc()
+        srcs = list(doc["sources"].values())
+        prof, facts = SV.profile(self.ws.data_root, self.ws.contracts, self.ws.restricted_files, srcs)
+        text = render_markdown(prof)
+        with self.session.change() as d:
+            for k, f in facts.items():
+                d["sources"][k]["facts"] = f
+                d["sources"][k]["sample"] = SV.sample(self.ws.data_root, {**d["sources"][k], "facts": f},
+                                                      self.ws.restricted_files)
+            d["profiled_at"] = S.now()
+        (S.folder(self.ws) / "profile.md").write_text(text)
+        return text, facts
+
+    def _context(self, text: str, doc: dict) -> dict:
+        facts = {k: {"id": s["id"], "format": s["format_words"], "arrives": s["facts"]["arrives"],
+                     "files": s["files"], "rows_per_file": s["facts"]["rows_per_file"],
+                     "columns": [{k2: c[k2] for k2 in ("name", "type", "examples")} for c in s["facts"]["columns"]],
+                     "keys": s["facts"]["keys"], "links": [{k2: ln[k2] for k2 in ("column", "to", "to_column")}
+                                                           for ln in s["facts"]["links"]]}
+                 for k, s in doc["sources"].items() if s.get("facts")}
+        current = {k: s["understanding"] for k, s in doc["sources"].items() if s.get("understanding")}
+        return {"profile.md": text, "facts.json": facts, "said.txt": doc.get("description") or "(nothing yet)",
+                "current.json": current}
+
+    def _understand(self, correction: dict | None = None) -> str:
+        text = (S.folder(self.ws) / "profile.md").read_text() if self.doc().get("profiled_at") and correction \
+            else self._facts()[0]
+        doc = self.doc()
+        ctx = self._context(text, doc)
+        if correction:
+            ctx["task.json"] = {"correction": correction}
+        with self.session.change() as d:
+            d["agent_sessions"] = int(d.get("agent_sessions") or 0) + 1
+        res = A.run(self.agent, "understand", ctx)
+        previous = {k: s["understanding"] for k, s in doc["sources"].items() if s.get("understanding")}
+        srcs = {k: s for k, s in self.doc()["sources"].items()}
+        checked, dropped = A.check_understanding(res["answer"] or {}, srcs, previous)
+        reply = A._one_line((res["answer"] or {}).get("reply"), REPLY_MAX) if res["ok"] else ""
+        if reply and not grounded(reply, text + (doc.get("description") or "")):
+            dropped.append("the reply stated a figure the profile does not hold; it is not shown")
+            reply = ""
+        with self.session.change() as d:
+            for k, u in checked.items():
+                d["sources"][k]["understanding"] = u
+            d["understood_at"] = S.now()
+            d["confirmed"].pop("explain", None)
+            d["plan"] = {}
+            d.setdefault("dropped", {})["understand"] = dropped
+            d["last_agent"] = {"task": "understand", "dir": res["dir"], "ok": res["ok"], "error": res["error"],
+                               "seconds": round(res["seconds"], 1)}
+        if not res["ok"]:
+            self.session.say("system", "I could not put what I read into words this time ("
+                             + (res["error"] if "too long" in res["error"] or "stopped" in res["error"]
+                                else "the part that writes the words did not finish")
+                             + "). On the right is what the files themselves show. You can correct each line, or send "
+                               "your description again.")
+            return ""
+        n = len(checked)
+        self.session.say("system", reply or (f"Thank you. I read all {n} sources. On the right is what I understood. "
+                                             "Correct anything that is wrong." if not correction else
+                                             "I changed it. Check the line on the right."))
+        return ""
+
+    def describe(self, text: str) -> None:
+        """The person's own words about the business (the first time: the data is profiled and read
+        back; later messages are added to what they said and read again)."""
+        self._need_free()
+        text = str(text or "").strip()
+        if not text:
+            raise Refused("Type a few words about your business and this data first.")
+        if len(text) > SAID_MAX:
+            raise Refused(f"That is long ({len(text):,} characters). Keep it under {SAID_MAX:,}.")
+        doc = self.doc()
+        if not doc.get("sources"):
+            raise Refused("Connect a folder with data I can read first.")
+        if doc["step"] == S.CONNECT:
+            self.to_explain(quiet=True)
+        self.session.say("me", text)
+        self.note("Explain", "Described the business", text)
+        first = not doc.get("understood_at")
+        with self.session.change() as d:
+            d["description"] = (d.get("description") or "") + ("\n" if d.get("description") else "") + text
+            d["step"] = max(d["step"], S.EXPLAIN)
+        self._work("understand", lambda: self._understand(None if first else {"source": None, "text": text}))
+
+    def correct(self, key: str, text: str) -> None:
+        """A correction of one source's line, typed by the person."""
+        self._need_free()
+        doc = self.doc()
+        text = str(text or "").strip()
+        if key not in doc.get("sources", {}) or not doc["sources"][key].get("understanding"):
+            raise Refused("There is no such source to correct.")
+        if not text:
+            raise Refused("Type what is wrong, in your own words.")
+        if len(text) > 1000:
+            raise Refused("Keep a correction under 1,000 characters.")
+        name = doc["sources"][key]["understanding"]["name"]
+        self.session.say("me", f"About {name}: {text}")
+        self.note("Explain", f"Corrected what was understood about {name}", text)
+        self._work("understand", lambda: self._understand({"source": key, "text": text}))
+
+    def confirm_explain(self) -> None:
+        """The person says what was understood is right. The plan (what to build, what to be told
+        about) is then worked out."""
+        self._need_free()
+        doc = self.doc()
+        if not doc.get("understood_at"):
+            raise Refused("Describe your business first, so that I can read the data back to you.")
+        self.note("Explain", "Confirmed what was understood",
+                  {k: {x: s["understanding"].get(x) for x in ("name", "row", "key")} for k, s in doc["sources"].items()},
+                  "confirmation")
+        with self.session.change() as d:
+            d["confirmed"]["explain"] = S.now()
+            d["step"] = S.DECIDE
+            if not d.get("decisions"):
+                d["decisions"] = D.defaults()
+        if not (doc.get("plan") or {}).get("tables"):
+            self._work("plan", self._plan)
+
+    def _plan(self) -> str:
+        from ..dashboard.jobs import GenConfig, existing_pipeline_ids
+        doc = self.doc()
+        text = (S.folder(self.ws) / "profile.md").read_text()
+        with self.session.change() as d:
+            d["agent_sessions"] = int(d.get("agent_sessions") or 0) + 1
+        res = A.run(self.agent, "plan", self._context(text, doc))
+        taken = existing_pipeline_ids(GenConfig.from_workspace(self.ws))
+        from ..runtime.storage import open_storage
+        try:
+            st = open_storage(self.ws.warehouse)
+            taken |= set(st.tables()) if st.exists() else set()
+        except Exception:                                 # noqa: BLE001
+            pass
+        plan, dropped = A.check_plan(res["answer"] or {}, doc["sources"], taken)
+        samples = {k: s.get("sample") or SV.sample(self.ws.data_root, s, self.ws.restricted_files)
+                   for k, s in doc["sources"].items()}
+        reply = A._one_line((res["answer"] or {}).get("reply"), REPLY_MAX) if res["ok"] else ""
+        if reply and not grounded(reply, text + (doc.get("description") or "")):
+            reply = ""
+        with self.session.change() as d:
+            d["plan"] = {**plan, "samples": samples, "planned_at": S.now(), "ok": bool(res["ok"] and plan["tables"]),
+                         "error": res["error"]}
+            d.setdefault("dropped", {})["plan"] = dropped
+            d["decisions"]["alerts"] = {a["rule"]["id"]: True for a in plan["alerts"]}
+            d["last_agent"] = {"task": "plan", "dir": res["dir"], "ok": res["ok"], "error": res["error"],
+                               "seconds": round(res["seconds"], 1)}
+        if not plan["tables"]:
+            self.session.say("system", "I could not work out which tables to build this time. Use “Try again” on the "
+                                       "right; nothing was changed.")
+            return ""
+        n = len(plan["tables"])
+        self.session.say("system", reply or f"I propose {n} ready-to-use table{'s' if n != 1 else ''}. Make your "
+                                            "decisions on the left; what will be built is on the right.")
+        return ""
+
+    def plan_again(self) -> None:
+        self._need_free()
+        if not self.doc().get("confirmed", {}).get("explain"):
+            raise Refused("Confirm what I understood first.")
+        self.note("Preview", "Asked for the proposed tables to be worked out again", "")
+        self._work("plan", self._plan)
+
+    # ------------------------------------------------------------------ step 3: decide
+    def decide(self, given: dict) -> None:
+        self._need_free()
+        doc = self.doc()
+        if not doc.get("confirmed", {}).get("explain"):
+            raise Refused("Confirm what I understood first.")
+        names = {k: {"name": s["understanding"]["name"]} for k, s in doc["sources"].items() if s.get("understanding")}
+        d, bad = D.clean(given, names, (doc.get("plan") or {}).get("alerts") or [])
+        if bad:
+            raise Refused(" ".join(bad))
+        self.note("Decide", "Decided", D.in_words(d, names, (doc.get("plan") or {}).get("alerts") or []), "confirmation")
+        with self.session.change() as x:
+            x["decisions"] = d
+            x["confirmed"]["decide"] = S.now()
+            x["step"] = S.PREVIEW
+
+    def keep_draft(self, given: dict) -> None:
+        """What the person has ticked so far, kept (not confirmed, not recorded) while they change
+        something else on the same screen. What is not a valid answer is left as it was."""
+        doc = self.doc()
+        names = {k: {"name": (s.get("understanding") or {}).get("name")} for k, s in doc["sources"].items()}
+        d, bad = D.clean(given, names, (doc.get("plan") or {}).get("alerts") or [])
+        if not bad:
+            with self.session.change() as x:
+                x["decisions"] = d
+
+    # ------------------------------------------------------------------ step 4: preview
+    def edit_table(self, table_id: str, keep: bool | None = None, name: str | None = None) -> None:
+        """Drop (or take back) a proposed table, or rename it."""
+        self._need_free()
+        with self.session.change() as doc:
+            t = next((x for x in (doc.get("plan") or {}).get("tables") or [] if x["id"] == table_id), None)
+            if t is None:
+                raise Refused("There is no such proposed table.")
+            if name is not None:
+                new = A._one_line(name, 60)
+                if not new:
+                    raise Refused("Type the name the table should have.")
+                if any(x["name"].lower() == new.lower() for x in doc["plan"]["tables"] if x is not t):
+                    raise Refused("Another proposed table has that name already.")
+                old, t["name"] = t["name"], new
+                what, value = f"Renamed the proposed table {old}", new
+            else:
+                t["kept"] = bool(keep)
+                what, value = (f"{'Kept' if keep else 'Dropped'} the proposed table {t['name']}"), ""
+        self.note("Preview", what, value)
+
+    def confirm_build(self) -> None:
+        """The one confirmation after which things are built and settings are set."""
+        from . import build as B
+        self._need_free()
+        doc = self.doc()
+        kept = [t for t in (doc.get("plan") or {}).get("tables") or [] if t.get("kept")]
+        if not doc.get("confirmed", {}).get("decide"):
+            raise Refused("Make your decisions first.")
+        if not kept:
+            raise Refused("Keep at least one table to build.")
+        if self.jobs is None:
+            raise Refused("Building needs the running system (`pa up`).")
+        self.note("Build", "Confirmed: build these tables with these decisions",
+                  {"tables": [t["name"] for t in kept]}, "confirmation")
+        with self.session.change() as d:
+            d["confirmed"]["build"] = S.now()
+            d["step"] = S.BUILD
+            d["build"] = B.fresh(kept)
+        self.session.say("system", f"Building {len(kept)} table{'s' if len(kept) != 1 else ''} now. Each is built and "
+                                   "checked in the test area first. You can leave this page; I carry on.")
+        self._build()
+
+    def _build(self) -> None:
+        from . import build as B
+        if not self.background:
+            return B.run(self)
+        t = threading.Thread(target=B.run, args=(self,), name="setup-build", daemon=True)
+        self.threads.append(t)
+        t.start()
+
+    def retry(self, table_id: str) -> None:
+        """Try a table that failed once more (a new attempt of the same request)."""
+        from . import build as B
+        self._need_free()
+        with self.session.change() as doc:
+            t = (doc.get("build") or {}).get("tables", {}).get(table_id)
+            if t is None or t["status"] != "failed":
+                raise Refused("That table is not waiting to be tried again.")
+            t.update(status="waiting", error="", said="Waiting to be tried again.", can=[])
+            doc["build"]["status"] = "running"
+            doc["build"]["finished_at"] = None
+        self.note("Build", f"Asked to try the table {table_id} again", "")
+        self._build()
+
+    def resume(self) -> bool:
+        """After a restart of the service: a build that was running goes on with the tables that
+        are not built yet. Returns whether one was resumed."""
+        doc = self.doc()
+        b = doc.get("build") or {}
+        if b.get("status") != "running" or self.jobs is None:
+            if (doc.get("work") or {}).get("status") == "running":      # an agent session died with the service
+                with self.session.change() as d:
+                    d["work"] = {**d["work"], "status": "failed", "error": "the system was restarted while I was reading"}
+            return False
+        with self.session.change() as d:
+            for t in d["build"]["tables"].values():
+                if t["status"] == "running":
+                    t.update(status="waiting", said="Waiting: the system was restarted.")
+        self._build()
+        return True
+
+    def wait(self, timeout: float = 600) -> None:
+        for t in list(self.threads):
+            t.join(timeout)

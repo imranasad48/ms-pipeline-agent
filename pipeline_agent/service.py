@@ -736,6 +736,30 @@ class Service:
             self.worker.recover()
         info = {"pid": os.getpid(), "port": self.port, "workspace": str(self.ws.root), "started_at": self.started_at}
         self.ws.service_file.write_text(json.dumps(info))
+        if background:
+            try:                                          # a build the last service was in the middle of goes on
+                if self.setup_flow().resume():
+                    self.log("setup: the build that was under way goes on")
+            except Exception as ex:                       # noqa: BLE001
+                self.log(f"setup: the build under way was not resumed ({type(ex).__name__}: {ex})")
+
+    # ------------------------------------------------------------------ the setup conversation
+    setup_agent_argv = None                # a test puts a stand-in for the setup agent here
+    restart_requested = False
+
+    def setup_flow(self):
+        """The setup conversation of this workspace (setup/flow.py), one per service."""
+        if getattr(self, "_setup", None) is None:
+            from .setup.flow import Setup
+            self._setup = Setup(self.ws, jobs=self.jobs, service=self, agent_argv=self.setup_agent_argv)
+        return self._setup
+
+    def request_restart(self) -> None:
+        """Stop serving so that the process starts again with what workspace.yaml says now (a new
+        data folder or storage is read by a fresh service only). ``run_service`` does the restart."""
+        self.restart_requested = True
+        if self.srv is not None:
+            threading.Thread(target=self.srv.shutdown, name="restart", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -798,6 +822,14 @@ def run_service(ws, port: int | None = None, log=print) -> int:
     finally:
         svc.stop()
         log("service stopped")
+    if svc.restart_requested:                             # the same process, started again: same pid, same terminal
+        import sys
+        log("service: starting again to read the workspace's new settings")
+        repo = str(Path(__file__).resolve().parent.parent)
+        os.environ["PYTHONPATH"] = repo + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
+        os.environ["PYTHONUNBUFFERED"] = "1"
+        os.execv(sys.executable, [sys.executable, "-m", "pipeline_agent", "--workspace", str(ws.root), "up",
+                                  "--service-only", "--port", str(svc.port)])
     return 0
 
 

@@ -70,8 +70,8 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False) ->
                 f'<div class="note">{e(", ".join(s["name"] for s in items))}</div></div>'
                 f'<span class="{"warn" if bad else "good"}">{"Needs a look" if bad else "Connected"}</span></div>')
     sources = U.card("Sources", (src or '<p class="empty">No source is set up yet.</p>')
-                     + '<p class="note">Open a source under <a href="/data">Data</a> to see what arrives and when. Adding a '
-                       "source from here is not available yet.</p>"
+                     + '<p class="note">Open a source under <a href="/data">Data</a> to see what arrives and when. New data '
+                       'is added with <a href="#start-again">the setup conversation</a>.</p>'
                      + U.for_engineers('<p>A new pipeline, with its sources, is described at <a href="/new">New pipeline</a>.</p>', eng),
                      lead="Where your data comes from.", hid="sources")
 
@@ -121,8 +121,11 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False) ->
     gov = U.card("Rules and decisions", '<p>What the system does for each kind of problem, and the record of who decided '
                  'what, live under Governance.</p><a href="/governance" style="font-size:13px;font-weight:500">Open Governance</a>',
                  size="small")
+    again = U.card("Start again", '<p>Run the setup conversation again to add a new area of the business.</p>'
+                   '<form method="post" action="/setup/open" style="margin:0"><button class="btn" type="submit">'
+                   "Open the setup conversation</button></form>", size="small", hid="start-again")
     body = (U.heading("Settings", "Where your data comes from, where it goes, and how you are told.")
-            + f'<div class="cols"><div class="main">{sources}{storage}{viz}</div><aside class="side">{told}{people}{gov}</aside></div>')
+            + f'<div class="cols"><div class="main">{sources}{storage}{viz}</div><aside class="side">{told}{people}{gov}{again}</aside></div>')
     return U.page("Settings", "settings", body, eng, "/settings", flash, flash_error, w.now)
 
 
