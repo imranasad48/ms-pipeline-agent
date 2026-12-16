@@ -409,3 +409,16 @@ validation_checks:
   Ordering and series time columns hold ISO timestamps.
 
 The validator never opens files matching the workspace's `restricted_files`.
+
+## Friendly names and meanings
+
+`contracts/shared/names.yaml` holds what a person calls each source, ready-to-use table and column:
+a short `name`, a one-line `meaning`, one line on what a `row` is, and per column a `name` and a
+`meaning` (pipeline_agent/names.py). The plain pages and the notices use them in place of ids; the
+engineer view keeps the ids. `pa names show | validate | apply --file F` and `pa contracts validate
+--all` check them against the contracts (every id must be declared, every text one short line), and
+`pa dbt sync` copies them into the workspace's dbt project as descriptions.
+
+They are words only. The file is beside the contracts and not inside one because a contract's bytes
+decide whether a table is built again; nothing that loads, checks or detects reads the names, and
+the dbt project's fingerprint is taken before the descriptions are written (tests/test_names.py).

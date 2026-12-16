@@ -92,8 +92,20 @@ def _obs(inc: dict) -> dict:
         return {}
 
 
-def seen(inc: dict) -> str:
-    """What was seen, in one or two sentences."""
+def column_word(inc: dict, col: str, names=None) -> str:
+    """A column as a person calls it: the workspace's friendly name where it gives one
+    (pipeline_agent/names.py), else the column's id."""
+    if not names or not col:
+        return col
+    sid = str(inc.get("source_id") or "")
+    if sid.startswith("warehouse."):
+        return names.column("table", sid.split(".", 1)[1], col) or col
+    return names.column("source", sid, col) or names.column_anywhere(col, sources=[sid] if sid in names.sources else ()) or col
+
+
+def seen(inc: dict, names=None) -> str:
+    """What was seen, in one or two sentences. ``names``: the workspace's friendly names; a column
+    is then called by its name instead of its id."""
     k, col = kind_of(inc["check_id"]), column_of(inc["check_id"])
     obs = _obs(inc)
     if k == "person.report":
@@ -105,7 +117,9 @@ def seen(inc: dict) -> str:
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
     if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": said as words
         old, new = col.split("->", 1)
-        col = f"“{old}” now arrives as “{new}”"
+        col = f"“{column_word(inc, old, names)}” now arrives as “{new}”"
+    else:
+        col = column_word(inc, col, names)
     text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")
     text = text.replace("{col}", col or "a column")
     n = next((obs[x] for x in ("failing_rows", "rows_affected", "count", "affected_rows", "n_bad", "bad_rows")
@@ -213,16 +227,17 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
             "means": unchanged + " The next load tries again.", "checks": [], "raw": raw}
 
 
-def said(inc: dict, table: str | None = None) -> str:
+def said(inc: dict, table: str | None = None, names=None) -> str:
     """What was seen, for the everyday pages: ``seen``, except that a failed load is told by what
     happened, never by the warehouse's own error text (that is for engineers)."""
     f = load_failure(inc, table)
-    return f["what"] if f else seen(inc)
+    return f["what"] if f else seen(inc, names)
 
 
-def where(inc: dict) -> str:
+def where(inc: dict, names=None) -> str:
     per = inc.get("period") or "-"
-    return f"{inc.get('source_id', '')}" + (f", {per}" if per != "-" else "")
+    sid = str(inc.get("source_id", ""))
+    return ((names.name("source", sid) if names else "") or sid) + (f", {per}" if per != "-" else "")
 
 
 def handled(inc: dict) -> tuple[str, str]:

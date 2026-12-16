@@ -701,10 +701,73 @@ def cmd_contracts(a) -> int:
         print(ln)
     for w in warnings:
         print(f"WARNING {w}")
+    if a.all:
+        from . import names as N
+        try:
+            import yaml as _yaml
+            doc = _yaml.safe_load(N.path(ws.contracts).read_text()) if N.path(ws.contracts).is_file() else None
+            bad = N.validate(doc, ws.contracts)
+        except Exception as ex:                                # noqa: BLE001
+            bad = [f"the file cannot be read ({type(ex).__name__}: {ex})"]
+        errors = list(errors) + [f"names: {m}" for m in bad]
+        n = N.counts(doc or {})
+        print(f"names: {n['sources']} source(s), {n['tables']} table(s), {n['columns']} column(s) have friendly names"
+              + ("" if not bad else f"; {len(bad)} problem(s)"))
     for e in errors:
         print(f"ERROR   {e}")
     print(f"\n{'INVALID' if errors else 'VALID'}: {len(errors)} error(s), {len(warnings)} warning(s)")
     return 1 if errors else 0
+
+
+def cmd_names(a) -> int:
+    """Friendly names and meanings (names.py): show them, check them, or apply a file of them."""
+    import yaml as _yaml
+    from . import names as N
+    from .healing.proposals import decision_record
+    ws = _ws(a)
+    if a.action == "apply":
+        if not a.file:
+            print("give the file: pa names apply --file <names.yaml>")
+            return 2
+        try:
+            new = _yaml.safe_load(Path(a.file).expanduser().read_text()) or {}
+        except (OSError, _yaml.YAMLError) as ex:
+            print(f"the file could not be read: {ex}")
+            return 1
+        doc = new if a.replace else N.merged(N.load(ws.contracts).doc(), new)
+        try:
+            N.save(ws.contracts, doc, decision_record("cli", ws.user))
+        except N.NamesError as ex:
+            print("not saved:\n  " + "\n  ".join(ex.errors))
+            return 1
+        n = N.counts(N.load(ws.contracts).doc())
+        print(f"saved: {n['sources']} source(s), {n['tables']} table(s), {n['columns']} column(s) have friendly names "
+              f"({N.path(ws.contracts)}). Words only: no table, check or detection result depends on them.")
+        from .dbt import workspace as DW
+        if DW.pipelines(ws) or DW.folder(ws).exists():
+            DW.sync(ws)
+        return 0
+    try:
+        doc = _yaml.safe_load(N.path(ws.contracts).read_text()) if N.path(ws.contracts).is_file() else None
+    except _yaml.YAMLError as ex:
+        print(f"{N.path(ws.contracts)} cannot be read: {ex}")
+        return 1
+    if a.action == "validate":
+        bad = N.validate(doc, ws.contracts)
+        for m in bad:
+            print(f"ERROR   {m}")
+        print(f"{'INVALID' if bad else 'VALID'}: {len(bad)} problem(s)")
+        return 1 if bad else 0
+    words, known = N.Names(doc), N.declared(ws.contracts)
+    for section, kind in (("sources", "source"), ("tables", "table")):
+        print(f"{section}:")
+        for ident, cols in sorted(known[section].items()):
+            named = sum(1 for c in (cols or ()) if words.column(kind, ident, c))
+            print(f"  {ident:<34} {words.name(kind, ident) or '(no name)':<34} "
+                  + (f"{named} of {len(cols)} columns named" if cols is not None else "columns not listed by its contract"))
+            if a.verbose and words.meaning(kind, ident):
+                print(f"      {words.meaning(kind, ident)} {words.row(kind, ident)}")
+    return 0
 
 
 def cmd_learn(a) -> int:
@@ -1027,6 +1090,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("id", nargs="?", help="a pipeline (contract) id or a source id")
     p.add_argument("--all", action="store_true")
     p.set_defaults(fn=cmd_contracts)
+    p = sub.add_parser("names", help="friendly names and meanings of sources, tables and columns (words only)")
+    p.add_argument("action", choices=["show", "validate", "apply"], nargs="?", default="show")
+    p.add_argument("--file", help="apply: a names file (sources/tables: name, meaning, row, columns)")
+    p.add_argument("--replace", action="store_true", help="apply: the file is the whole set (default: put over what is there)")
+    p.add_argument("--verbose", action="store_true")
+    p.set_defaults(fn=cmd_names)
     p = sub.add_parser("learn", help="learn every value detection needs from the workspace's data history")
     p.add_argument("--source", action="append", help="only this source id (repeatable)")
     p.add_argument("--dry-run", action="store_true")

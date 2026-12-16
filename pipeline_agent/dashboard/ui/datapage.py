@@ -112,6 +112,12 @@ def _changes_card(w: M.World, items: list, what: str) -> str:
                   '<a href="/activity" style="font-size:13px;font-weight:500">See all activity</a>', size="small")
 
 
+def _column_cell(name: str, meaning: str, column: str, eng: bool):
+    """A column as a person calls it, with what it means beneath; its id only in the engineer view."""
+    return U.Raw(f"{e(name)}" + (f'<div class="note" style="font-weight:400">{e(meaning)}</div>' if meaning else "")
+                 + (f'<div class="note" style="font-weight:400"><code>{e(column)}</code></div>' if eng and name != column else ""))
+
+
 # ------------------------------------------------------------------ pages
 def render(w: M.World, eng: bool) -> str:
     body = (U.heading("Your data", "Every table the system keeps, from what arrives to what you use.")
@@ -131,7 +137,8 @@ def render_table(w: M.World, table: str, eng: bool) -> str | None:
     for col, typ in st.get("columns") or []:
         checks = by_col.get(col, [])
         word, tone = _status(checks, result)
-        rows.append([W.name(col), W.type_word(typ),
+        rows.append([_column_cell(w.column_name("table", t["table"], col), w.column_meaning("table", t["table"], col), col, eng),
+                     W.type_word(typ),
                      U.Raw("<br>".join(e(_sentence(c.get("description") or c.get("type"))) for c in checks) or "&mdash;"),
                      (word, tone)])
     passed, total = t["checks"]
@@ -164,8 +171,9 @@ def render_table(w: M.World, table: str, eng: bool) -> str | None:
             + f'<p><a href="/health/storage?pipeline={quote(t["pipeline_id"])}">Row counts per load</a> &middot; '
               f'<a href="/health/quality?pipeline={quote(t["pipeline_id"])}">check results per run</a> &middot; '
               f'<a href="/governance?open={quote(t["pipeline_id"])}#contract-{quote(t["pipeline_id"])}">the contract</a></p>')
+    said = " ".join(x for x in (w.names.meaning("table", t["table"]), w.names.row("table", t["table"])) if x)
     head = (f'<div class="cardhead"><div><h2 style="font-size:20px;margin:0 0 2px">{e(t["name"])}</h2>'
-            f'<div class="lead" style="font-size:14px;color:var(--muted)">{e(_first_sentences(t["brief"]))}</div></div>'
+            f'<div class="lead" style="font-size:14px;color:var(--muted)">{e(said or _first_sentences(t["brief"]))}</div></div>'
             f'<div class="{W.tone(t["state"])}" style="font-size:14px">{e(t["state"].capitalize())}'
             + (f'<div class="note" style="font-weight:400">{e(t["why"])}</div>' if t["why"] else "") + "</div></div>")
     main = ('<section class="card" style="flex:999 1 620px">' + head + tiles
@@ -203,7 +211,9 @@ def render_source(w: M.World, sid: str, eng: bool) -> str | None:
     used = '<div class="flow">' + "".join(
         f'<a class="step" style="color:inherit;text-decoration:none" href="/data/{quote(t["table"])}">{e(t["name"])}</a>'
         for t in feeds) + "</div>" if feeds else '<p class="empty">No table is built from it yet.</p>'
-    cols = [[W.name(col), W.type_word(typ)] for col, typ in (getattr(spec, "expected_schema", None) or {}).items()]
+    cols = [[_column_cell(w.column_name("source", sid, col), w.names.column_meaning("source", sid, col), col, eng), W.type_word(typ)]
+            for col, typ in (getattr(spec, "expected_schema", None) or {}).items()]
+    said = " ".join(x for x in (w.names.meaning("source", sid), w.names.row("source", sid)) if x)
     cl = next((x for x in w.cleaned if x["source_id"] == sid), None)
     cleaned = ""
     if cl:
@@ -220,7 +230,7 @@ def render_source(w: M.World, sid: str, eng: bool) -> str | None:
                     f'<p><a href="/health/ingestion?source={quote(sid)}">Arrival of every file</a> &middot; '
                     f'<a href="/health/files?source={quote(sid)}">the files</a></p>')
     head = (f'<div class="cardhead"><div><h2 style="font-size:20px;margin:0 0 2px">{e(s["name"])}</h2>'
-            f'<div class="lead" style="font-size:14px;color:var(--muted)">Arrives {e(str(s.get("schedule") or W.cadence(s["cadence"])))}.</div></div>'
+            f'<div class="lead" style="font-size:14px;color:var(--muted)">{e(said + " " if said else "")}Arrives {e(str(s.get("schedule") or W.cadence(s["cadence"])))}.</div></div>'
             f'<div class="{W.tone(s["state"])}" style="font-size:14px">{e(s["state"].capitalize())}</div></div>')
     main = ('<section class="card" style="flex:999 1 620px">' + head + tiles + '<div class="cap">Used to build</div>' + used
             + cleaned + '<div class="cap">What is in it</div>'

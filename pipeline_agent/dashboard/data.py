@@ -398,7 +398,8 @@ def summarize_audit(rows: list[dict]) -> dict:
 def load_feed(paths: Paths) -> list:
     """The "handled automatically" feed (pipeline_agent/feed.py), newest first."""
     from .. import feed
-    return feed.entries(paths.incidents, paths.warehouse)
+    from .. import names as N
+    return feed.entries(paths.incidents, paths.warehouse, names=N.load(paths.manifests))
 
 
 def load_business(paths: Paths) -> dict:

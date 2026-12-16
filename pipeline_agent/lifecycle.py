@@ -679,7 +679,9 @@ class Lifecycle:
         from . import plain as P
         payload = {"trigger": NOTICE, "why": why, "did": did, **more}
         if inc is not None:
-            payload.update(title=P.name(inc["check_id"]), seen=P.seen(inc), where=P.where(inc),
+            from . import names as N
+            words = N.load(self.contracts_dir)
+            payload.update(title=P.name(inc["check_id"]), seen=P.seen(inc, words), where=P.where(inc, words),
                            pipeline_id=inc["pipeline_id"], incident_id=inc["incident_id"],
                            link=f"/incident/{inc['incident_id']}", incidents=[])
         return self.store.add_alert_intent(f"notice:{key}", occurrence, "notice", NOTICE, payload)

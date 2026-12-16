@@ -58,11 +58,16 @@ def collect(ws, store) -> dict:
             out[section]["earlier"] += 1
         else:
             out[section]["new"].append({"key": key, "text": text, "link": link})
-    for x in F.entries(ws.incidents_db, ws.warehouse, limit=5000):
+    from . import names as N
+    words = N.load(ws.contracts)
+
+    def called(kind, ident):
+        return words.name(kind, ident) or ident
+    for x in F.entries(ws.incidents_db, ws.warehouse, limit=5000, names=words):
         if x["type"] == "quarantine":
             add("set_aside", x["key"], f"{x['seen']} {x['effect']}", x["link"])
         else:
-            where = ", ".join(v for v in (x["pipeline_id"], x["source_id"], x["period"]) if v and v != "-")
+            where = ", ".join(v for v in (x["pipeline_id"], called("source", x["source_id"]), x["period"]) if v and v != "-")
             add("handled", x["key"], f"{x['title']} ({where}). {x['seen']} {x['why']} {x['effect']}", x["link"])
     for a in B.alerts(ws.incidents_db, status="open", limit=100000):
         add("business", f"ba:{a['alert_id']}", f"{a['rule_name']}: {a['message']}", "/business")
@@ -73,7 +78,7 @@ def collect(ws, store) -> dict:
         link = (f"/proposal/{inc['proposal_id']}" if inc["status"] == S.PROPOSAL_READY and inc.get("proposal_id")
                 else "/incidents")
         add("waiting", f"wait:{inc['incident_id']}:{inc['occurrence']}:{inc['status']}",
-            f"{P.name(inc['check_id'])} ({inc['pipeline_id']}, {P.where(inc)}): {P.state(inc)}. {P.seen(inc)}", link)
+            f"{P.name(inc['check_id'])} ({inc['pipeline_id']}, {P.where(inc, words)}): {P.state(inc)}. {P.seen(inc, words)}", link)
     return out
 
 

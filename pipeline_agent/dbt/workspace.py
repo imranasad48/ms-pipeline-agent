@@ -67,7 +67,12 @@ def sync(ws, log=print) -> dict:
         (d / RECORD).write_text(json.dumps(doc, indent=1, sort_keys=True))
     else:
         (d / RECORD).write_text(json.dumps({**doc, "written_at": before["written_at"]}, indent=1, sort_keys=True))
-    log(f"dbt: {d}: {len(good)} pipeline(s), {doc['tests']} test(s)" + (", changed" if changed else ", unchanged"))
+    # the workspace's friendly names as descriptions, for a person who reads the project. Written after
+    # the fingerprint was taken: words are not part of what a build depends on (pipeline_agent/names.py)
+    from .. import names as N
+    described = N.describe_project(d, N.load(ws.contracts))
+    log(f"dbt: {d}: {len(good)} pipeline(s), {doc['tests']} test(s)" + (", changed" if changed else ", unchanged")
+        + (f", {described} description(s) from the workspace's names" if described else ""))
     for m in bad:
         log(f"dbt: left out: {m}")
     return {"pipelines": sorted(good), "changed": changed, "fingerprint": doc["fingerprint"], "problems": bad}

@@ -95,21 +95,38 @@ class World:
         return load_contracts(self.paths.manifests)
 
     def _names(self) -> None:
-        """What each source and table is called: the workspace's own title where it gives one."""
-        self.titles = {}
-        for c in self.contracts.values():
-            dest = c.get("destination") or {}
-            if isinstance(dest, dict) and dest.get("table"):
-                self.titles[("table", dest["table"])] = dest.get("title") or dest.get("name")
-            for s in c.get("sources") or []:
-                if isinstance(s, dict) and s.get("id"):
-                    self.titles[("source", s["id"])] = s.get("title") or s.get("name")
+        """What each source, table and column is called: the workspace's own friendly names
+        (pipeline_agent/names.py) where it gives them; otherwise the id shown as words."""
+        from ... import names as N
+        self.names = _safe(lambda: N.load(self.paths.manifests), N.Names())
 
     def source_name(self, sid: str) -> str:
-        return W.name(sid, self.titles.get(("source", sid)))
+        return W.name(sid, self.names.name("source", sid))
 
     def table_name(self, table: str) -> str:
-        return W.name(table, self.titles.get(("table", table)))
+        return W.name(table, self.names.name("table", table))
+
+    def column_name(self, kind: str, ident: str, column: str) -> str:
+        """A column of a source (``kind`` "source") or of a ready-to-use table ("table"). A table's
+        column that has no words of its own takes those of the source column it carries, when the
+        sources the table is built from agree on them."""
+        own = self.names.column(kind, ident, column)
+        if not own and kind == "table":
+            t = self.table(ident) if hasattr(self, "tables") else None
+            own = self.names.column_anywhere(column, sources=(t or {}).get("sources") or ()) if t else ""
+        return W.name(column, own)
+
+    def column_meaning(self, kind: str, ident: str, column: str) -> str:
+        own = self.names.column_meaning(kind, ident, column)
+        if not own and kind == "table":
+            t = self.table(ident) if hasattr(self, "tables") else None
+            found = {self.names.column_meaning("source", s, column) for s in (t or {}).get("sources") or ()} - {""}
+            own = found.pop() if len(found) == 1 else ""
+        return own
+
+    def said(self, inc: dict) -> str:
+        """What was seen, in this workspace's own words."""
+        return P.said(inc, self.where(inc), self.names)
 
     def pipeline_table(self, pid: str) -> str:
         p = self.by_pid.get(pid)
@@ -138,7 +155,7 @@ class World:
             out.append({"key": "proposal:" + r["proposal_id"], "kind": "set_aside_proposal" if contain else "fix",
                         "title": ("A rule to set rows aside is ready for your approval" if contain
                                   else "A fix is ready for your approval"),
-                        "text": f"{P.said(inc, self.where(inc))} Found in {self.where(inc)}. "
+                        "text": f"{self.said(inc)} Found in {self.where(inc)}. "
                                 + ("I tested the rule in the test area: the good rows load and the others are kept for you."
                                    if contain else "I tested a fix in the test area and it passed every check."),
                         "at": r.get("created_at") or inc.get("detected_at"), "pipeline_id": r.get("pipeline_id"),
@@ -157,15 +174,15 @@ class World:
                 str(inc.get("status")) in ("escalated", "heal_failed")
             if not waits:
                 continue
-            col = P.column_of(inc["check_id"])
+            col = P.column_word(inc, P.column_of(inc["check_id"]), self.names)
             kind = choices[0][1] if choices else ("hold" if hold else "stuck")
             title = {"column": f"A new column appeared in {self.where(inc)}",
                      "set_aside": f"Rows were set aside in {self.where(inc)}",
                      "table": f"{self.where(inc)} was changed outside a load",
                      "reported": f"A problem was reported in {self.where(inc)}"}.get(kind, f"{P.name(inc['check_id'])}: {self.where(inc)}")
             text = {"column": f"It is called {col}. Your tables keep loading as before until you decide.",
-                    "set_aside": P.said(inc, self.where(inc)) + " The good rows loaded; these are kept until you say whether they are bad or real.",
-                    }.get(kind, P.said(inc, self.where(inc)))
+                    "set_aside": self.said(inc) + " The good rows loaded; these are kept until you say whether they are bad or real.",
+                    }.get(kind, self.said(inc))
             if hold is not None:
                 text += f" {self.table_name(self.pipeline_table(hold[0]))} is on hold: it keeps what it had until you decide."
             elif kind == "stuck":
