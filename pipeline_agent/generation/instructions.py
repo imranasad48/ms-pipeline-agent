@@ -54,8 +54,8 @@ The SOURCE PROFILE below was measured from the files. Use it:
     reference columns and the columns the TASK cannot do without;
   - ranges: decide per numeric column what an unusual value would mean. A learned range
     (`learn: true`) flags every value outside the history's spread:
-      * amounts, prices, counts, quantities, and columns about the health of the source itself (an
-        instrument's battery or signal, sequence counters, sizes): `learn: true`, because an
+      * amounts, prices, counts, quantities, and columns about the health of the source itself (a
+        status figure the source reports about itself, sequence counters, sizes): `learn: true`, because an
         unusual value there means the data or the source is failing;
       * a measurement of the subject the data exists to watch (a reading the business monitors for
         excursions, a duration, a delay) can be extreme because something really happened: that is
@@ -63,13 +63,13 @@ The SOURCE PROFILE below was measured from the files. Use it:
         min/max) of what that subject can reach in its setting: wide enough for real excursions, and
         tight enough that the observed values expressed in another common unit or scale fall
         outside (convert the profile's min/max to check), so a unit change is still caught;
-    plus hard bounds where the meaning demands them (a quantity cannot be negative, a percentage
+    plus hard bounds where the meaning demands them (a count cannot be negative, a percentage
     stays within 0..100);
   - closed_sets only for categories fixed by definition (types, units, currencies, flags, codes of
     a fixed list), from closed_set_candidates. NEVER an identifier: no column the profile lists
     under identifier_columns (a key, a column nearly unique within a file, a column contained in
     another source's key), no column that is a source's key, no column that is the child of a
-    reference, however few distinct values the history shows (new customers, devices and orders
+    reference, however few distinct values the history shows (new members of an identifier
     appear; the reference checks them). The validator rejects such a contract. Also not for status
     or state columns of events (a state the history has not shown yet is news, not bad data), not
     for names or free text;

@@ -186,7 +186,7 @@ HTTP_TIMEOUT = (30, 300)          # seconds to connect, and to wait for a respon
 def timed_session(credentials):
     """The HTTP session of a BigQuery client: a call that names no timeout gets HTTP_TIMEOUT. The
     client library names none for most calls, and a connection that dies without closing then
-    blocks the thread for good (brief T2: the supply-chain service's Airflow poller stopped for two
+    blocks the thread for good (brief T2: a service's Airflow poller stopped for two
     days, its thread waiting on such a read, and no failed load could have raised an incident)."""
     from google.auth.transport.requests import AuthorizedSession
 

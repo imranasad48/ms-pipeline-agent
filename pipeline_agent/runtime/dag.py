@@ -57,7 +57,7 @@ def contracts_folder():
     """The contracts folder, found without opening the workspace's storage. Every task process
     parses its DAG file first, under Airflow's import timeout (30 s); opening a BigQuery storage
     loads its client and pandas, which several tasks starting together on a busy machine did not
-    finish in time (brief T2: ten loads of the supply-chain copy failed so, at midnight)."""
+    finish in time (seen in brief T2: ten loads of one workspace failed so, at midnight)."""
     import os
     from pathlib import Path
 
