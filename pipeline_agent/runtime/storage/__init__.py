@@ -354,6 +354,12 @@ class Storage:
     def note(self, table: str | None, event: str, detail: str = "") -> None:
         """One line in the storage's log, where it keeps one."""
 
+    def awaiting_first_load(self, table: str) -> bool:
+        """True while this storage was begun empty on purpose (a workspace moved to another
+        project) and the table has not been loaded into it yet: it is "not loaded yet", which the
+        pages say, and not a table that went missing."""
+        return False
+
     def being_restored(self, table: str, within_s: float = 1800) -> bool:
         """True while this storage knows the table has gone and its reload is in hand (a storage
         whose tables expire); a caller then need not tell a person the table is missing."""

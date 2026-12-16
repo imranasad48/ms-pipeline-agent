@@ -496,10 +496,36 @@ def command(ws, action: str, backend: str | None = None, project: str | None = N
         if cfg.get("project") and cfg["project"] != project and SW.config(ws)["backend"] == "bigquery":
             print(f"this workspace is using BigQuery project {cfg['project']}: switch to local first (pa storage use local)")
             return 1
+        old = cfg.get("project")
+        moved = None
+        if old and old != project:
+            if service.service_state(ws):
+                print(f"the service is running (pid {service.service_state(ws)['pid']}): stop it with `pa down` first. "
+                      f"What this machine keeps about project {old} is set aside when the project changes.")
+                return 1
+            if SW.scopes(ws):
+                print("the test area holds unfinished tries (" + ", ".join(SW.scopes(ws)[:5]) + "): decide the open "
+                      "proposals first, or the change of project would leave them behind")
+                return 1
+            try:
+                moved = SW.change_project(ws, old, project)
+            except (OSError, ValueError) as ex:
+                print(f"not connected: {ex}")
+                return 1
         ws = SW.save(ws, bigquery={"project": project, "location": location,
                                    "live_dataset": cfg["live_dataset"], "test_dataset": cfg["test_dataset"]})
         cfg = SW.config(ws)["bigquery"]
         print(f"recorded in workspace.yaml: BigQuery project {project}, location {location}")
+        if moved:
+            print(f"  what this machine kept about project {old} ({moved['set_aside']} file(s): the run record, what "
+                  f"each table should hold, the read copies) is set aside in {ws.warehouse_dir / SW.SHELF / old}; "
+                  f"nothing in project {old} itself was touched.")
+            if moved["new"]:
+                tables = SW.await_first_loads(ws)
+                print(f"  project {project} starts with no table: {len(tables)} table(s) await their first load there, "
+                      "by each pipeline's next run, from the sources. Until then they are \"not loaded yet\", not missing.")
+            else:
+                print(f"  what was set aside for project {project} earlier is back ({moved['brought_back']} file(s)).")
         print(f"  live area   dataset {cfg['live_dataset']}")
         print(f"  test area   dataset {cfg['test_dataset']}")
         print("No key is written there. " + ("The key for this project is in the Keychain." if CR.key_summary(project)

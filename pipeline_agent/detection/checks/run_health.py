@@ -112,6 +112,11 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
         print(f"[detection] run_health skipped for {table}: {e}", file=sys.stderr)
         return []
     if not cols:
+        if store.awaiting_first_load(table):
+            # the workspace was moved to another project and this table was not loaded into it
+            # yet: the pages say "not loaded yet"; nothing went missing
+            ctx.stats.evaluate("run_health.table_awaiting_first_load")
+            return []
         if store.being_restored(table):
             # the storage removed it (an expiry) and its pipeline is loading it again: that is said
             # on the Storage page; a person is told here only if the reload does not happen

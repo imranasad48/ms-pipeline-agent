@@ -283,6 +283,60 @@ def remove_areas(ws, original) -> list:
     return gone
 
 
+# ------------------------------------------------------------------ another project
+# What this machine keeps ABOUT a project's tables: the companion files of the live area (the run
+# record, the load state, what each table should hold, the read copies) and what the service last
+# found there. None of it is true of another project.
+SHELF = "projects"
+PROJECT_STATE = ("warehouse_checks.json", "storage_keep.json", "storage_queries.json", "storage_test.json")
+
+
+def _project_files(ws) -> list:
+    out = [p for p in sorted(ws.warehouse_dir.glob("bigquery_live*")) if p.is_file()]
+    return out + [ws.state / n for n in PROJECT_STATE if (ws.state / n).is_file()]
+
+
+def change_project(ws, old: str, new: str) -> dict:
+    """The workspace leaves BigQuery project ``old`` for ``new``. What this machine keeps about
+    ``old``'s tables is set aside, whole, in <warehouse>/projects/<old>/ (connecting to ``old``
+    again brings it back), and what was set aside for ``new`` earlier is brought back. A project
+    seen for the first time starts with nothing: no run record, no expectation of any table.
+    Returns {"set_aside": n, "brought_back": n, "new": bool}. The caller has made sure nothing is
+    using the files (the workspace is on local storage and no try is unfinished)."""
+    import shutil
+    shelf = ws.warehouse_dir / SHELF
+    mine = _project_files(ws)
+    if mine:
+        dest = shelf / old
+        if dest.exists() and any(dest.iterdir()):
+            raise ValueError(f"files of project {old} are set aside already in {dest}: they are not overwritten")
+        dest.mkdir(parents=True, exist_ok=True)
+        for p in mine:
+            shutil.move(str(p), str(dest / p.name))
+    back = shelf / new
+    names = sorted(p for p in back.iterdir() if p.is_file()) if back.is_dir() else []
+    for p in names:
+        home = ws.state if p.name in PROJECT_STATE else ws.warehouse_dir
+        shutil.move(str(p), str(home / p.name))
+    if back.is_dir() and not any(back.iterdir()):
+        back.rmdir()
+    return {"set_aside": len(mine), "brought_back": len(names), "new": not names}
+
+
+def await_first_loads(ws) -> list:
+    """In the BigQuery project the workspace is connected to now, note for every pipeline's table
+    that it awaits its first load there (the storage log). Until that load, the table is "not
+    loaded yet" on the pages and no check calls it missing. Returns the tables."""
+    from . import keep
+    from .bigquery import FIRST_LOAD
+    live = storage(ws, LIVE, backend="bigquery")
+    tables = sorted(keep.destinations(ws.contracts))
+    for t in tables:
+        live.note(t, FIRST_LOAD, f"the workspace was connected to project {live.project}; the table is loaded there "
+                                 "by its pipeline's next run, from the sources")
+    return tables
+
+
 # ------------------------------------------------------------------ changing workspace.yaml
 def _write_block(ws, block: dict) -> None:
     """Replace the top-level ``storage:`` block of workspace.yaml, leaving every other line as it is."""

@@ -360,6 +360,7 @@ def api_for(project: str, dataset: str, location: str | None):
 
 
 # ------------------------------------------------------------------------------------ the backend
+FIRST_LOAD = "first load pending"     # storage log: the table was not loaded into this (new) project yet
 SHORTEST_TIME_TRAVEL_HOURS = 48      # BigQuery accepts 48 to 168 hours; 168 is its default
 
 
@@ -957,6 +958,18 @@ class BigQueryStorage(Storage):
             return [{"at": r[0], "table": r[1], "event": r[2], "detail": r[3]} for r in con.execute(
                 "SELECT at, table_name, event, detail FROM _pa_storage_log ORDER BY rowid DESC LIMIT ?", (limit,))]
         return self.copy.read(q, timeout_s=10)
+
+    def awaiting_first_load(self, table: str) -> bool:
+        if not self.companion.exists():
+            return False
+
+        def q(con):
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_storage_log'").fetchone():
+                return None
+            return con.execute("SELECT event FROM _pa_storage_log WHERE table_name=? ORDER BY rowid DESC LIMIT 1",
+                               (table,)).fetchone()
+        r = self.copy.read(q, timeout_s=10)
+        return bool(r) and r[0] == FIRST_LOAD
 
     def being_restored(self, table: str, within_s: float = 1800) -> bool:
         if not self.capabilities.tables_expire:

@@ -219,3 +219,72 @@ def test_the_storage_card_shows_the_same_facts(ws, chain, fake_project, capsys):
         assert needle in html, needle
     assert SECRET not in html
     assert CN.describe(now)["backend"] == "bigquery"
+
+
+def test_another_project_starts_empty_and_what_was_kept_about_the_first_is_set_aside(ws, chain, fake_project, capsys,
+                                                                                    monkeypatch, tmp_path):
+    """A workspace that moves to another BigQuery project: what this machine kept about the first
+    project's tables (the run record, what each table should hold, the read copies) is not true of
+    the second. It is set aside whole, the second project's tables await their first load, and no
+    check calls them missing meanwhile. Going back brings everything back."""
+    import datetime as dt
+
+    import pandas as pd
+
+    from pipeline_agent.detection.checks.context import Context
+    from pipeline_agent.detection.checks.run_health import check_warehouse
+    from pipeline_agent.detection.manifest import Manifest
+    from pipeline_agent.runtime.storage import bigquery as BQ
+    from tests.helpers import det_config
+    from tests.storage.fake_bigquery import FakeProject
+
+    other = "second-project"
+    projects = {PROJECT: fake_project, other: FakeProject(billing=False)}
+    monkeypatch.setattr(BQ, "API_FACTORY", lambda project, dataset, location: projects[project].api(project, dataset, location))
+    chain[PROJECT] = KEY
+    chain[other] = KEY.replace(PROJECT, other)
+    (ws.root / "contracts" / "orders.yaml").write_text(
+        "pipeline_id: orders\norchestration: {schedule: daily}\ndestination: {table: orders}\n")
+
+    def missing(w):
+        m = Manifest("orders", (), "orders", "", load_time_column="")
+        ctx = Context(tmp_path, w.warehouse, det_config(), now=dt.datetime(2026, 8, 15, tzinfo=dt.timezone.utc))
+        return [f.check_id for f in check_warehouse(m, dt.date(2026, 8, 14), ctx)]
+
+    pa(ws, "storage", "connect", "bigquery", "--project", PROJECT, "--location", "EU", capsys=capsys)
+    assert pa(ws, "storage", "use", "bigquery", capsys=capsys)[0] == 0
+    first = W.load(ws.root)
+    first.storage.replace_table("orders", pd.DataFrame({"id": [1, 2, 3]}))
+    (first.state / "storage_keep.json").write_text('{"of": "the first project"}')
+    kept = sorted(p.name for p in first.warehouse_dir.glob("bigquery_live*"))
+    assert kept and missing(first) == []
+
+    code, out = pa(ws, "storage", "connect", "bigquery", "--project", other, "--location", "EU", capsys=capsys)
+    assert code == 1 and "switch to local first" in out                       # never under a workspace that is using it
+    assert pa(ws, "storage", "use", "local", capsys=capsys)[0] == 0
+    code, out = pa(ws, "storage", "connect", "bigquery", "--project", other, "--location", "EU", capsys=capsys)
+    assert code == 0 and f"about project {PROJECT}" in out and "is set aside in" in out, out
+    assert "1 table(s) await their first load" in out and "not missing" in out
+    shelf = first.warehouse_dir / "projects" / PROJECT
+    assert sorted(p.name for p in shelf.iterdir()) == sorted(kept + ["storage_keep.json", "storage_test.json"])
+    assert not (first.state / "storage_keep.json").exists()
+    assert pa(ws, "storage", "use", "bigquery", capsys=capsys)[0] == 0
+
+    second = W.load(ws.root)
+    assert second.storage.project == other and second.storage.tables() == []
+    assert second.storage.awaiting_first_load("orders") and not second.storage.awaiting_first_load("another")
+    assert missing(second) == []                                              # not loaded yet: nothing went missing
+    assert len(fake_project.snapshot("pa_shop_floor_live")["orders"][1]) == 3  # the first project is as it was
+    second.storage.replace_table("orders", pd.DataFrame({"id": [9]}))
+    assert missing(second) == [] and second.storage.rows("orders")[1] == [(9,)]
+    projects[other].tamper("pa_shop_floor_live", "orders", rows_fn=lambda rows: [])
+    assert missing(W.load(ws.root)) == ["run_health.table_empty"]             # once loaded, it is judged as any table
+
+    assert pa(ws, "storage", "use", "local", capsys=capsys)[0] == 0           # and the way back
+    code, out = pa(ws, "storage", "connect", "bigquery", "--project", PROJECT, "--location", "EU", capsys=capsys)
+    assert code == 0 and f"what was set aside for project {PROJECT} earlier is back" in out, out
+    assert pa(ws, "storage", "use", "bigquery", capsys=capsys)[0] == 0
+    again = W.load(ws.root)
+    assert again.storage.rows("orders")[1] == [(1,), (2,), (3,)] and not again.storage.awaiting_first_load("orders")
+    assert (again.state / "storage_keep.json").read_text() == '{"of": "the first project"}'
+    assert (again.warehouse_dir / "projects" / other).is_dir() and not shelf.exists()
