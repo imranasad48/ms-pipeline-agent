@@ -151,6 +151,13 @@ def differences(before: dict | None, after: dict | None, path: str = "") -> list
         x, y = b.get(k), a.get(k)
         if x == y:
             continue
+        if k == "aliases" and isinstance(y, dict):          # {name it is known by: [other names it may arrive under]}
+            for col, others in y.items():
+                new = [o for o in (others if isinstance(others, list) else [others])
+                       if o not in ((x or {}).get(col) or [] if isinstance(x, dict) else [])]
+                if new:
+                    out.append(f"{_value(new)} is accepted as another name for “{col}”")
+            continue
         inner = k in ("params", "parameters")          # a check's settings: said by their own names
         word = SETTING.get(k) or W.name(k).lower()
         name = path if inner else (f"{word} of {path}" if path and k in SETTING else f"{word} in {path}" if path else word)
@@ -277,7 +284,7 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
     red = v.get("redefined_targets") or []
     non = [k for k in v.get("non_evidence") or [] if k in keys]
     if red or non:
-        out.append("Checks the fix itself rewrites are not counted as proof that it works.")
+        out.append("Rules the fix itself changes are not counted as proof that it works.")
     if any(k.startswith("detect:") and before.get(k) == after.get(k) == "fail" for k in keys):
         out.append("The delivered file itself still shows what was seen: the fix changes how the file is read, "
                    "not the file.")

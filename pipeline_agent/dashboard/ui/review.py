@@ -60,9 +60,9 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
     what = C.parts(files, table)
     rewrites = C.rewritten(red, table, w.source_name, desc)
     rules = ("" if not rewrites else
-             f"<p><b>The fix also changes {W.count(len(rewrites), 'check')} that decide{'s' if len(rewrites) == 1 else ''} "
-             "whether the data is right.</b> A check the fix changes is not counted as proof that the fix works, "
-             "so you are asked to confirm each one when you approve:</p><ul class=plain>"
+             f"<p><b>The fix also changes {W.count(len(rewrites), 'rule')} that the data is checked against.</b> "
+             "A rule the fix changes is not counted as proof that the fix works, so you are asked to confirm each "
+             "one when you approve:</p><ul class=plain>"
              + "".join(f"<li><b>{e(label)}</b>: {e('; '.join(x))}.</li>" for _, label, x in rewrites) + "</ul>")
     change = U.card(
         "What would change",
@@ -94,7 +94,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                    "rejecting is possible now.</p>")
     else:
         labels = {x[0]: x[1] for x in rewrites}
-        checks = ("<p><b>A second confirmation:</b> this fix changes " + W.count(len(need), "check")
+        checks = ("<p><b>A second confirmation:</b> this fix changes " + W.count(len(need), "rule")
                   + ". Tick each one to say you have read what changes in it:</p>"
                   + "".join(f'<label class="tick"><input type="checkbox" name="confirm_check" value="{e(x)}" required> '
                             f'{e(labels.get(x) or W.name(x))}</label>' for x in need)) if need else ""

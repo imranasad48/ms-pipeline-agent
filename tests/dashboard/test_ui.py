@@ -477,7 +477,7 @@ def test_the_review_page_says_what_the_fix_changes_how_it_was_tested_and_how_it_
     assert "A column appears under another name: “fare_eur” now arrives as “fare”." in text
     assert "Trips reads the column now delivered as “fare” as the column it knows as “fare_eur”." in text
     assert "the steps that build Trips" in text and "what Trips expects of its sources, and the checks it must pass" in text
-    assert "The fix also changes 1 check that decides whether the data is right." in text
+    assert "The fix also changes 1 rule that the data is checked against." in text
     assert "“minutes are never negative”" in text or "The check of Trips" in text
     assert "the lowest allowed value: “0” becomes “-5”" in text                   # the rewrite, said as a change
     assert "A second confirmation:" in text
@@ -485,7 +485,7 @@ def test_the_review_page_says_what_the_fix_changes_how_it_was_tested_and_how_it_
     assert re.search(r"\d+ checks ran on that copy, once without the fix and once with it\.", text)
     assert "What had to come right: building the table: did not pass before and passes with the fix." in text
     assert "No check that passed before fails with the fix." in text
-    assert "Checks the fix itself rewrites are not counted as proof that it works." in text
+    assert "Rules the fix itself changes are not counted as proof that it works." in text
     assert re.search(r"Loaded from all the files with the fix, Trips would have [\d,]+ rows; the table in use has "
                      r"[\d,]+ rows\.", text)
     assert not leaks(review), leaks(review)
@@ -535,6 +535,8 @@ def test_the_plain_words_of_a_change_come_from_its_records():
     [(c1, l1, w1), (c2, l2, w2)] = C.rewritten(red, "T", name, {})
     assert (c1, l1, w1) == ("cols", "The check of T “the designed columns”", ["“c” added to the columns"])
     assert (c2, l2, w2) == ("source:src_a", "What Src a is expected to deliver", ["c in the expected columns: set to “string”"])
+    assert C.differences({"aliases": None}, {"aliases": {"vehicle_id": ["vehicleId"]}}) == [
+        "“vehicleId” is accepted as another name for “vehicle_id”"]
 
 
 # ------------------------------------------------------------------ a failed load, in plain words
@@ -556,7 +558,10 @@ FAILURES = [   # (where it stopped, what the warehouse or the step said, what a 
     ("load", "400 Billing has not been enabled for this project. DML queries are not allowed in the free tier.",
      "not part of this project's free use"),
     ("load", "403 Quota exceeded: Your project exceeded quota for free query bytes scanned", "free monthly allowance"),
-    ("transform", "Compilation Error in model x: a room of its own", "does not know how to put in plain words"),
+    ("extract", "SourceError: src_a: a/f_2026-08-14T11.json has no column 'vehicle_id' (columns: event_id, vehicleId)",
+     "does not have a column the pipeline expects"),
+    ("transform", "Compilation Error in model x: a room of its own", "The steps that build the table stopped with an error"),
+    ("load", "ValueError: something nobody foresaw", "does not know how to put in plain words"),
 ]
 
 

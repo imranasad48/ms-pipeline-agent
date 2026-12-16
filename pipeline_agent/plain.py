@@ -147,11 +147,17 @@ FAILED_BECAUSE = (
     (r"FileNotFoundError|No such file",
      "A file the load needed was not there.",
      "The next load tries again once the file is there."),
+    (r"has no column|missing (?:a |the )?columns?|not in index|KeyError: '",
+     "A delivered file does not have a column the pipeline expects: it may have been renamed or left out.",
+     "The next load stops the same way until the file or the pipeline is changed."),
     (r"UnicodeDecodeError|ParserError|JSONDecodeError|Error tokenizing|could not be parsed|cannot be read|"
      r"Unreadable|malformed|BadZipFile|not a zip file",
      "A delivered file could not be read.",
      "The next load stops the same way until that file is replaced or set aside."),
 )
+
+# Tried after the table above: the steps that build the table stopped with an error of their own.
+BUILD_ERROR = r"Compilation Error|Database Error|Runtime Error|syntax error|Unrecognized name|dbt"
 
 STEPS = {"extract": "reading the delivered files", "transform": "building the table",
          "validate": "checking the table", "load": "loading the table"}
@@ -195,6 +201,10 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
             if re.search(pattern, err, re.I):
                 return {"what": f"The load of {table} failed while {step}. {why}", "means": unchanged + " " + more,
                         "checks": [], "raw": raw}
+        if re.search(BUILD_ERROR, err):
+            return {"what": f"The load of {table} failed while {step}. The steps that build the table stopped with "
+                            "an error.", "means": unchanged + " The next load stops the same way until the steps are "
+                            "corrected.", "checks": [], "raw": raw}
         return {"what": f"The load of {table} failed while {step}, with an error the system does not know how to "
                         "put in plain words.", "means": unchanged + " The next load tries again.", "checks": [], "raw": raw}
     tasks = [str(t) for t in obs.get("failed_tasks") or []]
