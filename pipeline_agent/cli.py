@@ -91,8 +91,18 @@ def cmd_up(a) -> int:
     print(f"workspace {ws.name}: {ws.root}")
     running = service_state(ws)
     if running:
-        print(f"the service is already running (pid {running['pid']}, http://localhost:{running['port']})")
-        return 1
+        why = service_unanswered(ws)
+        if not why:
+            print(f"the service is already running (pid {running['pid']}, http://localhost:{running['port']})")
+            return 1
+        print(f"the service's process (pid {running['pid']}) is alive but does not answer: {why}")
+        if not (getattr(a, "restart", False) or _ask("Stop it and start it again? [y/N] ")):
+            print("nothing was changed (pa up --restart stops it and starts it again)")
+            return 1
+        if not stop_service(ws, running):
+            print(f"pid {running['pid']} did not stop; nothing else was started")
+            return 1
+        print(f"service: the old process (pid {running['pid']}) is stopped")
     ws.ensure_dirs()
     internal_api.ensure(ws, a.port)                # the container mounts it: it must exist before Airflow starts
     from .setup import flow as setup_flow
@@ -127,6 +137,55 @@ def cmd_up(a) -> int:
     print(f"         pid file {ws.service_file}   log {ws.service_log}")
     print("         `pa status` shows each part; `pa down` stops everything")
     return 0
+
+
+def service_unanswered(ws, timeout: float = 10) -> str:
+    """Why the running service's process does not answer ("" when it does)."""
+    from .internal_api import ApiError, Client
+    try:
+        Client.for_workspace(ws, timeout=timeout).get("/internal/status")
+        return ""
+    except ApiError as ex:
+        return str(ex) or "no answer"
+
+
+def stop_service(ws, info: dict, grace_s: float = 45) -> bool:
+    """Stop the service's process: its own shutdown path first (SIGTERM), then SIGKILL."""
+    import signal
+    from .service import service_state
+    pid = int(info["pid"])
+    for sig, wait_s in ((signal.SIGTERM, grace_s), (signal.SIGKILL, 10)):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            return True
+        end = time.monotonic() + wait_s
+        while time.monotonic() < end:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.2)
+        else:
+            continue
+        break
+    if service_state(ws) is None:
+        return True
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        ws.service_file.unlink(missing_ok=True)
+        return True
+
+
+def _ask(question: str) -> bool:
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
 
 
 def _stamped(*parts) -> None:
@@ -1084,6 +1143,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int)
     p.add_argument("--detach", "-d", action="store_true",
                    help="run the service in the background (pid file state/service.json, log logs/service.log)")
+    p.add_argument("--restart", action="store_true",
+                   help="when the service's process is alive but does not answer, stop it and start it again")
     p.add_argument("--service-only", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_up)
     sub.add_parser("down", help="stop the service and Airflow").set_defaults(fn=cmd_down)

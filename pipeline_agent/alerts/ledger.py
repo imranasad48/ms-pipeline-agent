@@ -2,6 +2,7 @@
 (raised / healed / verified). Its own SQLite file, written only by the host service."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import os
 import sqlite3
@@ -36,14 +37,23 @@ class Ledger:
     def _per_incident_shape(self) -> bool:
         """A ledger written before alerts followed groups (one row per incident): kept aside."""
         try:
-            with sqlite3.connect(self.path) as con:
+            with contextlib.closing(sqlite3.connect(self.path)) as con:
                 cols = [r[1] for r in con.execute("PRAGMA table_info(alerts)")]
         except sqlite3.Error:
             return False
         return bool(cols) and "key" not in cols
 
+    @contextlib.contextmanager
     def _con(self):
-        return sqlite3.connect(self.path, timeout=10)
+        """One transaction on its own connection, closed when it ends. ``with sqlite3.connect()``
+        alone commits but leaves the file open until the garbage collector runs: in a quiet service
+        that is rarely, and the open files piled up until the process could open none (brief X1, F1/F2)."""
+        con = sqlite3.connect(self.path, timeout=10)
+        try:
+            with con:
+                yield con
+        finally:
+            con.close()
 
     def first_run(self) -> bool:
         with self._con() as con:

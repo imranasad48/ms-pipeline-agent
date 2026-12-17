@@ -3,7 +3,7 @@ incidents and proposals, and the latest evaluation.
 
 Static (`build`): no scripts, no forms. Live (`serve`, live=True): a two-step approve control
 and a reject form on READY_FOR_APPROVAL cards, plus a small script that refreshes the page
-content in place every 5 s -- never while a form field is focused or holds text, or while a
+content in place every 30 s -- never while a form field is focused or holds text, or while a
 <details> (e.g. the approve confirmation) is open; scroll position is kept.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ from .layout import (Links, Raw, a, code, diff_files, diff_html, fmt_int, fmt_ts
 LIVE_REGION = "live-region"
 
 REFRESH_JS = """<script>(function(){
-var ID='live-region',EVERY=5000;
+var ID='live-region',EVERY=30000;
 function busy(){
  if(document.hidden)return true;
  var f=document.activeElement;
@@ -370,5 +370,5 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
     body = heading("Overview", "What needs a decision now, then the state of every pipeline.") \
         + f'<div id="{LIVE_REGION}">' + "\n".join(s) + "</div>"
     return page("Pipeline Agent", "overview", body, links, now, head_extra=REFRESH_JS if live else "",
-                foot_note="content updates every 5 s, paused while you type" if live else "")
+                foot_note="content updates every 30 s, paused while you type" if live else "")
 

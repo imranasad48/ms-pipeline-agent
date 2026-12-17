@@ -52,6 +52,16 @@ def need_actions(n: dict, back: str) -> str:
             out.append(U.ask("This was on purpose", "Recorded with your name. The table stays as it is for now; the "
                              "next full load replaces the change with what the sources give.", "/incident-action", f,
                              back, "Yes, it was on purpose", note="What was changed, and why (optional)"))
+        elif (action, case) == ("resolve", "sent_back"):
+            out.append(U.ask("Close it", "Nothing is changed and this is closed with your name. If the problem comes "
+                             "again, it is raised again.", "/incident-action", f, back, "Yes, close it",
+                             note="Why (optional)"))
+        elif (action, case) == ("treat", "sent_back"):
+            out.append(U.ask("Send it back again", "Say again, in other words, what you want. I look at it once more "
+                             "and come back with a change for you to approve, or tell you why it cannot be done.",
+                             "/feed/treat", {"incident_id": iid}, back, "Send it back with this instruction",
+                             note="What you want instead, in your words", note_required=True,
+                             note_name="instruction"))
         elif action == "resolve":
             out.append(U.ask("Close it" if case == "reported" else "Nothing to change",
                              "This is closed with your name" + ("." if case == "reported" else

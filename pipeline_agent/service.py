@@ -81,6 +81,8 @@ class Service:
         self._requests_lock = threading.Lock()
         self._stop = threading.Event()
         self.srv = None
+        self.beats: dict = {}                        # part -> when it last finished a round (time.time())
+        self.watchdog = None
 
     # ------------------------------------------------------------------ what the API and pages call
     def clock(self):
@@ -431,6 +433,8 @@ class Service:
                           "backlog": s.query("SELECT COUNT(*) n FROM incidents WHERE backlog=1 "
                                              "AND status<>'resolved'")[0]["n"]},
             "dags": self.poller["dags"],
+            "beats": {k: dt.datetime.fromtimestamp(v).isoformat(timespec="seconds") for k, v in sorted(self.beats.items())},
+            "restarted_itself": last_restart(self.ws),
         }
 
     # ------------------------------------------------------------------ files becoming ready
@@ -452,6 +456,7 @@ class Service:
                 self.watch_files()
             except Exception as ex:                                   # noqa: BLE001  (a part never ends the service)
                 self.log(f"file-watcher: {type(ex).__name__}: {ex}")
+            self.beats["file-watcher"] = time.time()
             busy = bool(self.watcher.arriving or self.watcher.pending)
             self._stop.wait(idle / 4 if busy else idle)
 
@@ -707,7 +712,9 @@ class Service:
                     fn()
                 except Exception as ex:                               # noqa: BLE001  (a part never ends the service)
                     self.log(f"{name}: {type(ex).__name__}: {ex}")
+                self.beats[name] = time.time()
                 self._stop.wait(seconds)
+        self.beats.setdefault(name, time.time())
         threading.Thread(target=loop, name=name, daemon=True).start()
 
     # ------------------------------------------------------------------ run
@@ -715,6 +722,7 @@ class Service:
         """Bind the server and start the parts. ``background=False`` (tests) starts no thread: the
         caller serves the server and drives the worker and the pollers itself."""
         from .dashboard.server import make_server
+        raise_open_file_limit(self.log)
         if not self.store.meta("setaside:since"):         # rows set aside from now on are reported at once
             from .state import now_iso
             self.store.set_meta("setaside:since", now_iso())
@@ -733,6 +741,8 @@ class Service:
                         self.keep_storage, first=20.0)
             from .runtime.storage import watch as W
             self._every("warehouse-checks", W.settings(self.ws)["every_minutes"] * 60, self.warehouse_tick, first=30.0)
+            self.watchdog = Watchdog(self.port, self._unanswering, log=self.log)
+            threading.Thread(target=self.watchdog.run, args=(self._stop,), name="watchdog", daemon=True).start()
         else:
             self.worker.recover()
         info = {"pid": os.getpid(), "port": self.port, "workspace": str(self.ws.root), "started_at": self.started_at}
@@ -754,6 +764,22 @@ class Service:
             from .setup.flow import Setup
             self._setup = Setup(self.ws, jobs=self.jobs, service=self, agent_argv=self.setup_agent_argv)
         return self._setup
+
+    def _unanswering(self, why: str) -> None:
+        """The watchdog found that the dashboard no longer answers: start again on its own, and
+        leave a note that Home shows (a person must know the system stopped, even briefly)."""
+        self.log(f"watchdog: the dashboard does not answer ({why}); the service starts again by itself")
+        record_restart(self.ws, why)
+        self.request_restart()
+
+        def force():                       # serve_forever did not end: start again without it
+            if not self._stop.wait(60):
+                self.log("watchdog: the server did not stop within 60 s; starting again now")
+                try:
+                    self.stop()
+                finally:
+                    _exec_again(self.ws, self.port)
+        threading.Thread(target=force, name="watchdog-force", daemon=True).start()
 
     def request_restart(self) -> None:
         """Stop serving so that the process starts again with what workspace.yaml says now (a new
@@ -824,14 +850,106 @@ def run_service(ws, port: int | None = None, log=print) -> int:
         svc.stop()
         log("service stopped")
     if svc.restart_requested:                             # the same process, started again: same pid, same terminal
-        import sys
-        log("service: starting again to read the workspace's new settings")
-        repo = str(Path(__file__).resolve().parent.parent)
-        os.environ["PYTHONPATH"] = repo + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
-        os.environ["PYTHONUNBUFFERED"] = "1"
-        os.execv(sys.executable, [sys.executable, "-m", "pipeline_agent", "--workspace", str(ws.root), "up",
-                                  "--service-only", "--port", str(svc.port)])
+        log("service: starting again")
+        _exec_again(ws, svc.port)
     return 0
+
+
+def _exec_again(ws, port: int) -> None:
+    import sys
+    repo = str(Path(__file__).resolve().parent.parent)
+    os.environ["PYTHONPATH"] = repo + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")
+    os.environ["PYTHONUNBUFFERED"] = "1"
+    os.execv(sys.executable, [sys.executable, "-m", "pipeline_agent", "--workspace", str(ws.root), "up",
+                              "--service-only", "--port", str(port)])
+
+
+# ------------------------------------------------------------------ staying up (brief X1, F1/F2)
+OPEN_FILES_WANTED = 8192
+
+
+def raise_open_file_limit(log=print) -> int:
+    """macOS gives a process 256 open files. The service keeps many (databases, logs, sockets of
+    the pages being served); raise its own soft limit as far as the hard limit allows."""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = OPEN_FILES_WANTED if hard == resource.RLIM_INFINITY else min(OPEN_FILES_WANTED, hard)
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+            return want
+        return soft
+    except (ImportError, ValueError, OSError) as ex:
+        log(f"open-file limit not raised: {ex}")
+        return -1
+
+
+class Watchdog:
+    """Asks the service's own dashboard, every ``every_s``, for /__alive (answered before any page
+    work). After ``misses`` failures in a row it calls ``on_dead(why)`` once: the service then starts
+    again by itself. A failure is anything but a quick 200: refused, reset, timed out, or no file
+    left to open the connection with."""
+
+    def __init__(self, port: int, on_dead, every_s: float = 30.0, misses: int = 3, timeout_s: float = 10.0,
+                 log=print, probe=None):
+        self.port, self.on_dead, self.every_s, self.misses, self.timeout_s = port, on_dead, every_s, misses, timeout_s
+        self.log = log
+        self.probe = probe or self._probe
+        self.failed = 0
+        self.fired = False
+
+    def _probe(self) -> None:
+        import urllib.request
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/__alive", timeout=self.timeout_s) as r:
+            if r.status != 200:
+                raise OSError(f"answered {r.status}")
+
+    def check(self) -> bool:
+        """One look; True when the dashboard answered."""
+        try:
+            self.probe()
+        except Exception as ex:                                       # noqa: BLE001
+            self.failed += 1
+            why = f"{type(ex).__name__}: {ex}"
+            self.log(f"watchdog: no answer ({self.failed} of {self.misses}): {why}")
+            if self.failed >= self.misses and not self.fired:
+                self.fired = True
+                self.on_dead(why)
+            return False
+        self.failed = 0
+        return True
+
+    def run(self, stop: threading.Event) -> None:
+        stop.wait(self.every_s)
+        while not stop.is_set() and not self.fired:
+            self.check()
+            stop.wait(self.every_s)
+
+
+def _restarts_file(ws) -> Path:
+    return Path(ws.root) / "state" / "service_restarts.jsonl"
+
+
+def record_restart(ws, why: str) -> None:
+    try:
+        with open(_restarts_file(ws), "a") as f:
+            f.write(json.dumps({"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                                "why": why[:300]}) + "\n")
+    except OSError:
+        pass
+
+
+def last_restart(ws, within_h: float = 24) -> dict | None:
+    """The latest time the service started again by itself, if it was within ``within_h`` hours."""
+    try:
+        lines = _restarts_file(ws).read_text().splitlines()
+        doc = json.loads(lines[-1])
+        at = dt.datetime.fromisoformat(doc["at"])
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+    if (dt.datetime.now().astimezone() - at).total_seconds() > within_h * 3600:
+        return None
+    return doc
 
 
 def service_state(ws) -> dict | None:

@@ -39,10 +39,16 @@ ON_TIME, LATE, MISSING, INCOMPLETE, ARRIVING, AVAILABLE, NEEDS_YOU = (
 PASSED, CHECK_FAILED, NOT_LOADED = "passed", "check failed", "not loaded yet"
 FRESH, ON_HOLD, BEHIND = "fresh", "on hold", "behind"
 GOOD, LOOK = "Good", "Needs a look"
+NOT_MEASURED = "Not measured yet"          # nothing recorded to judge by (brief X1, F6): never "Good"
 
 # which words are calm (green), which ask for attention (amber), which are neutral (grey)
 CALM = {ON_TIME, AVAILABLE, PASSED, FRESH, GOOD}
 QUIET = {ARRIVING}
+
+
+def needs_word(n: int) -> str:
+    """The short form beside a status: "1 needs you", "3 need you"."""
+    return f"{n} needs you" if n == 1 else f"{n} need you"
 
 
 def tone(word: str) -> str:

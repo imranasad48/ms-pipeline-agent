@@ -141,7 +141,7 @@ def test_each_page_renders_with_the_workspaces_own_data(system):
         for k, label, href in UF.MENU:
             assert f'href="{href}"' in html and f">{label}</a>" in html
     home = get(s, "/")[1]
-    assert "Your data needs attention" in home and "Fleet health (not loaded yet)" in home     # two were never loaded
+    assert "Your data needs attention" in home and "Fleet health is not loaded yet" in home     # two were never loaded
     assert "Nothing is waiting for you." in home
     assert "Rides" in home and "Trips" in home and "Are files arriving, and on time?" in home
     table = get(s, "/data/trips")[1]
@@ -161,15 +161,17 @@ def test_the_status_line_follows_its_rule(system):
     w = M.World(paths)
     assert not w.status["healthy"] and [t["table"] for t in w.status["bad"]] == ["fleet_health", "safety_log"]
     w.tables = [w.table("trips")]                                        # every table fresh: healthy
-    assert w.status_line() == {"healthy": True, "title": "Your data is healthy", "bad": [],
-                               "text": "The one ready-to-use table is up to date. Nothing is waiting for you."}
-    w.needs = [{}, {}]                                                   # waiting decisions are counted, not judged
-    assert w.status_line()["healthy"] and w.status_line()["text"].endswith("2 things are waiting for you.")
+    assert w.status_line() == {"healthy": True, "tone": "ok", "title": "Your data is healthy", "bad": [],
+                               "text": "The one table is up to date and nothing needs you."}
+    w.needs = [{}, {}]                                                   # never "healthy" while something waits (F5)
+    assert not w.status_line()["healthy"] and w.status_line()["title"] == "2 things need you"
+    assert w.status_line()["text"] == "1 of 1 tables are up to date."
     rt = s.svc.status()                                                  # ... and the system itself must be looking
     assert w.not_watching(rt) == "" and w.not_watching(None) == ""
     old = (w.now - dt.timedelta(hours=6)).isoformat(timespec="seconds")
     stopped = w.status_line({**rt, "detection": {**rt["detection"], "last_pass_at": old}})
     assert not stopped["healthy"] and "has not checked for new files since" in stopped["text"]
+    assert stopped["title"] == "The system has stopped checking"
     assert "cannot reach the scheduler" in w.status_line(
         {**rt, "parts": {**rt["parts"], "airflow_poller": {"last_ok_at": None, "error": "connection refused"}}})["text"]
     w = M.World(paths)
@@ -179,8 +181,8 @@ def test_the_status_line_follows_its_rule(system):
     trips = w.table("trips")
     assert trips["state"] in (WD.ON_HOLD, WD.BEHIND) and trips in w.status["bad"] and "Trips" in w.status["text"]
     home = get(s, "/")[1]
-    assert "Your data needs attention" in home and 'class="status attention"' in home
-    assert "Healthy means every ready-to-use table is fresh" in get(s, "/", ENG)[1]     # the rule, for engineers
+    assert "thing needs you" in home and 'class="status attention"' in home      # the held load waits for a decision
+    assert "Healthy means nothing needs you and every ready-to-use table is fresh" in get(s, "/", ENG)[1]     # the rule, for engineers
 
 
 # ------------------------------------------------------------------ the engineer view
@@ -222,7 +224,7 @@ def test_a_new_column_is_shown_on_home_and_ignore_it_does_what_the_technical_pag
     inc = _helmet(s)
     home = get(s, "/")[1]
     assert "A new column appeared in Rides" in home and "It is called helmet." in home
-    assert "One thing is waiting for you." in home and "1 waiting" in home and "Load it" in home and "Ignore it" in home
+    assert "1 thing needs you" in home and "1 waiting" in home and "Load it" in home and "Ignore it" in home
     assert get(s, "/data")[1].count("needs you") >= 1                    # the same word on the Data page
     status, where, msg, err, _ = post(s, "/incident-action", incident_id=inc["incident_id"], action="ignore_column", back="/")
     assert (status, where, err) == (303, "/", False) and "not loaded" in msg and "inc_" not in msg
@@ -305,6 +307,36 @@ def test_what_the_system_handled_is_shown_with_its_evidence_and_can_be_seen_or_s
     status, where, msg, err, _ = post(s, "/feed/treat", incident_id=x["incident_id"], instruction="keep the order", back="/")
     assert (where, err) == ("/", False) and "Sent back with your instruction" in msg and "inc_" not in msg
     assert s.store.incident(x["incident_id"])["status"] != "resolved"
+
+
+def test_something_sent_back_stays_under_needs_you_with_its_outcome(system):
+    """Brief X1, F3: from the moment it is sent back, while the system works on it, and with the
+    outcome, in plain words, when no change can be offered; then it can be closed or sent again."""
+    from tests.lifecycle.test_bikeshare_outcomes import _decide
+    s = system
+    _rewrite(s, lambda rows: rows.reverse())
+    s.detect()
+    s.work()
+    [x] = F.entries(s.ws.incidents_db, s.ws.warehouse)
+    post(s, "/feed/treat", incident_id=x["incident_id"], instruction="keep the order", back="/")
+    home = get(s, "/")[1]
+    assert "the system is working on it" in home and "You asked: “keep the order”" in home
+    assert M.World(Paths.from_workspace(s.ws)).needs[0]["kind"] == "sent_back"
+    s.agent = lambda settings, case: _decide(case, "NO_CHANGE", "the order of rows does not matter")
+    s.work()
+    [n] = M.World(Paths.from_workspace(s.ws)).needs
+    assert n["kind"] == "sent_back_ended" and n["choices"] == [("resolve", "sent_back"), ("treat", "sent_back")]
+    home = get(s, "/")[1]
+    assert "could not be offered as a change" in home and "recommends changing nothing" in home
+    assert "the order of rows does not matter" in home and "Send it back again" in home and not leaks(home)
+    s.agent = lambda settings, case: _decide(case, "NO_CHANGE", "still fine")
+    status, where, msg, err, _ = post(s, "/feed/treat", incident_id=x["incident_id"], instruction="sort them", back="/")
+    assert not err, msg
+    s.work()
+    status, where, msg, err, _ = post(s, "/incident-action", incident_id=x["incident_id"], action="resolve", back="/")
+    assert not err, msg
+    assert s.store.incident(x["incident_id"])["status"] == "resolved"
+    assert M.World(Paths.from_workspace(s.ws)).needs == []
 
 
 # ------------------------------------------------------------------ nothing internal in the plain view

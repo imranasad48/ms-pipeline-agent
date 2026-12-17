@@ -1068,8 +1068,9 @@ class Lifecycle:
         text = " ".join(str(instruction or "").split())
         if not text:
             raise ValueError("say what you want instead: the instruction is what the agent works from")
-        if not (is_quiet(inc) or (inc["status"] in (S.OPEN, S.ESCALATED)
-                                  and (self.owned(inc) or {}).get("why") in ("ask", "block"))):
+        mine = (self.owned(inc) or {}).get("why")
+        if not (is_quiet(inc) or (inc["status"] in (S.OPEN, S.ESCALATED) and mine in ("ask", "block"))
+                or (inc["status"] in (S.ESCALATED, S.HEAL_FAILED) and mine == "instruction")):
             raise ValueError(f"{incident_id} was not handled automatically (it is {inc['status']}): use the "
                              "decision that is offered for it")
         if inc["check_id"].startswith(NEVER_HEALED):

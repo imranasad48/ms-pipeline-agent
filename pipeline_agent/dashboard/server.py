@@ -49,6 +49,14 @@ from .layout import Links, not_found
 from .pages import route
 
 MAX_BODY = 64 * 1024
+CONNECTION_TIMEOUT_S = 120
+
+
+class Server(http.server.ThreadingHTTPServer):
+    """One thread per request, so one slow page never holds up another; a deeper queue of
+    connections waiting to be accepted than the standard 5."""
+    request_queue_size = 128
+    daemon_threads = True
 _JOB = re.compile(r"^/jobs/([^/]+)(/poll|/cancel)?$")
 _ORCH = re.compile(r"^/pipeline/([a-z][a-z0-9_]{1,47})/(orchestrate|replace|remove)$")
 
@@ -74,7 +82,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
     _setup_box: dict = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
-        server_version = "PipelineAgentDashboard"
+        server_version = "DatautonomicDashboard"
+        timeout = CONNECTION_TIMEOUT_S       # a client that stops sending or reading frees its thread
 
         def log_message(self, fmt, *args):          # quiet: only a person's POSTs are logged
             if self.command == "POST" and not self.path.startswith("/internal/"):
@@ -153,6 +162,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
         def do_GET(self):
             url = urllib.parse.urlparse(self.path)
+            if url.path == "/__alive":           # the service's watchdog: answered before any page work
+                return self._send(200, b"ok", "text/plain")
             if url.path.startswith("/internal/"):
                 return self._internal("GET")
             q = urllib.parse.parse_qs(url.query)
@@ -584,7 +595,4 @@ def make_server(paths: Paths, settings: Settings, port: int = 8099,
     `jobs` defaults to a JobManager on the real repo, writing into the dashboard's warehouse."""
     if jobs is None:
         jobs = JobManager(GenConfig(warehouse=paths.warehouse))
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port),
-                                          make_handler(paths, settings, jobs, airflow_status, service, lifecycle))
-    srv.daemon_threads = True
-    return srv
+    return Server(("127.0.0.1", port), make_handler(paths, settings, jobs, airflow_status, service, lifecycle))

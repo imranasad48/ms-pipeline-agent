@@ -9,14 +9,19 @@ Nothing here writes, and nothing here asks a warehouse: the readings come from t
 the storages' local read copies, the run record, the contracts and the dbt project's own files.
 
 THE STATUS LINE OF HOME (`status_line`)
-    "Your data is healthy" when EVERY ready-to-use table is fresh: its last load succeeded,
-    nothing holds its loads, and no file one of its sources owed is missing or incomplete right
-    now. Otherwise "Your data needs attention", naming the tables that are not fresh and why.
+    "Your data is healthy" only when NOTHING needs you and EVERY ready-to-use table is fresh: its
+    last load succeeded, nothing holds its loads, and no file one of its sources owed is missing or
+    incomplete right now. When something waits for a decision the line says so first ("1 thing
+    needs you"); otherwise a table that is not fresh makes it "Your data needs attention".
     When the system itself has stopped looking (`not_watching`: no check for new files for three
-    of its intervals, or the scheduler cannot be reached), the line says that and is not healthy:
-    what the pages show is then only what was true when it last looked.
-    Things waiting for a decision do not by themselves make the data unhealthy (the tables keep
-    loading as before until the person decides); they are counted in the same line.
+    of its intervals, the scheduler cannot be reached, or a part of the service has stalled), the
+    line says that and is not healthy: what the pages show is then what was true when it last looked.
+
+WHAT "NEEDS YOU" MEANS (`World.needs`, the one definition every page counts; brief X1, F5)
+    A change ready for approval; an open incident that offers a decision, holds a load, is marked
+    as needing a person, or ended escalated / heal failed; and anything a person sent back, from
+    the moment it is sent back until it is closed. Found in data that was already there when the
+    system first looked (backlog) does not wait for anybody unless it holds a load.
 """
 from __future__ import annotations
 
@@ -161,9 +166,14 @@ class World:
                         "at": r.get("created_at") or inc.get("detected_at"), "pipeline_id": r.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": r, "choices": [], "hold": None})
         held = {h.get("incident_id"): (pid, h) for pid, hs in (self.holds or {}).items() for h in hs}
+        sent = self.sent_back()
         for inc in self.open:
             iid = inc["incident_id"]
             if iid in taken:
+                continue
+            back = sent.get(iid)
+            if back is not None and back.get("occurrence") == inc.get("occurrence"):
+                out.append(self._sent_back_need(inc, back))
                 continue
             choices = incident_choices(inc)
             hold = held.get(iid)
@@ -185,14 +195,86 @@ class World:
                     }.get(kind, self.said(inc))
             if hold is not None:
                 text += f" {self.table_name(self.pipeline_table(hold[0]))} is on hold: it keeps what it had until you decide."
+            elif kind == "stuck" and str(inc.get("check_id") or "").startswith("run_health."):
+                # F3: what happens next, in plain words (run-health findings close when the condition is gone)
+                text += (" The system could not settle this by itself. It closes by itself once the table loads "
+                         "again as its schedule says; the evidence shows the last load and why it did not refresh.")
             elif kind == "stuck":
-                text += " The system could not settle this by itself."
+                text += " The system could not settle this by itself; the evidence shows what was found."
             out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text,
                         "at": inc.get("detected_at"), "pipeline_id": inc.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": None,
                         "choices": choices, "hold": hold[1] if hold else None})
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
         return out
+
+    # ---- something a person sent back ("Treat this differently"), brief X1 F3
+    def sent_back(self) -> dict:
+        """{incident id: what the person asked} for every incident a person sent back with an instruction."""
+        from ...state import read_only
+        out = {}
+        for r in _safe(lambda: read_only(self.paths.incidents, "SELECT key, value FROM meta WHERE key LIKE 'owned:%'"), []):
+            try:
+                doc = json.loads(r["value"])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(doc, dict) and doc.get("why") == "instruction":
+                out[str(r["key"]).split(":", 1)[1]] = doc
+        return out
+
+    def _sent_back_need(self, inc: dict, back: dict) -> dict:
+        """A sent-back incident stays under "needs you" from the moment it is sent back: while the
+        system works on it, and with the outcome when no change can be offered (why, and what next)."""
+        iid, status = inc["incident_id"], str(inc.get("status") or "")
+        said = str(back.get("instruction") or "").strip()
+        # the person's words end the sentence when they end with a stop of their own
+        asked = f"You asked: “{said}”" + ("" if said[-1:] in ".!?" else ".")
+        base = {"key": "incident:" + iid, "at": back.get("at") or inc.get("detected_at"),
+                "pipeline_id": inc.get("pipeline_id"), "source_id": inc.get("source_id") or "", "incident": inc,
+                "proposal": None, "hold": None, "instruction": back.get("instruction") or ""}
+        if status in ("heal_failed", "escalated"):
+            why = self.trial_why(inc.get("proposal_id"), status)
+            return {**base, "kind": "sent_back_ended", "choices": [("resolve", "sent_back"), ("treat", "sent_back")],
+                    "title": f"What you asked for in {self.where(inc)} could not be offered as a change",
+                    "text": f"{asked} {why} Nothing was changed. You can close this, or send it back with "
+                            "different words."}
+        return {**base, "kind": "sent_back", "choices": [],
+                "title": f"You sent back {self.where(inc)}: the system is working on it",
+                "text": f"{asked} It is writing a change and trying it in the test area; when it is ready you are "
+                        "asked to approve it here. If no change can be made, this says why."}
+
+    def trial_why(self, proposal_id, status: str = "") -> str:
+        """Why a change could not be offered, in plain words, from what its trial recorded."""
+        d = Path(self.paths.proposals).parent / str(proposal_id or "-")
+        try:
+            v = json.loads((d / "validation.json").read_text())
+        except (OSError, ValueError):
+            v = None
+        try:
+            dec = json.loads((d / "decision.json").read_text())
+        except (OSError, ValueError):
+            dec = {}
+        if str(dec.get("decision") or "").upper().startswith("NO_CHANGE"):
+            said = str(dec.get("root_cause") or "").strip()
+            return ("The system looked at it again and recommends changing nothing"
+                    + (f": “{said}”" if said else "") + ".")
+        if str(dec.get("decision") or "").upper().startswith("ESCALATE"):
+            return "The system decided this is not something a change to the pipeline can fix."
+        if not proposal_id or v is None:
+            return "The system could not finish its work on it (it stopped before it had a change to try)."
+        if v.get("errors_after") or v.get("errors_before"):
+            return "The trial of the change could not run to the end."
+        if v.get("regressions"):
+            return f"The change was tried in the test area, but it broke {W.count(len(v['regressions']), 'check')} that passed before."
+        if v.get("unmasked_failures"):
+            return "The change was tried in the test area, but it brought other problems to light."
+        if v.get("unresolved_targets"):
+            return "The change was tried in the test area, but the problem was still there afterwards."
+        if not v.get("target_keys"):
+            return ("The change was written, but the trial had nothing to prove it on: the files the system tested "
+                    "with no longer show the problem (they were delivered again correctly), so every check passed "
+                    "before the change as well as after it.")
+        return "The trial of the change did not pass."
 
     def needs_for(self, pid: str = "", sid: str = "") -> list:
         return [n for n in self.needs if (pid and n["pipeline_id"] == pid) or (sid and n["source_id"] == sid)]
@@ -400,7 +482,7 @@ class World:
         """What the system records about queries: its own use of the warehouse's free monthly query
         allowance (a cloud warehouse) and the questions asked in the engineer view's query box. It
         does not record how fast a table answers a dashboard, or which dashboards read it."""
-        out = {"state": W.GOOD, "why": [], "month": None, "used": None, "allowance": None, "queries": None,
+        out = {"state": W.GOOD, "why": [], "line": "", "month": None, "used": None, "allowance": None, "queries": None,
                "asked": None, "warn_at": None, "backend": None}
         state = Path(self.paths.incidents).parent
         doc = _safe(lambda: json.loads((state / "storage_queries.json").read_text()), None)
@@ -419,6 +501,17 @@ class World:
             out["state"] = W.LOOK
             out["why"].append("more than the warning share of this month's free query allowance is used")
         out["asked"] = _safe(self._asked, None)
+        # F6: what is not recorded is not judged. Speed is never recorded; use is known only as the
+        # warehouse's own query allowance (a cloud warehouse) or the questions asked in the query box.
+        if out["used"] is not None and out["allowance"]:
+            out["line"] = (f"{out['used'] / out['allowance']:.1%} of this month's free query allowance used"
+                           if out["state"] == W.GOOD else out["why"][0][:1].upper() + out["why"][0][1:])
+        elif out["asked"]:
+            out["state"] = W.NOT_MEASURED
+            out["line"] = f"{W.count(out['asked'], 'question')} asked in the query box this week; speed is not measured"
+        else:
+            out["state"] = W.NOT_MEASURED
+            out["line"] = "How fast tables answer is not measured yet"
         return out
 
     @staticmethod
@@ -448,39 +541,72 @@ class World:
         err = str(((runtime.get("parts") or {}).get("airflow_poller") or {}).get("error") or "")
         if err and err != "not polled yet":
             return "The system cannot reach the scheduler that runs its loads right now."
+        for part, at in sorted((runtime.get("beats") or {}).items()):
+            t = W.parse_time(at)
+            if t is not None and self.now - t > dt.timedelta(minutes=PART_STALE_MINUTES):
+                return (f"Part of the system ({PARTS.get(part, part)}) has not finished its work since "
+                        f"{W.when(t, self.now).lower()}.")
         return ""
+
+    def restarted_note(self, runtime: dict | None) -> str:
+        """One sentence when the service stopped answering and started again by itself in the last
+        day ("" otherwise): a person must know it happened, even when all is well again."""
+        r = (runtime or {}).get("restarted_itself")
+        t = W.parse_time((r or {}).get("at"))
+        if t is None:
+            return ""
+        return (f"The system stopped answering and started again by itself {W.when(t, self.now).lower()}; "
+                "nothing was lost.")
 
     def status_line(self, runtime: dict | None = None) -> dict:
         """{"healthy", "title", "text", "bad"}: see the top of this file for the rule."""
-        stopped = self.not_watching(runtime)
-        if stopped:
-            n = len(self.needs)
-            return {"healthy": False, "title": "Your data needs attention", "bad": [],
-                    "text": stopped + " What is shown below is what was true when it last looked."
-                            + ("" if n == 0 else " One thing is waiting for you." if n == 1 else f" {n} things are waiting for you.")}
+        out = self._status_line(runtime)
+        note = self.restarted_note(runtime)
+        return {**out, "text": f"{out['text']} {note}"} if note else out
+
+    def _status_line(self, runtime: dict | None = None) -> dict:
+        """The headline of Home. ``tone``: ok (healthy), warn (something needs you or a table is
+        behind), bad (the system has stopped looking). Healthy only when nothing needs you AND every
+        ready-to-use table is fresh (brief X1, F5: never "healthy" while something is open)."""
         tables = self.tables
         bad = [t for t in tables if t["state"] != W.FRESH]
         n = len(self.needs)
-        waiting = ("Nothing is waiting for you." if n == 0 else "One thing is waiting for you." if n == 1
-                   else f"{n} things are waiting for you.")
+        fresh = (f"{len(tables) - len(bad)} of {len(tables)} tables are up to date." if tables else "")
+        if bad:
+            fresh += " " + ", ".join(f"{t['name']} is {t['state'].lower()}" for t in bad[:3]) + (
+                f" and {len(bad) - 3} more are not up to date" if len(bad) > 3 else "") + "."
+        stopped = self.not_watching(runtime)
+        if stopped:
+            return {"healthy": False, "tone": "bad", "title": "The system has stopped checking", "bad": bad,
+                    "text": stopped + " What is shown below is what was true when it last looked."
+                            + ("" if n == 0 else f" {needs_you(n)}.")}
         if not tables:
-            return {"healthy": False, "title": "No tables yet",
-                    "text": "This workspace has no ready-to-use table yet. " + waiting, "bad": []}
-        if not bad:
-            all_ = "The one ready-to-use table is" if len(tables) == 1 else f"All {len(tables)} ready-to-use tables are"
-            return {"healthy": True, "title": "Your data is healthy", "text": f"{all_} up to date. {waiting}", "bad": []}
-        names = ", ".join(f"{t['name']} ({t['state']})" for t in bad[:4]) + (f" and {len(bad) - 4} more" if len(bad) > 4 else "")
-        return {"healthy": False, "title": "Your data needs attention",
-                "text": f"{len(bad)} of {len(tables)} ready-to-use tables {'is' if len(bad) == 1 else 'are'} not up to date: "
-                        f"{names}. {waiting}", "bad": bad}
+            return {"healthy": False, "tone": "warn" if n else "ok", "title": "No tables yet",
+                    "text": "This workspace has no ready-to-use table yet." + (f" {needs_you(n)}." if n else ""), "bad": []}
+        if n:
+            return {"healthy": False, "tone": "warn", "title": needs_you(n), "text": fresh.strip(), "bad": bad}
+        if bad:
+            return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "text": fresh.strip(), "bad": bad}
+        all_ = "The one table is" if len(tables) == 1 else f"All {len(tables)} tables are"
+        return {"healthy": True, "tone": "ok", "title": "Your data is healthy",
+                "text": f"{all_} up to date and nothing needs you.", "bad": []}
 
 
-RULE = ("Healthy means every ready-to-use table is fresh: its last load succeeded, nothing holds its loads, and no "
-        "file one of its sources owed is missing or incomplete right now. Anything else is “needs attention”. "
-        "Things waiting for a decision are counted in the line but do not change it. Before all of that: when the "
+def needs_you(n: int) -> str:
+    """"1 thing needs you", "3 things need you" (the one way the count is said)."""
+    return "Nothing needs you" if n == 0 else "1 thing needs you" if n == 1 else f"{n} things need you"
+
+
+RULE = ("Healthy means nothing needs you and every ready-to-use table is fresh: its last load succeeded, nothing "
+        "holds its loads, and no file one of its sources owed is missing or incomplete right now. Anything waiting "
+        "for your decision is named first (“1 thing needs you”). Before all of that: when the "
         "system itself has stopped looking (no check for new files for three of its intervals, at least "
         f"{20} minutes, or the scheduler cannot be reached), the line says so and is never “healthy”.")
 STALE_MINUTES = 20
+PART_STALE_MINUTES = 60           # a background part that has not finished a round for this long has stalled
+PARTS = {"airflow-poller": "watching the scheduler", "file-watcher": "watching for new files",
+         "alerts": "sending alerts", "storage-keeper": "looking after the storage",
+         "warehouse-checks": "checking the warehouse"}
 
 KIND_ORDER = ["Structure", "Completeness", "Valid values", "References", "No repeats", "Other rules"]
 CHECK_KINDS = {"columns": "Structure", "types_hold": "Structure", "lines_parsed": "Structure", "schema": "Structure",
