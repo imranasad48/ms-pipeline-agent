@@ -14,6 +14,7 @@ what the platform did use the wall clock. Each chart says which.
 """
 from __future__ import annotations
 
+import contextvars
 import datetime as dt
 import json
 import statistics
@@ -66,7 +67,23 @@ def _axis(which: str) -> str:
     return f'<span class="axis-note">{e(which)}</span>'
 
 
+# the detail of a dashboard inside the one Health page (brief X1, D17): each card a closed section
+_DETAIL = contextvars.ContextVar("health_detail_only", default=False)
+
+
+def detail(fn, *args, **kw) -> str:
+    """What ``fn`` (a render_* of this module) shows below its headline numbers, as closed sections."""
+    tok = _DETAIL.set(True)
+    try:
+        return fn(*args, **kw)
+    finally:
+        _DETAIL.reset(tok)
+
+
 def _card(title: str, body: str, axis: str = "", more: str = "", anchor: str = "") -> str:
+    if _DETAIL.get():
+        from .ui import kit as K
+        return K.section(title, f'<div class="bd">{body}</div>', sub=axis + (f" · {more}" if more else ""), hid=anchor)
     return (f'<section class="card"{f" id={anchor}" if anchor else ""}><h2>{e(title)}{_axis(axis) if axis else ""}'
             f'{f"<span class=more>{more}</span>" if more else ""}</h2>{body}</section>')
 
@@ -130,6 +147,9 @@ def _shell(active: str, title: str, statement: str, tiles: str, body: str, links
            model: HD.Model, now, health_cls: str = "", extra_filters: dict | None = None, body_end: str = "") -> str:
     err = (f'<section class="card notice err"><b>The contracts could not be read:</b> {e(model.error)}. '
            'Schedules, coverage and owners are missing below until that is fixed.</section>') if model.error else ""
+    if _DETAIL.get():
+        return (f'<section class="card notice err"><b>The contracts could not be read:</b> {e(model.error)}.</section>'
+                if model.error else "") + body
     head = (heading("Health", "Is data arriving, where is it stored, how good is it, and can it be queried.")
             + _subnav(active, links, scope)
             + f'<section class="card"><p class="statement {e(health_cls)}">{statement}</p>'

@@ -34,8 +34,8 @@ from tests.lifecycle.test_new_column import CHECK as NEW_COLUMN, _adder, _helmet
 
 SIX = ("/", "/data", "/health", "/activity", "/governance", "/settings")
 OLD = ("/overview", "/handled", "/pipelines", "/pipeline/trips", "/incidents", "/proposals", "/policy", "/business",
-       "/governance/audit", "/governance?open=trips", "/health/ingestion", "/health/storage", "/health/quality",
-       "/health/querying", "/quarantine/trips")
+       "/governance/audit", "/governance?open=trips", "/quarantine/trips")
+# /health/<dashboard> is the one Health page of both views now (D17), not an old address
 ENG = {"Cookie": f"{UF.COOKIE}=1"}
 
 
@@ -116,12 +116,13 @@ def test_each_page_renders_on_an_empty_workspace_and_says_there_is_nothing(empty
     for path in SIX:
         for eng in (False, True):
             code, html, ctype = UI.get(empty, path, {}, eng)
-            assert code == 200 and ctype.startswith("text/html") and "Pipeline Agent" in html, path
+            assert code == 200 and ctype.startswith("text/html") and "datAutonomic" in html, path
             assert not leaks(html) or eng, (path, leaks(html))
     home = UI.get(empty, "/", {}, False)[1]
-    assert "No tables yet" in home and "Nothing is waiting for you." in home
-    assert "No source yet." in UI.get(empty, "/data", {}, False)[1]
-    assert "No decision has been made yet." in UI.get(empty, "/governance", {}, False)[1]
+    assert "No tables yet" in home and 'data-need=' not in home          # nothing waits: no "Needs you" card
+    assert "No table yet." in UI.get(empty, "/data", {}, False)[1]
+    assert "No source yet." in UI.get(empty, "/data", {"tab": ["sources"]}, False)[1]
+    assert "No decision has been made yet." in UI.get(empty, "/governance", {"tab": ["record"]}, False)[1]
     assert "No source is set up yet." in UI.get(empty, "/settings", {}, False)[1]
     assert UI.get(empty, "/data/no_such_table", {}, False)[0] == 404
     assert UI.get(empty, "/review/p-nothing", {}, False)[0] == 404 and UI.get(empty, "/evidence/none", {}, False)[0] == 404
@@ -137,20 +138,21 @@ def test_each_page_renders_with_the_workspaces_own_data(system):
     assert {x["name"] for x in w.sources} >= {"Rides", "Dock feed"} and w.needs == []
     for path in SIX + ("/data/trips", "/data/in/rides"):
         code, html = get(s, path)
-        assert code == 200 and "name=viewport" in html and "Engineer view: off" in html, path
+        assert code == 200 and 'name="viewport"' in html and 'class="on" id="view-everyday"' in html, path
         for k, label, href in UF.MENU:
-            assert f'href="{href}"' in html and f">{label}</a>" in html
+            assert f'href="{href}"' in html and label in html
     home = get(s, "/")[1]
     assert "Your data needs attention" in home and "Fleet health is not loaded yet" in home     # two were never loaded
-    assert "Nothing is waiting for you." in home
-    assert "Rides" in home and "Trips" in home and "Are files arriving, and on time?" in home
+    assert 'data-need=' not in home
+    assert "Fleet health" in home and 'href="/health/ingestion"' in home
+    assert "Rides" in get(s, "/data?tab=sources")[1] and "Trips" in get(s, "/data")[1]
     table = get(s, "/data/trips")[1]
     assert f"{t['rows']:,}" in table and "Built from" in table and "Rides" in table
     assert "No dashboard tool is connected yet" in table                # not known: said, never made up
-    assert "is not recorded" in get(s, "/health")[1]
-    assert "No dashboard tool is connected yet" in get(s, "/settings")[1]
-    assert "Inviting people is not available yet" in get(s, "/settings")[1]
-    assert "What the system can never do" in get(s, "/governance")[1]
+    assert "Not measured yet" in get(s, "/health")[1]                    # Querying: not known, said so
+    assert "No dashboard tool is connected yet" in get(s, "/settings?s=visualization")[1]
+    assert "Inviting people is not available yet" in get(s, "/settings?s=people")[1]
+    assert "What the system can never do" in get(s, "/governance?tab=guarantees")[1]
     code, csv_ = get(s, "/governance/record.csv")
     assert code == 200 and csv_.splitlines()[0] == "when,what,decision,who"
 
@@ -181,7 +183,7 @@ def test_the_status_line_follows_its_rule(system):
     trips = w.table("trips")
     assert trips["state"] in (WD.ON_HOLD, WD.BEHIND) and trips in w.status["bad"] and "Trips" in w.status["text"]
     home = get(s, "/")[1]
-    assert "thing needs you" in home and 'class="status attention"' in home      # the held load waits for a decision
+    assert "thing needs you" in home and 'class="hero warn"' in home      # the held load waits for a decision
     assert "Healthy means nothing needs you and every ready-to-use table is fresh" in get(s, "/", ENG)[1]     # the rule, for engineers
 
 
@@ -189,29 +191,31 @@ def test_the_status_line_follows_its_rule(system):
 def test_engineer_view_is_off_by_default_and_remembered_by_the_browser(system):
     s = system
     plain = get(s, "/data/trips")[1]
-    assert "For engineers" not in plain and "/pipeline/trips" not in plain and "Engineer view: off" in plain
+    assert "For engineers" not in plain and "/pipeline/trips" not in plain and 'class="on" id="view-everyday"' in plain
     status, where, _, _, headers = post(s, "/engineer-view", on="1", back="/data/trips")
     assert status == 303 and where == "/data/trips"
     cookie = headers.get("Set-Cookie")
     assert cookie.startswith(f"{UF.COOKIE}=1") and "Max-Age=31536000" in cookie
     eng = get(s, "/data/trips", {"Cookie": cookie.split(";")[0]})[1]
-    assert "Engineer view: on" in eng and "For engineers" in eng and 'href="/pipeline/trips"' in eng
-    for _, label, href in UF.TECHNICAL:
-        assert f'href="{href}"' in eng, href                             # every technical page is one click away
+    assert 'class="on" id="view-engineer"' in eng and "For engineers" in eng and 'href="/pipeline/trips"' in eng
+    from pipeline_agent.dashboard.ui import kit as K
+    for _, label, href in K.ENGINEER:
+        assert f'href="{href}"' in eng, href                             # the engineer menu (D10)
     assert post(s, "/engineer-view", on="0", back="/")[4].get("Set-Cookie").startswith(f"{UF.COOKIE}=0")
     assert post(s, "/engineer-view", on="1", back="//elsewhere.example/")[1] == "/"     # only this dashboard
     for path in SIX:
         on, off = get(s, path, ENG)[1], get(s, path)[1]
-        assert "For engineers" in on and "For engineers" not in off, path
+        assert 'data-mode="dark"' in on and 'data-mode="light"' in off, path      # the engineer view is dark (D10)
+        assert "For engineers" not in off, path
 
 
 def test_old_addresses_still_answer_and_carry_the_new_top_bar(system):
     s = system
     for path in OLD:
-        for headers, word in ((None, "Engineer view: off"), (ENG, "Engineer view: on")):
+        for headers in (None, ENG):
             code, html = get(s, path, headers)
-            assert code == 200 and word in html, path
-            assert 'class="nav"' in html and ">Home</a>" in html and 'href="/activity"' in html, path
+            assert code == 200 and 'id="view-engineer"' in html, path
+            assert 'class="nav"' in html and "Overview" in html and 'href="/incidents"' in html, path    # the engineer menu
     over = get(s, "/overview")[1]
     assert "Overview" in over and 'id="live-region"' in over
     assert "Contracts" in get(s, "/governance/audit")[1] or "contract" in get(s, "/governance/audit")[1]
@@ -233,7 +237,7 @@ def test_a_new_column_is_shown_on_home_and_ignore_it_does_what_the_technical_pag
     assert any("dashboard" in str(e.get("reason") or "") + json.dumps(e, default=str) for e in s.store.events(inc["incident_id"]))
     raw = yaml.safe_load((s.ws.contracts / "trips.yaml").read_text())
     assert "helmet" in json.dumps(raw)                                   # recorded in the contract, as `pa heal` does
-    assert "Nothing is waiting for you." in get(s, "/")[1]
+    assert 'data-need=' not in get(s, "/")[1]
 
 
 def test_load_it_leads_to_a_fix_to_review_and_reject_is_recorded(system):
@@ -260,7 +264,7 @@ def test_load_it_leads_to_a_fix_to_review_and_reject_is_recorded(system):
     assert (where, err) == ("/", False) and msg.startswith("Rejected. Nothing was changed") and "p-" not in msg
     idx = json.loads(s.svc.settings.index_path.read_text())[p["proposal_id"]]
     assert (idx["status"], idx["decided_via"], idx["reject_reason"]) == ("REJECTED", "dashboard", "not now")
-    gov = get(s, "/governance")[1]
+    gov = get(s, "/governance?tab=record")[1]
     assert "Rejected" in gov and "Proposed change to Trips" in gov
     assert "no longer waiting" in get(s, f"/review/{p['proposal_id']}")[1]
     assert "rejected a change to Trips" in get(s, "/activity?show=decisions")[1]
@@ -282,7 +286,7 @@ def test_approving_from_the_review_page_installs_the_fix_through_the_same_code(s
     assert "aliases" in live.read_text() and s.inc(RENAMED)["status"] == "applied"
     idx = json.loads(s.svc.settings.index_path.read_text())[p["proposal_id"]]
     assert (idx["status"], idx["decided_via"]) == ("APPLIED", "dashboard")
-    assert "Approved" in get(s, "/governance")[1]
+    assert "Approved" in get(s, "/governance?tab=record")[1]
 
 
 # ------------------------------------------------------------------ what the system did
@@ -293,9 +297,10 @@ def test_what_the_system_handled_is_shown_with_its_evidence_and_can_be_seen_or_s
     s.work()
     [x] = F.entries(s.ws.incidents_db, s.ws.warehouse)
     home = get(s, "/")[1]
-    assert "What the system did for you" in home and "1 entry you have not looked at yet." in home
-    assert "checked, nothing to change" in home and "both gave exactly the same table" in home
-    assert "See the evidence" in home and "I have seen this" in home and "Treat this differently" in home
+    assert "Handled for you" in home and "1 new" in home                  # Home: the newest, marked new (D2)
+    act = get(s, "/activity?show=handled")[1]
+    assert "checked, nothing to change" in act and "both gave exactly the same table" in act
+    assert "See the evidence" in act and "I have seen this" in act and "Treat this differently" in act
     code, ev = get(s, f"/evidence/{x['incident_id']}")
     assert code == 200 and "The check the system ran" in ev and "Everything that happened" in ev and not leaks(ev), leaks(ev)
     assert x["incident_id"] in get(s, f"/evidence/{x['incident_id']}", ENG)[1]
@@ -303,7 +308,7 @@ def test_what_the_system_handled_is_shown_with_its_evidence_and_can_be_seen_or_s
     assert (where, err) == ("/activity", False) and msg == "Noted: marked as seen by you."
     [x2] = F.entries(s.ws.incidents_db, s.ws.warehouse)
     assert x2["acknowledged"] and x2["acknowledged"]["via"] == "dashboard"
-    assert "You have looked at everything." in get(s, "/")[1]
+    assert "1 new" not in get(s, "/")[1]                                 # nothing unseen any more
     status, where, msg, err, _ = post(s, "/feed/treat", incident_id=x["incident_id"], instruction="keep the order", back="/")
     assert (where, err) == ("/", False) and "Sent back with your instruction" in msg and "inc_" not in msg
     assert s.store.incident(x["incident_id"])["status"] != "resolved"
@@ -401,8 +406,9 @@ def test_a_rule_changed_under_governance_goes_through_the_policy_code_and_is_log
     assert pol.version == before + 1 and pol.kinds["schema.new_column"] == T.RECORD
     h = T.history(s.ws.root)[0]
     assert h["via"] == "dashboard" and h["version"] == pol.version
-    gov = get(s, "/governance")[1]
-    assert "Rule changed" in gov and "Record only" in gov and not leaks(gov), leaks(gov)
+    gov = get(s, "/governance?tab=record")[1]
+    assert "Rule changed" in gov and not leaks(gov), leaks(gov)
+    assert 'value="record" selected>Record only' in get(s, "/governance")[1]
     status, where, msg, err, _ = post(s, "/policy/set", kind="schema.new_column", treatment="whatever", back="/governance")
     assert (where, err) == ("/governance", True) and msg.startswith("That was not done.")
     assert T.load(s.ws.root).version == before + 1                       # refused: nothing changed
@@ -413,7 +419,7 @@ def test_how_you_are_told_is_changed_validated_and_logged(system):
     s = system
     f = s.ws.root / "workspace.yaml"
     f.write_text(f.read_text() + "# a note the owner wrote\n")
-    page = get(s, "/settings")[1]
+    page = get(s, "/settings?s=notifications")[1]
     assert "How you are told" in page and "Sent at 08:00." in page
     status, where, msg, err, _ = post(s, "/settings/notify", key="digest_time", value="07:30", back="/settings")
     assert (where, err) == ("/settings", False) and "07:30" in msg
@@ -422,7 +428,7 @@ def test_how_you_are_told_is_changed_validated_and_logged(system):
     assert s.svc.ws.alerts["digest_time"] == "07:30"                     # in force in the running service
     [h] = NS.history(s.ws.root)
     assert (h["setting"], h["after"], h["via"]) == ("alerts.digest_time", "07:30", "dashboard") and h["by"]
-    assert "Sent at 07:30." in get(s, "/settings")[1] and "Setting changed" in get(s, "/governance")[1]
+    assert "Sent at 07:30." in get(s, "/settings?s=notifications")[1] and "Setting changed" in get(s, "/governance?tab=record")[1]
     for bad in ("25:00", "soon", "7"):
         status, where, msg, err, _ = post(s, "/settings/notify", key="digest_time", value=bad, back="/settings")
         assert err and yaml.safe_load(f.read_text())["alerts"]["digest_time"] == "07:30"
@@ -436,7 +442,7 @@ def test_how_you_are_told_is_changed_validated_and_logged(system):
     assert not post(s, "/settings/notify", key="enabled", value="on", back="/settings")[3]
     assert s.svc.alerter is alerter and yaml.safe_load(f.read_text())["alerts"]["enabled"] is True
     assert not post(s, "/settings/notify", key="digest", value="off", back="/settings")[3]
-    assert yaml.safe_load(f.read_text())["alerts"]["digest_time"] == "off" and "Switched off." in get(s, "/settings")[1]
+    assert yaml.safe_load(f.read_text())["alerts"]["digest_time"] == "off" and "Switched off." in get(s, "/settings?s=notifications")[1]
 
 
 def test_a_setting_is_written_into_its_own_line_only(tmp_path):
@@ -674,12 +680,12 @@ def test_the_storage_figure_counts_every_layer_and_says_what_it_cannot_see(empty
              "held": {"raw": 75 * mb, "cleaned": 67 * mb, "ready": 46 * mb}, "test_scopes": [],
              "tables": [{"table": "t", "bytes": 46 * mb}]}
     monkeypatch.setattr(SP, "storage_facts", lambda w: facts)
-    html = UI.get(empty, "/settings", {}, False)[1]
+    html = UI.get(empty, "/settings", {"s": ["storage"]}, False)[1]
     text = visible(html)
-    assert "Free storage used by your live tables" in text and f"188 MB of {WD.size(FREE_STORAGE_BYTES)}" in text
-    assert "Counted: every table of the live area (raw 75.0 MB, cleaned 67.0 MB, ready to use 46.0 MB), as last recorded." in text
+    assert "Storage for your live tables" in text and f"188 MB of {WD.size(FREE_STORAGE_BYTES)}" in text
+    assert "Storage counts every table of the live area (raw 75.0 MB, cleaned 67.0 MB, ready to use 46.0 MB), as last recorded." in text
     assert "The test area holds no tables now." in text
     assert "it can refuse loads for lack of free storage before this figure reaches the limit" in text
     facts["test_scopes"] = ["p-1", "p-2"]
-    assert "The test area holds the tables of 2 tries right now; they are not counted here." in visible(
-        UI.get(empty, "/settings", {}, False)[1])
+    assert "The test area holds the tables of 2 tries right now; they are not counted." in visible(
+        UI.get(empty, "/settings", {"s": ["storage"]}, False)[1])

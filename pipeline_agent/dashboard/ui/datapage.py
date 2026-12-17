@@ -1,50 +1,202 @@
-"""Data: how the data flows from what comes in, through the cleaned tables, to the tables a person
-uses; and a page per table (and per source) with what it is, what it is built from, its columns
-and checks, its real size and last update, and what changed in it lately.
+"""Data (D6): a list of the tables a person uses (tab Tables) and of what comes in (tab Sources),
+with search and filters that fetch only the list, 10 rows and "Load more", and "How tables
+relate". A page per table and per source: its name and meaning, its state, three figures, and
+sections that open: Overview (a small flow), Columns (with a search), Recent changes (newest 3).
 
-What depends on what is the dbt project's own record (dashboard/layers.py reads it). A pipeline
-that is not a dbt one has no cleaned step: its table is built straight from its sources.
+The cleaned layer is shown in the engineer view only (D6). What depends on what is the dbt
+project's own record (dashboard/layers.py reads it); a pipeline that is not a dbt one is built
+straight from its sources.
 """
 from __future__ import annotations
 
 from html import escape as e
 from urllib.parse import quote
 
-from ... import plain as P
 from ... import names as N
-from . import frame as U
+from ... import plain as P
+from . import kit as K
 from . import model as M
 from . import words as W
 
-CHANGES_SHOWN = 6
+CHANGES_SHOWN = 3
+COLUMNS_SHOWN = 10
 
 
-def _rowlink(href: str, name: str, word: str, tone: str, current: bool = False) -> str:
-    return (f'<a class="rowlink" href="{e(href)}"{" aria-current=true" if current else ""}><span>{e(name)}</span>'
-            f'<span class="{tone}">{e(word)}</span></a>')
+# ------------------------------------------------------------------ small parts
+def tone_of(state: str) -> str:
+    return {"good": "ok", "warn": "warn", "quiet": "mut"}[W.tone(state)]
 
 
-def flow(w: M.World, current: str = "") -> str:
-    """The three columns. ``current``: "table:<name>" or "source:<id>" of the page being shown."""
-    come = "".join(_rowlink(f"/data/in/{quote(s['id'])}#table", s["name"],
-                            s["state"] if s["state"] != W.ON_TIME else W.cadence(s["cadence"]), W.tone(s["state"]),
-                            current == "source:" + s["id"]) for s in w.sources)
-    clean = "".join(_rowlink(f"/data/in/{quote(c['source_id'])}#cleaned", c["name"], c["state"], W.tone(c["state"]))
-                    for c in w.cleaned)
-    ready = "".join(_rowlink(f"/data/{quote(t['table'])}#table", t["name"], t["state"], W.tone(t["state"]),
-                             current == "table:" + t["table"]) for t in w.tables)
-    cols = [f'<div class="box"><div class="cap">Coming in</div><div class="note">Kept exactly as delivered</div>'
-            f'{come or "<div class=note>No source yet.</div>"}</div>']
-    if w.cleaned:
-        cols.append('<div class="box"><div class="cap">Cleaned</div><div class="note">Typed and checked, one table per '
-                    f'source</div>{clean}</div>')
-    cols.append('<div class="box ready"><div class="cap">Ready to use</div><div class="note">What your reports read</div>'
-                f'{ready or "<div class=note>No table yet.</div>"}</div>')
-    return f'<div class="grid{len(cols)}" data-flow>{"".join(cols)}</div>'
+def table_state(w: M.World, t: dict) -> tuple[str, str]:
+    """(words, tone) of a ready-to-use table, as a person reads it."""
+    if w.needs_for(pid=t["pipeline_id"]):
+        return "Waiting for you", "warn"
+    return {W.FRESH: ("Up to date", "ok"), W.ON_HOLD: ("On hold", "warn"), W.BEHIND: ("Behind", "warn"),
+            W.NOT_LOADED: ("Not loaded yet", "mut")}.get(t["state"], (t["state"].capitalize(), "warn"))
 
 
+def source_chip(w: M.World, sid: str) -> str:
+    s = w.source(sid) or {"name": w.source_name(sid), "state": W.AVAILABLE}
+    tone = tone_of(s["state"])
+    return K.chip(s["name"] if tone == "ok" else f'{s["name"]} · {s["state"]}', tone, dot=True)
+
+
+def table_chip(w: M.World, t: dict) -> str:
+    words, tone = table_state(w, t)
+    return K.chip(t["name"] if tone == "ok" else f'{t["name"]} · {words.lower()}', tone, dot=True)
+
+
+def table_row(w: M.World, t: dict) -> str:
+    words, tone = table_state(w, t)
+    rows = "not loaded yet" if t["rows"] is None else W.count(t["rows"], "row")
+    sub = rows + (f" · {t['why']}" if t["why"] else f" · new rows {W.ago(t['loaded_at'], w.now)}" if t["loaded_at"] else "")
+    chips = " ".join(source_chip(w, s["source_id"]) for s in w.built_from(t["pipeline_id"]))
+    return (f'<a class="row" href="/data/{quote(t["table"])}"><div class="grow"><div class="ttl">{e(t["name"])}</div>'
+            f'<div class="sub">{e(sub)}</div></div><div class="grow"><span class="from">Built from {chips}</span></div>'
+            f'<div class="end">{K.status(words, tone)}</div></a>')
+
+
+def source_row(w: M.World, s: dict) -> str:
+    used = [t for t in w.tables if s["id"] in t["sources"]]
+    sub = (f"{W.cadence(s['cadence'])} · " if s.get("cadence") else "") + (
+        f"last arrived {W.ago(s['last_arrival'], w.clock_now)}" if s.get("last_arrival") else "nothing arrived yet")
+    chips = " ".join(table_chip(w, t) for t in used) or '<span class="faint">no table yet</span>'
+    return (f'<a class="row" href="/data/in/{quote(s["id"])}"><div class="grow"><div class="ttl">{e(s["name"])}</div>'
+            f'<div class="sub">{e(sub)}</div></div><div class="grow"><span class="from">Used to build {chips}</span></div>'
+            f'<div class="end">{K.status(s["state"].capitalize(), tone_of(s["state"]))}</div></a>')
+
+
+def cleaned_row(w: M.World, c: dict) -> str:
+    rows = "not loaded yet" if c["rows"] is None else W.count(c["rows"], "row")
+    return (f'<a class="row" href="/data/in/{quote(c["source_id"])}#cleaned"><div class="grow"><div class="ttl">'
+            f'{e(c["name"])}, cleaned</div><div class="sub">{e(rows)} · built {e(W.ago(c["loaded_at"], w.now))}</div></div>'
+            f'<div class="end">{K.status(c["state"].capitalize(), tone_of(c["state"]))}</div></a>')
+
+
+# ------------------------------------------------------------------ how tables relate
+def relations(w: M.World) -> list:
+    """[(table, column, points to table, its column)] from the contracts' references: a table points to
+    the table that is built from the referenced source alone."""
+    alone = {}
+    for t in w.tables:
+        if len(t["sources"]) == 1:
+            alone.setdefault(t["sources"][0], t)
+    out, seen = [], set()
+    for t in w.tables:
+        for ref in (w.contracts.get(t["pipeline_id"]) or {}).get("references") or []:
+            child = ref.get("child") or {}
+            for par in ref.get("parent") or []:
+                to = alone.get(par.get("source"))
+                if to is None or to["table"] == t["table"]:
+                    continue
+                k = (t["table"], to["table"], child.get("column"))
+                if k not in seen:
+                    seen.add(k)
+                    out.append((t, child.get("column"), to, par.get("column")))
+    return out
+
+
+def relate_card(w: M.World, eng: bool) -> str:
+    rel = relations(w)
+    if not rel:
+        return K.section("How tables relate", K.empty("No table points to another yet.",
+                                                      "Links appear here once a table's rules name a reference table."), hid="relate")
+    by = {}
+    for t, col, to, pcol in rel:
+        by.setdefault(t["table"], (t, []))[1].append((col, to, pcol))
+    rows = []
+    for t, links in by.values():
+        chips = " ".join(K.chip(f'{to["name"]} by {w.column_name("table", t["table"], col) if col else "a key"}'
+                                + (f" ({col})" if eng and col else ""), "acc") for col, to, _ in links)
+        rows.append(f'<a class="row" href="/data/{quote(t["table"])}"><div class="grow" style="flex:0 0 220px">'
+                    f'<div class="ttl">{e(t["name"])}</div></div><div class="grow"><span class="from">points to {chips}</span>'
+                    "</div></a>")
+    return K.section("How tables relate", f'<div class="rows" style="border-top:1px solid var(--line)">{"".join(rows)}</div>',
+                     sub="Each line joins a table to the reference tables it points to", hid="relate")
+
+
+# ------------------------------------------------------------------ the list
+def _match(text: str, q: str) -> bool:
+    return not q or q.lower() in text.lower()
+
+
+def table_list(w: M.World, query: dict) -> tuple[list, int]:
+    q = (query.get("q") or [""])[0].strip()
+    status = (query.get("status") or ["all"])[0]
+    src = (query.get("from") or [""])[0]
+    items = []
+    for t in w.tables:
+        words, tone = table_state(w, t)
+        if status == "attention" and tone == "ok" or status == "ok" and tone != "ok":
+            continue
+        if src and src not in t["sources"]:
+            continue
+        if not _match(t["name"] + " " + t["table"] + " " + " ".join(w.source_name(s) for s in t["sources"]), q):
+            continue
+        items.append(t)
+    items.sort(key=lambda t: (table_state(w, t)[1] == "ok", t["name"]))
+    return items, len(items)
+
+
+def source_list(w: M.World, query: dict) -> tuple[list, int]:
+    q = (query.get("q") or [""])[0].strip()
+    status = (query.get("status") or ["all"])[0]
+    items = [s for s in w.sources if _match(s["name"] + " " + s["id"], q)
+             and not (status == "attention" and tone_of(s["state"]) == "ok")
+             and not (status == "ok" and tone_of(s["state"]) != "ok")]
+    items.sort(key=lambda s: (tone_of(s["state"]) == "ok", s["name"]))
+    return items, len(items)
+
+
+def render(w: M.World, eng: bool, query: dict | None = None) -> str:
+    query = query or {}
+    tab = (query.get("tab") or ["tables"])[0]
+    tab = tab if tab in ("tables", "sources", "cleaned") else "tables"
+    if tab == "cleaned" and not eng:
+        tab = "tables"
+    off, lim = K.page_of(query)
+    part = (query.get("part") or [""])[0]
+    if tab == "tables":
+        items, total = table_list(w, query)
+        rows = [table_row(w, t) for t in items[off:off + lim]]
+    elif tab == "sources":
+        items, total = source_list(w, query)
+        rows = [source_row(w, s) for s in items[off:off + lim]]
+    else:
+        items = [c for c in w.cleaned if _match(c["name"], (query.get("q") or [""])[0])]
+        total = len(items)
+        rows = [cleaned_row(w, c) for c in items[off:off + lim]]
+    filtered = any(query.get(k) for k in ("q", "status", "from"))
+    none = {"tables": ("No table yet.", "Tables appear here once the setup conversation has built them."),
+            "sources": ("No source yet.", "Sources appear here once the setup conversation has connected them.")}.get(
+        tab, ("No cleaned table yet.", ""))
+    listing = K.listing("data-list", rows, total, off, "/data", query, *(("Nothing matches.", "Change the search or the filters.")
+                                                                        if filtered else none))
+    if part == "data-list":
+        return listing
+    q = (query.get("q") or [""])[0]
+    fields = (K.hidden({"tab": tab}) + K.search("q", q, "Find a table" if tab == "tables" else "Find a source")
+              + K.select("status", "Status", [("all", "All"), ("attention", "Needs attention"), ("ok", "Up to date" if tab == "tables" else "On time")],
+                         (query.get("status") or ["all"])[0]))
+    if tab == "tables":
+        fields += K.select("from", "Built from", [("", "Any source")] + [(s["id"], s["name"]) for s in w.sources],
+                           (query.get("from") or [""])[0])
+    tabs = [("Tables", "/data", tab == "tables", len(w.tables), ""),
+            ("Sources", "/data?tab=sources", tab == "sources", len(w.sources), "")]
+    if eng and w.cleaned:
+        tabs.append(("Cleaned", "/data?tab=cleaned", tab == "cleaned", len(w.cleaned), ""))
+    sub = "Every table you can use, and the sources each one is built from."
+    body = (K.head("Data", sub, K.btn("How tables relate", "#relate"))
+            + f'<section class="card">{K.tabs(tabs)}<div class="bd" style="padding-bottom:12px">'
+            + K.filters("/data", "data-list", fields) + "</div>"
+            + f'<div style="border-top:1px solid var(--line)">{listing}</div></section>'
+            + relate_card(w, eng))
+    here = K.url("/data", query, offset=None)
+    return K.shell("Data", "data", body, eng, K.Ctx.of(w, here))
+
+
+# ------------------------------------------------------------------ a table
 def _first_sentences(text: str, n: int = 2) -> str:
-    """The opening of the workspace's own description of a table."""
     text = " ".join(str(text or "").split())
     out, rest = [], text
     while rest and len(out) < n:
@@ -74,174 +226,214 @@ def _table_checks(w: M.World, t: dict) -> tuple[dict, list, dict]:
     return by_col, whole, result
 
 
-def _status(checks: list, result: dict) -> tuple[str, str]:
-    if not checks:
-        return "", ""
-    known = [result[c["id"]] for c in checks if c.get("id") in result]
-    if not known:
-        return "not checked yet", "quiet"
-    return ("Passed", "good") if all(known) else ("Failed", "warn")
-
-
 def _sentence(s: str) -> str:
     s = str(s or "").strip()
-    return s if "_" in s.split(" ", 1)[0] else (s[:1].upper() + s[1:] if s else "")     # a column's name stays as written
+    return s if "_" in s.split(" ", 1)[0] else (s[:1].upper() + s[1:] if s else "")
 
 
 def changes(w: M.World, pid: str = "", sid: str = "") -> list:
-    """What happened lately to one table (or one source): [(time, sentence)], newest first."""
+    """What happened lately to one table (or one source): [{at, title, text, tone, word, href, need}], newest first."""
     out = []
     for n in w.needs_for(pid=pid, sid=sid):
-        out.append((n["at"], n["title"] + ". " + ("It is waiting for you." if not n.get("proposal") else "")))
+        out.append({"at": n["at"], "title": n["title"], "text": n["text"], "tone": "warn", "word": "Needs you",
+                    "need": n})
     for x in w.feed:
         if (pid and x.get("pipeline_id") == pid) or (sid and x.get("source_id") == sid):
-            out.append((x.get("at"), f'{x.get("title")}: {x.get("kind")}. {x.get("why") or ""}'))
+            out.append({"at": x.get("at"), "title": f'{x.get("title")}: {x.get("kind") or "handled"}',
+                        "text": str(x.get("effect") or x.get("why") or ""), "tone": "ok", "word": "Handled",
+                        "href": f"/evidence/{quote(x['incident_id'])}" if x.get("incident_id") else ""})
     for r in w.d.get("audit") or []:
         if pid and r.get("pipeline_id") == pid and r.get("human_decision"):
-            verb = "approved" if r.get("status") == "APPLIED" else "rejected"
-            out.append((r.get("decided_at"), f'A proposed change ({P.name(r.get("check_id") or "").lower()}) was {verb} '
-                                             f'by {r.get("decided_by")}.'))
-    out = [(a, b) for a, b in out if W.parse_time(a) is not None]
-    out.sort(key=lambda x: W.parse_time(x[0]), reverse=True)
-    return out[:CHANGES_SHOWN]
+            ok = r.get("status") == "APPLIED"
+            out.append({"at": r.get("decided_at"), "title": f'A change was {"approved" if ok else "rejected"} by {r.get("decided_by")}',
+                        "text": f'It was proposed after this was seen: {P.name(r.get("check_id") or "").lower()}.',
+                        "tone": "acc", "word": "Your decision", "href": f"/review/{quote(r.get('proposal_id') or '')}"})
+    out = [x for x in out if W.parse_time(x["at"]) is not None]
+    out.sort(key=lambda x: W.parse_time(x["at"]), reverse=True)
+    out.sort(key=lambda x: not x.get("need"))                # what waits for a person first
+    return out
 
 
-def _changes_card(w: M.World, items: list, what: str) -> str:
-    body = "".join(f'<div><b>{e(W.when(at, w.now))}</b><span>{e(text.strip())}</span></div>' for at, text in items) \
-        or f'<p class="empty">Nothing has happened to this {what} lately.</p>'
-    return U.card(f"Recent changes to this {what}", f'<div class="changes" style="display:flex;flex-direction:column;gap:14px">{body}</div>'
-                  '<a href="/activity" style="font-size:13px;font-weight:500">See all activity</a>', size="small")
+def changes_section(w: M.World, items: list, link: str, back: str) -> str:
+    from . import home as H
+    rows = []
+    for x in items[:CHANGES_SHOWN]:
+        at = f'<span class="tm">{e(K.short_day(x["at"], w.now))}</span>'
+        end = K.chip(x["word"], x["tone"], dot=x["tone"] != "acc")
+        if x.get("need"):
+            rows.append(K.openrow(x["title"], "", end, f'<p>{e(x["text"])}</p>' + H.need_actions(x["need"], back), lead=at))
+        else:
+            rows.append(K.openrow(x["title"], "", end, f'<p>{e(x["text"])}</p>'
+                                  + (f'<div><a class="btn sm" href="{e(x["href"])}">Open it</a></div>' if x.get("href") else ""),
+                                  lead=at))
+    waiting = sum(1 for x in items if x.get("need"))
+    right = K.chip(f"{waiting} waiting", "warn", dot=True) if waiting else (K.chip(str(len(items))) if items else "")
+    body = (f'<div style="border-top:1px solid var(--line)">{K.rows(rows, "Nothing has happened here lately.")}'
+            f'<div class="ft"><a href="{e(link)}">See all activity</a></div></div>')
+    return K.section("Recent changes", body, right=right, open_=bool(waiting), hid="changes")
 
 
-def _column_cell(name: str, meaning: str, column: str, eng: bool):
-    """A column as a person calls it, with what it means beneath; its id only in the engineer view."""
-    return U.Raw(f"{e(name)}" + (f'<div class="note" style="font-weight:400">{e(meaning)}</div>' if meaning else "")
-                 + (f'<div class="note" style="font-weight:400"><code>{e(column)}</code></div>' if eng and name != column else ""))
+def _check_cell(checks, result, said) -> str:
+    if not checks:
+        return K.Raw('<span class="faint">no check</span>')
+    known = [result[c["id"]] for c in checks if c.get("id") in result]
+    st = (K.status("not checked yet", "mut") if not known else K.status("Passed", "ok") if all(known)
+          else K.status("Failed", "bad"))
+    return K.Raw(f'{st}<div class="faint" style="font-size:12.5px;margin-top:2px">' + "<br>".join(e(said(c)) for c in checks) + "</div>")
 
 
-# ------------------------------------------------------------------ pages
-def render(w: M.World, eng: bool) -> str:
-    body = (U.heading("Your data", "Every table the system keeps, from what arrives to what you use.")
-            + U.card("How your data flows", flow(w))
-            + U.card("Open a table", '<p class="empty">Choose a table above to see what it is, what it is built from, '
-                     "its columns and checks, and what changed in it lately.</p>"))
-    return U.page("Data", "data", body, eng, "/data", now=w.now)
+def columns_section(w: M.World, kind: str, ident: str, cols: list, eng: bool, check_cell=None, query: dict | None = None,
+                    base: str = "") -> str:
+    """The columns, with a search; 10 then "Show all"."""
+    query = query or {}
+    q = (query.get("cq") or [""])[0].strip().lower()
+    show_all = (query.get("call") or [""])[0] == "1"
+    rows = []
+    for col, typ in cols:
+        name = w.column_name(kind, ident, col)
+        meaning = w.column_meaning(kind, ident, col) if kind == "table" else w.names.column_meaning(kind, ident, col)
+        if q and q not in (name + " " + col + " " + (meaning or "")).lower():
+            continue
+        label = f'<b style="font-weight:600">{e(name)}</b>' + (f' <span class="faint mono">({e(col)})</span>' if (eng or name.lower().replace(" ", "_") != col.lower()) and name != col else "")
+        cells = [K.Raw(label), K.Raw(f'<span class="muted">{e(meaning or "")}</span>' if meaning else '<span class="faint">not described</span>'),
+                 W.type_word(typ)]
+        if check_cell is not None:
+            cells.append(check_cell(col))
+        rows.append(cells)
+    total = len(rows)
+    shown = rows if (show_all or q) else rows[:COLUMNS_SHOWN]
+    heads = ["Column", "What it holds", "Kind of value"] + (["Checks at the last load"] if check_cell else [])
+    table = K.table(heads, shown, "No column matches." if q else "The columns are shown once the table has been loaded.")
+    more = (f'<div class="loadmore"><a class="btn ghost sm" href="{e(K.url(base, query, call="1"))}#columns">Show all {total} columns</a></div>'
+            if len(shown) < total else "")
+    search = (f'<div class="bd" style="padding-bottom:0"><form class="filters" method="get" action="{e(base)}#columns">'
+              f'{K.search("cq", (query.get("cq") or [""])[0], "Find a column")}</form></div>')
+    return K.section("Columns", f'<div style="border-top:1px solid var(--line)">{search}{table}{more}</div>',
+                     right=K.chip(str(len(cols))), open_=bool(q or show_all), hid="columns")
 
 
-def render_table(w: M.World, table: str, eng: bool) -> str | None:
+def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -> str | None:
     t = w.table(table)
     if t is None:
         return None
+    query = query or {}
+    base = f"/data/{quote(t['table'])}"
     by_col, whole, result = _table_checks(w, t)
 
-    def said(c):                                   # a check's own description; its ids only in the engineer view
+    def said(c):
         text = _sentence(c.get("description") or c.get("type"))
         return text if eng else N.reword(w.names, text, "table", t["table"])
     st = next((x for x in w.sto.get("tables") or [] if x.get("table") == t["table"]), None) or {}
-    rows = []
-    for col, typ in st.get("columns") or []:
-        checks = by_col.get(col, [])
-        word, tone = _status(checks, result)
-        rows.append([_column_cell(w.column_name("table", t["table"], col), w.column_meaning("table", t["table"], col), col, eng),
-                     W.type_word(typ),
-                     U.Raw("<br>".join(e(said(c)) for c in checks) or "&mdash;"),
-                     (word, tone)])
+    cols = list(st.get("columns") or [])
+    words, tone = table_state(w, t)
     passed, total = t["checks"]
-    tiles = ('<div class="grid3" style="gap:10px">'
-             + U.tile("not loaded yet" if t["rows"] is None else f"{t['rows']:,}", "rows", mid=True)
-             + U.tile(W.ago(t["loaded_at"], w.now), "last updated", mid=True)
-             + U.tile(f"{passed} of {total}" if total else "none yet", "checks passed", warn=passed < total, mid=True)
-             + "</div>")
+    prev = st.get("rows_before") if isinstance(st, dict) else None
+    ran = (t["run"] or {}).get("started_at")
+    # F6: two different times, each labelled: the last run (every run, also one with nothing new) and
+    # the last time new rows were loaded
+    tiles = K.tiles(
+        K.tile("State", words, t["why"] or (f"Last run {K.when(ran, w.now)}" if ran else ""), tone),
+        K.tile("Rows", "not loaded" if t["rows"] is None else f"{t['rows']:,}",
+               f"New rows last loaded {K.when(t['loaded_at'], w.now)}" if t["loaded_at"] else ""),
+        K.tile("Columns", str(len(cols)) if cols else "not recorded yet"),
+        K.tile("Checks at last load", f"{passed} of {total}" if total else "none yet",
+               "all passed" if total and passed == total else (f"{total - passed} failed" if total else ""),
+               "ok" if total and passed == total else ("bad" if total else "")))
     steps = w.built_from(t["pipeline_id"])
-    built = '<div class="flow">' + '<span class="join">joined with</span>'.join(
-        f'<a class="step" style="color:inherit;text-decoration:none" href="/data/in/{quote(s["source_id"])}">'
-        f'{e(s["name"])}{", cleaned" if s["cleaned"] else ""}</a>' for s in steps) + (
-        f'<span class="join">gives</span><span class="step end">{e(t["name"])}</span></div>') if steps else ""
-    whole_rows = [[said(c), _status([c], result)] for c in whole]
+    nodes = "".join(
+        f'<a class="node" href="/data/in/{quote(s["source_id"])}" style="color:inherit;text-decoration:none">'
+        f'<div class="n">{e(s["name"])}</div><div class="s">'
+        + (lambda src: K.status(src["state"].capitalize(), tone_of(src["state"])) + (f' · {e(W.cadence(src["cadence"]))}' if src.get("cadence") else ""))(
+            w.source(s["source_id"]) or {"state": W.AVAILABLE, "cadence": ""})
+        + (" · cleaned first" if s["cleaned"] and eng else "") + "</div></a>" for s in steps)
+    meaning = " ".join(x for x in (w.names.meaning("table", t["table"]), w.names.row("table", t["table"])) if x)
+    flow = (f'<div class="flow"><div style="display:flex;flex-direction:column;gap:10px">{nodes}</div>'
+            f'<div class="node out"><div class="n">{e(t["name"])}</div><div class="s">{e(w.names.row("table", t["table"]) or "Ready to use")}</div></div></div>')
+    sched = (w.contracts.get(t["pipeline_id"]) or {}).get("schedule") or {}
+    cadence = sched.get("cadence") if isinstance(sched, dict) else None
+    runs_line = (f"Runs {W.cadence(cadence)}. " if cadence else "") + "It is rebuilt only when something new has come in."
+    names = [w.source_name(x["source_id"]) for x in steps]
+    built = ("Built from " + (", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]) + ". "
+             if names else "")
+    runs_line = built + runs_line + " Used by dashboards: not known. No dashboard tool is connected yet."
+    overview = K.section("Overview", f'<div style="border-top:1px solid var(--line)"><div class="bd">{flow}'
+                         f'<p class="muted" style="margin-top:14px">{e(runs_line)}</p></div></div>', open_=True)
+
+    def check_cell(col):
+        return _check_cell(by_col.get(col, []), result, said)
+    columns = columns_section(w, "table", t["table"], cols, eng, check_cell, query, base)
+    whole_rows = [[said(c), K.Raw(_check_cell([c], result, lambda _c: ""))] for c in whole]
+    whole_sec = (K.section("Checks on the whole table", f'<div style="border-top:1px solid var(--line)">'
+                           f'{K.table(["Check", "At the last load"], whole_rows)}</div>', right=K.chip(str(len(whole_rows))))
+                 if whole_rows else "")
+    recent = changes_section(w, changes(w, pid=t["pipeline_id"]), f"/activity?table={quote(t['table'])}", base)
     engineer = ""
     if eng:
         run = t["run"] or {}
         lay = (w.layers.get(t["pipeline_id"]) or {})
-        engineer = (
-            f'<p>Pipeline <a href="/pipeline/{quote(t["pipeline_id"])}"><code>{e(t["pipeline_id"])}</code></a>, '
-            f'contract version {e(str(t.get("version")))}, load mode <code>{e(str(t.get("load_mode")))}</code>, destination '
-            f'<code>{e(t["table"])}</code>. Latest run <code>{e(str(run.get("run_id") or "none"))}</code> '
-            f'({e(str(run.get("status") or "-"))}, {e(str(run.get("rows_written") if run.get("rows_written") is not None else "-"))} rows written).</p>'
-            + U.table(["Layer", "Table", "Rows", "Loaded"],
-                      [[x.get("layer"), U.Raw(f'<code>{e(str(x.get("table")))}</code>'), x.get("rows") if x.get("rows") is not None else "-",
-                        str(x.get("loaded_at") or "-")] for x in lay.get("tables") or []], empty="No layer record.")
-            + U.table(["Check", "Type", "Result"],
-                      [[U.Raw(f'<code>{e(str(c.get("check_id")))}</code>'), c.get("check_type") or "",
-                        "pass" if c.get("passed") else "fail"] for c in run.get("checks") or []], empty="No checks recorded.")
-            + f'<p><a href="/health/storage?pipeline={quote(t["pipeline_id"])}">Row counts per load</a> &middot; '
-              f'<a href="/health/quality?pipeline={quote(t["pipeline_id"])}">check results per run</a> &middot; '
-              f'<a href="/governance?open={quote(t["pipeline_id"])}#contract-{quote(t["pipeline_id"])}">the contract</a></p>')
-    said = " ".join(x for x in (w.names.meaning("table", t["table"]), w.names.row("table", t["table"])) if x)
-    head = (f'<div class="cardhead"><div><h2 style="font-size:20px;margin:0 0 2px">{e(t["name"])}</h2>'
-            f'<div class="lead" style="font-size:14px;color:var(--muted)">{e(said or _first_sentences(t["brief"]))}</div></div>'
-            f'<div class="{W.tone(t["state"])}" style="font-size:14px">{e(t["state"].capitalize())}'
-            + (f'<div class="note" style="font-weight:400">{e(t["why"])}</div>' if t["why"] else "") + "</div></div>")
-    main = ('<section class="card" style="flex:999 1 620px">' + head + tiles
-            + (f'<div class="cap">Built from</div>{built}' if built else "")
-            + '<div class="cap">What is in it</div>'
-            + U.table(["Column", "Kind of value", "Check", "Status"], rows, widths=("24%", "18%", "44%", "14%"),
-                      empty="The columns are shown once the table has been loaded.")
-            + (('<div class="cap">Checks on the whole table</div>' + U.table(["Check", "Status"], whole_rows, widths=("80%", "20%")))
-               if whole_rows else "")
-            + U.for_engineers(engineer, eng) + "</section>")
-    side = ('<aside class="side">' + _changes_card(w, changes(w, pid=t["pipeline_id"]), "table")
-            + U.card("Who uses it", '<p class="empty">No dashboard tool is connected yet, so the system does not know '
-                     "which reports read this table.</p>", size="small") + "</aside>")
-    body = (U.heading("Your data", "Every table the system keeps, from what arrives to what you use.")
-            + U.card("How your data flows", flow(w, "table:" + t["table"]))
-            + f'<div class="cols" id="table">{main}{side}</div>')
-    return U.page(t["name"], "data", body, eng, f"/data/{quote(t['table'])}", now=w.now)
+        engineer = K.section("For engineers", '<div style="border-top:1px solid var(--line)"><div class="bd">' + K.kv([
+            ("Pipeline", K.Raw(f'<a href="/pipeline/{quote(t["pipeline_id"])}" class="mono">{e(t["pipeline_id"])}</a>')),
+            ("Contract version", str(t.get("version"))), ("Load mode", str(t.get("load_mode"))),
+            ("Destination", K.Raw(f'<span class="mono">{e(t["table"])}</span>')),
+            ("Latest run", K.Raw(f'<span class="mono">{e(str(run.get("run_id") or "none"))}</span> · {e(str(run.get("status") or "-"))}'))])
+            + "</div>" + K.table(["Layer", "Table", "Rows", "Loaded"],
+                                 [[x.get("layer"), K.Raw(f'<span class="mono">{e(str(x.get("table")))}</span>'),
+                                   f'{x["rows"]:,}' if x.get("rows") is not None else "-", K.when(x.get("loaded_at"), w.now) or "-"]
+                                  for x in lay.get("tables") or []], "No layer record.") + "</div>")
+    acts = K.btn("See its activity", f"/activity?table={quote(t['table'])}")
+    body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + overview + columns + whole_sec
+            + recent + engineer)
+    return K.shell(t["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data")])
 
 
-def render_source(w: M.World, sid: str, eng: bool) -> str | None:
+# ------------------------------------------------------------------ a source
+def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) -> str | None:
     s = w.source(sid)
     if s is None:
         return None
+    query = query or {}
+    base = f"/data/in/{quote(sid)}"
     model = w.ing.get("model")
     spec = (getattr(model, "specs", None) or {}).get(sid)
     c = s["counts"]
     due = sum(int(c.get(k) or 0) for k in ("missing", "incomplete", "late", "on time"))
-    tiles = ('<div class="grid3" style="gap:10px">'
-             + U.tile(f"{s['files']:,}", f"files in the last {M.RECENT_DAYS} days", mid=True)
-             + U.tile(f"{int(c.get('on time') or 0)} of {due}" if due else "no schedule", "arrived on time", mid=True,
-                      warn=bool(due) and int(c.get("on time") or 0) < due)
-             + U.tile(W.ago(s.get("last_arrival"), w.clock_now) if s.get("last_arrival") else "not yet", "last arrival", mid=True)
-             + "</div>")
-    feeds = [t for t in w.tables if sid in t["sources"]]
-    used = '<div class="flow">' + "".join(
-        f'<a class="step" style="color:inherit;text-decoration:none" href="/data/{quote(t["table"])}">{e(t["name"])}</a>'
-        for t in feeds) + "</div>" if feeds else '<p class="empty">No table is built from it yet.</p>'
-    cols = [[_column_cell(w.column_name("source", sid, col), w.names.column_meaning("source", sid, col), col, eng), W.type_word(typ)]
-            for col, typ in (getattr(spec, "expected_schema", None) or {}).items()]
-    said = " ".join(x for x in (w.names.meaning("source", sid), w.names.row("source", sid)) if x)
+    ok = int(c.get("on time") or 0)
+    tiles = K.tiles(
+        K.tile("State", s["state"].capitalize(), W.cadence(s["cadence"]) if s.get("cadence") else "", tone_of(s["state"])),
+        K.tile(f"Files, last {M.RECENT_DAYS} days", f"{s['files']:,}"),
+        K.tile("On time", f"{ok} of {due}" if due else "no schedule", "", "ok" if due and ok == due else ("warn" if due else "")),
+        K.tile("Last arrival", W.ago(s.get("last_arrival"), w.clock_now) if s.get("last_arrival") else "not yet",
+               W.when(s.get("last_arrival"), w.clock_now) if s.get("last_arrival") else ""))
+    used = [t for t in w.tables if sid in t["sources"]]
+    nodes = "".join(f'<a class="node out" href="/data/{quote(t["table"])}" style="color:inherit;text-decoration:none">'
+                    f'<div class="n">{e(t["name"])}</div><div class="s">{K.status(*table_state(w, t))}</div></a>' for t in used)
+    flow = (f'<div class="flow"><div class="node"><div class="n">{e(s["name"])}</div><div class="s">'
+            f'{e("Arrives " + str(s.get("schedule") or W.cadence(s["cadence"]) or "when it is delivered"))}</div></div>'
+            f'<div style="display:flex;flex-direction:column;gap:10px">{nodes or "<span class=faint>No table is built from it yet.</span>"}</div></div>')
     cl = next((x for x in w.cleaned if x["source_id"] == sid), None)
     cleaned = ""
-    if cl:
-        cleaned = ('<div class="cap" id="cleaned">Its cleaned table</div><div class="line">'
+    if cl and eng:
+        cleaned = (f'<p class="muted" id="cleaned" style="margin-top:14px">Its cleaned table: '
                    + ("not loaded yet" if cl["rows"] is None else f"{cl['rows']:,} rows")
-                   + f', last built {e(W.ago(cl["loaded_at"], w.now))} <span class="{W.tone(cl["state"])}">{e(cl["state"])}</span></div>'
-                   + (f'<div class="note">{W.count(cl["set_aside"], "row")} set aside by a rule you approved; they are kept, not deleted.</div>'
-                      if cl["set_aside"] else ""))
+                   + f', last built {e(W.ago(cl["loaded_at"], w.now))}, {e(cl["state"])}.'
+                   + (f' {W.count(cl["set_aside"], "row")} set aside by a rule you approved; they are kept, not deleted.'
+                      if cl["set_aside"] else "") + "</p>")
+    elif cl and cl["set_aside"]:
+        cleaned = (f'<p class="muted" style="margin-top:14px">{W.count(cl["set_aside"], "row")} of it are set aside by a rule '
+                   "you approved; they are kept, not deleted.</p>")
+    overview = K.section("Overview", f'<div style="border-top:1px solid var(--line)"><div class="bd">{flow}{cleaned}</div></div>',
+                         open_=True)
+    cols = list((getattr(spec, "expected_schema", None) or {}).items())
+    columns = columns_section(w, "source", sid, cols, eng, None, query, base)
+    recent = changes_section(w, changes(w, sid=sid), f"/activity?source={quote(sid)}", base)
     engineer = ""
     if eng:
-        engineer = (f'<p>Source <code>{e(sid)}</code>, format <code>{e(str(s.get("format")))}</code>, read by '
-                    + ", ".join(f'<a href="/pipeline/{quote(p)}"><code>{e(p)}</code></a>' for p in s["pipelines"])
-                    + f'. Pattern <code>{e(str(getattr(spec, "path_pattern", "")))}</code>.</p>'
-                    f'<p><a href="/health/ingestion?source={quote(sid)}">Arrival of every file</a> &middot; '
-                    f'<a href="/health/files?source={quote(sid)}">the files</a></p>')
-    head = (f'<div class="cardhead"><div><h2 style="font-size:20px;margin:0 0 2px">{e(s["name"])}</h2>'
-            f'<div class="lead" style="font-size:14px;color:var(--muted)">{e(said + " " if said else "")}Arrives {e(str(s.get("schedule") or W.cadence(s["cadence"])))}.</div></div>'
-            f'<div class="{W.tone(s["state"])}" style="font-size:14px">{e(s["state"].capitalize())}</div></div>')
-    main = ('<section class="card" style="flex:999 1 620px">' + head + tiles + '<div class="cap">Used to build</div>' + used
-            + cleaned + '<div class="cap">What is in it</div>'
-            + U.table(["Column", "Kind of value"], cols, widths=("50%", "50%"), empty="Its columns are not written down.")
-            + U.for_engineers(engineer, eng) + "</section>")
-    side = '<aside class="side">' + _changes_card(w, changes(w, sid=sid), "source") + "</aside>"
-    body = (U.heading("Your data", "Every table the system keeps, from what arrives to what you use.")
-            + U.card("How your data flows", flow(w, "source:" + sid)) + f'<div class="cols" id="table">{main}{side}</div>')
-    return U.page(s["name"], "data", body, eng, f"/data/in/{quote(sid)}", now=w.now)
+        engineer = K.section("For engineers", '<div style="border-top:1px solid var(--line)"><div class="bd">' + K.kv([
+            ("Source", K.Raw(f'<span class="mono">{e(sid)}</span>')), ("Format", str(s.get("format"))),
+            ("Read by", K.Raw(", ".join(f'<a class="mono" href="/pipeline/{quote(p)}">{e(p)}</a>' for p in s["pipelines"]))),
+            ("Pattern", K.Raw(f'<span class="mono">{e(str(getattr(spec, "path_pattern", "")))}</span>'))])
+            + f'<p style="margin-top:10px"><a href="/health/ingestion?source={quote(sid)}">Arrival of every file</a></p></div></div>')
+    said = " ".join(x for x in (w.names.meaning("source", sid), w.names.row("source", sid)) if x)
+    body = K.head(s["name"], said or "What comes in, exactly as it is delivered.",
+                  K.btn("See its activity", f"/activity?source={quote(sid)}")) + tiles + overview + columns + recent + engineer
+    return K.shell(s["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data?tab=sources")])

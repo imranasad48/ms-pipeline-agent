@@ -10,7 +10,7 @@ import re
 import urllib.parse
 from html import escape as e
 
-APP_NAME = "Pipeline Agent"
+APP_NAME = "datAutonomic"
 
 # ------------------------------------------------------------------ CSS (the one source)
 CSS = """
@@ -393,29 +393,22 @@ def diff_files(diff: str) -> list[str]:
 
 
 # ------------------------------------------------------------------ page shell
+# a technical page's key -> its place in the engineer menu (D10)
+ENGINEER_PLACE = {"overview": "overview", "handled": "incidents", "pipelines": "pipelines", "new": "pipelines",
+                  "incidents": "incidents", "proposals": "proposals", "business": "rules", "policy": "rules",
+                  "governance": "rules", "jobs": "system", "evaluation": "system", "health": "health"}
+
+
 def page(title: str, active: str, body: str, links: Links, now: dt.datetime | None = None,
-         head_extra: str = "", foot_note: str = "", body_end: str = "") -> str:
-    """The one base layout: top bar with app name + nav, <main>, footer with generated-at."""
-    from .ui import frame as UF
-    now = now or dt.datetime.now()
-    top = (f'<div class="in">{TOPBAR_OPEN}{UF.topbar("", True, "/overview")}{TOPBAR_CLOSE}</div>' if links.live else "")
-    nav = "".join(f'<a href="{e(links.nav(k))}"{" aria-current=page" if k == active else ""}>{e(label)}</a>'
-                  for k, label in NAV)
-    full_title = APP_NAME if active == "overview" and title == APP_NAME else f"{title} \u00b7 {APP_NAME}"
-    return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
-            "<meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>{e(full_title)}</title><style>{CSS}{UF.TOP_CSS}</style>{head_extra}</head><body>"
-            f'<header class="top">{top}<div class="in tech">'
-            + ('<span class="lab">For engineers</span>' if links.live
-               else f'<a class="brand" href="{e(links.overview())}">{APP_NAME}</a>')
-            + f'<nav class="nav" aria-label="Technical pages">{nav}</nav>'
-            + (f'<a class="btn primary cta" href="/new"{" aria-current=page" if active == "new" else ""}>New pipeline</a>'
-               if links.live else "")
-            + '</div></header>'
-            f"<main>{body}</main>"
-            f'<footer class="foot">Generated <span id="generated-at">{e(fmt_ts(now))}</span>'
-            " &middot; read-only view of contracts, the warehouse, state/incidents.db, proposals and evaluation results"
-            f"{' &middot; ' + foot_note if foot_note else ''}</footer>{body_end}</body></html>")
+         head_extra: str = "", foot_note: str = "", body_end: str = "", crumb: list | None = None) -> str:
+    """A technical page, in the one layout (ui/kit.py) with the engineer menu, dark (D10). Its own
+    parts (tables, tags, charts) are styled by the design system's ``.tech`` rules."""
+    from .ui import kit as K
+    ctx = K.Ctx.light(links.paths if getattr(links, "paths", None) is not None else None) if links.live else None
+    title = APP_NAME if title == APP_NAME else title
+    return K.shell(title if title != APP_NAME else "Overview", ENGINEER_PLACE.get(active, active), f'<div class="tech">{body}</div>',
+                   True, ctx, crumb=crumb, head_extra=head_extra,
+                   static=None if links.live else links).replace("</body>", (body_end if links.live else "") + "</body>", 1)
 
 
 def heading(title: str, sub: str = "") -> str:

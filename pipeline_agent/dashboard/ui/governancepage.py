@@ -9,7 +9,8 @@ from html import escape as e
 
 from ... import plain as P
 from ... import treatment as T
-from . import frame as U
+from . import frame as U  # noqa: F401
+from . import kit as K
 from . import model as M
 from . import words as W
 
@@ -80,21 +81,74 @@ def record_csv(w: M.World) -> str:
     return buf.getvalue()
 
 
-def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False) -> str:
+GROUPS = (("Files arriving", ("freshness.", "stale.")), ("Columns and structure", ("schema.",)),
+          ("Rows and records", ("volume.", "nulls.", "duplicates.", "ordering.")),
+          ("Values", ("value_range.", "referential.", "hygiene.")), ("Readings", ("series.",)), ("Warehouse", ("warehouse.",)))
+GROUP_SHOWN = 4
+TABS = (("rules", "Rules"), ("business", "Business rules"), ("record", "Decision record"), ("guarantees", "Guarantees"))
+
+
+def group_of(kind: str) -> str:
+    return next((g for g, pre in GROUPS if any(kind.startswith(x) for x in pre)), "Other")
+
+
+def _summary(rs: list) -> str:
+    n = {}
+    for r in rs:
+        n[r["treatment"]] = n.get(r["treatment"], 0) + 1
+    verb = {"block": "block the load", "propose": "work out a fix", "ask": "ask you", "record": "record only",
+            "notify": "tell you", "quarantine": "set rows aside", "rebuild": "rebuild the table"}
+    one = {"block": "blocks the load", "propose": "works out a fix", "ask": "asks you", "record": "records only",
+           "notify": "tells you", "quarantine": "sets rows aside", "rebuild": "rebuilds the table"}
+    head = W.count(len(rs), "rule")
+    if len(n) == 1:
+        t = next(iter(n))
+        return f"{head} · all " + {"ask": "ask you first"}.get(t, verb[t])
+    return head + "".join(f" · {c} {one[t] if c == 1 else verb[t]}" for t, c in sorted(n.items(), key=lambda x: -x[1]))
+
+
+def _rule_row(r: dict, back: str) -> str:
+    opts = "".join(f'<option value="{e(t)}"{" selected" if t == r["treatment"] else ""}>{e(_label(t))}</option>'
+                   for t in r["choices"])
+    pick = (f'<form method="post" action="/policy/set" class="inl" data-autosubmit>{K.hidden({"kind": r["kind"], "back": back})}'
+            f'<label class="sel"><select name="treatment" aria-label="What the system does: {e(r["name"])}">{opts}</select></label>'
+            '<noscript><button class="btn sm" type="submit">Save</button></noscript></form>')
+    sub = r["seen"] + (" · changed from the default" if r["set"] else "")
+    return K.row(r["name"], sub, pick, cls="sub-row")
+
+
+def rules_tab(w: M.World, query: dict, eng: bool) -> str:
     back = "/governance"
     g = rules(w)
     pol = g["policy"]
-    rows = []
-    for r in g["rows"]:
-        opts = "".join(f'<option value="{e(t)}"{" selected" if t == r["treatment"] else ""}>{e(_label(t))}</option>'
-                       for t in r["choices"])
-        change = U.ask("Change", f'What should happen when this is found: <b>{e(r["name"].lower())}</b>?', "/policy/set",
-                       {"kind": r["kind"]}, back, "Save this rule",
-                       extra=f'<label class="pick">The system will<select name="treatment">{opts}</select></label>')
-        rows.append([U.Raw(f'{e(r["name"])}<div class="note" style="font-weight:400">{e(r["seen"])}</div>'),
-                     _label(r["treatment"]), (pol.changed_by or "You") if r["set"] else "Default", U.Raw(change)])
-    means = "".join(f'<p><b>{e(_label(t))}.</b> {e(T.MEANS[t].replace("“Handled automatically”", "“What the system did”"))}</p>'
+    q = (query.get("q") or [""])[0].strip().lower()
+    changed = (query.get("changed") or [""])[0] == "1"
+    rs = [r for r in g["rows"] if (not q or q in (r["name"] + " " + r["seen"]).lower()) and (not changed or r["set"])]
+    n_changed = sum(1 for r in g["rows"] if r["set"])
+    out = []
+    first = True
+    for gname, _ in GROUPS + (("Other", ()),):
+        members = [r for r in rs if group_of(r["kind"]) == gname]
+        if not members:
+            continue
+        shown = "".join(_rule_row(r, back) for r in members[:GROUP_SHOWN])
+        rest = members[GROUP_SHOWN:]
+        extra = (f'<details class="sect"><summary class="row faint" style="font-size:13px">Show {len(rest)} more in this group'
+                 f'</summary>{"".join(_rule_row(r, back) for r in rest)}</details>' if rest else "")
+        out.append(f'<details class="sect grp"{" open" if first or q or changed else ""}><summary class="row">'
+                   f'<div class="grow"><span class="ttl">{e(gname)}</span> <span class="faint" style="font-size:13px;'
+                   f'margin-left:8px">{e(_summary(members))}</span></div>{K.icon("chev", "chev")}</summary>'
+                   f'<div class="rows" style="background:var(--surface-2)">{shown}{extra}</div></details>')
+        first = False
+    lst = f'<div id="rules-list">{"".join(out) or K.empty("No rule matches.", "Try other words, or clear the filter.")}</div>'
+    if (query.get("part") or [""])[0] == "rules-list":
+        return lst
+    means = "".join(f'<p><b>{e(_label(t))}.</b> {e(T.MEANS[t].replace("“Handled automatically”", "“Handled for you”"))}</p>'
                     for t in T.TREATMENTS)
+    chip = K.chip(f"Changed from default · {n_changed}", "acc" if changed else "",
+                  href=K.url("/governance", query, changed=None if changed else "1"))
+    filt = K.filters("/governance", "rules-list", K.hidden({"tab": "rules"}) + K.search("q", q, "Find a rule")
+                     + (K.hidden({"changed": "1"}) if changed else "")) .replace("</form>", chip + "</form>", 1)
     exceptions = ""
     if pol.overrides:
         ex = []
@@ -102,60 +156,109 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False) ->
             where = " and ".join(x for x in (w.source_name(o["source"]) if o.get("source") else "",
                                              f'the column {o["column"]}' if o.get("column") else "") if x)
             ex.append([f'{P.KINDS[o["kind"]][0]}, in {where}', _label(o["treatment"]),
-                       U.Raw(U.post_button("/policy/unset", "Remove", {"kind": o["kind"], "source": o.get("source", ""),
-                                                                      "column": o.get("column", "")}, back, small=True))])
-        exceptions = '<div class="cap">Exceptions for one source or one column</div>' + U.table(
-            ["When this happens", "The system will", ""], ex, widths=("46%", "40%", "14%"))
-    rows_form = ('<div class="cap">Rows that are set aside</div><form method="post" action="/policy/rows" class="inlineform">'
-                 f'<input type="hidden" name="back" value="{back}"><label>Tell me when one load sets aside this many rows or '
-                 f'more by one rule <input type="text" name="rows" inputmode="numeric" value="{pol.quarantine_notify_rows}" '
-                 'style="width:90px"></label><button class="btn small" type="submit">Save</button></form>'
-                 '<div class="note">You are also told the first time a rule sets rows aside.</div>')
-    biz = int((w.business or {}).get("rules") or 0)
-    rules_card = U.card(
-        "Your rules",
-        (f'<p class="flash err">The rules file cannot be read, so the defaults apply until it is fixed: {e(W.scrub(g["error"]))}</p>'
-         if g["error"] else "")
-        + U.table(["When this happens", "The system will", "Set by", ""], rows, widths=("38%", "34%", "14%", "14%"))
-        + '<p class="note">A load that fails, or a table that is missing, is not in this list: you are always told about '
-          "those at once.</p>"
-        + f'<p class="note">Things that happen in the business ({W.count(biz, "business rule")} set up): the system tells '
-          "you. It never changes the data.</p>"
-        + f'<details><summary>What each choice means</summary>{means}</details>' + exceptions + rows_form
-        + U.for_engineers('<p>The policy file, exceptions for one source or column, and every version: '
-                          '<a href="/policy">Treatment policy</a> &middot; <a href="/business">business rules</a>.</p>', eng),
-        lead="How each kind of finding is treated. You set these; the system follows them.", hid="rules")
+                       K.Raw(K.post_button("/policy/unset", "Remove", {"kind": o["kind"], "source": o.get("source", ""),
+                                                                      "column": o.get("column", "")}, back, sm=True))])
+        exceptions = K.table(["When this happens", "The system will", ""], ex)
+    rows_form = (f'<form method="post" action="/policy/rows" class="acts" style="align-items:center">{K.hidden({"back": back})}'
+                 '<label>Tell me when one load sets aside this many rows or more by one rule</label>'
+                 f'<input class="in" type="text" name="rows" inputmode="numeric" value="{pol.quarantine_notify_rows}" '
+                 'style="width:90px" aria-label="Rows"><button class="btn sm" type="submit">Save</button></form>'
+                 '<p class="faint" style="font-size:12.5px;margin-top:6px">You are also told the first time a rule sets rows aside.</p>')
+    err = (K.note(f"The rules file cannot be read, so the defaults apply until it is fixed: {W.scrub(g['error'])}", "warn")
+           if g["error"] else "")
+    return (f'<div class="bd vstack" style="gap:12px">{err}<details class="sect" style="background:var(--surface-2);'
+            f'border-radius:10px"><summary class="row">{K.icon("chev", "chev")}<span>What each choice means</span></summary>'
+            f'<div class="bd prose">{means}<p class="faint">A load that fails, or a table that is missing, is not in this '
+            'list: you are always told about those at once.</p></div></details>'
+            f'{filt}</div>{lst}'
+            + K.section("Exceptions and rows set aside", f'<div class="bd vstack">{exceptions}{rows_form}</div>')
+            + (f'<div class="bd faint" style="font-size:12.5px">The policy file and every version: <a href="/rules?tab=policy">'
+               "Rules, for engineers</a>.</div>" if eng else ""))
 
+
+def business_tab(w: M.World, query: dict, eng: bool) -> str:
+    from ... import business as B
+    try:
+        doc = B.load(w.root)
+        err = ""
+    except Exception as ex:                                            # noqa: BLE001
+        doc, err = {"rules": []}, str(ex)
+    groups = {g["name"]: g for g in w.business_groups()}
+    items = []
+    for r in doc["rules"]:
+        name = r.get("name") or r.get("id")
+        g = groups.get(name)
+        end = K.chip(f'{g["open"]:,} open', "biz", dot=True) if g else K.chip("Nothing open", "ok", dot=True)
+        items.append(K.row(name, B.describe(r), end, href="/business"))
+    lead = ('<div class="bd"><p class="muted">Things that happen in the business, such as an order delivered late. The '
+            "system tells you; it never changes the data because of them.</p>"
+            '<div class="acts" style="margin-top:10px"><a class="btn" href="/business">Add or change a business rule</a>'
+            '<a class="btn ghost" href="/activity?show=business">See the alerts</a></div></div>')
+    return lead + (K.note(err, "warn") if err else "") + K.rows(items, "No business rule is set up yet.")
+
+
+def record_tab(w: M.World, query: dict, eng: bool) -> str:
     rec = record(w)
-    tone = {"Approved": "good", "Rejected": "warn", "Waiting": "warn", "Changed": "info"}
-    rec_rows = [{"head": 1, "cells": [W.when(x["at"], w.now), x["what"], (x["decision"], tone.get(x["decision"], "")), x["who"]]}
-                for x in rec[:RECORD_SHOWN]]
-    record_card = U.card(
-        "Decision record",
-        U.table(["When", "What", "Decision", "Who"], rec_rows, empty="No decision has been made yet.",
-                widths=("18%", "50%", "14%", "18%"))
-        + (f'<p class="note">The newest {RECORD_SHOWN} of {len(rec)} are shown; the export holds all of them.</p>'
-           if len(rec) > RECORD_SHOWN else "")
-        + U.for_engineers('<p>Every proposal with its diagnosis, change and test result: <a href="/governance/audit">'
-                          'Governance audit</a> &middot; <a href="/proposals">proposals</a>.</p>', eng),
-        lead="Every approval, rejection and rule change, newest first.",
-        link=("/governance/record.csv", "Export the record") if rec else None, hid="record")
+    kind = (query.get("decision") or [""])[0]
+    listed = [x for x in rec if not kind or x["decision"] == kind]
+    off, lim = K.page_of(query)
+    tone = {"Approved": "ok", "Rejected": "warn", "Waiting": "warn", "Changed": "acc", "Confirmed": "acc", "Answered": ""}
+    rows = [[K.when(x["at"], w.now), x["what"], K.Raw(K.status(x["decision"], tone.get(x["decision"], "mut"))), x["who"] or "—"]
+            for x in listed[off:off + lim]]
+    tbl = K.table(["When", "What", "Decision", "Who"], rows, "No decision has been made yet.")
+    nxt = K.more(K.url("/governance", query, offset=off + len(rows), part="record-list"), "record-list", off + len(rows), len(listed))
+    if off:
+        import re as _re
+        m = _re.search(r"<tbody>(.*)</tbody>", tbl, flags=_re.S)
+        return f'<table><tbody>{m.group(1) if m else ""}</tbody></table>' + nxt
+    lst = f'<div id="record-list" data-list>{tbl}{nxt}</div>'
+    if (query.get("part") or [""])[0] == "record-list":
+        return lst
+    kinds = sorted({x["decision"] for x in rec})
+    filt = K.filters("/governance", "record-list", K.hidden({"tab": "record"})
+                     + K.select("decision", "Decision", [("", "All")] + [(k, k) for k in kinds], kind))
+    return f'<div class="bd">{filt}</div>{lst}'
 
-    never = "".join(f'<li><b>{e(a)}.</b> {e(b)}' + (f'<div class="note"><i>Enforced in:</i> {e(c)}</div>' if eng else "")
-                    + "</li>" for a, b, c in NEVER)
-    never_card = U.card("What the system can never do", f'<ul class="plain">{never}</ul>', hid="never")
 
+def guarantees_tab(w: M.World, query: dict, eng: bool) -> str:
+    never = "".join(K.row(a, b + (f" Enforced in: {c}." if eng else ""), lead=K.icon("governance", "ok-ic")) for a, b, c in NEVER)
+    g = rules(w)
     owner = (w.ws.cfg.get("user") if w.ws is not None else None) or "The person at this computer"
-    who_card = U.card("Who can approve", f'<div class="line">{e(str(owner))} <span class="quiet">Owner</span></div>'
-                      '<p class="note">There is no sign-in yet: whoever opens these pages on this computer decides under '
-                      "this name. Adding people is not available yet.</p>", size="small")
-    versions = "".join(f'<div class="line">{e(t["name"])} <span class="quiet">version {e(str(t.get("version") or 1))}</span></div>'
-                       for t in w.tables)
-    ver_card = U.card("Versions", f'<div class="line">Your rules <span class="quiet">version {pol.version}</span></div>'
-                      + f'<details><summary>The version of each table’s definition</summary>{versions}</details>'
-                      '<p class="note">Every approved change raises the version and stays in the record. A change is '
-                      "undone by a new proposal, not from this page.</p>", size="small")
-    body = (U.heading("Governance", "The rules the system follows, and a record of who decided what.")
-            + f'<div class="cols"><div class="main">{rules_card}{record_card}</div>'
-              f'<aside class="side">{never_card}{who_card}{ver_card}</aside></div>')
-    return U.page("Governance", "governance", body, eng, "/governance", flash, flash_error, w.now)
+    who = K.card("Who can approve", '<div class="bd">' + K.kv([(str(owner), "Owner")])
+                 + '<p class="faint" style="font-size:12.5px;margin-top:8px">There is no sign-in yet: whoever opens these pages '
+                   "on this computer decides under this name. Adding people is not available yet.</p></div>")
+    versions = K.table(["Table", "Definition version"], [[t["name"], str(t.get("version") or 1)] for t in w.tables])
+    ver = K.card("Versions", '<div class="bd">' + K.kv([("Your rules", f"version {g['policy'].version}")])
+                 + '<p class="faint" style="font-size:12.5px;margin:8px 0">Every approved change raises the version and stays '
+                   "in the record. A change is undone by a new proposal, not from this page.</p></div>" + versions)
+    return (f'<div class="bd"><p class="muted">What the system can never do. Each is enforced by the code, not by a setting.</p></div>'
+            f'<div class="rows">{never}</div><div class="bd"><div class="g2">{who}{ver}</div></div>')
+
+
+def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, runtime: dict | None = None,
+           query: dict | None = None) -> str:
+    query = query or {}
+    tab = (query.get("tab") or ["rules"])[0]
+    tab = tab if tab in dict(TABS) else "rules"
+    fn = {"rules": rules_tab, "business": business_tab, "record": record_tab, "guarantees": guarantees_tab}[tab]
+    part = (query.get("part") or [""])[0]
+    if part in ("rules-list", "record-list"):
+        return fn(w, query, eng)
+    from ... import business as B
+    try:
+        n_biz = len(B.load(w.root)["rules"])
+    except Exception:                                                  # noqa: BLE001
+        n_biz = 0
+    counts = {"rules": len(rules(w)["rows"]), "business": n_biz, "record": len(record(w))}
+    tabs = K.tabs([(label, f"/governance{'' if k == 'rules' else '?tab=' + k}", k == tab, counts.get(k), "")
+                   for k, label in TABS])
+    main = f'<section class="card">{tabs}{fn(w, query, eng)}</section>'
+    cards = "".join(f'<section class="card"><div class="bd" style="display:flex;gap:12px">{K.icon("governance", "ok-ic")}'
+                    f'<div><div class="ttl" style="font-weight:600">Never {e(a[:1].lower() + a[1:])}</div><div class="muted" style="font-size:13.5px">'
+                    f'{e(b)}</div></div></div></section>' for a, b, _ in NEVER[:3])
+    foot = f'<div class="g3" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px">{cards}</div>'
+    act = K.btn("Export the record", "/governance/record.csv") if record(w) else ""
+    body = (K.head("Governance", "The rules the system follows, and a record of who decided what.", act)
+            + main + (foot if tab != "guarantees" else ""))
+    here = "/governance" + ("" if tab == "rules" else f"?tab={tab}")
+    return K.shell("Governance", "governance", body, eng, K.Ctx.of(w, here, runtime), flash=flash, flash_error=flash_error)

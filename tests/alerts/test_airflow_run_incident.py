@@ -56,7 +56,7 @@ def test_failed_airflow_run_raises_pipeline_broke(toy, tmp_path, mk):  # noqa: F
     _poll(toy, tmp_path, _dag())                                    # the next poll sees the same failed run
     assert a.deliver_pending() == 1 and a.deliver_pending() == 0
     [m] = [_read(p) for p in _emls(mk.outbox)]
-    assert " ".join(m["Subject"].split()) == f"[pipeline-agent] {BROKE}: toy run_health.airflow_run_failed (airflow.toy -)"
+    assert " ".join(m["Subject"].split()) == f"[datAutonomic] {BROKE}: toy run_health.airflow_run_failed (airflow.toy -)"
     [inc] = toy.store.incidents("check_id='run_health.airflow_run_failed'")
     assert inc["incident_id"] in m.get_payload()
 

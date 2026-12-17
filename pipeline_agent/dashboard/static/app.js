@@ -1,0 +1,85 @@
+// datAutonomic: the small behaviour every page shares. Each page works without it.
+(function(){
+function q(s,r){return (r||document).querySelector(s)}
+function qa(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
+document.addEventListener('click',function(ev){
+  var s=ev.target.closest('[data-switch]');
+  if(s){q('.side').classList.toggle('open');return}
+  if(!ev.target.closest('.pop')){var sd=q('.side'); if(sd) sd.classList.remove('open')}
+  var m=ev.target.closest('a[data-more]');
+  if(m){ev.preventDefault();more(m);return}
+  var tr=ev.target.closest('tr[data-href]');
+  if(tr&&!ev.target.closest('a,button,summary,input,select,textarea,form')){location.href=tr.getAttribute('data-href');return}
+  var cp=ev.target.closest('[data-copy]');
+  if(cp){ev.preventDefault();navigator.clipboard&&navigator.clipboard.writeText(cp.getAttribute('data-copy'));cp.textContent='Copied';return}
+  var th=ev.target.closest('th[data-sort]');
+  if(th){sortBy(th)}
+});
+function part(href,id){var u=new URL(href,location.href);u.searchParams.set('part',id);return u.toString()}
+function more(a){
+  var id=a.getAttribute('data-more'),box=a.closest('.loadmore');a.classList.add('busy');
+  fetch(part(a.href,id),{cache:'no-store'}).then(function(r){return r.text()}).then(function(html){
+    var list=document.getElementById(id),t=document.createElement('div');t.innerHTML=html;
+    var target=q('.rows',list)||q('tbody',list)||list;
+    var nb=q('.loadmore',t);if(nb)nb.parentNode.removeChild(nb);
+    if(target.tagName==='TBODY'){var tb=q('tbody',t);if(tb){while(tb.firstChild)target.appendChild(tb.firstChild)}}
+    else{while(t.firstChild)target.appendChild(t.firstChild)}
+    if(nb){box.parentNode.replaceChild(nb,box)}else{box.parentNode.removeChild(box)}
+  }).catch(function(){location.href=a.href});
+}
+var timer=null;
+function filt(f){
+  var id=f.getAttribute('data-filter'),u=new URL(f.action,location.href),d=new FormData(f);
+  d.forEach(function(v,k){if(v!=='')u.searchParams.set(k,v)});
+  var shown=new URL(u.toString());history.replaceState(null,'',shown.pathname+shown.search);
+  fetch(part(u.toString(),id),{cache:'no-store'}).then(function(r){return r.text()}).then(function(html){
+    var old=document.getElementById(id);if(!old)return;var t=document.createElement('div');t.innerHTML=html;
+    var fresh=t.firstElementChild;if(fresh)old.parentNode.replaceChild(fresh,old);
+  });
+}
+document.addEventListener('change',function(ev){var f=ev.target.closest('form[data-filter]');if(f)filt(f)});
+document.addEventListener('input',function(ev){var f=ev.target.closest('form[data-filter]');
+  if(f&&ev.target.type==='search'){clearTimeout(timer);timer=setTimeout(function(){filt(f)},250)}});
+document.addEventListener('submit',function(ev){var f=ev.target.closest('form[data-filter]');if(f){ev.preventDefault();filt(f)}});
+function sortBy(th){
+  var table=th.closest('table'),tb=q('tbody',table),i=Array.prototype.indexOf.call(th.parentNode.children,th);
+  var dir=th.getAttribute('data-dir')==='asc'?'desc':'asc';qa('th',table).forEach(function(x){x.removeAttribute('data-dir')});th.setAttribute('data-dir',dir);
+  var rows=qa('tr',tb);rows.sort(function(a,b){
+    var x=(a.children[i]||{}).textContent||'',y=(b.children[i]||{}).textContent||'';
+    var nx=parseFloat(x.replace(/[^0-9.\-]/g,'')),ny=parseFloat(y.replace(/[^0-9.\-]/g,''));
+    var c=(!isNaN(nx)&&!isNaN(ny))?nx-ny:x.localeCompare(y);return dir==='asc'?c:-c});
+  rows.forEach(function(r){tb.appendChild(r)});
+}
+function tok(n){return getComputedStyle(document.documentElement).getPropertyValue(n).trim()}
+function charts(){
+  if(!window.Chart)return;
+  var tone={accent:'--accent',ok:'--ok-solid',warn:'--warn-solid',bad:'--bad-solid',mute:'--surface-3',biz:'--biz'};
+  Chart.defaults.font.family=getComputedStyle(document.body).fontFamily;Chart.defaults.font.size=11;
+  Chart.defaults.color=tok('--ink-3');Chart.defaults.borderColor=tok('--line');
+  qa('canvas[data-chart]').forEach(function(c){
+    var s=JSON.parse(c.getAttribute('data-chart')),line=s.kind==='line';
+    new Chart(c,{type:line?'line':'bar',data:{labels:s.labels,datasets:s.series.map(function(x){var col=tok(tone[x.tone||'accent']);
+      return {label:x.name,data:x.values,backgroundColor:line?col+'22':col,borderColor:col,borderWidth:line?2:0,pointRadius:line?2:0,
+        fill:line&&s.series.length===1,tension:.25,borderRadius:3,maxBarThickness:28,spanGaps:true}})},
+      options:{responsive:true,maintainAspectRatio:false,animation:false,interaction:{mode:'index',intersect:false},
+        plugins:{legend:{display:s.series.length>1,position:'bottom',labels:{boxWidth:9,boxHeight:9,usePointStyle:true}},
+          tooltip:{callbacks:{label:function(x){return x.dataset.label+': '+(x.formattedValue)+(s.unit?' '+s.unit:'')}}}},
+        scales:{x:{stacked:s.stacked,grid:{display:false},ticks:{maxRotation:0,autoSkip:true,maxTicksLimit:8}},
+          y:{stacked:s.stacked,beginAtZero:true,grid:{color:tok('--line')},ticks:{maxTicksLimit:5}}}}});
+  });
+}
+function chartsWhenReady(){if(!q('canvas[data-chart]'))return;
+  if(window.Chart){charts();return}
+  var sc=document.createElement('script');sc.src='/static/chart.umd.min.js';sc.onload=charts;document.head.appendChild(sc)}
+if(document.readyState!=='loading')chartsWhenReady();else document.addEventListener('DOMContentLoaded',chartsWhenReady);
+})();
+// tabs inside a page that switch panes without a new address (Home's Activity card)
+document.addEventListener('click',function(ev){
+  var t=ev.target.closest('[data-tabs] .tabs a[data-pane-tab]');if(!t)return;ev.preventDefault();
+  var host=t.closest('[data-tabs]'),i=Array.prototype.indexOf.call(t.parentNode.children,t);
+  Array.prototype.forEach.call(t.parentNode.children,function(a){a.classList.toggle('on',a===t)});
+  host.querySelectorAll(':scope>[data-pane]').forEach(function(p,j){p.hidden=(j!==i)});
+  var link=host.closest('.card').querySelector('[data-follow]');if(link&&t.getAttribute('data-follow'))link.href=t.getAttribute('data-follow');
+});
+/* a rule's choice is saved as soon as it is picked (form[data-autosubmit]) */
+document.addEventListener('change',function(ev){var f=ev.target.closest('form[data-autosubmit]');if(f&&ev.target.tagName==='SELECT')f.submit()});

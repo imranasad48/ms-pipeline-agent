@@ -381,8 +381,8 @@ def test_new_page_lists_catalog_and_nav_cta(server):
     assert "no pipeline yet" in html and 'href="/pipeline/orders"' in html
     assert html.index("crm/customers_*.csv") < html.index("crm/sales_orders_*.csv")   # uncovered first
     assert "error_manifest" not in html.replace("error_manifest.*", "")              # only the rule text
-    assert 'class="btn primary cta" href="/new"' in html
-    assert 'class="btn primary cta"' in _req(port, "GET", "/overview")[2]   # the Overview, at its address
+    assert 'class="btn primary cta sm" href="/new"' in html             # the engineer top bar (brief X1)
+    assert 'class="btn primary cta sm"' in _req(port, "GET", "/overview")[2]   # the Overview, at its address
     assert not re.search(r"\b(alert|confirm|prompt)\(", html)
 
 

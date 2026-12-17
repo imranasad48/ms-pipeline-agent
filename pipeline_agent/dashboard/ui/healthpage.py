@@ -1,97 +1,378 @@
-"""Health: four questions about the data, each with its real headline numbers and a breakdown.
-The detail an engineer wants is behind "For engineers" and links to today's detailed pages."""
+"""Health (D7 + D17): ONE page for both views. Four summary cards (Ingestion, Storage, Quality,
+Querying); the chosen one opens its dashboard: shared filters (7/30/90 days, a source or a table),
+headline figures, charts (Chart.js; a chart with no recorded history says "not recorded yet"),
+then a list with the problems first. The everyday view stops there; the engineer view adds the
+detailed tables as closed sections (dashboard/health.py renders them).
+
+Addresses: /health (Ingestion), /health/ingestion, /health/storage, /health/quality,
+/health/querying; ?range=7|30|90, ?source=, ?pipeline=. A filter fetches only the dashboard
+(``part=dash``); a list's "Load more" only its rows.
+"""
 from __future__ import annotations
 
+import datetime as dt
+import re
 from html import escape as e
+from urllib.parse import quote
 
-from . import frame as U
+from .. import health_data as HD
+from .. import query as Q
+from . import kit as K
 from . import model as M
 from . import words as W
 
+KEYS = ("ingestion", "storage", "quality", "querying")
 ASKS = {"ingestion": "Are files arriving, and on time?", "storage": "Are tables loaded and the right size?",
         "quality": "Are the checks passing?", "querying": "Are the tables fast and being used?"}
+MEANS = {
+    "ingestion": "A file is on time when it arrived before its due time plus the tolerance its schedule allows; late when "
+                 "after that; missing when it is due and has not arrived; incomplete when it cannot be read whole. While "
+                 "this workspace replays past data, “today” is the day its clock stands at.",
+    "storage": "A table is up to date when its last load succeeded and nothing holds it. Rows are what the table holds "
+               "after its last load. A run with nothing new is not a load: it checks the table and changes nothing.",
+    "quality": "Each table's checks run at every load; a failed check is raised as something found, and what needs a "
+               "person is listed under Needs you. Rows set aside are kept, not deleted.",
+    "querying": "Questions asked in the query box are recorded with who asked; the system's own counts are recorded as "
+                "the system's and are not listed here. How fast tables answer reports, and which reports read them, is "
+                "not measured until a dashboard tool is connected.",
+}
 
 
-def _section(key: str, h: dict, tiles: str, cap: str, bars: str, eng_body: str, eng: bool, extra: str = "") -> str:
-    why = "".join(f'<div class="note">{e(x[:1].upper() + x[1:])}.</div>' for x in h.get("why") or [])
-    return (f'<section class="card" id="{key}"><div class="cardhead"><div><h2 class="big">{key.capitalize()}</h2>'
-            f'<div class="lead" style="font-size:14px;color:var(--muted)">{e(ASKS[key])}</div></div>'
-            f'<div class="{W.tone(h["state"])}" style="font-size:14px">{e(h["state"])}</div></div>{why}'
-            f'<div class="grid3" style="gap:10px">{tiles}</div>'
-            + (f'<div class="cap">{e(cap)}</div><div class="bars">{bars}</div>' if bars else "") + extra
-            + U.for_engineers(eng_body, eng) + "</section>")
+def schedule_short(text: str) -> str:
+    """"every day, due 26 h after the period starts" -> "daily, due +26 h" (D7: one line)."""
+    t = str(text or "")
+    t = re.sub(r"^every day", "daily", t)
+    t = re.sub(r"^every hour", "hourly", t)
+    t = re.sub(r"^weekly, (\w+)", r"weekly (\1)", t)
+    t = re.sub(r"due (\d+(?:\.\d+)?) ?h after the period starts", r"due +\1 h", t)
+    t = t.replace("one file, no schedule", "one file, no schedule")
+    return t
 
 
-def render(w: M.World, eng: bool, runtime: dict | None = None) -> str:
-    h = w.health
-    stopped = w.not_watching(runtime)
-    if stopped:                                     # the system is not looking: ingestion cannot be called good
-        h = {**h, "ingestion": {**h["ingestion"], "state": W.LOOK, "why": [stopped.rstrip(".")] + h["ingestion"]["why"]}}
-    day = w.clock_now.strftime("%d %B %Y").lstrip("0")
-    replay = w.scope.replay
+def _tone(state: str) -> str:
+    return {W.GOOD: "ok", W.LOOK: "warn", W.NOT_MEASURED: "mut"}.get(state, "mut")
 
-    i = h["ingestion"]
-    bars = []
-    for r in i["rows"]:
-        if not r["due"]:
-            bars.append(U.bar(r["name"], None, "no schedule"))
-        else:
-            ok = r["on_time"] == r["due"]
-            bars.append(U.bar(r["name"], r["fraction"], f"{r['on_time']} of {W.count(r['due'], 'file')}", amber=not ok))
-    ingestion = _section(
-        "ingestion", i,
-        U.tile(i["expected"], "files expected today") + U.tile(i["on_time"], "arrived on time")
-        + U.tile(i["late"], "late or missing", warn=i["late"] > 0),
-        f"On time over the last {M.RECENT_DAYS} days", "".join(bars),
-        '<p>Readiness per file, lateness against each schedule, held loads and the run for each arrival: '
-        '<a href="/health/ingestion">Ingestion in detail</a>.</p>', eng,
-        extra=(f'<div class="note">This workspace is replaying past data: “today” is {e(day)}.</div>' if replay else ""))
 
-    s = h["storage"]
-    storage = _section(
-        "storage", s,
-        U.tile(f"{s['loaded']} of {s['tables']}" if s["loaded"] != s["tables"] else s["loaded"], "tables loaded",
-               warn=s["loaded"] != s["tables"])
-        + U.tile(s["held"], "loads on hold", warn=s["held"] > 0)
-        + U.tile(W.duration(s["typical_s"]), "file to table, typical"),
-        "Last loaded", "".join(U.bar(r["name"], r["fraction"], r["value"], amber=r["state"] != W.FRESH) for r in s["rows"]),
-        '<p>Row counts per load, load mode, the run record and the size of each table: '
-        '<a href="/health/storage">Storage in detail</a>.</p>', eng)
+def _days(scope) -> list:
+    """The days of the range on the workspace clock (the data's time)."""
+    n = scope.days or 30
+    end = scope.clock_now.date()
+    return [end - dt.timedelta(days=i) for i in range(n - 1, -1, -1)]
 
-    q = h["quality"]
-    qbars = []
-    for r in q["rows"]:
+
+def _label(d) -> str:
+    return d.strftime("%-d %b")
+
+
+# ------------------------------------------------------------------ the four dashboards
+def ingestion(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
+    d = HD.ingestion(w.paths, scope)
+    days = _days(scope)
+    idx = {x: i for i, x in enumerate(days)}
+    expected, on_time, late = [0] * len(days), [0] * len(days), [0] * len(days)
+    for s in d["sources"]:
+        for sl in s.get("slots") or []:
+            i = idx.get(sl.get("day"))
+            if i is None or sl.get("state") == "not due":
+                continue
+            expected[i] += 1
+            if sl["state"] == "on time":
+                on_time[i] += 1
+            elif sl["state"] in ("late", "missing", "incomplete"):
+                late[i] += 1
+    h = w.health["ingestion"]
+    t = d["totals"]
+    bad_range = t[HD.LATE] + t[HD.MISSING] + t[HD.INCOMPLETE]
+    tiles = K.tiles(K.tile("Files expected today", h["expected"]),
+                    K.tile("Arrived on time", h["on_time"], "", "ok" if h["expected"] and h["on_time"] == h["expected"] else ""),
+                    K.tile("Late or missing", h["late"], "", "warn" if h["late"] else ""),
+                    K.tile(f"Files in {scope.days or 'all'} days", f"{t['files']:,}",
+                           f"{bad_range} late, missing or incomplete" if bad_range else "all on time"))
+    charts = ('<div class="g2">'
+              + K.card("Files expected and arrived, per day",
+                       f'<div class="bd">{K.chart("bar", [_label(x) for x in days], [{"name": "Expected", "values": expected, "tone": "mute"}, {"name": "Arrived on time", "values": on_time, "tone": "accent"}, {"name": "Late, missing or incomplete", "values": late, "tone": "warn"}], empty_text="No file was due in this range.")}</div>')
+              + K.card("Arrival by source", f'<div class="bd">{_heat(w, d, days)}</div>',
+                       right=K.legend([("On time", "ok"), ("Late or incomplete", "warn"), ("Missing", "bad")]))
+              + "</div>")
+    rows = []
+    for s in sorted(d["sources"], key=lambda s: (s["latest"] or {}).get("state") in ("on time", None)):
+        c = s["counts"]
+        due = sum(int(c.get(k) or 0) for k in ("missing", "incomplete", "late", "on time"))
+        latest = s.get("latest") or {}
+        st = latest.get("state") or ("available" if s.get("files") else "missing")
+        tone = "ok" if st in ("on time", "available") else "mut" if st == "still arriving" else "warn"
+        rows.append({"cells": [w.source_name(s["source_id"]), schedule_short(s.get("schedule")),
+                               K.Raw(K.status(st.capitalize(), tone)),
+                               f"{int(c.get('on time') or 0)} of {due}" if due else "no schedule",
+                               K.when(s.get("last_arrival"), scope.clock_now) or "nothing yet"],
+                     "href": f"/data/in/{quote(s['source_id'])}"})
+    lst = _list("health-list", ["Source", "Schedule", "Latest file", "On time", "Last arrival"], rows, query, "/health/ingestion")
+    eng_detail = ""
+    if eng:
+        from .. import health as HE
+        from ..layout import Links
+        eng_detail = HE.detail(HE.render_ingestion, w.paths, scope, Links(True))
+    return tiles, charts, lst + eng_detail
+
+
+def _heat(w: M.World, d, days) -> str:
+    """One row per source, one cell per day, coloured by its worst file (the arrival grid, D7)."""
+    rank = {"missing": 3, "incomplete": 2, "late": 2, "still arriving": 1, "on time": 0}
+    tone = {3: "bad", 2: "warn", 1: "na", 0: "ok"}
+    idx = {x: i for i, x in enumerate(days)}
+    out = []
+    for s in d["sources"]:
+        worst = [None] * len(days)
+        for sl in s.get("slots") or []:
+            i = idx.get(sl.get("day"))
+            if i is None or sl.get("state") not in rank:
+                continue
+            worst[i] = max(worst[i] if worst[i] is not None else -1, rank[sl["state"]])
+        if all(x is None for x in worst) and s.get("cadence") in ("static", None, ""):
+            continue                                          # one file, no schedule: nothing to draw per day
+        cells = "".join(f'<span class="c {tone.get(x, "na")}" title="{e(_label(days[i]))}: '
+                        f'{e({3: "missing", 2: "late or incomplete", 1: "arriving", 0: "on time"}.get(x, "nothing due"))}"></span>'
+                        for i, x in enumerate(worst))
+        out.append(f'<a class="lab" href="/data/in/{quote(s["source_id"])}" style="color:inherit">{e(w.source_name(s["source_id"]))}</a>{cells}')
+    if not out:
+        return K.empty("Not recorded yet.", "No source has a schedule to judge arrivals by.")
+    return (f'<div class="hm" style="--n:{len(days)}">{"".join(out)}</div>'
+            '<p class="faint" style="font-size:12.5px;margin-top:8px">One cell per day; sources delivered once, with no '
+            "schedule, are not drawn. Hover a cell for its day.</p>")
+
+
+def _grid(d, scope) -> str:
+    """The arrival grid of the technical page (one cell per source and day), kept (D7)."""
+    from .. import health as HE
+    from ..layout import Links
+    try:
+        return HE._grid(d, Links(True), scope)
+    except Exception:                                         # noqa: BLE001
+        return K.empty("Not recorded yet.")
+
+
+def storage(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
+    st = HD.storage(w.paths, scope)
+    runs = HD.runs(w.paths, scope)["rows"]
+    h = w.health["storage"]
+    from .. import health as HE
+    cloud = HE._cloud_bytes(w.paths)
+    size = (W.size(cloud["held"]) if cloud else W.size(st["bytes"]) if st.get("exists") else "not recorded yet")
+    rows_total = sum(t["rows"] for t in st["tables"])
+    tiles = K.tiles(K.tile("Tables up to date", f"{h['loaded'] - len([t for t in w.tables if t['state'] != W.FRESH and t['state'] != W.NOT_LOADED])} of {h['tables']}",
+                           "", "ok" if not h["why"] else "warn"),
+                    K.tile("Rows", f"{rows_total:,}"), K.tile("Loads on hold", h["held"], "", "warn" if h["held"] else ""),
+                    K.tile("Stored", size, "in BigQuery, live area" if cloud else "the warehouse file"))
+    wall_days = [dt.date.today() - dt.timedelta(days=i) for i in range((scope.days or 30) - 1, -1, -1)]
+    idx = {x: i for i, x in enumerate(wall_days)}
+    loaded, ran, failed = [0] * len(wall_days), [0] * len(wall_days), [0] * len(wall_days)
+    for r in runs:
+        t = W.parse_time(r.get("started_at"))
+        i = idx.get(t.date()) if t else None
+        if i is None:
+            continue
+        if r.get("status") == "failed":
+            failed[i] += 1
+        elif r.get("status") == "succeeded":
+            (ran if r.get("plan_kind") == "none" else loaded)[i] += 1
+    biggest = sorted(st["tables"], key=lambda t: -t["rows"])[:10]
+    charts = ('<div class="g2">'
+              + K.card("Runs per day", '<div class="bd">' + K.chart(
+                  "bar", [_label(x) for x in wall_days],
+                  [{"name": "Loaded new data", "values": loaded, "tone": "accent"},
+                   {"name": "Ran, nothing new", "values": ran, "tone": "mute"},
+                   {"name": "Failed", "values": failed, "tone": "bad"}], stacked=True,
+                  empty_text="No run is recorded in this range.") + "</div>")
+              + K.card("Rows per table", '<div class="bd">' + K.chart(
+                  "bar", [w.table_name(t["table"]) for t in biggest], [{"name": "Rows", "values": [t["rows"] for t in biggest]}],
+                  empty_text="No table has been loaded yet.") + "</div>")
+              + "</div>")
+    rows = []
+    for t in sorted(w.tables, key=lambda t: t["state"] == W.FRESH):
+        tone = "ok" if t["state"] == W.FRESH else "mut" if t["state"] == W.NOT_LOADED else "warn"
+        rows.append({"cells": [t["name"], f"{t['rows']:,}" if t["rows"] is not None else "not loaded",
+                               K.when(t["loaded_at"], w.now) or "never", K.Raw(K.status(t["state"].capitalize(), tone))],
+                     "href": f"/data/{quote(t['table'])}"})
+    lst = _list("health-list", ["Table", "Rows", "New rows last loaded", "State"], rows, query, "/health/storage", right=(1,))
+    eng_detail = ""
+    if eng:
+        from ..layout import Links
+        eng_detail = HE.detail(HE.render_storage, w.paths, scope, Links(True))
+    return tiles, charts, lst + eng_detail
+
+
+def quality(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
+    q = HD.quality(w.paths, scope)
+    h = w.health["quality"]
+    passed = sum(r["passed"] for r in h["rows"])
+    total = sum(r["total"] for r in h["rows"])
+    tiles = K.tiles(K.tile("Checks at the last load", f"{passed} of {total}" if total else "none yet",
+                           "all passed" if total and passed == total else (f"{total - passed} failed" if total else ""),
+                           "ok" if total and passed == total else ("bad" if total else "")),
+                    K.tile("Needs you", len(w.needs), "", "warn" if w.needs else ""),
+                    K.tile("Rows set aside", f"{h['set_aside']:,}", "kept, not deleted" if h["set_aside"] else "", "warn" if h["set_aside"] else ""),
+                    K.tile(f"Found in {scope.days or 'all'} days", len(q["in_range"]), f"{len(q['resolved'])} settled"))
+    wall_days = [dt.date.today() - dt.timedelta(days=i) for i in range((scope.days or 30) - 1, -1, -1)]
+    idx = {x: i for i, x in enumerate(wall_days)}
+    failed, ok = [0] * len(wall_days), [0] * len(wall_days)
+    for r in q["checks"]["runs"]:
+        t = W.parse_time(r.get("started_at"))
+        i = idx.get(t.date()) if t else None
+        if i is None:
+            continue
+        f = int(r.get("checks_failed") or 0)
+        failed[i] += f
+        ok[i] += int(r.get("checks_total") or 0) - f
+    found = {k: v for k, v in q["days"]}
+    opened = [int((found.get(x.isoformat()) or [0, 0])[0]) for x in wall_days]
+    settled = [int((found.get(x.isoformat()) or [0, 0])[1]) for x in wall_days]
+    charts = ('<div class="g2">'
+              + K.card("Checks run per day", '<div class="bd">' + K.chart(
+                  "bar", [_label(x) for x in wall_days], [{"name": "Passed", "values": ok, "tone": "ok"},
+                                                          {"name": "Failed", "values": failed, "tone": "bad"}],
+                  stacked=True, empty_text="No check ran in this range.") + "</div>")
+              + K.card("Found and settled per day", '<div class="bd">' + K.chart(
+                  "bar", [_label(x) for x in wall_days], [{"name": "Found", "values": opened, "tone": "warn"},
+                                                          {"name": "Settled", "values": settled, "tone": "accent"}],
+                  empty_text="Nothing was found in this range.") + "</div>")
+              + "</div>")
+    cov = {}
+    fams = []
+    for sid, fam, state, why in q["coverage"]:
+        if fam not in fams:
+            fams.append(fam)
+        cov.setdefault(sid, {})[fam] = (state, why)
+    tone = {"active": "ok", "warming up": "warn", "not applicable": "na", "off": "na"}
+    grid = "".join(f'<span class="lab">{e(w.source_name(sid))}</span>' + "".join(
+        f'<span class="c {tone.get((cov[sid].get(f) or ("", ""))[0], "na")}" title="{e(f)}: {e((cov[sid].get(f) or ("none", ""))[0])}. '
+        f'{e((cov[sid].get(f) or ("", ""))[1])}"></span>' for f in fams) for sid in sorted(cov))
+    coverage = K.card("Which checks watch each source", (
+        f'<div class="bd"><div class="hm" style="--n:{max(1, len(fams))}">{grid}</div>'
+        + K.legend([("Watching", "ok"), ("Needs more history", "warn"), ("Does not apply", "na")])
+        + f'<p class="faint" style="font-size:12.5px;margin-top:6px">Columns, left to right: {e(", ".join(fams))}. Hover a cell for why.</p></div>')
+        if cov else K.empty("No source is declared yet."))
+    rows = []
+    for name, c in h["failing"]:
+        rows.append({"cells": [name, str(c.get("description") or c.get("check_id") or ""), K.Raw(K.status("Failed", "bad"))]})
+    for r in h["rows"]:
         bad = r["total"] - r["passed"]
-        qbars.append(U.bar(r["name"], (r["passed"] / r["total"]) if r["total"] else None,
-                           "all passed" if not bad else f"{bad} failed", amber=bool(bad)))
-    quality = _section(
-        "quality", q,
-        U.tile(f"{q['passed_today']:,}", "checks passed today") + U.tile(q["waiting"], "waiting for you", warn=q["waiting"] > 0)
-        + U.tile(f"{q['set_aside']:,}", "rows set aside", warn=q["set_aside"] > 0),
-        "Checks at each table's last load, by kind", "".join(qbars),
-        '<p>Check results per run, the rows set aside and the values learned from history: '
-        '<a href="/health/quality">Quality in detail</a> &middot; <a href="/incidents">incidents</a>.</p>', eng,
-        extra=('<div class="note">Rows set aside are kept, not deleted; you decide whether they are bad or real.</div>'
-               if q["set_aside"] else ""))
+        rows.append({"cells": [r["name"], f"{r['passed']} of {r['total']} passed at the last loads",
+                               K.Raw(K.status("All passed" if not bad else f"{bad} failed", "ok" if not bad else "bad"))]})
+    lst = _list("health-list", ["Kind of check", "At the last load", "State"], rows, query, "/health/quality")
+    eng_detail = ""
+    if eng:
+        from .. import health as HE
+        from ..layout import Links
+        eng_detail = HE.detail(HE.render_quality, w.paths, scope, Links(True))
+    return tiles, charts + coverage, lst + eng_detail
 
-    g = h["querying"]
-    tiles = ""
-    extra = ""
-    if g["used"] is not None and g["allowance"]:
-        share = g["used"] / g["allowance"]
-        tiles += U.tile(f"{share:.0%}", "of this month's free query allowance used", warn=g["state"] == W.LOOK)
-        extra += (f'<div class="note">{W.size(g["used"])} of {W.size(g["allowance"])} read by queries this month'
-                  + (f', in {g["queries"]:,} queries' if g.get("queries") is not None else "") + ".</div>"
-                  f'<div class="meter"><i class="{"amber" if g["state"] == W.LOOK else ""}" style="width:{min(100.0, share * 100):.0f}%"></i></div>')
-    elif g["backend"] == "local":
-        tiles += U.tile("none", "query allowance: the tables are on this computer")
-    if g.get("asked") is not None:
-        tiles += U.tile(f"{g['asked']:,}", f"queries run through the query box, last {M.RECENT_DAYS} days")
-    extra += ('<div class="note">How fast the tables answer your reports, and which reports read them, is not recorded: '
-              "no dashboard tool is connected yet.</div>")
-    querying = _section("querying", g, tiles, "", "", '<p>The query box and its log: <a href="/health/querying">Querying in '
-                        'detail</a>.</p>', eng, extra=extra)
 
-    body = (U.heading("Health", "Four questions about your data, answered every few minutes.")
-            + f'<div class="grid2">{ingestion}{storage}{quality}{querying}</div>')
-    return U.page("Health", "health", body, eng, "/health", now=w.now, refresh=True)
+def querying(w: M.World, scope, query, eng: bool, sql: str = "", result=None) -> tuple[str, str, str]:
+    g = w.health["querying"]
+    log = Q.load_log(w.paths.query_log_db, since=scope.wall_from(), limit=2000)
+    t = log["totals"]
+    share = (f"{g['used'] / g['allowance']:.1%}" if g.get("used") is not None and g.get("allowance") else "")
+    tiles = K.tiles(K.tile("Questions asked", t["queries"], f"in {scope.days or 'all'} days, in the query box"),
+                    K.tile("Free query allowance used", share or "not recorded yet", "this month" if share else ""),
+                    K.tile("How fast tables answer", "Not measured yet", "no dashboard tool is connected", "mut"),
+                    K.tile("The system's own counts", f"{t.get('system', 0):,}", "not listed below"))
+    box = (f'<form method="post" action="/health/query" class="vstack" style="gap:10px">{K.hidden({"back": "/health/querying"})}'
+           f'<textarea class="ta mono" name="sql" rows="4" spellcheck="false" placeholder="SELECT ... FROM ... LIMIT 100" required>'
+           f'{e(sql)}</textarea><div class="acts"><button class="btn primary" type="submit" name="output" value="page">Ask</button>'
+           '<button class="btn" type="submit" name="output" value="csv">Download as CSV</button></div></form>'
+           f'<p class="faint" style="font-size:12.5px;margin-top:8px">One read-only question; at most {Q.ROW_LIMIT:,} rows shown, '
+           f'stopped after {Q.TIME_LIMIT_S:g} s. Every question is recorded below with your name.</p>')
+    if result is not None:
+        from .. import health as HE
+        box += f'<div class="tech" style="margin-top:12px">{HE.result_html(result)}</div>'
+    charts = K.card("Ask the tables a question", f'<div class="bd">{box}</div>', hid="query")
+    days = log["by_day"]
+    charts += K.card("Questions per day", '<div class="bd">' + K.chart(
+        "bar", [x[0][5:] for x in days], [{"name": "Answered", "values": [x[1] for x in days], "tone": "accent"},
+                                          {"name": "Refused or failed", "values": [x[2] for x in days], "tone": "bad"}],
+        empty_text="No question was asked in this range.") + "</div>")
+    folded = {}
+    for r in log["rows"]:
+        k = " ".join(str(r["sql"]).split())
+        f = folded.setdefault(k, {"r": r, "n": 0})
+        f["n"] += 1
+    rows = [{"cells": [K.when(f["r"]["at"], w.now), f["r"]["actor"] or "unknown",
+                       K.Raw(f'<span class="mono" style="font-size:12px">{e(k[:220])}{"…" if len(k) > 220 else ""}</span>'),
+                       f"{f['n']} time{'s' if f['n'] != 1 else ''}", f["r"]["status"]]}
+            for k, f in folded.items()]
+    lst = _list("health-list", ["Last asked", "Who", "Question", "Asked", "Outcome"], rows, query, "/health/querying")
+    eng_detail = ""
+    if eng:
+        from .. import health as HE
+        from ..layout import Links
+        eng_detail = HE.detail(HE.render_querying, w.paths, scope, Links(True))
+        eng_detail = re.sub(r'<details class="card sect"[^>]*>\s*<summary class="hd">.{0,400}?<h2>Query</h2>.*?</details>', "",
+                            eng_detail, count=1, flags=re.S)        # the box is above already
+    return tiles, charts, lst + eng_detail
+
+
+def _list(list_id, heads, rows, query, path, right=()):
+    off, lim = K.page_of(query)
+    shown = rows[off:off + lim]
+    body = K.table(heads, shown, "Nothing to list.", right=right)
+    if off:                                                   # a fetched part: only the rows and the next button
+        m = re.search(r"<tbody>(.*)</tbody>", body, flags=re.S)
+        return (f'<table><tbody>{m.group(1) if m else ""}</tbody></table>'
+                + K.more(K.url(path, query, offset=off + len(shown), part=list_id), list_id, off + len(shown), len(rows)))
+    nxt = K.more(K.url(path, query, offset=len(shown), part=list_id), list_id, len(shown), len(rows))
+    return K.card("", f'<div id="{list_id}" data-list>{body}{nxt}</div>')
+
+
+# ------------------------------------------------------------------ the page
+def render(w: M.World, eng: bool, runtime: dict | None = None, key: str = "ingestion", query: dict | None = None,
+           sql: str = "", result=None) -> str:
+    query = query or {}
+    key = key if key in KEYS else "ingestion"
+    scope = HD.scope_of(w.paths, query)
+    part = (query.get("part") or [""])[0]
+    if part == "health-list":
+        q2 = dict(query)
+        fn = {"ingestion": ingestion, "storage": storage, "quality": quality, "querying": querying}[key]
+        return fn(w, scope, q2, False)[2]
+    h = dict(w.health)
+    stopped = w.not_watching(runtime)
+    if stopped:
+        h["ingestion"] = {**h["ingestion"], "state": W.LOOK}
+    cards = []
+    for k in KEYS:
+        st = h[k]["state"]
+        word, tone = st, _tone(st)
+        if k == "quality" and w.needs:
+            word, tone = W.needs_word(len(w.needs)), "warn"
+        sel = ' style="border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)"' if k == key else ""
+        cards.append(f'<a class="tile" href="{e(K.url("/health/" + k, query, offset=None, source=None, pipeline=None))}"{sel}'
+                     f'{" aria-current=page" if k == key else ""}><span class="l" style="font-weight:600;color:var(--ink);'
+                     f'font-size:14px">{k.capitalize()}</span><span style="margin:2px 0">{K.status(word, tone)}</span>'
+                     f'<span class="d" style="font-size:12.5px">{e(ASKS[k])}</span></a>')
+    summary = f'<div class="tiles" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">{"".join(cards)}</div>'
+    rng = (query.get("range") or [scope.range])[0]
+    seg = K.seg([(f"{n} days", K.url(f"/health/{key}", query, range=str(n), offset=None), str(n) == str(rng)) for n in (7, 30, 90)])
+    pick = ""
+    if key == "ingestion":
+        pick = K.select("source", "Source", [("", f"All {len(w.sources)}")] + [(s["id"], s["name"]) for s in w.sources],
+                        (query.get("source") or [""])[0])
+    elif key in ("storage", "quality"):
+        pick = K.select("pipeline", "Table", [("", f"All {len(w.tables)}")] + [(t["pipeline_id"], t["name"]) for t in w.tables],
+                        (query.get("pipeline") or [""])[0])
+    filt = (f'<form class="filters" method="get" action="/health/{key}" data-filter="dash">{K.hidden({"range": rng})}{seg}{pick}'
+            '<span class="sp" style="flex:1"></span><a href="#means" class="faint" style="font-size:12.5px">What these mean</a>'
+            '<noscript><button class="btn sm" type="submit">Apply</button></noscript></form>')
+    fn = {"ingestion": ingestion, "storage": storage, "quality": quality}.get(key)
+    try:
+        tiles, charts, rest = (fn(w, scope, query, eng) if fn else querying(w, scope, query, eng, sql, result))
+    except Exception as ex:                                   # noqa: BLE001  (one dashboard never fails the page)
+        tiles, charts, rest = "", K.note(f"This dashboard could not be read ({type(ex).__name__}).", "warn"), ""
+    replay = (K.note(f"This workspace is replaying past data: “today” is {scope.clock_now:%-d %B %Y}. Arrivals are judged "
+                     "against that day; runs and loads are shown on this computer's clock.") if scope.replay else "")
+    dash = f'<div id="dash" class="vstack">{replay}{tiles}{charts}{rest}</div>'
+    if part == "dash":
+        return dash
+    means = K.section("What these mean", f'<div class="bd prose"><p>{e(MEANS[key])}</p></div>', hid="means")
+    body = K.head("Health", "Four questions about your data, checked every few minutes.") + summary + filt + dash + means
+    here = K.url(f"/health/{key}" if key != "ingestion" else "/health", query, offset=None)
+    return K.shell(key.capitalize(), "health", body, eng, K.Ctx.of(w, here, runtime), crumb=[("Health", "/health")])

@@ -58,7 +58,7 @@ def _page(paths, path, **q):
 
 
 def _nav_ok(html: str, sub: str) -> bool:
-    return ('<nav class="nav"' in html and re.search(r'<a href="/health/ingestion" aria-current=page>Health</a>', html)
+    return ('<nav class="nav"' in html and re.search(r'aria-current=page>(<svg.*?</svg>)?Health(</a>|<span)', html)
             and re.search(rf'<nav class="subnav".*<a href="/health/{sub}[^"]*" aria-current=page>', html, re.S)) is not None
 
 
@@ -66,7 +66,7 @@ def _nav_ok(html: str, sub: str) -> bool:
 def test_each_page_renders_on_the_fixture_with_navigation_statement_and_numbers(system, sub):
     html = _page(Paths.from_workspace(system.ws), f"/health/{sub}")
     assert _nav_ok(html, sub) and 'class="statement' in html and html.count('class="tile"') >= 6
-    assert "<script src" not in html and "http://" not in html and "https://" not in html      # works offline
+    assert '<script src="http' not in html and "http://" not in html and "https://" not in html      # works offline
     for secret in ("api.json", "incidents.db?", "token"):
         assert secret not in html
 
@@ -142,8 +142,8 @@ def test_every_link_on_the_pages_resolves(system):
             seen.add(href.replace("&amp;", "&"))
     assert any(h.startswith("/health/files") for h in seen) and any(h.startswith("/health/runs") for h in seen)
     for href in sorted(seen):
-        if href.startswith(("/new", "/jobs")):
-            continue                                              # the generation pages need the job manager
+        if href.startswith(("/new", "/jobs", "/setup", "/switch", "/view", "/static")):
+            continue          # the generation pages need the job manager; the frame's own addresses are the server's
         u = urllib.parse.urlparse(href)
         assert route(paths, u.path, urllib.parse.parse_qs(u.query))[0] == 200, href
 

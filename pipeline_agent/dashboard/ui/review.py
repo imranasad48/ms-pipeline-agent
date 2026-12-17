@@ -54,7 +54,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
 
     period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
     seen = U.card("What was seen", f"<p>{e(P.seen(inc))}</p>"
-                  + f'<p class="note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ".</p>"
+                  + f'<p class="sm-note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ".</p>"
                   + U.for_engineers(f'<p>The agent\'s diagnosis, as written:</p><div class="md">{_md(r.get("diagnosis"))}</div>'
                                     if r.get("diagnosis") else "", eng, "For engineers: the diagnosis"))
     what = C.parts(files, table)
@@ -70,7 +70,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
         + ("<p>To do that, it changes:</p><ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in what) + "</ul>" if what else
            ("<p>A rule is added that sets those rows aside.</p>" if contain else ""))
         + rules
-        + "<p class=note>Nothing is changed until you approve.</p>"
+        + "<p class=sm-note>Nothing is changed until you approve.</p>"
         + U.for_engineers((redefined_card(red) if need else "")
                           + (f"<p>Files: {', '.join(f'<code>{e(f)}</code>' for f in files)}.</p>" if files else "")
                           + (f'<details data-exact><summary>The exact change</summary>{diff_html(r["diff"])}</details>'
@@ -90,7 +90,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                       lead=f"The fix was also loaded from all the files in the test area, as {table} would be loaded "
                            "after you approve." if cmp_lines else "")
     if generating:
-        approve = ('<p class="note warn">A new pipeline is being built right now. You can approve when it has finished; '
+        approve = ('<p class="sm-note warn">A new pipeline is being built right now. You can approve when it has finished; '
                    "rejecting is possible now.</p>")
     else:
         labels = {x[0]: x[1] for x in rewrites}
@@ -165,7 +165,7 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
         stopped = ('<div class="setting"><div><b>The checks that stopped it</b><ul class="plain">'
                    + "".join(f"<li>{e(x[:1].upper() + x[1:])}</li>" for x in names)
                    + ("<li>and more</li>" if "..." in fail["raw"] else "") + "</ul></div></div>")
-    summary = U.card("In short", "".join(f'<div class="setting"><div><b>{e(k)}</b><div class="note">{e(v)}</div></div></div>'
+    summary = U.card("In short", "".join(f'<div class="setting"><div><b>{e(k)}</b><div class="sm-note">{e(v)}</div></div></div>'
                                          for k, v in facts) + stopped
                      + U.for_engineers(f'<p>As the load recorded it:</p><pre class="diff">{e(fail["raw"])}</pre>'
                                        if fail and fail["raw"] else "", eng, "For engineers: the error as recorded"))
@@ -174,7 +174,7 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
     if recs:
         cmp_ = recs[0].get("comparison") or {}
         tri = U.card("The check the system ran", f'<p>{e(W.scrub(recs[0].get("why") or ""))}</p>'
-                     + (f'<p class="note">Loaded as delivered: {cmp_.get("rows_a")} rows. With what was seen taken out: '
+                     + (f'<p class="sm-note">Loaded as delivered: {cmp_.get("rows_a")} rows. With what was seen taken out: '
                         f'{cmp_.get("rows_b")} rows. The two tables are {"identical" if cmp_.get("equal") else "different"}.</p>'
                         if cmp_ else ""))
     ev = F.evidence(inc)

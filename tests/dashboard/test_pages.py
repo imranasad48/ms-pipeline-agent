@@ -24,8 +24,14 @@ PAGES = ["/", "/pipelines", "/pipeline/p_a", "/incidents", "/proposals", "/gover
 FIVE = ["crm_sales_orders", "delivery_performance", "dim_products", "sensor_readings", "stock_counts"]  # the originals (generated ones may sit beside them)
 
 
+# brief X1: every technical page is in the one layout, with the engineer menu (the static build: the
+# pages it writes); the old row of links and its "Generated" footer are gone
+ENGINEER_MENU = ("Overview", "Pipelines", "Incidents", "Proposals", "Health", "Rules")
+
+
 def _nav_ok(html: str) -> bool:
-    return 'class="nav"' in html and all(f">{label}</a>" in html for _, label in NAV) and "Generated" in html
+    nav = html.split('<nav class="nav"', 1)[1].split("</nav>", 1)[0] if '<nav class="nav"' in html else ""
+    return all(f"{label}</a>" in nav or f"{label}<span" in nav for label in ENGINEER_MENU)
 
 
 def _open_ids(html: str) -> set[str]:
@@ -51,14 +57,17 @@ def test_each_route_renders_with_nav(world, path, needles):  # noqa: F811
         for n in needles:
             assert n in html, (path, n)
         assert "http://" not in html and "https://" not in html      # no external assets
-        assert "<script" not in html or (live_mode and path == "/")  # only the live Overview has JS
+        if not live_mode:
+            assert "<script" not in html                               # the static build has no script
+        else:
+            assert "<script>" not in html or path == "/"               # only the live Overview refreshes itself
 
 
 def test_nav_highlights_current_page(world):  # noqa: F811
     for path, label in [("/", "Overview"), ("/pipelines", "Pipelines"), ("/pipeline/p_a", "Pipelines"),
-                        ("/incidents", "Incidents"), ("/proposals", "Proposals"), ("/governance", "Governance")]:
+                        ("/incidents", "Incidents"), ("/proposals", "Proposals"), ("/governance", "Rules")]:
         html = route(world, path, {})[1]
-        assert re.search(rf'aria-current=page>{label}</a>', html), path
+        assert re.search(rf'aria-current=page>(<svg.*?</svg>)?{label}(</a>|<span)', html), path
 
 
 def test_live_routes_over_http(live):  # noqa: F811
@@ -184,8 +193,8 @@ def test_refresh_script_pauses_for_input_and_keeps_scroll(live):  # noqa: F811
     js = html.split("<script>", 1)[1].split("</script>", 1)[0]
     assert "activeElement" in js and ".value" in js and "details[open]" in js    # pause conditions
     assert "scrollTo" in js and "location.reload" not in js and "http-equiv" not in html
-    for path in ("/pipelines", "/incidents", "/proposals", "/governance"):
-        assert "<script" not in _req(port, "GET", path)[2]
+    for path in ("/pipelines", "/incidents", "/proposals", "/governance/audit"):
+        assert "<script>" not in _req(port, "GET", path)[2]          # app.js only: no page refreshes itself
 
 
 # ------------------------------------------------------------------ formatting

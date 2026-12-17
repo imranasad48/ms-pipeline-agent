@@ -50,6 +50,8 @@ from .pages import route
 
 MAX_BODY = 64 * 1024
 CONNECTION_TIMEOUT_S = 120
+STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
+                ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8", ".png": "image/png"}
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -96,6 +98,21 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             self.send_header("Cache-Control", "no-store")
             for k, v in headers:
                 self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _static(self, name: str):
+            """A file of dashboard/static: no folder outside it, kept by the browser for an hour."""
+            base = (Path(__file__).parent / "static").resolve()
+            f = (base / name).resolve()
+            if base not in f.parents or not f.is_file():
+                return self._send(404, b"not found", "text/plain")
+            kind = STATIC_TYPES.get(f.suffix.lower(), "application/octet-stream")
+            body = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "public, max-age=3600")
             self.end_headers()
             self.wfile.write(body)
 
@@ -164,9 +181,18 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             url = urllib.parse.urlparse(self.path)
             if url.path == "/__alive":           # the service's watchdog: answered before any page work
                 return self._send(200, b"ok", "text/plain")
+            from .ui import kit as _K
+            _K.CURRENT.set(paths)                # the frame of every page names this workspace
             if url.path.startswith("/internal/"):
                 return self._internal("GET")
+            if url.path.startswith("/static/"):          # the design system, the font, Chart.js: files of the package
+                return self._static(url.path[len("/static/"):])
             q = urllib.parse.parse_qs(url.query)
+            if url.path == "/view":                      # Everyday | Engineer, remembered by this browser (D10)
+                from .ui import frame as UF, serve as UI
+                on = (q.get("mode") or [""])[0] == "engineer"
+                back = UI.view_back((q.get("back") or ["/"])[0], on)
+                return self._send(303, b"", headers=[("Location", back), ("Set-Cookie", UF.cookie_for(on))])
             from .ui import frame as UF, serve as UI
             eng = UF.engineer_on(self.headers.get("Cookie"))
             try:
@@ -181,7 +207,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     return self._send(code, page.encode(), *( [ctype] if ctype else []))
                 new = UI.get(paths, url.path, q, eng,                 # the everyday pages (dashboard/ui)
                              generating=self._generating() if url.path.startswith("/review/") else None,
-                             runtime=service.status() if service is not None and url.path.rstrip("/") in ("", "/health") else None)
+                             runtime=service.status() if service is not None and (url.path.rstrip("/") in ("", "/health")
+                                                                     or url.path.startswith("/health/")) else None)
                 if new is not None:
                     return self._send(new[0], new[1].encode(), new[2])
                 rpath = UI.MOVED.get(url.path.rstrip("/"), url.path)  # the technical pages, at their addresses
@@ -205,6 +232,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
         def do_POST(self):
             if self.path.startswith("/internal/"):
                 return self._internal("POST")
+            from .ui import kit as _K
+            _K.CURRENT.set(paths)
             origin = self.headers.get("Origin")
             if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
                 return self._send(403, b"cross-origin POST refused", "text/plain")
@@ -542,7 +571,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(200, Q.to_csv(res).encode("utf-8"), "text/csv; charset=utf-8",
                                   headers=[("Content-Disposition", 'attachment; filename="query_result.csv"')])
             try:
-                _, html = route_health(paths, "/health/querying", {}, live=True, result=res, sql=sql)
+                from .ui import healthpage as HP, model as UM, frame as UF
+                html = HP.render(UM.world(paths), UF.engineer_on(self.headers.get("Cookie")), None, "querying", {},
+                                 sql=sql, result=res)
             except Exception as ex:
                 self.log_error("POST /health/query failed: %s: %s", type(ex).__name__, ex)
                 return self._send(500, not_found("This page could not be rendered; see the server log.", Links(True)).encode())

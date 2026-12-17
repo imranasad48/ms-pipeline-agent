@@ -1,6 +1,9 @@
-"""Home: is the data healthy, what is waiting for you, your data, the four health questions, what
-the system did, and what happened in the business."""
+"""Home (D1, D2): is the data healthy and the four health questions (the hero), what needs you, your
+data in one line with rows only for the tables that need attention, and one Activity card with two
+tabs (handled for you, in your business)."""
 from __future__ import annotations
+
+import datetime as dt
 
 from html import escape as e
 from urllib.parse import quote
@@ -8,6 +11,7 @@ from urllib.parse import quote
 from ... import feed as F
 from ... import plain as P
 from . import frame as U
+from . import kit as K
 from . import model as M
 from . import words as W
 
@@ -23,58 +27,58 @@ def need_actions(n: dict, back: str) -> str:
     iid = inc.get("incident_id") or ""
     out = []
     if n.get("proposal"):
-        out.append(f'<a class="btn pri" href="/review/{quote(n["proposal"]["proposal_id"])}">Review the fix</a>')
+        out.append(f'<a class="btn primary" href="/review/{quote(n["proposal"]["proposal_id"])}">Review the fix</a>')
     col = e(P.column_of(inc.get("check_id") or ""))
     for action, case in n.get("choices") or []:
         f = {"incident_id": iid, "action": action}
         if (action, case) == ("load_column", "column"):
-            out.append(U.ask("Load it", f"I work out how to add <b>{col}</b> to the table, with the values exactly as "
+            out.append(K.ask("Load it", f"I work out how to add <b>{col}</b> to the table, with the values exactly as "
                              "delivered, and show you the change. Nothing is changed until you approve it.",
                              "/incident-action", f, back, "Yes, work out how to load it", primary=True))
         elif (action, case) == ("ignore_column", "column"):
-            out.append(U.ask("Ignore it", f"<b>{col}</b> is written down as known and is not loaded. Your tables stay "
+            out.append(K.ask("Ignore it", f"<b>{col}</b> is written down as known and is not loaded. Your tables stay "
                              "as they are, and you are not asked about it again. Recorded with your name.",
                              "/incident-action", f, back, "Yes, ignore this column"))
         elif (action, case) == ("confirm", "set_aside"):
-            out.append(U.ask("These rows are bad", "The rows stay out of the table and are kept for you to look at. "
+            out.append(K.ask("These rows are bad", "The rows stay out of the table and are kept for you to look at. "
                              "This is closed. Recorded with your name.", "/incident-action", f, back,
                              "Yes, keep them out", primary=True, note="Why (optional)"))
         elif (action, case) == ("release", "set_aside"):
-            out.append(U.ask("These rows are real", "The rule that set them aside is removed again, after it has been "
+            out.append(K.ask("These rows are real", "The rule that set them aside is removed again, after it has been "
                              "tried on all the data, and the rows load with the next load. If a check of the table "
                              "rejects them, this is refused and you are told why.", "/incident-action", f, back,
                              "Yes, load these rows", note="Why the values are real (needed)", note_required=True))
         elif (action, case) == ("rebuild_table", "table"):
-            out.append(U.ask("Rebuild it from the sources", "The table is loaded again from its sources, so it holds "
+            out.append(K.ask("Rebuild it from the sources", "The table is loaded again from its sources, so it holds "
                              "exactly what its loads write. Recorded with your name.", "/incident-action", f, back,
                              "Yes, rebuild it", primary=True))
         elif (action, case) == ("meant_table", "table"):
-            out.append(U.ask("This was on purpose", "Recorded with your name. The table stays as it is for now; the "
+            out.append(K.ask("This was on purpose", "Recorded with your name. The table stays as it is for now; the "
                              "next full load replaces the change with what the sources give.", "/incident-action", f,
                              back, "Yes, it was on purpose", note="What was changed, and why (optional)"))
         elif (action, case) == ("resolve", "sent_back"):
-            out.append(U.ask("Close it", "Nothing is changed and this is closed with your name. If the problem comes "
+            out.append(K.ask("Close it", "Nothing is changed and this is closed with your name. If the problem comes "
                              "again, it is raised again.", "/incident-action", f, back, "Yes, close it",
                              note="Why (optional)"))
         elif (action, case) == ("treat", "sent_back"):
-            out.append(U.ask("Send it back again", "Say again, in other words, what you want. I look at it once more "
+            out.append(K.ask("Send it back again", "Say again, in other words, what you want. I look at it once more "
                              "and come back with a change for you to approve, or tell you why it cannot be done.",
                              "/feed/treat", {"incident_id": iid}, back, "Send it back with this instruction",
                              note="What you want instead, in your words", note_required=True,
                              note_name="instruction"))
         elif action == "resolve":
-            out.append(U.ask("Close it" if case == "reported" else "Nothing to change",
+            out.append(K.ask("Close it" if case == "reported" else "Nothing to change",
                              "This is closed with your name" + ("." if case == "reported" else
                                                                 " and is not raised again for the same data."),
                              "/incident-action", f, back, "Yes, close it",
                              note="What was done about it (optional)" if case == "reported" else "Why (optional)"))
         elif action == "heal_this":
-            out.append(U.ask("Propose a fix" if case == "policy" else "Look into it",
+            out.append(K.ask("Propose a fix" if case == "policy" else "Look into it",
                              "I examine it and come back with a change for you to approve or reject, or tell you why "
                              "nothing needs to change. Nothing is changed without you.", "/incident-action", f, back,
                              "Yes, look into it", primary=True))
     if n.get("hold"):
-        out.append(U.ask("Load anyway", "The table is loaded now although this period is missing, incomplete or the "
+        out.append(K.ask("Load anyway", "The table is loaded now although this period is missing, incomplete or the "
                          "same as before. What was found stays open. Recorded with your name.", "/load-anyway",
                          {"incident_id": iid, "confirm": "load"}, back, "Yes, load anyway"))
     if iid and not n.get("proposal"):
@@ -93,9 +97,9 @@ def feed_actions(x: dict, back: str) -> str:
     if x.get("incident_id"):
         out.append(f'<a class="btn" href="/evidence/{quote(x["incident_id"])}">See the evidence</a>')
     if not x.get("acknowledged"):
-        out.append(U.post_button("/feed/ack", "I have seen this", {"key": x["key"]}, back))
+        out.append(K.post_button("/feed/ack", "I have seen this", {"key": x["key"]}, back))
     if x.get("can_treat") and x.get("incident_id"):
-        out.append(U.ask("Treat this differently", "Say what you want instead. I look at it again with your "
+        out.append(K.ask("Treat this differently", "Say what you want instead. I look at it again with your "
                          "instruction and come back with a change for you to approve, or tell you why it cannot be "
                          "done. From then on only you close it.", "/feed/treat", {"incident_id": x["incident_id"]},
                          back, "Send it back with this instruction", note="What you want instead, in your words",
@@ -114,85 +118,134 @@ def feed_text(x: dict) -> str:
 
 
 # ------------------------------------------------------------------ the page
-def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, runtime: dict | None = None) -> str:
-    st = w.status_line(runtime)
-    back = "/"
-    status = (f'<div class="status{"" if st["healthy"] else " attention"}" id="top"><div><h1>{e(st["title"])}</h1>'
-              f'<p>{e(st["text"])}</p></div><div class="when">Last checked {e(W.ago(w.now, w.now))}</div></div>')
-    rule = U.for_engineers(f"<p>{e(M.RULE)}</p><p>Stated in <code>pipeline_agent/dashboard/ui/model.py</code> "
-                           "(<code>World.status_line</code>).</p>", eng, "For engineers: when this line says healthy")
+TABLE_ROWS = 5            # D1: rows only for tables that need attention, at most this many
+ACTIVITY_ROWS = 3         # D2: the newest three of each tab
 
-    needs = w.needs
-    need_body = ("".join(need_item(n, back) for n in needs[:12])
-                 + (f'<p class="note">{len(needs) - 12} more are listed under <a href="/activity?show=needs">Activity</a>.</p>'
-                    if len(needs) > 12 else "")) if needs else '<p class="empty">Nothing is waiting for you.</p>'
-    needs_card = U.card("What needs you", need_body, count=f"{len(needs)} waiting" if needs else "", hid="needs")
 
-    def lines(items, key="name"):
-        return "".join(f'<div class="line">{e(x[key])} <span class="{W.tone(x["state"])}">{e(x["state"])}</span></div>'
-                       for x in items)
+def source_chip(w: M.World, sid: str) -> str:
+    """A source as a chip, coloured by its state (the words of words.py)."""
+    s = w.source(sid) or {"name": w.source_name(sid), "state": W.AVAILABLE}
+    tone = {"good": "ok", "warn": "warn", "quiet": ""}[W.tone(s["state"])]
+    label = s["name"] if tone == "ok" else f'{s["name"]} · {s["state"]}'
+    return K.chip(label, tone, dot=True)
 
-    aside = w.set_aside_now()
-    if w.cleaned:
-        bad = [c for c in w.cleaned if c["state"] == W.CHECK_FAILED]
-        n = len(w.cleaned)
-        head = (f'{W.count(n, "table")} <span class="warn">{len(bad)} with a failed check</span>' if bad else
-                f'{W.count(n, "table")} <span class="good">all checks passed</span>')
-        cleaned = (f'<div class="line">{head}</div>'
-                   + (f'<div class="note">{W.count(aside, "row")} {"is" if aside == 1 else "are"} set aside right now, and kept.</div>'
-                      '<a href="/health#quality" style="font-size:13px;font-weight:500">See what was set aside</a>'
-                      if aside else '<div class="note">No rows are set aside right now.</div>'))
-    else:
-        cleaned = '<div class="note">This workspace builds its tables straight from what comes in.</div>'
-    data = (f'<div class="grid3"><div class="box"><div class="cap">Coming in</div>{lines(w.sources) or "<div class=note>No source yet.</div>"}</div>'
-            f'<div class="box"><div class="cap">Cleaned</div>{cleaned}</div>'
-            f'<div class="box ready"><div class="cap strong">Ready to use</div>{lines(w.tables) or "<div class=note>No table yet.</div>"}</div></div>')
-    how = ""
-    if w.tables:
-        parts = []
-        for t in w.tables[:40]:
-            steps = w.built_from(t["pipeline_id"])
-            if steps:
-                parts.append(f'<a href="/data/{quote(t["table"])}">{e(t["name"])}</a> is built from '
-                             + ", ".join(e(s["name"]) for s in steps) + ".")
-        how = ('<details><summary>How each table is built</summary><p>' + " ".join(parts)
-               + ' Open any table under <a href="/data">Data</a> to see its steps, its checks and its history.</p></details>')
-    data_card = U.card("Your data", data + how, hid="data")
 
+def vitals(w: M.World) -> str:
+    """The four health questions, one line each (D7: each opens its dashboard)."""
     h = w.health
-    asks = {"ingestion": "Are files arriving, and on time?", "storage": "Are tables loaded and the right size?",
-            "quality": "Are the checks passing?", "querying": "Are the tables fast and being used?"}
-    tiles = "".join(f'<a class="health" href="/health#{k}"><b>{k.capitalize()}</b>'
-                    f'<span class="{W.tone(h[k]["state"])}">{e(h[k]["state"])}</span>'
-                    f'<span class="note">{e(asks[k])}</span></a>' for k in asks)
-    health_card = U.card("Health", f'<div class="grid4">{tiles}</div>', link=("/health", "Open the health dashboards"), hid="health")
+    ing, sto, qua, que = h["ingestion"], h["storage"], h["quality"], h["querying"]
+    tone = {W.GOOD: "ok", W.LOOK: "warn"}
+    lines = {
+        "ingestion": (ing["state"], (f'{ing["on_time"]} of {ing["expected"]} files on time today' if ing["expected"]
+                                     else "No file was due today")),
+        "storage": (sto["state"], (f'{sto["loaded"]} of {sto["tables"]} tables loaded and up to date'
+                                   if not sto["why"] else sto["why"][0][:1].upper() + sto["why"][0][1:])),
+        "quality": (W.needs_word(len(w.needs)) if w.needs else qua["state"],
+                    "Every check passed at the last load" if not qua["failing"] else
+                    f'{W.count(len(qua["failing"]), "check")} failed at the last load'),
+        "querying": (que["state"], que.get("line") or ""),
+    }
+    out = []
+    for k, (state, line) in lines.items():
+        t = "warn" if (k == "quality" and w.needs) else "mut" if state == W.NOT_MEASURED else tone.get(state, "mut")
+        out.append(f'<a class="vital" href="/health/{k}"><div class="t">{k.capitalize()}{K.status(state, t)}</div>'
+                   f'<div class="q">{e(line)}</div></a>')
+    return f'<div class="vitals">{"".join(out)}</div>'
 
+
+def hero(w: M.World, runtime: dict | None) -> str:
+    st = w.status_line(runtime)
+    det = (runtime or {}).get("detection") or {}
+    last = W.parse_time(det.get("last_pass_at"))
+    when = ""
+    if last is not None:
+        when = f"Checked {K.ago(last, w.now)}"
+        every = det.get("interval_minutes")
+        if every and st["tone"] != "bad":
+            left = (last + dt.timedelta(minutes=float(every)) - w.now).total_seconds()
+            when += "<br>" + ("Next check in a moment" if left < 90 else f"Next check in {int(left // 60)} minutes")
+    return (f'<section class="hero {st["tone"]}" id="top"><div class="in"><span class="badge">{K.icon({"ok": "ok", "warn": "warn", "bad": "stop"}[st["tone"]])}</span>'
+            f'<div><h1>{e(st["title"])}</h1><p>{e(st["text"])}</p></div><div class="when">{when}</div></div>'
+            f"{vitals(w)}</section>")
+
+
+def need_row(n: dict, back: str) -> str:
+    return (f'<div class="need" data-need="{e(n["key"])}"><span class="bar"></span><div class="grow">'
+            f'<div class="ttl" style="font-weight:600">{e(n["title"])}</div>'
+            f'<div class="muted" style="font-size:13.5px">{e(n["text"])}</div></div>{need_actions(n, back)}</div>')
+
+
+def data_card(w: M.World) -> str:
+    src, tab = w.sources, w.tables
+    on_time = sum(1 for s in src if s["state"] in (W.ON_TIME, W.AVAILABLE, W.ARRIVING))
+    changed = sum(1 for s in src if s["state"] == W.NEEDS_YOU)
+    fresh = sum(1 for t in tab if t["state"] == W.FRESH)
+    s_words = (f"all on time" if on_time == len(src) else f"{on_time} on time") + (f", {changed} changed" if changed else "")
+    t_words = "all up to date" if fresh == len(tab) else f"{fresh} up to date, {len(tab) - fresh} not"
+    big = ("<div class=\"bd\"><div class=\"flow\" style=\"gap:18px\">"
+           f'<div><div class="num big">{len(src)}</div><div class="muted">source{"s" if len(src) != 1 else ""} · {e(s_words)}</div></div>'
+           f'<div><div class="num big">{len(tab)}</div><div class="muted">table{"s" if len(tab) != 1 else ""} · {e(t_words)}</div></div>'
+           "</div></div>")
+    need = [t for t in tab if t["state"] != W.FRESH or w.needs_for(pid=t["pipeline_id"])]
+    rows = []
+    for t in need[:TABLE_ROWS]:
+        waits = bool(w.needs_for(pid=t["pipeline_id"]))
+        state = "Waiting for you" if waits else t["state"].capitalize()
+        rows.append(f'<a class="row" href="/data/{quote(t["table"])}"><div class="grow"><div class="ttl">{e(t["name"])}</div>'
+                    f'<div class="sub">{e(W.count(t["rows"] or 0, "row"))}{" · " + e(t["why"]) if t["why"] else ""}</div></div>'
+                    f'<div class="grow"><span class="from">Built from '
+                    + " ".join(source_chip(w, s["source_id"]) for s in w.built_from(t["pipeline_id"]))
+                    + f'</span></div><div class="end">{K.status(state, "warn")}</div></a>')
+    more = (f'<div class="ft"><a href="/data?status=attention">{len(need) - TABLE_ROWS} more need attention</a></div>'
+            if len(need) > TABLE_ROWS else "")
+    listed = f'<div class="rows" style="border-top:1px solid var(--line)">{"".join(rows)}</div>{more}' if rows else ""
+    return K.card("Your data", big + listed, right='<a href="/data">Open Data</a>', hid="data")
+
+
+def activity_card(w: M.World) -> str:
     feed = w.feed
     unseen = F.unacknowledged(feed)
-    shown = (unseen or feed)[:FEED_SHOWN]
-    did = "".join(f'<details><summary>{e(feed_title(w, x))}</summary><p>{e(feed_text(x))}</p>{feed_actions(x, back)}</details>'
-                  for x in shown) or '<p class="empty">The system has not had to handle anything by itself yet.</p>'
-    did_card = U.card("What the system did for you", did, hid="did",
-                      lead=(f"{W.count(len(unseen), 'entry', 'entries')} you have not looked at yet." if unseen else
-                            ("You have looked at everything." if feed else "")),
-                      link=("/activity?show=handled", "See all of it") if feed else None)
-
-    biz = w.business
+    handled = []
+    for x in (unseen or feed)[:ACTIVITY_ROWS]:
+        at = W.parse_time(x.get("at"))
+        where = w.where(x)
+        title = f'{x.get("title") or "Something was handled"}{f" in {where}" if where else ""}'
+        sub = str(x.get("effect") or x.get("why") or "").strip()
+        end = K.chip("New", "acc") if not x.get("acknowledged") else ""
+        handled.append(K.row(title, sub, end, href=f"/activity?show=handled#e-{quote(x.get('key') or '')}",
+                             lead=f'<span class="tm">{e(K.short_day(at, w.now))}</span>'))
     groups = w.business_groups()
-    if groups:
-        items = "".join(
-            f'<details><summary><span>{e(g["name"])} <span class="count">{g["open"]:,} open</span></span></summary>'
-            + "".join(f"<p>{e(m)}</p>" for m in g["newest"])
-            + (f'<p class="note">These are the newest {len(g["newest"])} of {g["open"]:,}.</p>' if g["open"] > len(g["newest"]) else "")
-            + "</details>" for g in groups[:BUSINESS_SHOWN])
-        more = '<p class="note"><a href="/activity?show=business">See them one by one under Activity</a>.</p>'
-        biz_card = U.card("In your business", items + more, lead="The data is correct. These are things that happened.")
-    elif biz.get("rules"):
-        biz_card = U.card("In your business", '<p class="empty">Nothing your business rules watch for has happened.</p>',
-                          lead="The data is correct. These are things that happened.")
-    else:
-        biz_card = U.card("In your business", '<p class="empty">No business rule is set up yet, so nothing is watched '
-                          "for here.</p>", lead="Things that happen in the business, in data that is correct.")
+    biz = [K.row(g["name"], ("Latest: " + g["newest"][0]) if g["newest"] else "",
+                 K.chip(f'{g["open"]:,} open', "biz", dot=True), href="/activity?show=business")
+           for g in groups[:ACTIVITY_ROWS]]
+    n_open = sum(g["open"] for g in groups)
+    tabs = ('<nav class="tabs">'
+            f'<a href="/activity?show=handled" data-pane-tab data-follow="/activity?show=handled" class="on">Handled for you'
+            + (f'<span class="ct">{len(unseen)} new</span>' if unseen else "") + "</a>"
+            f'<a href="/activity?show=business" data-pane-tab data-follow="/activity?show=business">In your business'
+            + (f'<span class="ct biz">{n_open:,} open</span>' if n_open else "") + "</a></nav>")
+    p1 = K.rows(handled, "Nothing was handled for you yet.")
+    p2 = K.rows(biz, "Nothing your business rules watch for is open." if w.business.get("rules") else
+                "No business rule is set up yet, so nothing is watched for here.")
+    body = f'<div data-tabs>{tabs}<div data-pane>{p1}</div><div data-pane hidden>{p2}</div></div>'
+    return K.card("Activity", body, right='<a href="/activity?show=handled" data-follow>Open Activity</a>', hid="activity")
 
-    body = status + rule + f'<div class="main">{needs_card}{data_card}{health_card}{did_card}{biz_card}</div>'
-    return U.page("Home", "home", body, eng, "/", flash, flash_error, w.now, refresh=True)
+
+def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, runtime: dict | None = None) -> str:
+    back = "/"
+    needs = w.needs
+    need_card = ""
+    if needs:
+        shown = needs[:K.PAGE_ROWS]
+        rest = (f'<div class="ft"><a href="/activity?show=needs">See all {len(needs)} under Activity</a></div>'
+                if len(needs) > len(shown) else "")
+        need_card = K.card("Needs you", "".join(need_row(n, back) for n in shown) + rest,
+                           right=K.chip(f"{len(needs)} waiting", "warn", dot=True), hid="needs")
+    rule = ""
+    if eng:
+        rule = K.section("When the headline says healthy", f'<div class="bd prose"><p>{e(M.RULE)}</p><p class="faint">'
+                         "Stated in <code>pipeline_agent/dashboard/ui/model.py</code> (World.status_line).</p></div>")
+    body = (hero(w, runtime) + need_card
+            + f'<div class="g2" style="align-items:start">{data_card(w)}{activity_card(w)}</div>' + rule)
+    return K.shell("Home", "home", body, eng, K.Ctx.of(w, "/", runtime), flash=flash, flash_error=flash_error,
+                   refresh=True)

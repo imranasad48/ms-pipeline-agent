@@ -380,6 +380,6 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
 
     body = heading("Overview", "What needs a decision now, then the state of every pipeline.") \
         + f'<div id="{LIVE_REGION}">' + "\n".join(s) + "</div>"
-    return page("Pipeline Agent", "overview", body, links, now, head_extra=REFRESH_JS if live else "",
+    return page("Overview", "overview", body, links, now, head_extra=REFRESH_JS if live else "",
                 foot_note="content updates every 30 s, paused while you type" if live else "")
 

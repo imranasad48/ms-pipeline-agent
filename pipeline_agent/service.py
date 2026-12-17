@@ -743,6 +743,7 @@ class Service:
             self._every("warehouse-checks", W.settings(self.ws)["every_minutes"] * 60, self.warehouse_tick, first=30.0)
             self.watchdog = Watchdog(self.port, self._unanswering, log=self.log)
             threading.Thread(target=self.watchdog.run, args=(self._stop,), name="watchdog", daemon=True).start()
+            threading.Thread(target=self._warm_pages, name="page-warmup", daemon=True).start()
         else:
             self.worker.recover()
         info = {"pid": os.getpid(), "port": self.port, "workspace": str(self.ws.root), "started_at": self.started_at}
@@ -764,6 +765,17 @@ class Service:
             from .setup.flow import Setup
             self._setup = Setup(self.ws, jobs=self.jobs, service=self, agent_argv=self.setup_agent_argv)
         return self._setup
+
+    def _warm_pages(self):
+        """Read what the pages show once, in the background, so the first person to open a page does
+        not wait for the first gathering (page speed only: nothing is checked, loaded or changed)."""
+        try:
+            from .dashboard.ui import model as UM
+            from .dashboard.ui import kit as K
+            K.CURRENT.set(self.paths)
+            UM.world(self.paths)
+        except Exception as ex:                                        # noqa: BLE001
+            self.log(f"page warm-up skipped: {type(ex).__name__}: {ex}")
 
     def _unanswering(self, why: str) -> None:
         """The watchdog found that the dashboard no longer answers: start again on its own, and

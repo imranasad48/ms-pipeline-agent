@@ -1,4 +1,4 @@
-"""`pa`: the one command for the whole system. Run `bin/pa` (no install needed) or `python -m pipeline_agent`.
+"""`pa`: the one command of datAutonomic, for the whole system. Run `bin/pa` (no install needed) or `python -m pipeline_agent`.
 
     pa init PATH [--data-root DIR] [--name N] [--timezone TZ] [--user U] [--restricted GLOB ...]
     pa up [--detach] [--port N]      the one command: start Airflow, then the service (dashboard, internal
@@ -1125,7 +1125,7 @@ def cmd_policy(a) -> int:
 
 # ----------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="pa", description="pipeline-agent: self-healing data pipelines.")
+    ap = argparse.ArgumentParser(prog="pa", description="datAutonomic: data pipelines that check and heal themselves. (The command is pa.)")
     ap.add_argument("--workspace", type=Path, help="workspace folder (default: $PA_WORKSPACE, else the "
                                                     "nearest workspace.yaml above the current directory)")
     sub = ap.add_subparsers(dest="cmd", required=True)

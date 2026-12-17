@@ -72,8 +72,8 @@ def test_a_unhealable_critical_sends_one_broke_email(toy, mk):
     toy.life.apply_run_health("toy", [rh()])
     assert a.deliver_pending() == 2 and a.deliver_pending() == 0
     msgs = [_read(p) for p in _emls(mk.outbox)]
-    assert _subjects(mk.outbox) == ["[pipeline-agent] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-08-14)",
-                                    "[pipeline-agent] PIPELINE BROKE: toy run_health.table_empty (warehouse.toy -)"]
+    assert _subjects(mk.outbox) == ["[datAutonomic] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-08-14)",
+                                    "[datAutonomic] PIPELINE BROKE: toy run_health.table_empty (warehouse.toy -)"]
     [inc] = toy.store.incidents("check_id=?", (MISSING,))
     assert inc["incident_id"] in msgs[0].get_payload() + msgs[1].get_payload()
 
@@ -86,7 +86,7 @@ def test_one_group_one_alert_however_many_incidents(toy, mk):
     assert len(out.raised) == 3 and len(out.groups) == 1
     assert a.deliver_pending() == 1
     [m] = [_read(p) for p in _emls(mk.outbox)]
-    assert " ".join(m["Subject"].split()) == "[pipeline-agent] PIPELINE BROKE: toy 3 checks (toy_csv 2026-08-14)"
+    assert " ".join(m["Subject"].split()) == "[datAutonomic] PIPELINE BROKE: toy 3 checks (toy_csv 2026-08-14)"
     assert all(c in m.get_payload() for c in (MISSING, "freshness.late_file", "stale.identical_to_previous"))
 
 
@@ -100,7 +100,7 @@ def test_b_ready_for_approval_email_has_diagnosis_proposal_and_link(toy, mk):
     [p] = _emls(mk.outbox)
     m = _read(p)
     body = m.get_payload()
-    assert " ".join(m["Subject"].split()) == f"[pipeline-agent] FIX STAGED: toy {RENAMED} (toy_csv 2026-08-14)"
+    assert " ".join(m["Subject"].split()) == f"[datAutonomic] FIX STAGED: toy {RENAMED} (toy_csv 2026-08-14)"
     assert inc["proposal_id"] in body and "Vendor renamed amount to amt." in body
     assert "http://dash.test:9/" in body and "toy" in body
 
@@ -235,8 +235,8 @@ def test_each_source_period_alerts_on_its_own(toy, mk):
     toy.detect(unit("toy_csv", "2026-10-01", findings=[finding(MISSING, "critical", files=("crm/toy_2026-10-01.csv",))]),
                unit("toy_csv", findings=[finding(MISSING, "critical")]))
     assert a.deliver_pending() == 2
-    assert _subjects(mk.outbox) == ["[pipeline-agent] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-08-14)",
-                                    "[pipeline-agent] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-10-01)"]
+    assert _subjects(mk.outbox) == ["[datAutonomic] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-08-14)",
+                                    "[datAutonomic] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-10-01)"]
 
 
 # ------------------------------------------------------------ backends
@@ -290,8 +290,8 @@ def test_backend_selection_from_env(tmp_path):
 
 def test_file_backend_writes_eml(tmp_path):
     from pipeline_agent.alerts.mailer import build_message
-    p = FileMailer(tmp_path / "ob").send(build_message("[pipeline-agent] TEST: x", "hi", "", "a@b"))
-    assert p.endswith(".eml") and _read(__import__("pathlib").Path(p))["Subject"] == "[pipeline-agent] TEST: x"
+    p = FileMailer(tmp_path / "ob").send(build_message("[datAutonomic] TEST: x", "hi", "", "a@b"))
+    assert p.endswith(".eml") and _read(__import__("pathlib").Path(p))["Subject"] == "[datAutonomic] TEST: x"
 
 
 # ------------------------------------------------------------ wiring: pass -> worker -> alerts

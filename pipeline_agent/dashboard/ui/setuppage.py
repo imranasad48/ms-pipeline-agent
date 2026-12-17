@@ -23,34 +23,7 @@ from ...setup import survey as SV
 from . import frame as U
 from . import words as W
 
-CSS = """
-.pills{display:flex;flex-wrap:wrap;gap:8px;font-size:13px;font-weight:500;align-items:center}
-.pills span,.pills button{padding:6px 12px;border-radius:999px;background:#E6E9EE;color:#475569;border:0;font:inherit}
-.pills .on{background:#1D4ED8;color:#FFFFFF}.pills button{cursor:pointer}.pills form{margin:0}
-.setup{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
-.chat{flex:1 1 380px;min-width:0}.cards{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:20px}
-.decide{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:20px}.will{flex:1 1 380px;min-width:0;display:flex;flex-direction:column;gap:20px}
-.bub{max-width:88%;border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}
-.bub.sys{align-self:flex-start;background:#F1F3F6}.bub.me{align-self:flex-end;background:#1D4ED8;color:#FFFFFF}
-.bub.wait{align-self:flex-start;background:#EEF3FF;color:#1E3A8A}
-.send{display:flex;gap:8px;margin-top:8px}.send textarea{flex:1;min-width:0;min-height:44px;height:44px}
-.send button,.btn.dark{min-height:44px;padding:0 16px;border:0;border-radius:10px;background:#0F172A;color:#FFFFFF;font-size:14px;font-weight:600;cursor:pointer}
-.und{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;justify-content:space-between;padding:12px 0;border-top:1px solid var(--line-soft)}
-.und .text{flex:1 1 300px;min-width:0}.und b{font-size:14px;font-weight:600}.und .more{font-size:13px;color:var(--muted);line-height:1.5}
-.opts{display:flex;flex-direction:column;gap:8px}
-.opt{display:flex;gap:10px;align-items:center;min-height:44px;padding:8px 14px;border:1px solid var(--line-strong);border-radius:10px;font-size:14px;cursor:pointer}
-.opt:has(input:checked){border:2px solid var(--blue);background:var(--blue-soft);padding:7px 13px}
-.opt input{flex:0 0 auto;width:18px;height:18px;margin:0}
-.opt small{display:block;font-size:13px;color:var(--muted);line-height:1.45}
-.fields{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}.fields label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted);flex:1 1 180px;min-width:0}
-.fields input{width:100%}
-.big{align-self:flex-end;display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:10px;background:var(--blue);color:#FFFFFF;font-size:15px;font-weight:600;border:0;cursor:pointer;text-decoration:none}
-.big:hover{background:var(--blue-dark);color:#FFFFFF}
-.join{font-size:13px;color:var(--muted);text-align:center}
-.step5 .item .title span{font-size:13px;margin-left:8px}
-table.t.rows td,table.t.rows th{padding:8px 12px 8px 0;font-size:13px}
-@media (max-width:720px){.bub{max-width:96%}}
-"""
+# its look is in static/datautonomic.css (the one style sheet), under "the setup conversation"
 
 
 def _pills(step: int, busy: bool) -> str:
@@ -68,21 +41,14 @@ def _pills(step: int, busy: bool) -> str:
 
 
 def _shell(title: str, sub: str, body: str, doc: dict, eng: bool, flash: str, err: bool, busy: bool, home: bool) -> str:
+    """The setup conversation in the one layout (kit.shell): its steps under the heading."""
     from ..render import REFRESH_JS
-    switch = ('<form method="post" action="/engineer-view" style="margin:0">'
-              f'<input type="hidden" name="on" value="{"0" if eng else "1"}"><input type="hidden" name="back" value="/setup">'
-              f'<button class="engsw" type="submit" id="engineer-switch">Engineer view: {"on" if eng else "off"}</button></form>')
-    note = f'<div class="flash{" err" if err else ""}" role="status">{e(flash)}</div>' if flash else ""
-    back = '<a href="/" style="font-size:14px;font-weight:500">Back to Home</a>' if home else ""
-    return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
-            "<meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>Set up your data · {U.APP_NAME}</title><style>{U.CSS}{CSS}</style>{REFRESH_JS if busy else ''}</head>"
-            f'<body data-view="{"engineer" if eng else "plain"}"><div class="shell">'
-            f'<div class="topbar"><div class="left"><span class="brand">{U.APP_NAME}</span>{back}</div>'
-            f'<div class="left">{_pills(doc["step"], busy)}{switch}</div></div>{note}'
-            f'<div id="live-region" style="display:contents">{U.heading(title, sub)}{body}</div>'
-            '<div class="foot">Nothing is built or changed until you confirm it. Every answer is written into the record '
-            'of decisions.<span id="generated-at" hidden></span></div></div></body></html>')
+    from . import kit as K
+    inner = (f'<div id="live-region" style="display:contents">{K.head(title, sub, _pills(doc["step"], busy))}{body}</div>'
+             '<p class="faint" style="font-size:12.5px">Nothing is built or changed until you confirm it. Every answer is '
+             'written into the record of decisions.<span id="generated-at" hidden></span></p>')
+    return K.shell("Set up your data", "settings", inner, eng, K.Ctx.light(None, "/setup"), crumb=[("Settings", "/settings")],
+                   flash=flash, flash_error=err, head_extra=REFRESH_JS if busy else "")
 
 
 def _post(action: str, label: str, fields: dict | None = None, cls: str = "btn small") -> str:
@@ -146,7 +112,7 @@ def _data_card(doc: dict, ws, eng: bool, busy: bool, fixed: bool) -> str:
         n = len(sources)
         boxes += ('<div class="box"><div class="line"><b>' + e(data.get("said") or Path(data["path"]).name) + "</b></div>"
                   f'<div class="{"good" if n else "warn"}" style="font-size:13px">{"Connected" if n else "Nothing readable yet"}</div>'
-                  f'<div class="note">{W.count(n, "source")} found'
+                  f'<div class="sm-note">{W.count(n, "source")} found'
                   + (f', {len(doc["covered"])} more already in use' if doc.get("covered") else "")
                   + "</div></div>")
     listing = ""
@@ -166,9 +132,9 @@ def _data_card(doc: dict, ws, eng: bool, busy: bool, fixed: bool) -> str:
                 f'{"" if not eng or not data.get("path") else f" value={chr(34)}{e(data["path"])}{chr(34)}"}></label>'
                 f'<button class="btn" type="submit">{"Connect another folder instead" if data.get("path") else "Connect"}</button></form>')
     elif fixed:
-        form = ('<p class="note">This workspace reads one folder. Put new files into it and they are found here; data in '
+        form = ('<p class="sm-note">This workspace reads one folder. Put new files into it and they are found here; data in '
                 "another place needs a workspace of its own.</p>")
-    can = (f'<p class="note">I read {e(SV.READS)}. Files can arrive {e(SV.SCHEDULES)}. Other databases, cloud folders and '
+    can = (f'<p class="sm-note">I read {e(SV.READS)}. Files can arrive {e(SV.SCHEDULES)}. Other databases, cloud folders and '
            "web services are not available yet.</p>")
     engineer = U.for_engineers(f'<p>data root <code>{e(str(data.get("path") or ""))}</code></p>', eng and bool(data.get("path")))
     return U.card("Where your data comes from", (f'<div class="grid3">{boxes}</div>' if boxes else "") + listing + bad + form
@@ -186,33 +152,33 @@ def _storage_card(doc: dict, ws, eng: bool, busy: bool, fixed: bool) -> str:
         sel = chosen == key
         return (f'<div class="box{" ready" if sel else ""}"><div class="line"><b>{title}</b>'
                 + (' <span class="info" style="font-size:12px">Selected</span>' if sel else "") + "</div>"
-                f'<div class="note">{note}</div>{"" if busy or fixed else extra}</div>')
+                f'<div class="sm-note">{note}</div>{"" if busy or fixed else extra}</div>')
     local = box("local", "On this computer", "A local warehouse. Good for trying it out.",
                 "" if chosen == "local" else _post("storage", "Use this computer", {"backend": "local"}))
     form = ('<details class="ask"><summary class="btn small">' + ("Change the project" if chosen == "bigquery" else "Use BigQuery")
             + '</summary><div class="askbox"><form method="post" action="/setup/storage">'
             '<input type="hidden" name="backend" value="bigquery">'
-            f'<label class="note">Project id<br><input type="text" name="project" value="{e(str(bq.get("project") or ""))}"></label>'
-            f'<label class="note">Location, for example EU or US<br><input type="text" name="location" value="{e(str(bq.get("location") or ""))}"></label>'
-            '<label class="note">Where the key file is on this computer (its path, not its contents). Leave empty when '
+            f'<label class="sm-note">Project id<br><input type="text" name="project" value="{e(str(bq.get("project") or ""))}"></label>'
+            f'<label class="sm-note">Location, for example EU or US<br><input type="text" name="location" value="{e(str(bq.get("location") or ""))}"></label>'
+            '<label class="sm-note">Where the key file is on this computer (its path, not its contents). Leave empty when '
             'the key is already stored.<br><input type="text" name="key_file" autocomplete="off" placeholder="~/Downloads/key.json"></label>'
-            '<p class="note">I store the key in this computer\'s Keychain and never show it. Then I test the storage.</p>'
+            '<p class="sm-note">I store the key in this computer\'s Keychain and never show it. Then I test the storage.</p>'
             '<button class="btn pri" type="submit">Store the key and test</button></form></div></details>')
     cloud = box("bigquery", "BigQuery", (f'Project {e(str(st.get("project") or bq.get("project")))}, with a test area and a live area'
                                          if chosen == "bigquery" else "Your own project, with a test area and a live area."), form)
     said = ""
     if st.get("tested"):
-        said = '<p class="note"><span class="good">The storage test passed.</span> I can create, load, read and remove a table there.</p>'
+        said = '<p class="sm-note"><span class="good">The storage test passed.</span> I can create, load, read and remove a table there.</p>'
     elif st.get("problems"):
-        said = ('<p class="note"><span class="warn">The storage test did not pass, so nothing was switched.</span> '
+        said = ('<p class="sm-note"><span class="warn">The storage test did not pass, so nothing was switched.</span> '
                 + " ".join(e(x) for x in st["problems"]) + "</p>")
     engineer = U.for_engineers("".join(f"<p>{e(x)}</p>" for x in st.get("lines") or []), eng)
-    return U.card("Storage", cloud + local + said + '<p class="note">More warehouses will be added here.</p>' + engineer,
+    return U.card("Storage", cloud + local + said + '<p class="sm-note">More warehouses will be added here.</p>' + engineer,
                   lead="Where your tables are kept.", size="small", hid="setup-storage")
 
 
 def _viz_card() -> str:
-    return U.card("Visualization", '<div class="box"><div class="line"><b>Not now</b></div><div class="note">Connecting a '
+    return U.card("Visualization", '<div class="box"><div class="line"><b>Not now</b></div><div class="sm-note">Connecting a '
                   "dashboard tool such as Power BI is not available yet. When it is, it will read the ready-to-use tables.</div></div>",
                   lead="Where your dashboards are made. Optional.", size="small", hid="setup-viz")
 
@@ -239,7 +205,7 @@ def _understood_card(doc: dict, eng: bool, busy: bool) -> str:
                 + (f' <code class="mono">{e(c["name"])}</code>' if eng else "")
                 + (f': {e(((u.get("columns") or {}).get(c["name"]) or {}).get("meaning") or "")}'
                    if ((u.get("columns") or {}).get(c["name"]) or {}).get("meaning") else "")
-                + (f' <span class="note">for example {e(", ".join(str(x) for x in c["examples"][:2]))}</span>' if c.get("examples") else "")
+                + (f' <span class="sm-note">for example {e(", ".join(str(x) for x in c["examples"][:2]))}</span>' if c.get("examples") else "")
                 + "</li>" for c in f.get("columns") or []) + "</ul>"
                 + _rows(((doc.get("plan") or {}).get("samples") or {}).get(key) or s.get("sample") or {}, s) + "</details>")
         engineer = U.for_engineers(
@@ -294,17 +260,17 @@ def _decisions(doc: dict, eng: bool) -> str:
                 + "".join(_radio("late", k, v, late["choice"] == k) for k, v in D.LATE.items()) + "</div>"
                 + (f'<details{" open" if late["choice"] == "per_source" else ""}><summary>Hours per source</summary>'
                    f'<div class="fields">{per}</div></details>' if per else "")
-                + (f'<p class="note">In the files I read: {e(seen)}.</p>' if seen else "")
+                + (f'<p class="sm-note">In the files I read: {e(seen)}.</p>' if seen else "")
                 + U.for_engineers("<p>thresholds.yaml, <code>sources.&lt;id&gt;.freshness.late_tolerance_hours</code></p>", eng),
                 lead="A late file holds the tables that depend on it, so nothing half-finished is shown.", size="small")
     c2 = U.card("If the same record arrives twice", '<div class="opts">'
                 + "".join(_radio("twice", k, v, d["twice"] == k) for k, v in D.TWICE.items()) + "</div>"
-                + f'<p class="note">{e(D.NOT_YET["twice"])}</p>'
+                + f'<p class="sm-note">{e(D.NOT_YET["twice"])}</p>'
                 + U.for_engineers("<p>treatment policy, kinds <code>duplicates.key</code> and <code>duplicates.row</code></p>", eng),
                 lead="This happens when a partner sends a file again.", size="small")
     c3 = U.card("If a new column appears in a file", '<div class="opts">'
                 + "".join(_radio("new_column", k, v, d["new_column"] == k) for k, v in D.NEW_COLUMN.items()) + "</div>"
-                + f'<p class="note">{e(D.NOT_YET["new_column"])}</p>'
+                + f'<p class="sm-note">{e(D.NOT_YET["new_column"])}</p>'
                 + U.for_engineers("<p>treatment policy, kind <code>schema.new_column</code></p>", eng),
                 lead="It may be something you want in your reports, or it may be noise.", size="small")
     tables = {t["id"]: t for t in plan.get("tables") or []}
@@ -320,14 +286,14 @@ def _decisions(doc: dict, eng: bool) -> str:
     c4 = U.card("Real-world problems to tell you about",
                 (f'<div class="opts">{alerts}</div>' if alerts else
                  '<p class="empty">I found none in this data that I can suggest with a clear limit.</p>')
-                + '<p class="note">Each is switched on once its table is built. Adding your own from here is not available yet.</p>',
+                + '<p class="sm-note">Each is switched on once its table is built. Adding your own from here is not available yet.</p>',
                 lead="These are correct data about something that went wrong in the business. I never change them.", size="small")
     told = d["told"]
     c5 = U.card("How should I reach you?", '<div class="opts">'
                 + _check("told_at_once", "Email at once when something needs you", told["at_once"])
                 + _check("told_summary", "One summary every morning", told["summary"])
                 + f'</div><div class="fields"><label>The summary is sent at<input type="time" name="summary_time" form="dec" value="{e(told["summary_time"])}"></label></div>'
-                + f'<p class="note">{e(D.NOT_YET["told"])}</p>', size="small")
+                + f'<p class="sm-note">{e(D.NOT_YET["told"])}</p>', size="small")
     return c1 + c2 + c3 + c4 + c5
 
 
@@ -362,8 +328,8 @@ def _will_build(doc: dict, eng: bool, busy: bool) -> str:
                 ex[c["id"]] = smp["rows"][0][smp["columns"].index(frm["column"])]
         cols = "".join(f'<li><b>{e(c["name"])}</b>' + (f' <code class="mono">{e(c["id"])}</code>' if eng else "")
                        + (f': {e(c["meaning"])}' if c["meaning"] else "")
-                       + (f' <span class="note">for example {e(ex[c["id"]])}, from {e(nm(c["from"]["source"]))}</span>' if c["id"] in ex
-                          else ' <span class="note">worked out when the table is built</span>' if not c.get("from") else "")
+                       + (f' <span class="sm-note">for example {e(ex[c["id"]])}, from {e(nm(c["from"]["source"]))}</span>' if c["id"] in ex
+                          else ' <span class="sm-note">worked out when the table is built</span>' if not c.get("from") else "")
                        + "</li>" for c in t["columns"])
         acts = ""
         if t.get("kept"):
@@ -377,8 +343,8 @@ def _will_build(doc: dict, eng: bool, busy: bool) -> str:
         ready += (f'<div class="box{" ready" if t.get("kept") else ""}" style="{"" if t.get("kept") else "opacity:.7"}">'
                   f'<div class="line"><b>{e(t["name"])}</b>{"" if t.get("kept") else " <span class=quiet>Not built</span>"}'
                   + (f' <code class="mono">{e(t["id"])}</code>' if eng else "") + "</div>"
-                  f'<div class="note">{e(t["meaning"])} {e(t["row"])}</div>'
-                  f'<div class="note">Built from {e(", ".join(nm(k) for k in t["sources"]))}.</div>'
+                  f'<div class="sm-note">{e(t["meaning"])} {e(t["row"])}</div>'
+                  f'<div class="sm-note">Built from {e(", ".join(nm(k) for k in t["sources"]))}.</div>'
                   f'<details><summary>Its columns</summary><ul class="plain">{cols}</ul></details>'
                   + U.for_engineers(f'<p>{e(t.get("how") or "")}</p>', eng, "How it is built") + acts + "</div>")
     dropped = (doc.get("dropped") or {}).get("plan") or []
@@ -388,7 +354,7 @@ def _will_build(doc: dict, eng: bool, busy: bool) -> str:
             f'<div class="box"><div class="cap">Cleaned</div><div class="line">One clean table per source</div>{clean}</div>'
             '<div class="join">joined and summarised</div>'
             f'<div class="cap">Ready to use</div>{ready}'
-            + (f'<p class="note">Not used by any of these tables, so not loaded for now: {e(", ".join(nm(k) for k in unused))}.</p>' if unused else "")
+            + (f'<p class="sm-note">Not used by any of these tables, so not loaded for now: {e(", ".join(nm(k) for k in unused))}.</p>' if unused else "")
             + _post("plan", "Propose the tables again")
             + U.for_engineers(f'<p>setup agent session: <code>{e(str(last.get("dir") or ""))}</code></p>'
                               + ("<p>Dropped by the rules:</p><ul>" + "".join(f"<li>{e(x)}</li>" for x in dropped) + "</ul>" if dropped else ""), eng))
@@ -400,7 +366,7 @@ def _screen_b(doc: dict, eng: bool, busy: bool) -> str:
     kept = [t for t in plan.get("tables") or [] if t.get("kept")]
     go = ""
     if kept and not busy:
-        go = ('<div class="note">Everything is built and checked in a test area first. Pressing the button is your approval: '
+        go = ('<div class="sm-note">Everything is built and checked in a test area first. Pressing the button is your approval: '
               "what passes is then loaded for real, and your decisions are set.</div>"
               '<button class="big" type="submit" form="dec" formaction="/setup/build">Build my pipelines</button>')
     return ('<form id="dec" method="post" action="/setup/decide"><input type="hidden" name="decisions" value="1"></form>'
@@ -455,7 +421,7 @@ def _screen_build(doc: dict, eng: bool) -> str:
     if done:
         end = '<a class="big" href="/">Open Home</a>'
     elif b.get("status") == "failed":
-        end = ('<p class="note">Nothing was built. Each line above says why and what you can do. Your answers are kept: '
+        end = ('<p class="sm-note">Nothing was built. Each line above says why and what you can do. Your answers are kept: '
                "you can try again.</p>")
     lead = ("I carry on if you close this page." if running else
             "All of it is built and loaded." if b.get("status") == "done" else

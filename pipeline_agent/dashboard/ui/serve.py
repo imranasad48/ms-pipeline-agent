@@ -9,6 +9,8 @@ still opens that pipeline's contract there).
 """
 from __future__ import annotations
 
+from . import kit as K
+
 import re
 from urllib.parse import unquote
 
@@ -17,7 +19,20 @@ from . import model as M
 from . import words as W
 
 MOVED = {"/overview": "/", "/governance/audit": "/governance"}       # address -> what pages.route calls it
-BACK = re.compile(r"/(?:$|data(?:/|$)|health$|activity(?:\?show=[a-z]+)?$|governance$|settings$|review/|evidence/)")
+BACK = re.compile(r"/(?:$|\?|data(?:/|$|\?)|health(?:/|$|\?)|activity(?:$|\?)|governance(?:$|\?|/)|settings(?:$|\?|/)|review/|evidence/)")
+
+
+# the same place in the other view (D10): turning Engineer on or off keeps a person where they were
+TO_ENGINEER = {"/": "/overview", "/data": "/pipelines", "/activity": "/incidents", "/governance": "/rules",
+               "/settings": "/system"}
+TO_EVERYDAY = {v: k for k, v in TO_ENGINEER.items()}
+
+
+def view_back(back: str, engineer: bool) -> str:
+    """Where the Everyday | Engineer switch lands: the page the person was on, or its counterpart."""
+    b = back if re.fullmatch(r"/[\w\-./?=&%#~+]*", back or "") and not back.startswith("//") else "/"
+    path = b.split("?")[0].split("#")[0].rstrip("/") or "/"
+    return (TO_ENGINEER if engineer else TO_EVERYDAY).get(path, b)
 
 
 def back_of(form: dict) -> str | None:
@@ -68,6 +83,7 @@ def said(path: str, form: dict, msg: str, err: bool) -> str:
 
 def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None):
     """(code, body, content type) for an everyday page, or None when the address is not one."""
+    K.CURRENT.set(paths)
     p = path.rstrip("/") or "/"
     if p == "/index.html":
         p = "/"
@@ -86,28 +102,29 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None)
         return 200, home.render(world(), eng, flash, err, runtime), html
     if p == "/data":
         from . import datapage
-        return 200, datapage.render(world(), eng), html
+        return 200, datapage.render(world(), eng, query), html
     if p.startswith("/data/in/"):
         from . import datapage
-        return page(datapage.render_source(world(), unquote(p[len("/data/in/"):]), eng), "There is no source with this name.")
+        return page(datapage.render_source(world(), unquote(p[len("/data/in/"):]), eng, query), "There is no source with this name.")
     if p.startswith("/data/"):
         from . import datapage
-        return page(datapage.render_table(world(), unquote(p[len("/data/"):]), eng), "There is no table with this name.")
-    if p == "/health":
+        return page(datapage.render_table(world(), unquote(p[len("/data/"):]), eng, query), "There is no table with this name.")
+    if p == "/health" or (p.startswith("/health/") and p[len("/health/"):] in ("ingestion", "storage", "quality", "querying")):
         from . import healthpage
-        return 200, healthpage.render(world(), eng, runtime), html
+        key = p[len("/health/"):] if p != "/health" else "ingestion"
+        return 200, healthpage.render(world(), eng, runtime, key, query), html
     if p == "/activity":
         from . import activity
-        return 200, activity.render(world(), eng, (query.get("show") or ["all"])[0], flash, err), html
+        return 200, activity.render(world(), eng, (query.get("show") or ["all"])[0], flash, err, runtime, query), html
     if p == "/governance" and "open" not in query:
         from . import governancepage
-        return 200, governancepage.render(world(), eng, flash, err), html
+        return 200, governancepage.render(world(), eng, flash, err, runtime, query), html
     if p == "/governance/record.csv":
         from . import governancepage
         return 200, governancepage.record_csv(world()), "text/csv; charset=utf-8"
     if p == "/settings":
         from . import settingspage
-        return 200, settingspage.render(world(), eng, flash, err), html
+        return 200, settingspage.render(world(), eng, flash, err, runtime, query), html
     if p.startswith("/review/"):
         from . import review
         return page(review.render_review(world(), unquote(p[len("/review/"):]), eng, generating), "There is no such change to review.")

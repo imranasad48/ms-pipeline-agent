@@ -117,7 +117,7 @@ class Alerter:
         if intent["trigger"] == "NOTICE":
             return self.compose_notice(p)
         if intent["trigger"] == "DIGEST":                # the daily digest: its text was fixed when it was decided
-            return str(p.get("subject") or "[pipeline-agent] Daily digest"), str(p.get("body") or ""), None
+            return str(p.get("subject") or "[datAutonomic] Daily digest"), str(p.get("body") or ""), None
         incs = p.get("incidents") or []
         trigger, stage = intent["trigger"], intent["stage"]
         pipes = sorted({i["pipeline_id"] for i in incs})
@@ -125,7 +125,7 @@ class Alerter:
         checks = sorted({i["check_id"] for i in incs})
         what = checks[0] if len(checks) == 1 else f"{len(checks)} checks"
         occ = f", occurrence {intent['occurrence']}" if intent["occurrence"] > 1 else ""
-        subject = (f"[pipeline-agent] {trigger}: {' '.join(pipes) or '?'} {what} "
+        subject = (f"[datAutonomic] {trigger}: {' '.join(pipes) or '?'} {what} "
                    f"({first['source_id']} {first['period']}{occ})")
         head = (f"Source   : {first['source_id']}\nPeriod   : {first['period']}\n"
                 f"Group    : {intent['group_id']} (occurrence {intent['occurrence']})\n"
@@ -157,7 +157,7 @@ class Alerter:
         """A plain-language notice (lifecycle.notify): what was seen, what the system did, what it
         means, what the person can do. No internal names."""
         title = p.get("title") or "Something needs your attention"
-        subject = f"[pipeline-agent] {title}" + (f" ({p['where']})" if p.get("where") else "")
+        subject = f"[datAutonomic] {title}" + (f" ({p['where']})" if p.get("where") else "")
         lines = [f"You are getting this now because {p.get('why') or 'it needs you'}.", ""]
         for label, key in (("What was seen", "seen"), ("Where", "where"), ("What the system did", "did"),
                            ("What it means for the data", "effect"), ("What you can do", "can")):

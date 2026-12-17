@@ -45,7 +45,7 @@ def main(argv=None) -> int:
         mailer = from_workspace(ws)
         smtp = ws.alerts.get("smtp") or {}
         sender = getattr(mailer, "sender", None) or smtp.get("from") or "pipeline-agent@localhost"
-        msg = build_message("[pipeline-agent] TEST: alert delivery check",
+        msg = build_message("[datAutonomic] TEST: alert delivery check",
                             f"This is a TEST message from `pa alerts test` (workspace {ws.name}). "
                             "No incident is involved.\n",
                             getattr(mailer, "recipient", "") if mailer.name == "smtp" else "", sender)
