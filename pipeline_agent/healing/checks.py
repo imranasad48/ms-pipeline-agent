@@ -69,6 +69,33 @@ def clean_trials(settings: Settings, proposal_id: str) -> list:
     return mine
 
 
+def clean_incident_trials(settings: Settings, incident_id: str) -> list:
+    """Remove every test-area scope left by the attempts at one incident (brief X1, F4): an attempt
+    cut short (the service stopped) leaves scopes that no proposal record points at. Called when a
+    person closes the incident; a proposal still waiting for approval keeps its scopes."""
+    root = getattr(settings, "workspace_root", None)
+    if root is None or not str(incident_id).startswith("inc_"):
+        return []
+    from .. import workspace as W
+    from ..runtime.storage import workspace as SW
+    ws = W.load(root)
+    prefix = SW.scope_name(f"p-{incident_id.replace('inc_', '')[:8]}-")
+    waiting = set()
+    try:
+        from .proposals import list_proposals
+        waiting = {SW.scope_name(p["proposal_id"]) for p in list_proposals(settings)
+                   if p.get("status") == "READY_FOR_APPROVAL"}
+    except Exception:                                         # noqa: BLE001  (then keep nothing back but clean)
+        pass
+    mine = [s for s in SW.scopes(ws) if s.startswith(prefix) and s.split("__")[0] not in waiting]
+    for s in mine:
+        try:
+            SW.clean(ws, s)
+        except Exception as ex:                               # noqa: BLE001  (cleaning never fails a decision)
+            print(f"[test area] could not remove {s}: {type(ex).__name__}: {ex}")
+    return mine
+
+
 def runner_argv(settings: Settings, pipeline_root: Path, pid: str, steps: list,
                 data_root: Path, work: Path, tag: str, out: Path, rewrite: Path | None = None,
                 own_files: bool = False) -> list:

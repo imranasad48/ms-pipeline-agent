@@ -313,7 +313,7 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
         pipeline_kind = pipeline_kind or ("dbt" if is_dbt else "python")     # a replacement keeps the kind
     if convert and kind != "replace":
         errors.append("Only an existing pipeline is converted.")
-    pipeline_kind = pipeline_kind or "python"
+    pipeline_kind = pipeline_kind or default_kind(cfg)
     if pipeline_kind not in ("python", "dbt"):
         errors.append(f"Unknown kind of pipeline “{pipeline_kind}” (python or dbt).")
     elif pipeline_kind == "dbt" and not errors:
@@ -338,6 +338,16 @@ def last_switch(cfg, pid: str) -> Path | None:
                 and (d / "backup" / "contracts" / f"{pid}.yaml").is_file()):
             best = d
     return best
+
+
+def default_kind(cfg) -> str:
+    """The kind a new pipeline is built as when none is asked for (brief X1, F13): the kind the
+    workspace's pipelines are (the most of them; dbt on a tie), and dbt for a workspace with none
+    yet when dbt can be used here, else python."""
+    kinds = [_is_dbt(p) for p in sorted(Path(cfg.manifests).glob("*.yaml"))]
+    if kinds:
+        return "dbt" if sum(kinds) * 2 >= len(kinds) else "python"
+    return "python" if dbt_problems(cfg) else "dbt"
 
 
 def _is_dbt(contract: Path) -> bool:

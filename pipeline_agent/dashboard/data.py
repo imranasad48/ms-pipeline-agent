@@ -434,7 +434,9 @@ def assemble(paths: Paths | None = None) -> dict:
             "incidents": summarize_incidents(inc),
             "proposals": props, "proposal_counts": summarize_proposals(props),
             "feed": load_feed(paths), "business": load_business(paths),
-            "evaluation": load_eval_summary(paths.eval_summary)}
+            "evaluation": load_eval_summary(paths.eval_summary),
+            "evaluation_root": (paths.eval_summary.parent.resolve() if paths.eval_summary and paths.eval_summary.parent.name == "results"
+                                else None)}
 
 
 def load_check_status(paths: Paths, pipeline_id: str) -> dict:

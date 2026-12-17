@@ -75,11 +75,11 @@ def test_a_digest_on_demand_says_everything_once_in_plain_language_with_links(sy
     [d] = _digests(s)
     for title in ("WAITING FOR YOUR DECISION", "BUSINESS ALERTS", "ROWS THAT WERE SET ASIDE", "HANDLED AUTOMATICALLY"):
         assert title in d
-    assert "A new column appeared (trips, rides" in d and "The file has a column the pipeline does not know: helmet." in d
+    assert "A new column appeared in Rides. It is called helmet." in d              # Home's words (brief X1, F5)
     assert "A ride longer than two hours: Bike " in d and "was out for 300 minutes" in d
     assert "3 by the rule" in d and "/quarantine/trips" in d
     assert "Stray spaces around values" in d and "Your treatment policy says this kind of finding is only recorded." in d
-    assert "http://localhost:" in d and "/business" in d and "/incidents" in d and "/incident/inc_" in d
+    assert "http://localhost:" in d and "/business" in d and "/evidence/inc_" in d and "/incident/inc_" in d
     for internal in ("heal_queued", "needs_human", "value_range.", "hygiene.", "schema.new_column", "resolved"):
         assert internal not in d
     out = s.svc.send_digest()                                    # again at once: nothing is listed twice

@@ -1,6 +1,6 @@
 """Governance page: data contracts, autonomy policy, and the proposal audit trail.
 
-Claim made checkable here: "nothing touches production without a logged human decision."
+Claim made checkable here: "nothing changes how a table is built without a decision recorded with a person's name".
 Everything is read from existing state (contracts/*.yaml, proposals/**), the autonomy
 policy is read from the life cycle's own code (pipeline_agent/lifecycle.py), and no LLM is involved.
 """
@@ -96,24 +96,22 @@ def _contract_html(c: dict, open_: bool = False) -> str:
 
 
 def _autonomy_html(p: dict) -> str:
-    allow = ", ".join(f"<code>{e(x)}*</code>" for x in p["allow"])
+    """What the system does alone and never does, as the code does it (guarantees.py, brief X1 F12)."""
+    from .. import guarantees as G
+    from .. import workspace as W
+    try:
+        ws = W.resolve()
+    except W.WorkspaceError:
+        ws = None
+    alone = "".join(f"<li>{e(what)}<br><span class=muted><code>{e(where)}</code></span></li>" for what, where in G.alone(ws))
+    never = "".join(f"<li><b>{e(t)}.</b> {e(d)}<br><span class=muted><code>{e(w)}</code></span></li>" for t, d, w in G.NEVER)
     return ('<section class=card><h2>Autonomy policy</h2>'
-            '<h3>What the system may do alone</h3>'
-            f'<p>Start a heal for an open warn/critical incident whose check id begins with: {allow}.</p>'
-            '<p class="muted">The agent only writes a <i>staged proposal</i>; nothing is applied.</p>'
-            '<h3>What always needs a human</h3>'
-            '<ul class="rules">'
-            '<li>Every production change requires a human <b>Approve</b> (dashboard button or <code>pa heal apply</code>); '
-            'it is logged with who, how and when.</li>'
-            f'<li>Any check not on the allowlist is escalated, never auto-healed &mdash; '
-            f'including <code>freshness.*</code> (auto-heal: {"yes" if p["freshness_auto"] else "no"}).</li>'
-            f'<li><code>{e(p["skip_prefix"])}*</code> incidents are never auto-healed '
-            f'(auto-heal: {"yes" if p["run_health_auto"] else "no"}).</li>'
-            '<li>Domain events are escalated, never &ldquo;fixed&rdquo;.</li>'
-            '<li>Detection is deterministic: no LLM. The agent only writes staged proposals.</li></ul>'
+            f'<h3>What the system does by itself</h3><ul class="rules">{alone}</ul>'
+            f'<h3>What it never does</h3><ul class="rules">{never}</ul>'
             '<h3>Validation gate</h3>'
             '<p>READY only if the target check passes after the patch, there are zero regressions and no newly '
-            'surfaced failures, and any still-failing check is excused only when it also fails in the control run.</p>'
+            'surfaced failures, and any still-failing check is excused only when it also fails in the control run. '
+            'With no failing target there is nothing to prove, and the verdict is FAILED_VALIDATION.</p>'
             '<p>A check the proposal itself redefined is never counted as evidence; approving such a proposal '
             'needs a second confirmation that names each redefined check.</p>'
             '<h3>Life cycle</h3>'
@@ -206,7 +204,7 @@ def _provenance_section(contracts: list[dict], prov: dict, links: Links) -> str:
 def render_governance(g: dict, now: dt.datetime | None = None, live: bool = False, open_pid: str = "",
                       extra: str = "") -> str:
     links = Links(live, {c["pipeline_id"] for c in g["contracts"]})
-    body = [heading("Governance", "Claim: <b>nothing touches production without a logged human decision.</b> "
+    body = [heading("Governance", "Claim: <b>nothing changes how a table is built without a decision recorded with a person's name</b> (an approval, or a standing rule that person set). "
                     "No auto-refresh on this page."),
             '<section class=card><h2>Data contracts</h2>'
             '<p class="sub">Rendered from <code>contracts/*.yaml</code>; fields a manifest lacks are omitted.</p>',

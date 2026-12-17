@@ -15,34 +15,7 @@ from . import words as W
 
 RECORD_SHOWN = 40
 
-# What the system can never do. Each is true of the code as it is, and says where it is enforced
-# (shown in the engineer view). A statement the code does not enforce does not belong here.
-NEVER = (
-    ("Install a change to how a table is built without a decision of yours",
-     "A change is installed only when you approve it, or by a rule you set yourself under “Your rules” "
-     "(setting rows aside).",
-     "healing/proposals.py apply_proposal is the only code that copies a proposed change over the live files. It is "
-     "called by a person's approve (dashboard/server.py, the pa heal apply command) and, for setting rows aside under "
-     "the treatment policy, by lifecycle.py with the policy setter recorded as the one who decided."),
-    ("Install a fix it has not first proven in the test area",
-     "A fix can only be approved after it passed every check on a copy of the data, away from your live tables.",
-     "healing/proposals.py apply_proposal refuses every proposal whose verdict is not “ready for approval”; that "
-     "verdict is given only by healing/verdict.py decide, from the test loads."),
-    ("Count a check the fix itself rewrote as proof that the fix works",
-     "If a fix changes a check, that check is not evidence, and you are asked to confirm each such check by name.",
-     "healing/verdict.py decide (non_evidence) and the second confirmation in healing/proposals.py apply_proposal."),
-    ("Use AI to decide whether something is wrong",
-     "Fixed rules decide that. AI is used only afterwards, to explain what was found and to propose a change.",
-     "The detection code (pipeline_agent/detection/) calls no model: its checks are fixed rules with thresholds from "
-     "the contracts and from values learned from history."),
-    ("Change your data because of something that happened in the business",
-     "A business alert tells you. It never changes a table.",
-     "business.py evaluates its rules through runtime.storage.read, which opens the tables for reading only."),
-    ("Throw away rows it sets aside",
-     "Rows kept out of a table are kept, with the reason, until you say they are bad or real.",
-     "runtime/metadata.py keeps every row set aside, with its original content; lifecycle.py confirm_contained and "
-     "release_contained are the only ways out, and both need a person."),
-)
+from ...guarantees import NEVER  # noqa: E402  (what the system can never do: stated once, from the code)
 
 
 def _label(t: str) -> str:

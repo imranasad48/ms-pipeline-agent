@@ -71,14 +71,16 @@ def collect(ws, store) -> dict:
             add("handled", x["key"], f"{x['title']} ({where}). {x['seen']} {x['why']} {x['effect']}", x["link"])
     for a in B.alerts(ws.incidents_db, status="open", limit=100000):
         add("business", f"ba:{a['alert_id']}", f"{a['rule_name']}: {a['message']}", "/business")
-    for inc in store.incidents("status<>?", (S.RESOLVED,)):
-        waits = int(inc.get("needs_human") or 0) or inc["status"] in (S.PROPOSAL_READY, S.CONTAINED)
-        if not waits or inc.get("backlog"):
-            continue
-        link = (f"/proposal/{inc['proposal_id']}" if inc["status"] == S.PROPOSAL_READY and inc.get("proposal_id")
-                else "/incidents")
-        add("waiting", f"wait:{inc['incident_id']}:{inc['occurrence']}:{inc['status']}",
-            f"{P.name(inc['check_id'])} ({inc['pipeline_id']}, {P.where(inc, words)}): {P.state(inc)}. {P.seen(inc, words)}", link)
+    from .dashboard.data import Paths
+    from .dashboard.ui import model as M
+    for n in M.World(Paths.from_workspace(ws)).needs:     # the one definition of "needs you" (brief X1, F5)
+        inc, prop = n.get("incident") or {}, n.get("proposal") or {}
+        if prop:
+            key, link = f"wait:{prop['proposal_id']}", f"/review/{prop['proposal_id']}"
+        else:
+            key = f"wait:{inc.get('incident_id')}:{inc.get('occurrence')}:{inc.get('status')}"
+            link = f"/evidence/{inc.get('incident_id')}" if inc.get("incident_id") else "/activity?show=needs"
+        add("waiting", key, f"{n['title']}. {n['text']}", link)
     return out
 
 

@@ -470,6 +470,35 @@ def _warehouse_checks(ws) -> str:
             + table(["table", "what was seen", "how", "when", "last read in full"], rows))
 
 
+def _cloud_bytes(paths: Paths) -> dict | None:
+    """{"held": bytes of the live area per its read copies, "layers": {layer: bytes}, "where"} when the
+    workspace keeps its tables in BigQuery (None for the local backend: its file is measured instead)."""
+    if not paths.root:
+        return None
+    try:
+        from .. import workspace as W
+        from ..runtime.storage import connect as CN
+        d = CN.describe(W.load(paths.root))
+    except Exception:                                         # noqa: BLE001
+        return None
+    if not str(d["facts"].get("label") or "").lower().startswith("bigquery"):
+        return None
+    held = d.get("held") or {}
+    total = sum(held.values()) or sum(t.get("bytes") or 0 for t in d.get("tables") or [])
+    return {"held": total, "layers": held, "where": d["facts"].get("where") or "", "doc": d}
+
+
+def _cloud_size(cloud: dict) -> str:
+    rows = [[k, fmt_bytes(v)] for k, v in sorted((cloud.get("layers") or {}).items())]
+    from ..runtime.storage import connect as CN
+    use = CN.usage_text(cloud["doc"])
+    return ((table(["layer of the live area", "stored"], rows, num={1}) if rows else "")
+            + ("<ul>" + "".join(f"<li>{e(u)}</li>" for u in use) + "</ul>" if use else "")
+            + '<p class="chart-note">As the live area\'s tables were last recorded. BigQuery also counts what these figures '
+              "cannot see (the test area, earlier versions it keeps for time travel), so it can refuse loads for lack of "
+              "free storage before this reaches the limit. No local file holds these tables.</p>")
+
+
 def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str:
     st = HD.storage(paths, scope)
     model = st["model"]
@@ -477,7 +506,14 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
     total_rows = sum(t["rows"] for t in tables)
     q_now = sum(r["rows"] for r in st["quarantine_now"])
     free = st["disk"].free if st["disk"] else None
-    if not st["exists"]:
+    cloud = _cloud_bytes(paths)                     # F10: a BigQuery workspace's figures, not the local file's
+    if cloud is not None:
+        free = None
+    if cloud is not None and tables:
+        statement = (f"{len(tables)} destination tables hold {fmt_int(total_rows)} rows; the live area holds "
+                     f"{fmt_bytes(cloud['held'])} in BigQuery ({cloud['where']}).")
+        cls = "ok"
+    elif not st["exists"]:
         statement, cls = "There is no warehouse yet: no pipeline has loaded a table.", "muted"
     elif not st["readable"]:
         statement, cls = "The warehouse is being loaded right now and could not be read; reload in a moment.", "warn"
@@ -491,8 +527,9 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
     events = HD.schema_history(paths, model, st, scope)
     schema_changes = sum(ev["kind"] == "table schema" and "first recording" not in ev["what"] for ev in events)
     tiles = _tiles([(len(tables), "destination tables", None, ""), (fmt_int(total_rows), "rows", None, ""),
-                    (fmt_bytes(st["bytes"]) if st["exists"] else "-", "warehouse size", None, ""),
-                    (fmt_bytes(free), "free on the volume", None, ""),
+                    *([(fmt_bytes(cloud["held"]), "held in BigQuery (live area)", None, "")] if cloud is not None else
+                      [(fmt_bytes(st["bytes"]) if st["exists"] else "-", "warehouse size", None, ""),
+                       (fmt_bytes(free), "free on the volume", None, "")]),
                     (fmt_int(q_now), "rows in quarantine", (links.health("storage", **scope.params()) or "") + "#quarantine"
                      if links.live else None, "warn" if q_now else ""),
                     (fmt_int(schema_changes), "schema changes recorded", None, "")])
@@ -515,7 +552,8 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
         extra += ("<details><summary>Run metadata tables kept by the platform</summary>" + table(
             ["table", "rows", "columns"], [[code(t["table"]), fmt_int(t["rows"]), len(t["columns"])] for t in st["platform"]],
             num={1, 2}) + "</details>")
-    size_note = ('<p class="chart-note">Size on disk per table is not obtainable: this SQLite build has no page statistics '
+    size_note = ("" if cloud is not None else
+                 '<p class="chart-note">Size on disk per table is not obtainable: this SQLite build has no page statistics '
                  '(dbstat), and a table’s pages cannot be measured without it. The warehouse file as a whole is measured '
                  'below.</p>')
     # growth: the largest tables as small charts
@@ -573,7 +611,8 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
             + _card("Schema", "<h3>Columns and types now</h3>" + schema + "<h3>History</h3>" + hist + rec_note)
             + _card("Quarantine", "<h3>Set aside now</h3>" + qn + f"<h3>Rows set aside per run{_axis(WALL_AXIS)}</h3>" + qchart,
                     anchor="quarantine")
-            + _card("Warehouse size and disk space", size_body))
+            + (_card("Size in BigQuery", _cloud_size(cloud)) if cloud is not None else
+               _card("Warehouse size and disk space", size_body)))
     return _shell("storage", "Storage", e(statement), tiles, body, links, scope, model, now, cls)
 
 

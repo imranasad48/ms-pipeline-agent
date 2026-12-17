@@ -300,6 +300,17 @@ def runtime_banner(rt: dict | None) -> str:
     return "".join(out)
 
 
+def latest_evaluation(d: dict) -> str:
+    """The latest evaluation results (evaluation/latest.py), read where the workspace keeps them."""
+    from ..evaluation.latest import card_html
+    out = card_html(d["evaluation_root"]) if d.get("evaluation_root") else ""
+    ev = d.get("evaluation")
+    if not out and ev:                       # no scored result files: the summary as it was written, with its date
+        at = f' <span class="muted">(generated {e(fmt_ts(ev["generated"]))})</span>' if ev.get("generated") else ""
+        out = f'<div class="md">{markdown_to_html(ev["markdown"])}</div>{at}'
+    return out
+
+
 def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: str = "",
            flash_error: bool = False, generating: dict | None = None, runtime: dict | None = None) -> str:
     links = Links(live, {p["pipeline_id"] for p in d["pipelines"]})
@@ -315,7 +326,10 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
     if not ready:
         s.append('<section class="card"><p class="empty">No proposals awaiting approval.</p></section>')
 
-    tiles = [(inc["open"], "open incidents", "", links.incidents()),
+    needs = d.get("needs_you")
+    tiles = ([(needs, "need you (the count Home shows)", "warn" if needs else "", "/activity?show=needs")]
+             if needs is not None and live else [])
+    tiles += [(inc["open"], "open incidents", "", links.incidents()),
              (sev_counts["critical"], "critical", "critical", links.incidents(severity="critical")),
              (sev_counts["warn"], "warn", "warn", links.incidents(severity="warn")),
              (sev_counts["info"], "info", "info", links.incidents(severity="info")),
@@ -339,10 +353,10 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
     s += [f'<section class=card><h2>Pipelines <a class="more" href="{e(links.pipelines())}">all pipelines &rarr;</a></h2>',
           pipelines_table(d["pipelines"], inc.get("by_pipeline", {}), links), "</section>"]
 
-    other = ", ".join(f"{v} {e(P.state({'status': k}))}" for k, v in sorted(inc["status_counts"].items())) or "none"
+    other = ", ".join(f"{v} {e(k.replace('_', ' '))}" for k, v in sorted(inc["status_counts"].items())) or "none"
     s += [f'<section class=card><h2>Open incidents <a class="more" href="{e(links.incidents())}">all incidents &rarr;</a></h2>',
           f'<p class="sub">{inc["open"]} open of {inc["total"]} recorded'
-          + (f" &middot; {inc['needs_human']} need a human" if inc.get("needs_human") else "")
+          + (f" &middot; {needs} need you" if needs else "")
           + (f" &middot; periods {e(inc['date_range'][0])} &rarr; {e(inc['date_range'][1])}"
              if inc["date_range"] else "") + f" &middot; {other}</p>",
           "<h3>Most recent open</h3>",
@@ -360,12 +374,9 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
           f'<p class="chips">{counts}</p>' if counts else "",
           audit_table(d.get("audit", [])[:8], links, empty="No proposals yet."), "</section>"]
 
-    ev = d["evaluation"]
-    s.append('<section class=card><h2>Latest evaluation</h2>')
-    s.append(f'<div class="md">{markdown_to_html(ev["markdown"])}</div>' if ev
-             else '<p class="empty">Nothing to show: no evaluation/results/summary.md yet &mdash; run '
-                  '<code>pa evaluation report</code>.</p>')
-    s.append("</section>")
+    ev = latest_evaluation(d)
+    if ev:                                    # F8: the latest results on disk, with their dates; nothing when none
+        s.append(f'<section class=card><h2>Latest evaluation</h2>{ev}</section>')
 
     body = heading("Overview", "What needs a decision now, then the state of every pipeline.") \
         + f'<div id="{LIVE_REGION}">' + "\n".join(s) + "</div>"

@@ -273,7 +273,7 @@ class Dash:
         """The Health area's read-only query box, answered as CSV."""
         req = urllib.request.Request(self.base + "/health/query", method="POST",
                                      data=urllib.parse.urlencode({"sql": sql, "output": "csv"}).encode(),
-                                     headers={"Origin": self.base})
+                                     headers={"Origin": self.base, "X-Asked-By": "system"})   # logged as the system's
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 return list(csv.reader(r.read().decode("utf-8").splitlines()))

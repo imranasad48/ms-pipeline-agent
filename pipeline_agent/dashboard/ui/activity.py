@@ -39,21 +39,8 @@ def entries(w: M.World) -> list:
         add(n["at"], "needs", "Needs you", n["title"], n["text"], H.need_actions(n, back))
     for x in w.feed:
         add(x.get("at"), "handled", "Handled", H.feed_title(w, x), H.feed_text(x), H.feed_actions(x, back))
-    runs = {}
-    for r in (w.qua.get("checks") or {}).get("runs") or []:        # the loads, an hour of them in one entry
-        t = W.parse_time(r.get("started_at"))
-        if t is not None:
-            runs.setdefault(t.replace(minute=0, second=0, microsecond=0), []).append((t, r))
-    for hour, rs in runs.items():
-        names = sorted({w.table_name(w.pipeline_table(r["pipeline_id"])) for _, r in rs})
-        failed = sorted({w.table_name(w.pipeline_table(r["pipeline_id"])) for _, r in rs if r.get("status") == "failed"})
-        bad = sum(int(r.get("checks_failed") or 0) for _, r in rs)
-        title = (f"{names[0]} was loaded" if len(names) == 1 else f"{len(names)} tables were loaded") if not failed else (
-            f"A load of {', '.join(failed)} failed")
-        text = (", ".join(names) + ". " if len(names) > 1 else "") + (
-            "Every check passed." if not bad and not failed else
-            f"{W.count(bad, 'check')} failed." if bad else "The table keeps what the load before left.")
-        add(max(t for t, _ in rs), "loads", "Loaded" if not failed else "Load failed", title, text)
+    for x in load_entries(w):
+        add(x["at"], "loads", x["tag"], x["title"], x["text"])
     try:
         alerts = B.alerts(w.paths.incidents, limit=BUSINESS_MOST)
     except Exception:                                                  # noqa: BLE001
@@ -79,6 +66,49 @@ def entries(w: M.World) -> list:
             W.scrub(str(h.get("change") or "")))
     for h in _settings_history(w):
         add(h.get("at"), "decisions", "Setting changed", f"{h.get('by') or 'A person'} changed a setting", str(h.get("change") or ""))
+    out.sort(key=lambda x: x["at"], reverse=True)
+    return out
+
+
+def load_entries(w: M.World) -> list:
+    """The runs of the pipelines as a person reads them (D4): a run that found new files says what it
+    loaded; runs that found nothing new are folded, per table and day, into one quiet line that says
+    they ran ("ran, nothing new"), not that they loaded. A failed run is its own line.
+    [{at, tag, title, text, quiet}], newest first."""
+    from .. import health_data as HD
+    try:
+        rows = HD.runs(w.paths, w.scope)["rows"]
+    except Exception:                                                  # noqa: BLE001
+        rows = []
+    out, quiet = [], {}
+    for r in rows:
+        t = W.parse_time(r.get("started_at"))
+        if t is None:
+            continue
+        name = w.table_name(w.pipeline_table(r["pipeline_id"]))
+        if r.get("status") == "failed":
+            out.append({"at": t, "tag": "Load failed", "title": f"A run of {name} failed", "quiet": False,
+                        "text": "The table keeps what the run before left." + (f" {W.scrub(str(r['error']))[:200]}" if r.get("error") else "")})
+        elif r.get("status") != "succeeded":
+            continue
+        elif r.get("plan_kind") == "none":
+            q = quiet.setdefault((r["pipeline_id"], t.date()), {"n": 0, "at": t, "name": name, "first": t})
+            q["n"] += 1
+            q["at"], q["first"] = max(q["at"], t), min(q["first"], t)
+        else:
+            files = int(r.get("files_new") or 0)
+            bad = int(r.get("checks_failed") or 0)
+            what = (f"{W.count(files, 'new file')} loaded" if files else "Loaded again in full")
+            out.append({"at": t, "tag": "Loaded", "title": f"{name}: {what.lower() if files else what.lower()}",
+                        "quiet": False,
+                        "text": (f"The table now holds {r['rows_written']:,} rows. " if r.get("rows_written") is not None else "")
+                                + ("Every check passed." if not bad else f"{W.count(bad, 'check')} failed.")})
+    for q in quiet.values():
+        times = "once" if q["n"] == 1 else f"{q['n']} times"
+        span = "" if q["n"] == 1 else f", from {q['first']:%H:%M} to {q['at']:%H:%M}"
+        out.append({"at": q["at"], "tag": "Ran", "title": f"{q['name']} ran {times}, nothing new", "quiet": True,
+                    "text": f"Nothing new had arrived, so nothing was loaded and the table did not change{span}. Each run "
+                            "checked that the table is still as its last load left it."})
     out.sort(key=lambda x: x["at"], reverse=True)
     return out
 
@@ -121,8 +151,8 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
         cards += f'<p class="note">Only the newest {MOST} entries are listed. Choose a filter above to see further back.</p>'
     week = w.now - dt.timedelta(days=M.RECENT_DAYS)
     n = {g: sum(1 for x in everything if x["group"] == g and x["at"] >= week) for g in ("handled", "business")}
-    loads = sum(1 for r in (w.qua.get("checks") or {}).get("runs") or [] if (W.parse_time(r.get("started_at")) or dt.datetime.min) >= week)
-    tiles = ('<div class="tiles2">' + U.tile(loads, "loads") + U.tile(n["handled"], "handled for you")
+    loads = sum(1 for x in load_entries(w) if x["tag"] == "Loaded" and x["at"] >= week)
+    tiles = ('<div class="tiles2">' + U.tile(loads, "loads with new data") + U.tile(n["handled"], "handled for you")
              + U.tile(len(w.needs), "waiting for you", warn=bool(w.needs)) + U.tile(n["business"], "business alerts") + "</div>")
     at = _digest_words(w)
     side = ('<aside class="side">' + U.card("This week", tiles, size="small")

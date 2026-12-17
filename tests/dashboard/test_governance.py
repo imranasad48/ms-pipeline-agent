@@ -12,7 +12,7 @@ from tests.helpers import CONTRACTS
 from pipeline_agent.dashboard.governance import assemble_governance, load_audit, render_governance
 from tests.dashboard.test_server import _req, live  # noqa: F401  (fixture re-use)
 from pipeline_agent.healing.proposals import reject_proposal
-from pipeline_agent.lifecycle import DEFAULT_PREFIXES
+from pipeline_agent.lifecycle import DEFAULT_PREFIXES  # noqa: F401  (kept: other tests of this file)
 
 
 def _paths(tmp_path, proposals_index: Path, manifests: Path = CONTRACTS) -> Paths:
@@ -49,11 +49,15 @@ def test_governance_renders_every_manifest(tmp_path):
 
 def test_allowlist_shown_equals_the_life_cycles_constant(tmp_path):
     html = render_governance(assemble_governance(_paths(tmp_path, tmp_path / "index.json")))
-    allow = DEFAULT_PREFIXES
-    assert allow
-    for p in allow:
-        assert f"<code>{p}*</code>" in html
-    assert "run_health." in html and "auto-heal: no" in html
+    # brief X1, F12: the text says what the life cycle's Policy does (guarantees.py), not a fixed list
+    from pipeline_agent import guarantees as G
+    from pipeline_agent.lifecycle import NEVER_HEALED
+    pol = G.policy_of(None)
+    if pol.prefixes is None:
+        assert "every other kind" in html
+    else:
+        assert all(f"{p}*" in html for p in pol.prefixes)
+    assert all(f"{p}*" in html for p in NEVER_HEALED) and all(f"{p}*" in html for p in pol.no_agent)
     # what the watch loop's list of "statuses never re-healed" said, as the life cycle's rule
     assert "never healed again while its files are unchanged" in html and "new occurrence" in html
     assert "second confirmation" in html and "verified" in html

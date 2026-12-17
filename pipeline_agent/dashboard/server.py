@@ -535,7 +535,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             sql = (form.get("sql") or [""])[0]
             as_csv = (form.get("output") or ["page"])[0] == "csv"
             res = Q.run(paths.warehouse, sql, row_limit=Q.CSV_ROW_LIMIT if as_csv else Q.ROW_LIMIT)
-            Q.record(paths.query_log_db, sql, res, actor=settings.actor or "", output="csv" if as_csv else "page")
+            asked_by = (self.headers.get(Q.ASKED_BY_HEADER) or "").strip().lower()
+            Q.record(paths.query_log_db, sql, res, actor=Q.SYSTEM_ACTOR if asked_by == "system" else (settings.actor or ""),
+                     output="csv" if as_csv else "page")
             if as_csv and res.ok:
                 return self._send(200, Q.to_csv(res).encode("utf-8"), "text/csv; charset=utf-8",
                                   headers=[("Content-Disposition", 'attachment; filename="query_result.csv"')])

@@ -1082,6 +1082,10 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
             inc = life.confirm_contained(incident_id, note, decided)
         elif action == "resolve":
             inc = life.resolve_reported(incident_id, note, decided)
+            from .healing.checks import clean_incident_trials
+            left = clean_incident_trials(settings, incident_id)     # the test area of its attempts (X1, F4)
+            if left:
+                log(f"incident {incident_id}: test area cleaned ({', '.join(left)})")
         elif action == "release":
             if busy:
                 from .dashboard.jobs import GENERATING_REFUSAL

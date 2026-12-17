@@ -122,4 +122,4 @@ def test_page_without_evaluation_or_db(tmp_path):
     p = Paths(manifests=tmp_path, warehouse=tmp_path / "w.db", incidents=tmp_path / "i.db",
               proposals=tmp_path / "p.json", eval_summary=tmp_path / "s.md", site=tmp_path / "site")
     html = render(assemble(p))
-    assert "no evaluation" in html
+    assert "Latest evaluation" not in html          # brief X1, F8: shown only when results exist

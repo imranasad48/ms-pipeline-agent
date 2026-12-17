@@ -217,10 +217,20 @@ def record(log_db: Path, sql: str, res: Result, actor: str = "", output: str = "
         pass
 
 
-def load_log(log_db: Path | None, since: str = "", limit: int = 200) -> dict:
-    """{"rows": newest first, "totals": {...}, "slowest": [...], "tables": [(table, reads)]}."""
+SYSTEM_ACTOR = "system: evaluation sweep"
+ASKED_BY_HEADER = "X-Asked-By"            # the system's own callers say who they are (sweep: "system")
+# The system's own checks (brief X1, F11): recorded as the system's since X1; before that the
+# evaluation sweep's row counts were logged under the person's name, so that exact shape (a CSV
+# answer to SELECT COUNT(*) AS n FROM "<table>", which the sweep alone sends) is read as the system's.
+SYSTEM_SQL = ("(actor LIKE 'system%' OR (output='csv' AND sql LIKE 'SELECT COUNT(*) AS n FROM \"%\"' "
+              "AND sql NOT LIKE '% WHERE %'))")
+
+
+def load_log(log_db: Path | None, since: str = "", limit: int = 200, offset: int = 0) -> dict:
+    """{"rows": newest first, "totals": {...}, "slowest": [...], "tables": [(table, reads)]}: what
+    PEOPLE asked. The system's own queries are left out and counted in totals["system"]."""
     empty = {"rows": [], "totals": {"queries": 0, "ok": 0, "refused": 0, "failed": 0, "cut_off": 0,
-                                    "rows": 0, "median_ms": None, "max_ms": None},
+                                    "rows": 0, "median_ms": None, "max_ms": None, "system": 0},
              "slowest": [], "tables": [], "by_day": []}
     if log_db is None or not Path(log_db).is_file():
         return empty
@@ -231,7 +241,11 @@ def load_log(log_db: Path | None, since: str = "", limit: int = 200) -> dict:
     try:
         con.row_factory = sqlite3.Row
         where, args = ("WHERE at >= ?", (since,)) if since else ("", ())
-        rows = [dict(r) for r in con.execute(f"SELECT * FROM queries {where} ORDER BY id DESC LIMIT ?", (*args, limit))]
+        system = con.execute(f"SELECT COUNT(*) FROM queries {where} {'AND' if where else 'WHERE'} {SYSTEM_SQL}",
+                             args).fetchone()[0]
+        where = f"{where} {'AND' if where else 'WHERE'} NOT {SYSTEM_SQL}"
+        rows = [dict(r) for r in con.execute(f"SELECT * FROM queries {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                                             (*args, limit, offset))]
         t = con.execute(
             "SELECT COUNT(*), SUM(status IN ('ok','row limit')), SUM(status='refused'), SUM(status='error'), "
             f"SUM(cut_off), SUM(rows), MAX(duration_ms) FROM queries {where}", args).fetchone()
@@ -254,5 +268,5 @@ def load_log(log_db: Path | None, since: str = "", limit: int = 200) -> dict:
     return {"rows": rows,
             "totals": {"queries": t[0] or 0, "ok": t[1] or 0, "refused": t[2] or 0, "failed": t[3] or 0,
                        "cut_off": t[4] or 0, "rows": t[5] or 0,
-                       "median_ms": durs[len(durs) // 2] if durs else None, "max_ms": t[6]},
+                       "median_ms": durs[len(durs) // 2] if durs else None, "max_ms": t[6], "system": system},
             "slowest": slow, "tables": sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])), "by_day": by_day}

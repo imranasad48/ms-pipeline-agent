@@ -94,9 +94,12 @@ class PolicyError(ValueError):
     """The policy (or a change to it) is not valid; the message says what and why, for a person."""
 
 
+NOT_A_FINDING = ("value_range.column",)              # a counter of what was evaluated; never raised (brief X1, F7)
+
+
 def kinds() -> list:
     """Every kind of finding the policy covers, in the order a person reads them."""
-    return [k for k in P.KINDS if not k.startswith(NOT_IN_POLICY)]
+    return [k for k in P.KINDS if not k.startswith(NOT_IN_POLICY) and k not in NOT_A_FINDING]
 
 
 def default_for(kind: str) -> str:

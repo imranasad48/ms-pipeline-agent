@@ -512,16 +512,21 @@ def runs(paths: Paths, scope: Scope, model: Model | None = None, status: str = "
 
     def build():
         def q(con):
-            if "_pa_runs" not in _tables(con):
+            have = _tables(con)
+            if "_pa_runs" not in have:
                 return []
             where, args = ["1=1"], []
             if scope.days is not None:
-                where.append("started_at >= ?")
+                where.append("r.started_at >= ?")
                 args.append(scope.wall_from_utc())
-            return _rows(con, "SELECT pipeline_id, run_id, origin, status, phase, started_at, finished_at, "
-                              "destination_table, contract_version, rows_read, rows_built, rows_written, checks_total, "
-                              f"checks_failed, error FROM _pa_runs WHERE {' AND '.join(where)} "
-                              "ORDER BY started_at DESC, rowid DESC LIMIT 5000", args)
+            # what each run found to do (runtime/incremental.py): "none" = nothing new arrived (brief X1, D4)
+            plan, join = (("p.kind AS plan_kind, p.files_new AS files_new",
+                           "LEFT JOIN _pa_run_plans p ON p.pipeline_id=r.pipeline_id AND p.run_id=r.run_id")
+                          if "_pa_run_plans" in have else ("NULL AS plan_kind, NULL AS files_new", ""))
+            return _rows(con, "SELECT r.pipeline_id, r.run_id, r.origin, r.status, r.phase, r.started_at, r.finished_at, "
+                              "r.destination_table, r.contract_version, r.rows_read, r.rows_built, r.rows_written, "
+                              f"r.checks_total, r.checks_failed, r.error, {plan} FROM _pa_runs r {join} "
+                              f"WHERE {' AND '.join(where)} ORDER BY r.started_at DESC, r.rowid DESC LIMIT 5000", args)
         return _warehouse(paths, q, [])
     rows = cached(("runs", _wh_key(paths), scope.range, scope.wall_now.isoformat()[:13]), build)
     if pids is not None:
