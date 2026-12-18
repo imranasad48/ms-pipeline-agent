@@ -84,6 +84,22 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
     _setup_box: dict = {}
 
+    _ctx: dict = {}
+
+    def _reporting_context():
+        """(workspace root, live ready storage, chart catalog). The catalog is worked out again when the
+        pages' records change (a load, a build), at most every few seconds."""
+        from .. import workspace as W
+        from ..dashboards import catalog as DC
+        from ..runtime.storage import workspace as SW
+        from .ui import model as M
+        ws = service.ws if service is not None else W.load(paths.root)
+        w = M.world(paths)
+        if _ctx.get("world") is not w:
+            live = SW.live(ws)
+            _ctx.update(world=w, live=live, catalog=DC.build(w, live))
+        return Path(ws.root), _ctx["live"], _ctx["catalog"]
+
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "DatautonomicDashboard"
         timeout = CONNECTION_TIMEOUT_S       # a client that stops sending or reading frees its thread
@@ -191,6 +207,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             if url.path.startswith("/static/"):          # the design system, the font, Chart.js: files of the package
                 return self._static(url.path[len("/static/"):])
             q = urllib.parse.parse_qs(url.query)
+            if url.path.startswith("/reporting/"):       # brief X3: one chart's rows, as JSON; never SQL
+                return self._reporting(url.path, q)
             if url.path == "/view":                      # Everyday | Engineer, remembered by this browser (D10)
                 from .ui import frame as UF, serve as UI
                 on = (q.get("mode") or [""])[0] == "engineer"
@@ -575,6 +593,29 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._redirect(f"{n} business alert(s) closed. Recorded with your name.", to="/business")
             except (B.RuleError, ValueError, SystemExit) as ex:
                 return self._redirect(f"Not saved: {ex}", True, to="/business")
+
+        def _reporting(self, path: str, q: dict):
+            """GET /reporting/dashboards/<id>/charts/<id>[?from=&to=]: the rows of one chart of a live
+            dashboard or a draft (dashboards/serve.py). No SQL is accepted; any other parameter is ignored."""
+            m = re.fullmatch(r"/reporting/dashboards/([a-z0-9-]{1,60})/charts/([A-Za-z0-9_-]{1,40})/?", path)
+            if not m:
+                return self._json(404, {"error": "no such address: /reporting/dashboards/<dashboard>/charts/<chart>"})
+            from ..dashboards import serve as DS
+            try:
+                rng = DS.day_range((q.get("from") or [""])[0], (q.get("to") or [""])[0])
+            except ValueError as ex:
+                return self._json(400, {"error": str(ex)})
+            try:
+                root, live, catalog = _reporting_context()
+                out = DS.chart_rows(root, live, catalog, m.group(1), m.group(2), rng, log_db=paths.query_log_db)
+            except DS.NotServed as ex:
+                return self._json(404, {"error": str(ex)})
+            except Exception as ex:                                  # noqa: BLE001
+                return self._json(503, {"error": f"{type(ex).__name__}: {str(ex)[:300]}"})
+            return self._json(200, out)
+
+        def _json(self, code: int, doc: dict):
+            return self._send(code, json.dumps(doc, default=str).encode(), "application/json")
 
         def _people_post(self, form: dict):
             """The owner's name (Settings > People, brief X3, 1.5): validated, written to workspace.yaml,
