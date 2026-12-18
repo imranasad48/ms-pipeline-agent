@@ -52,6 +52,7 @@ def for_workspace(ws, settings, store=None, env=None) -> "Alerter":
     mailer = from_workspace(ws, env)
     al = Alerter(settings, store or Store(ws.incidents_db), mailer=mailer, ledger_path=ws.alerts_db,
                  dashboard_url=a.get("dashboard_url"), env=env or {}, fallback_outbox=ws.outbox)
+    al.from_name = smtp.get("from_name") or None           # None: mailer.FROM_NAME, "datAutonomic"
     if smtp.get("from") and not (env or os.environ).get("ALERT_FROM"):
         al.sender = str(smtp["from"])
     elif getattr(mailer, "sender", None):
@@ -66,7 +67,8 @@ class Alerter:
         self.s, self.store = settings, store
         self.mailer = mailer or select_backend(env, fallback_outbox)
         self.dashboard = (dashboard_url or env.get("DASHBOARD_URL") or "http://localhost:8099").rstrip("/")
-        self.sender = env.get("ALERT_FROM") or env.get("ALERT_SMTP_USER") or "pipeline-agent@localhost"
+        self.sender = env.get("ALERT_FROM") or env.get("ALERT_SMTP_USER") or "datautonomic@localhost"
+        self.from_name = None
         if ledger_path is None:
             raise ValueError("Alerter needs a ledger path (the workspace's state/alerts.db)")
         self.ledger = Ledger(ledger_path)
@@ -88,7 +90,7 @@ class Alerter:
         if not self.ledger.claim(key, intent["trigger"], proposal_id, self.recipient, subject,
                                  intent["group_id"], intent["occurrence"], intent["stage"]):
             return False                      # already sent (or seeded): at most once, ever
-        msg = build_message(subject, body, getattr(self.mailer, "recipient", ""), self.sender)
+        msg = build_message(subject, body, getattr(self.mailer, "recipient", ""), self.sender, self.from_name)
         outcome, backend = "sent", self.mailer.name
         try:
             where = self.mailer.send(msg)

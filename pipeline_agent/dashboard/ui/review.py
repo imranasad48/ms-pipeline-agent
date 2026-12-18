@@ -33,7 +33,8 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                           + (f" by {row['decided_by']}" if row.get("human_decision") else "") + ".")
                 + U.card("Nothing to decide", '<p class="empty">You can find it in the decision record under '
                          '<a href="/governance#record">Governance</a>.</p>'))
-        return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now)
+        return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now,
+                  crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
     r, inc = n["proposal"], n["incident"]
     pid = r["pipeline_id"]
     table = w.table_name(w.pipeline_table(pid))
@@ -117,7 +118,8 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
     body = (U.heading("A rule to set rows aside, for your approval" if contain else "A fix, for your approval",
                       f"{P.name(inc.get('check_id') or '')} in {w.where(inc)}.")
             + seen + change + tested + compared + decide + engineer)
-    return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now)
+    return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now,
+                  crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
 
 
 EVENT_WORDS = ((r"^raised$", "Found."),
@@ -167,8 +169,7 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
                    + ("<li>and more</li>" if "..." in fail["raw"] else "") + "</ul></div></div>")
     summary = U.card("In short", "".join(f'<div class="setting"><div><b>{e(k)}</b><div class="sm-note">{e(v)}</div></div></div>'
                                          for k, v in facts) + stopped
-                     + U.for_engineers(f'<p>As the load recorded it:</p><pre class="diff">{e(fail["raw"])}</pre>'
-                                       if fail and fail["raw"] else "", eng, "For engineers: the error as recorded"))
+)
     tri = ""
     recs = _triage(w.paths, iid)
     if recs:
@@ -182,16 +183,31 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
     real = [Path(str(f)).name for f in (ev.get("affected_files") or []) if ":" not in str(f) and "." in Path(str(f)).name]
     files = ", ".join(e(f) for f in real)
     evidence = U.card("The files", f'<p>{files}</p>') if real else ""
-    compared = U.for_engineers('<p>What the check compared, as it recorded it.</p>'
-                      f'<details><summary>What was expected</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("expected"))))}</pre></details>'
-                      f'<details open><summary>What was found</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("observed"))))}</pre></details>', eng)
+    compared = ('<p>What the check compared, as it recorded it.</p>'
+                f'<details><summary>What was expected</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("expected"))))}</pre></details>'
+                f'<details open><summary>What was found</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("observed"))))}</pre></details>')
     events = read_only(w.paths.incidents, "SELECT * FROM events WHERE incident_id=? ORDER BY id", (iid,))
     history = U.card("Everything that happened", U.table(
         ["When", "What happened"], [[W.when(x["at"], w.now), _event(x)]
                                     for x in events], empty="Nothing is recorded.", widths=("24%", "76%")))
-    engineer = U.for_engineers(f'<p>Incident <a href="/incident/{quote(iid)}"><code>{e(iid)}</code></a>, check '
-                               f'<code>{e(inc["check_id"])}</code>, status <code>{e(str(inc.get("status")))}</code>'
-                               + (f', proposal <a href="/review/{quote(inc["proposal_id"])}"><code>{e(inc["proposal_id"])}</code></a>'
-                                  if inc.get("proposal_id") else "") + ".</p>", eng)
-    body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}.") + summary + tri + evidence + history + compared + engineer)
-    return U.page("Evidence", "activity", body, eng, f"/evidence/{quote(iid)}", now=w.now)
+    ids = (f'<p>Incident <a href="/incident/{quote(iid)}"><code>{e(iid)}</code></a>, check '
+           f'<code>{e(inc["check_id"])}</code>, status <code>{e(str(inc.get("status")))}</code>'
+           + (f', proposal <a href="/review/{quote(inc["proposal_id"])}"><code>{e(inc["proposal_id"])}</code></a>'
+              if inc.get("proposal_id") else "") + ".</p>")
+    raw = (f'<p>The error as the load recorded it:</p><pre class="diff">{e(fail["raw"])}</pre>' if fail and fail["raw"] else "")
+    # one block for engineers, at the end (brief X2): ids, the error as recorded, what the check compared
+    engineer = U.for_engineers(ids + raw + compared, eng)
+    # what a person can do here, and what would close it by itself (brief X2, stage 1 item 4)
+    from .acts import person_actions
+    from .home import need_actions
+    back = f"/evidence/{quote(iid)}"
+    need = next((n for n in w.needs if (n.get("incident") or {}).get("incident_id") == iid), None)
+    own = re.sub(r'^<div class="acts">|</div>$', "", need_actions(need, back)) if need else ""
+    own = re.sub(r'<a class="btn" href="/evidence/[^"]*">See the evidence</a>', "", own)
+    acts = own + person_actions(w, inc, back, need)
+    todo = U.card("What happens next", f'<p>{e(P.goes_away(inc))}</p>'
+                  + (f'<div class="acts">{acts}</div>' if acts else ""))
+    body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}.") + summary + todo + tri + evidence + history
+            + engineer)
+    return U.page("Evidence", "activity", body, eng, f"/evidence/{quote(iid)}", now=w.now,
+                  crumb=[("Incidents", "/incidents")] if eng else [("Activity", "/activity")])

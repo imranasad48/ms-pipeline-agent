@@ -407,6 +407,12 @@ def page(title: str, active: str, body: str, links: Links, now: dt.datetime | No
     from .ui import kit as K
     ctx = K.Ctx.light(links.paths if getattr(links, "paths", None) is not None else None) if links.live else None
     title = APP_NAME if title == APP_NAME else title
+    if crumb is None and links.live:
+        # a page below a menu page (a pipeline, a job, an incident, a detailed health view): "← that page"
+        place = ENGINEER_PLACE.get(active, active)
+        top = {k: (lb, href) for k, lb, href in K.ENGINEER}
+        if place in top and title != top[place][0] and title not in ("Overview", APP_NAME):
+            crumb = [top[place]]
     return K.shell(title if title != APP_NAME else "Overview", ENGINEER_PLACE.get(active, active), f'<div class="tech">{body}</div>',
                    True, ctx, crumb=crumb, head_extra=head_extra,
                    static=None if links.live else links).replace("</body>", (body_end if links.live else "") + "</body>", 1)

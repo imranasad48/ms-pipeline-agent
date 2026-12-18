@@ -254,18 +254,21 @@ def _incident_detail(w: M.World, i: dict) -> str:
     prop = next((p for p in (w.d.get("proposals") or []) if p.get("proposal_id") == pid), None) if pid else None
     pairs = [("Why it is open" if i.get("status") != "resolved" else "How it ended", i.get("reason") or state_of(i)[0]),
              ("Period", i.get("period") or "-"),
-             ("Id", K.Raw(f'<span class="mono">{e(iid)}</span> <button class="copy" type="button" data-copy="{e(iid)}" '
-                          f'aria-label="Copy the id">{K.icon("copy")}</button>'))]
+             ("Id", K.Raw(f'<span class="mono">{e(iid)}</span> <button class="btn sm ghost copybtn" type="button" '
+                          f'data-copy="{e(iid)}" aria-label="Copy the id">{K.icon("copy")}Copy</button>'))]
     if pid:
         pairs.append(("Latest proposal", K.Raw(f'<a class="mono" href="/review/{quote(pid)}">{e(pid)}</a>'
                                                + (f' · {e(OUTCOME.get(str(prop.get("status")), (str(prop.get("status")), ""))[0])}' if prop else ""))))
     need = next((n for n in w.needs if (n.get("incident") or {}).get("incident_id") == iid), None)
+    from .acts import person_actions
     from .home import need_actions
-    acts = need_actions(need, "/incidents") if need else ""
-    if not acts or "evidence" not in acts:
-        acts = (f'<div class="acts"><a class="btn sm" href="/evidence/{quote(iid)}">See the evidence</a>'
-                + (re.sub(r'^<div class="acts">|</div>$', "", acts) if acts else "") + "</div>")
-    return K.kv(pairs) + acts
+    back = f"/incidents?id={quote(iid)}" + ("&tab=resolved" if i.get("status") == "resolved" else "")
+    acts = need_actions(need, back) if need else ""
+    inner = re.sub(r'^<div class="acts">|</div>$', "", acts) if acts else ""
+    if "evidence" not in inner:
+        inner = f'<a class="btn sm" href="/evidence/{quote(iid)}">See the evidence</a>' + inner
+    inner += person_actions(w, i, back, need)
+    return K.kv(pairs) + f'<div class="acts">{inner}</div>'
 
 
 def incidents(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=None) -> str:
@@ -383,15 +386,24 @@ def proposals(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=
     for p in allp:
         counts[_outcome(p)[0]] = counts.get(_outcome(p)[0], 0) + 1
     applied = counts.get("Applied", 0)
+    cur = _q(query, "outcome") if tab == "history" else None
+
+    def box(label, word, n, d="", tone=""):
+        """A count box of the history: it shows that outcome's attempts (Total: every attempt)."""
+        href = "/proposals?tab=history" + (f"&outcome={quote(word)}" if word else "")
+        return K.tile(label, n, d, tone, href, tab == "history" and (cur or "") == (word or ""))
     tiles = ('<div class="tiles" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">'
-             + K.tile("Total", len(allp))
-             + K.tile("Applied", applied, "never approved on this workspace" if not applied else "", "ok" if applied else "")
-             + K.tile("Rejected by you", counts.get("Rejected by you, after passing its trial", 0))
-             + K.tile("Trial failed", counts.get("Trial failed", 0), "", "warn" if counts.get("Trial failed") else "")
-             + K.tile("Escalated to a person", counts.get("Escalated to a person", 0))
-             + K.tile("No change needed", counts.get("No change needed", 0)) + "</div>")
+             + box("Total", "", len(allp), "attempts")
+             + box("Applied", "Applied", applied, "never approved on this workspace" if not applied else "", "ok" if applied else "")
+             + box("Rejected by you", "Rejected by you, after passing its trial", counts.get("Rejected by you, after passing its trial", 0))
+             + box("Trial failed", "Trial failed", counts.get("Trial failed", 0), "", "warn" if counts.get("Trial failed") else "")
+             + box("Escalated to a person", "Escalated to a person", counts.get("Escalated to a person", 0))
+             + box("No change needed", "No change needed", counts.get("No change needed", 0)) + "</div>")
+    findings = len({p.get("incident_id") or p["proposal_id"] for p in allp})
+    # attempts on one finding fold into one row (D16): say both numbers, each for what it counts (brief X2)
     tabs = K.tabs([("Awaiting approval", "/proposals", tab == "awaiting", len(w.ready), "acc"),
-                   ("History", "/proposals?tab=history", tab == "history", len(allp), "")])
+                   ("History", "/proposals?tab=history", tab == "history",
+                    f"{W.count(findings, 'finding')} · {W.count(len(allp), 'attempt')}" if allp else "", "")])
     if tab == "awaiting":
         rows = [K.row(f"{P.name(r.get('check_id') or '')} · {r.get('pipeline_id')}", f"{r['proposal_id']} · passed its trial "
                       f"{K.when(r.get('created_at'), w.now)}", K.btn("Review", f"/review/{quote(r['proposal_id'])}", primary=True, sm=True))
@@ -437,6 +449,11 @@ def _history(w: M.World, allp: list, query: dict) -> str:
                               tbl))
     lst = K.listing("prop-list", rows, len(order), off, "/proposals", query, "No proposal matches.",
                     "Change the search or the filters." if (q or out or pid or kind or days) else "")
+    if not off:
+        line = (f'<div class="listline" id="prop-count">{e(W.count(len(order), "finding"))} · '
+                f'{e(W.count(len(items), "attempt"))}' + (" match" if (q or out or pid or kind or days) else "")
+                + '<span class="faint"> · attempts on the same finding are one row</span></div>')
+        lst = lst.replace('data-list>', 'data-list>' + line, 1) if 'data-list>' in lst else line + lst
     if off or _q(query, "part") == "prop-list":
         return lst
     outs = sorted({_outcome(p)[0] for p in allp})

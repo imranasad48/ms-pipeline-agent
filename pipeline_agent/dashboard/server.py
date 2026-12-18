@@ -626,7 +626,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                          + (f" (run {out['run_id']})." if out.get("run_id") else " at the pipeline's next run."),
                         "meant_table": f"Recorded as made on purpose. The next full load of {out.get('pipeline_id', '')} "
                                        "replaces the change with what its sources give.",
-                        "resolve": f"{iid} is closed."}.get(action, f"{iid}: {out.get('status', 'done')}")
+                        "resolve": f"{iid} is closed.",
+                        "close": f"{iid} is closed with your note; nothing was changed."}.get(action, f"{iid}: {out.get('status', 'done')}")
                 return self._redirect(said + " The decision is recorded.")
             except (SystemExit, KeyError, ValueError) as ex:
                 return self._redirect(f"Refused: {ex}", True)

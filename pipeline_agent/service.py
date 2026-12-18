@@ -664,6 +664,8 @@ class Service:
         cfg = C.load_config(workspace=self.ws)
         ctx = context_for(self.ws, cfg)
         today = dt.date.today()                           # loads happen in wall-clock time, whatever the data clock
+        from . import clock as CK
+        ck = CK.load(self.ws.root)                        # what was due is judged on the workspace clock
         from .runtime import settle as SE
         try:                                              # a run whose task was killed: Airflow's answer closes it
             SE.close_unfinished(self.ws.warehouse, self.airflow, log=self.log)
@@ -674,7 +676,7 @@ class Service:
                 continue                                  # being generated or replaced: its job judges that run
             if not isinstance(dags.get(m.pipeline_id), dict):
                 continue                                  # Airflow does not know it (yet): nothing to judge
-            found = runtime_findings(m, dags[m.pipeline_id], ctx, today)
+            found = runtime_findings(m, dags[m.pipeline_id], ctx, today, due=self._refresh_due(m, ck))
             if not any(f["check_id"] == "run_health.airflow_run_failed" for f in found):
                 # a failed load followed at once by another run was never the latest one Airflow showed
                 obs = SE.failed_load(self.ws.warehouse, m.pipeline_id, self.airflow,
@@ -695,6 +697,17 @@ class Service:
             self.life.apply_run_health(m.pipeline_id, found,
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}"))
         self.deliver_alerts()
+
+    def _refresh_due(self, m, ck):
+        """When pipeline ``m``'s table was really due a refresh (detection/refresh_due.py): its
+        sources' schedules on the workspace clock ``ck`` and its own Airflow schedule."""
+        from .detection.refresh_due import refresh_due
+        from .runtime.dag import orchestration
+        try:
+            schedule = orchestration(m.pipeline_id, self.ws.contracts).get("schedule")
+        except Exception:                                 # noqa: BLE001  (no orchestration: data rule only)
+            schedule = None
+        return lambda grace: refresh_due(m, schedule, ck, self.ws.timezone, grace)
 
     def keep_storage(self) -> dict | None:
         """A table the storage removed (it expired) is loaded again by its pipeline (storage/keep.py)."""
@@ -994,7 +1007,7 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
     return None
 
 
-INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "load_column", "ignore_column", "rebuild_table",
+INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
                     "meant_table")
 
 
@@ -1097,8 +1110,9 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
                     "resolution": "resolved_by_person", **out}
         if action == "confirm":
             inc = life.confirm_contained(incident_id, note, decided)
-        elif action == "resolve":
-            inc = life.resolve_reported(incident_id, note, decided)
+        elif action in ("resolve", "close"):
+            inc = (life.resolve_reported(incident_id, note, decided) if action == "resolve"
+                   else life.close_with_note(incident_id, note, decided))
             from .healing.checks import clean_incident_trials
             left = clean_incident_trials(settings, incident_id)     # the test area of its attempts (X1, F4)
             if left:

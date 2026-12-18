@@ -218,10 +218,12 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
     brought = sum(1 for x in runs if x["tag"] == "Loaded")
     handled = sum(1 for x in everything if x["group"] == "handled" and x["at"] >= week)
     tiles = ('<div class="tiles" style="grid-template-columns:1fr 1fr">'
-             + K.tile("Runs", n_runs, f"{brought} brought new data")
-             + K.tile("Handled for you", handled)
-             + K.tile("Waiting for you", len(w.needs), "", "warn" if w.needs else "")
-             + K.tile("Open business alerts", f"{open_biz:,}", "", "biz" if open_biz else "") + "</div>")
+             + K.tile("Runs", n_runs, f"{brought} brought new data", "", K.url(here, query, show="loads", offset=None), show == "loads")
+             + K.tile("Handled for you", handled, "", "", K.url(here, query, show="handled", offset=None), show == "handled")
+             + K.tile("Waiting for you", len(w.needs), "", "warn" if w.needs else "", K.url(here, query, show="needs", offset=None),
+                      show == "needs")
+             + K.tile("Open business alerts", f"{open_biz:,}", "", "biz" if open_biz else "",
+                      K.url(here, query, show="business", offset=None), show == "business") + "</div>")
     side = ('<div style="display:flex;flex-direction:column;gap:16px">'
             + K.card("This week", f'<div class="bd">{tiles}</div>')
             + K.card("Your daily summary", f'<div class="bd"><p class="muted">{e(_digest_words(w))}</p>'

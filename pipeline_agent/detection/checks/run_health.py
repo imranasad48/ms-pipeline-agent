@@ -68,10 +68,15 @@ def check_airflow(manifest: Manifest, ctx: Context) -> list[Finding]:
     return []
 
 
-def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) -> list[Finding]:
+def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context, due=None) -> list[Finding]:
     """Table present, non-empty, and MAX(<destination.load_time_column>) not too far before the
     day's end. Without a declared load-time column (or a table lacking it) only the existence and
-    non-empty checks run."""
+    non-empty checks run.
+
+    ``due``: the running service's judgment of when a refresh was really due (refresh_due.py: a
+    callable giving {"due_at", "deadline", "why", ...} or None). Given, the table is stale only when
+    it was not refreshed since that moment; the replayed evaluation (engine.py) leaves it out and
+    keeps the day's-end rule, as its load times are the replayed days'."""
     cfg, table = ctx.config, manifest.dest_table
     sid = f"warehouse.{table}"
     ctx.stats.evaluate("run_health.table")
@@ -138,6 +143,19 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
     ran = _parse_ts(ran_raw)
     latest = max((t for t in (newest_row, ran) if t), default=None)
     ctx.stats.evaluate("run_health.load_stale")
+    if due is not None:
+        max_lag = cfg["run_health"]["max_load_lag_hours"]
+        d = due(max_lag)
+        if d is None or (latest is not None and latest >= d["due_at"]):
+            return []
+        now = d.get("wall_now") or dt.datetime.now(dt.timezone.utc)
+        return finding("run_health.load_stale", {"max_lag_hours": max_lag, "refresh_due_at": d["due_at"].isoformat(),
+                                                 "why_due": d["why"]},
+                       {"latest_loaded_at": latest.isoformat() if latest else None,
+                        "newest_row_loaded_at": newest_row.isoformat() if newest_row else None,
+                        "last_successful_run": ran.isoformat() if ran else None,
+                        "clock": d["clock"], "workspace_now": d["workspace_now"],
+                        "lag_hours": round((now - d["due_at"]).total_seconds() / 3600, 1)})
     day_end = dt.datetime.combine(business_date + dt.timedelta(days=1), dt.time.min,
                                   tzinfo=dt.timezone.utc)
     max_lag = cfg["run_health"]["max_load_lag_hours"]
@@ -153,7 +171,7 @@ def check_warehouse(manifest: Manifest, business_date: dt.date, ctx: Context) ->
 
 
 # ------------------------------------------------------------------ the runtime's view
-def runtime_findings(manifest: Manifest, dag: dict | None, ctx: Context, today: dt.date) -> list:
+def runtime_findings(manifest: Manifest, dag: dict | None, ctx: Context, today: dt.date, due=None) -> list:
     """Run-health findings of one pipeline for the running service (pipeline_agent/service.py: the
     Airflow poller), as plain dicts with the evidence fingerprint each was raised on.
 
@@ -164,6 +182,8 @@ def runtime_findings(manifest: Manifest, dag: dict | None, ctx: Context, today: 
     The DAG's state and its latest run are reported independently: a paused DAG whose last run
     failed is both `dag_paused` (info) and `airflow_run_failed` (critical), never one hiding the
     other. A paused or never-run DAG is not also reported as a stale load: it is stale by design.
+
+    ``due``: when a refresh was really due (check_warehouse); the service always gives it.
     """
     if not isinstance(dag, dict):
         return []
@@ -188,7 +208,7 @@ def runtime_findings(manifest: Manifest, dag: dict | None, ctx: Context, today: 
     elif not run_id:
         add(sid, "run_health.dag_never_run", {"dag_runs": ">= 1"}, {"dag_id": pid, "dag_runs": 0},
             [f"dag:{pid}"], "never_run")
-    for f in check_warehouse(manifest, today - dt.timedelta(days=1), ctx):
+    for f in check_warehouse(manifest, today - dt.timedelta(days=1), ctx, due=due):
         if f.check_id == "run_health.load_stale" and (paused or not run_id):
             continue
         add(f.source_id, f.check_id, f.expected, f.observed, list(f.files),

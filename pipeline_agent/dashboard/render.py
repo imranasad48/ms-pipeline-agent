@@ -343,7 +343,7 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
     if biz.get("rules") or biz.get("open"):
         tiles.insert(5, (biz.get("open", 0), "business alerts open", "business" if biz.get("open") else "", links.business()))
     s.append('<div class="grid tiles">' + "".join(
-        f'<a class="tile" href="{e(href)}"><div class="n {c}">{n}</div><div class="l">{e(label)}</div></a>'
+        f'<a class="tile press" href="{e(href)}"><div class="n {c}">{n}</div><div class="l">{e(label)}</div></a>'
         for n, label, c, href in tiles) + "</div>")
 
     from .handled import overview_card

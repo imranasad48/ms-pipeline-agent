@@ -176,7 +176,7 @@ def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str
             f'<div class="bd prose">{means}<p class="faint">A load that fails, or a table that is missing, is not in this '
             'list: you are always told about those at once.</p></div></details>'
             f'{filt}</div>{lst}'
-            + K.section("Exceptions and rows set aside", f'<div class="bd vstack">{exceptions}{rows_form}</div>')
+            + K.section("Exceptions and rows set aside", f'<div class="bd vstack">{exceptions}{rows_form}</div>', hid="set-aside")
             + (f'<div class="bd faint" style="font-size:12.5px">The policy file and every version: <a href="/rules?tab=policy">'
                "Rules, for engineers</a>.</div>" if eng and not on_rules else ""))
 

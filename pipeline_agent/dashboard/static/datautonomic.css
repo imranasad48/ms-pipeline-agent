@@ -492,3 +492,34 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
   div.wrap>table td>*{min-width:0;overflow-wrap:anywhere}
   .top .pill.replay{white-space:normal;line-height:1.25;text-align:left;height:auto;padding-top:4px;padding-bottom:4px}
 }
+/* the arrival grid that always fits its card (brief X2): cells shrink, labels of the axis overlap nothing */
+.hm.fit{max-width:none;width:100%;grid-template-columns:minmax(64px,var(--labw,150px)) repeat(var(--n),minmax(0,1fr));gap:2px}
+.hm.fit .c{min-width:0}
+.hm.fit .x{font-size:0;height:14px;position:relative;overflow:visible}
+.hm.fit .x.on{font-size:10.5px}
+.hm.fit .x.on::before{content:"";position:absolute;left:50%;top:-2px;height:3px;border-left:1px solid var(--line-2)}
+.hm.fit .x.on{display:flex;justify-content:center;white-space:nowrap}
+.hm.fit .x.on:last-child{justify-content:flex-end}
+.hm.fit .x.on:nth-child(2){justify-content:flex-start}
+@media (max-width:900px){.hm.fit{--labw:84px;gap:1px} .hm.fit .x.on{font-size:9.5px}}
+/* a row of buttons that stays on one line; a button's words never wrap (brief X2) */
+.bt{display:flex;gap:8px;flex-wrap:wrap;align-items:center} .bt.nowrap{flex-wrap:nowrap}
+.btn{white-space:nowrap}
+.copybtn{margin-left:6px;vertical-align:middle}
+@media (max-width:900px){.bt.nowrap{flex-wrap:wrap}}
+/* "← Parent page" above a detail page's heading; the replay pill that explains itself (brief X2) */
+.parent{display:inline-flex;align-items:center;gap:4px;font-size:13px;color:var(--ink-3);margin:0 0 6px;text-decoration:none}
+.parent:hover{color:var(--accent)}
+.pillpop{position:relative} .pillpop>summary{list-style:none;cursor:pointer} .pillpop>summary::-webkit-details-marker{display:none}
+.pillpop .popbox{position:absolute;right:0;top:calc(100% + 8px);width:min(340px,calc(100vw - 28px));z-index:40;background:var(--surface);
+  border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--pop);padding:12px 14px;font-size:13px;color:var(--ink-2)}
+.pillpop .popbox b{color:var(--ink)} .pillpop .popbox p{margin:6px 0 0}
+@media (max-width:900px){.pillpop .popbox{position:fixed;left:14px;right:14px;top:60px;width:auto}}
+/* count boxes (brief X2): a box that filters or opens something looks pressable; one that leads nowhere is flat */
+.tile.flat{background:transparent;border-color:transparent;padding-left:4px;padding-right:4px}
+.tile.press{box-shadow:var(--shadow);cursor:pointer;transition:border-color .12s}
+.tile.press:hover{border-color:var(--accent)} .tile.press .l{display:flex;align-items:center;gap:4px}
+.tile.press .l .go{width:14px;height:14px;margin-left:auto;color:var(--ink-3)} .tile.press:hover .l .go{color:var(--accent)}
+.tile.on{border-color:var(--accent);background:var(--accent-bg)}
+.listline{padding:10px 18px;font-size:13px;color:var(--ink-2);border-bottom:1px solid var(--line)}
+.loadmore{gap:8px;flex-wrap:wrap}

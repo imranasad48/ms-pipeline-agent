@@ -86,3 +86,46 @@ to it; its setup conversation opens there.
 | `tools/data_root_check.py`  | compares a data root with the clean testbed, file by file (path, size, time, content)            |
 
 They drive the Chrome already installed (`channel="chrome"`, Playwright from `../.venv`).
+
+## Brief X2, stage 1: what the owner found on 18 Dec
+
+- **Stale tables are judged against what was due** (`detection/refresh_due.py`). A refresh is due
+  when a dated source's period comes due on the *workspace* clock (live: the wall clock; replay:
+  everything due by the frozen time counts as due from the moment the clock was set), and, for a
+  pipeline with an undated source, at each tick of its own Airflow schedule (wall clock, UTC). The
+  table is stale when it has not been refreshed since, once `max_load_lag_hours` (36 h) has passed
+  after the first tick at or after that moment. A frozen clock never makes a table stale by itself; a
+  live table that missed its file, or a replaying pipeline whose schedule stopped running, still is.
+  The replayed evaluation (`engine.py`) keeps the day's-end rule.
+- **Every page is checked with every value** of its filters, ranges and tabs, at 1440 and 390 px,
+  in both views, with rows and sections opened (`tools/ui_clickthrough.py`, the layout sweep;
+  `tools/ui_checks.py` says what fails: sideways scrolling, cut text, a grid or table wider than its
+  card, wrapped button words, stacked or overlapping controls, blank or unstyled controls, uneven
+  rows). `--layout-only` runs only the sweep. The arrival grid shrinks its cells with its card and
+  groups days into one cell when more than 45 would be drawn; a date axis runs under it.
+- **Close with a note / Send back with an instruction** on an opened Incidents row and on the
+  Evidence page (`ui/acts.py`), refused where `lifecycle.person_can` says why: never while a change
+  is worked out or awaits review, never in place of a decision the finding owes (new column, rows set
+  aside, a changed table). Closing changes nothing in the data; the same evidence is not raised again.
+  The Evidence page also says what would close the finding by itself (`plain.goes_away`) and has one
+  "For engineers" block.
+- **Count boxes** (`kit.tile(..., href, on)`) filter the list below them, or open the page with the
+  list; a box that leads nowhere is drawn flat.
+- **Lists**: "Load more" and "Load all" (`?all=1`); above 2,000 remaining rows "Load all" says how many
+  and asks first.
+- **The frame**: no page name in the top bar (the big heading is the name); a detail page has
+  "← Parent" above its heading; the replay pill opens an explanation (only in replay); "New pipeline"
+  is only on the Pipelines page.
+
+### Email: who it is from
+
+Everything about sending is in workspace.yaml (`alerts`), changed with `pa alerts set` (validated,
+one line rewritten, logged in state/settings.log.jsonl); the password only with `pa secrets`:
+
+    pa alerts show
+    pa alerts set --backend smtp --host smtp.gmail.com --port 587 --user sender@example.org
+    pa alerts set --from alerts@example.org          # the From address ('' = the account's own)
+    pa alerts set --from-name "Data team"             # default: datAutonomic
+    pa alerts set --to "a@example.org, b@example.org"
+    pa secrets set smtp-password                      # hidden prompt -> macOS Keychain
+    pa alerts test                                    # one labelled test email

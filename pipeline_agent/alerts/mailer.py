@@ -119,9 +119,21 @@ def select_backend(env=None, outbox: Path | None = None):
     return FileMailer(outbox)
 
 
-def build_message(subject: str, body: str, to: str, sender: str) -> EmailMessage:
+FROM_NAME = "datAutonomic"          # the name an email is from, unless alerts.smtp.from_name says another
+
+
+def sender_of(address: str, name: str | None = None) -> str:
+    """The From header: "<name> <address>". An address that already carries a name keeps it."""
+    from email.utils import formataddr
+    addr = str(address or "").strip() or "datautonomic@localhost"
+    if "<" in addr:
+        return addr
+    return formataddr((str(name).strip() if name is not None and str(name).strip() else FROM_NAME, addr))
+
+
+def build_message(subject: str, body: str, to: str, sender: str, from_name: str | None = None) -> EmailMessage:
     m = EmailMessage()
-    m["Subject"], m["To"], m["From"] = subject, to or "pipeline-agent@localhost", sender
+    m["Subject"], m["To"], m["From"] = subject, to or "datautonomic@localhost", sender_of(sender, from_name)
     m["Date"] = dt.datetime.now().astimezone().strftime("%a, %d %b %Y %H:%M:%S %z")
     m.set_content(body)
     return m

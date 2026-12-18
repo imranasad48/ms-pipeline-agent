@@ -65,7 +65,7 @@ def _nav_ok(html: str, sub: str) -> bool:
 @pytest.mark.parametrize("sub", PAGES)
 def test_each_page_renders_on_the_fixture_with_navigation_statement_and_numbers(system, sub):
     html = _page(Paths.from_workspace(system.ws), f"/health/{sub}")
-    assert _nav_ok(html, sub) and 'class="statement' in html and html.count('class="tile"') >= 6
+    assert _nav_ok(html, sub) and 'class="statement' in html and len(re.findall(r'class="tile[ "]', html)) >= 6
     assert '<script src="http' not in html and "http://" not in html and "https://" not in html      # works offline
     for secret in ("api.json", "incidents.db?", "token"):
         assert secret not in html

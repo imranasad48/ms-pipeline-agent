@@ -1,0 +1,75 @@
+"""tools/ui_checks.py finds each layout fault it is for (brief X2, stage 1 items 2 and 3): a page made
+with one fault of each kind, drawn by the Chrome on this computer, is reported for each; a clean page
+is not. Skipped where Chrome or Playwright is not there."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+CSS = (Path(__file__).resolve().parents[2] / "pipeline_agent" / "dashboard" / "static" / "datautonomic.css").read_text()
+
+BAD = """
+<div class="app"><aside class="side"></aside><div class="main"><main class="page">
+ <section class="card"><div class="hd"><h2>Arrival by source</h2></div>
+   <div class="bd"><div class="hm" style="--n:90;max-width:none">""" + "".join('<span class="c ok"></span>' for _ in range(91)) + """</div></div></section>
+ <div class="rows">
+   <div class="row" style="width:600px"><div class="grow"><div class="ttl">A</div></div>
+     <div class="end" style="display:block;width:140px"><button class="btn sm" style="white-space:normal;width:90px">Close all its open alerts</button>
+     <button class="btn sm">Remove rule</button></div></div>
+   <div class="row"><div class="grow"><div class="ttl">B</div></div></div>
+   <div class="row"><div class="grow"><div class="ttl">C</div></div></div>
+   <div class="row" style="height:300px"><div class="grow"><div class="ttl">D</div></div></div>
+ </div>
+ <p><button class="copy" type="button" data-copy="x"><svg width="10" height="10"></svg></button></p>
+ <p style="position:relative;height:40px"><a class="btn" style="position:absolute;left:0">One</a><a class="btn" style="position:absolute;left:10px">Two</a></p>
+ <p><button class="btn" type="button"></button></p>
+ <div style="width:2000px">wide</div>
+</main></div></div>"""
+
+GOOD = """<div class="app"><aside class="side"></aside><div class="main"><main class="page"><section class="card"><div class="hd"><h2>Fine</h2></div>
+<div class="bd"><div class="bt"><button class="btn sm">Close open alerts</button><button class="btn sm ghost">Remove rule</button></div></div></section></main></div></div>"""
+
+
+@pytest.fixture(scope="module")
+def chrome():
+    pw = pytest.importorskip("playwright.sync_api")
+    try:
+        p = pw.sync_playwright().start()
+        b = p.chromium.launch(channel="chrome", headless=True)
+    except Exception as ex:                                    # noqa: BLE001
+        pytest.skip(f"no Chrome: {ex}")
+    yield b
+    b.close()
+    p.stop()
+
+
+def _check(b, html, width=1440):
+    from ui_checks import LAYOUT_JS
+    pg = b.new_page(viewport={"width": width, "height": 900})
+    pg.set_content(f"<!doctype html><html><head><style>{CSS}</style></head><body>{html}</body></html>")
+    out = pg.evaluate(LAYOUT_JS, width)
+    pg.close()
+    return out
+
+
+def test_each_fault_is_found(chrome):
+    from ui_checks import faults
+    r = _check(chrome, BAD)
+    assert r["sideways"] > 0
+    assert r["wide_boxes"], "the arrival grid wider than its card"
+    assert r["wrapped"] and "Close all its open alerts" in r["wrapped"][0]["text"]
+    assert r["stacked"]
+    assert r["overlap"]
+    assert r["blank"]
+    assert r["unstyled"]
+    assert r["uneven"]
+    assert len(faults(r)) >= 8
+
+
+def test_a_clean_page_has_none(chrome):
+    from ui_checks import faults
+    assert faults(_check(chrome, GOOD)) == []
+    assert faults(_check(chrome, GOOD, 390)) == []

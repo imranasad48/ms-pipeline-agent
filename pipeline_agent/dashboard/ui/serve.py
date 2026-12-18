@@ -59,6 +59,8 @@ SAID = {
     ("/incident-action", "meant_table"): "Recorded as made on purpose. The next full load replaces the change with what "
                                          "the sources give.",
     ("/incident-action", "resolve"): "Closed, with your name.",
+    ("/incident-action", "close"): "Closed with your note. Nothing in your data or your pipelines was changed. Recorded "
+                                   "with your name.",
     ("/incident-action", "heal_this"): "I am looking into it. I will come back with a change for you to approve, or "
                                        "tell you why nothing needs to change.",
     ("/approve", ""): "Approved. The change is installed and is being checked now: the table is loaded again and what "

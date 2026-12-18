@@ -302,3 +302,38 @@ def state(inc: dict) -> str:
     if int(inc.get("backlog") or 0):
         return "found in existing data: not acted on"
     return "open"
+
+
+def goes_away(inc: dict) -> str:
+    """What would make this finding close by itself, in plain words (the Evidence page, brief X2):
+    an incident is closed as "went away by itself" when the check that raised it no longer finds it."""
+    s = str(inc.get("status") or "")
+    kind = kind_of(str(inc.get("check_id") or ""))
+    fam = kind.split(".", 1)[0]
+    if s == "resolved":
+        return "It is closed. If the same thing is seen in new data, it is raised again."
+    if fam == "person":
+        return "Nothing: a person reported it, so only a person closes it."
+    if s == "contained_pending":
+        return "Nothing: the rows set aside wait for your answer (bad or real)."
+    lead = "It closes by itself when "
+    when = {
+        "run_health.airflow_run_failed": "the next run of this pipeline succeeds.",
+        "run_health.dag_paused": "the pipeline's schedule is switched on again.",
+        "run_health.dag_never_run": "the pipeline runs for the first time.",
+        "run_health.load_stale": "the table is loaded by a successful run (its next scheduled run, or a run you start).",
+        "run_health.table_missing": "the table is loaded again.",
+        "run_health.table_empty": "the table is loaded with rows.",
+        "freshness.missing_file": "the file arrives: it is looked for at every check.",
+        "freshness.late_file": "never by itself: a late file stays late. Close it with a note when it does not matter.",
+        "freshness.silence": "the source delivers again.",
+        "schema.new_column": "the file no longer has the column. Otherwise choose to load it or ignore it.",
+    }.get(kind)
+    if when:
+        return (lead + when) if not when.startswith("never") else ("It does not close " + when)
+    if fam == "freshness":
+        return lead + "a complete, readable file is delivered for this period."
+    if fam == "warehouse":
+        return lead + "the table is again exactly what its loads wrote (for example after a rebuild from its sources)."
+    return lead + ("the next check no longer finds this in the data, for example because the source delivers this "
+                   "period's file again, corrected.")

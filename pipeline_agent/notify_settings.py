@@ -112,3 +112,113 @@ def change(root, key: str, value, decided: dict) -> dict:
                             "setting": f"alerts.{key}", "before": before, "after": new, "change": said},
                            ensure_ascii=False, default=str) + "\n")
     return {"key": key, "value": new, "before": before, "said": said}
+
+
+# ------------------------------------------------------------------ how email is sent (`pa alerts set`, brief X2)
+MAIL_KEYS = ("backend", "host", "port", "user", "from", "from_name", "to")
+_EMAIL = re.compile(r"[^@\s,<>]+@[^@\s,<>]+\.[^@\s,<>]+")
+
+
+def _rewrite_smtp(text: str, key: str, written: str) -> str:
+    """workspace.yaml with ``alerts.smtp.<key>`` set, every other line as it was."""
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    a = next((i for i, ln in enumerate(lines) if re.match(r"alerts:\s*(#.*)?$", ln)), None)
+    if a is None:
+        return "".join(lines) + f"alerts:\n  smtp:\n    {key}: {written}\n"
+    end = a + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end][:1] in " \t#"):
+        end += 1
+    s = next((i for i in range(a + 1, end) if re.match(r"([ \t]+)smtp:\s*(#.*)?$", lines[i])), None)
+    if s is None:
+        lines.insert(a + 1, f"  smtp:\n    {key}: {written}\n")
+        return "".join(lines)
+    outer = re.match(r"[ \t]*", lines[s]).group(0)
+    e2 = s + 1
+    while e2 < end and (not lines[e2].strip() or (re.match(r"[ \t]*", lines[e2]).group(0) > outer
+                                                    and len(re.match(r"[ \t]*", lines[e2]).group(0)) > len(outer))):
+        e2 += 1
+    body = [ln for ln in lines[s + 1:e2] if ln.strip() and not ln.lstrip().startswith("#")]
+    indent = re.match(r"[ \t]*", body[0]).group(0) if body else outer + "  "
+    for i in range(s + 1, e2):
+        if re.match(rf"{re.escape(indent)}{re.escape(key)}:(\s|$)", lines[i]):
+            note = re.search(r"\s+#.*$", lines[i].rstrip("\n"))
+            lines[i] = f"{indent}{key}: {written}{note.group(0) if note else ''}\n"
+            break
+    else:
+        lines.insert(e2, f"{indent}{key}: {written}\n")
+    return "".join(lines)
+
+
+def change_mail(root, key: str, value, decided: dict) -> dict:
+    """Set how email is sent: alerts.backend, or alerts.smtp.<host|port|user|from|from_name|to>.
+    Validated, written in place (the one line only), read back, logged. The password is never here:
+    `pa secrets set smtp-password` keeps it in the Keychain."""
+    if key not in MAIL_KEYS:
+        raise SettingError(f"{key} is not a mail setting (one of {', '.join(MAIL_KEYS)})")
+    v = "" if value is None else str(value).strip()
+    if "\n" in v or "\r" in v:
+        raise SettingError("a setting is one line")
+    if key == "backend":
+        if v not in ("smtp", "file"):
+            raise SettingError("the backend is smtp (send) or file (write to state/outbox)")
+        new = v
+    elif key == "port":
+        if not v.isdigit() or not 0 < int(v) < 65536:
+            raise SettingError(f"“{v}” is not a port number")
+        new = int(v)
+    elif key in ("user", "from"):
+        if key == "from" and v == "":
+            new = None
+        elif not _EMAIL.fullmatch(v):
+            raise SettingError(f"“{v}” is not an email address")
+        else:
+            new = v
+    elif key == "to":
+        parts = [p.strip() for p in v.split(",") if p.strip()]
+        if not parts or not all(_EMAIL.fullmatch(p) for p in parts):
+            raise SettingError(f"“{v}” is not an email address (several: separated by commas)")
+        new = ", ".join(parts)
+    elif key == "from_name":
+        if len(v) > 80 or any(c in v for c in '<>"'):
+            raise SettingError("a From name is at most 80 characters, without < > or quotes")
+        new = v or None
+    else:                                                   # host
+        if not re.fullmatch(r"[A-Za-z0-9.\-]+", v):
+            raise SettingError(f"“{v}” is not a server name")
+        new = v
+    written = "null" if new is None else (str(new) if isinstance(new, int) else json.dumps(new, ensure_ascii=False))
+    f = Path(root) / FILE
+    text = f.read_text()
+    old = yaml.safe_load(text) or {}
+    if not isinstance(old.get("alerts") or {}, dict):
+        raise SettingError("the alerts section of workspace.yaml is not a list of settings")
+    want = json.loads(json.dumps(old, default=str))
+    want.setdefault("alerts", {})
+    want["alerts"] = dict(want["alerts"] or {})
+    if key == "backend":
+        before = want["alerts"].get("backend")
+        out = _rewrite(text, "backend", written)
+        want["alerts"]["backend"] = new
+    else:
+        before = (want["alerts"].get("smtp") or {}).get(key)
+        out = _rewrite_smtp(text, key, written)
+        want["alerts"]["smtp"] = {**(want["alerts"].get("smtp") or {}), key: new}
+    got = yaml.safe_load(out) or {}
+    if json.loads(json.dumps(got, default=str)) != want:
+        raise SettingError("workspace.yaml could not be changed safely; nothing was written")
+    from . import workspace as W
+    W.write_settings(root, out)
+    label = {"backend": "How email is sent", "host": "The mail server", "port": "The mail server's port",
+             "user": "The sending account", "from": "The From address", "from_name": "The From name",
+             "to": "Who receives the emails"}[key]
+    said = f"{label}: {new if new is not None else 'the default'}."
+    log = log_file(root)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as h:
+        h.write(json.dumps({"at": decided.get("decided_at") or dt.datetime.now().isoformat(timespec="seconds"),
+                            "by": decided.get("decided_by", "unknown"), "via": decided.get("decided_via", "unknown"),
+                            "setting": f"alerts.{key}" if key == "backend" else f"alerts.smtp.{key}",
+                            "before": before, "after": new, "change": said}, ensure_ascii=False, default=str) + "\n")
+    return {"key": key, "value": new, "before": before, "said": said}

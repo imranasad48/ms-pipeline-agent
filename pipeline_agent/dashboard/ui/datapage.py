@@ -335,10 +335,11 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
         K.tile("State", words, t["why"] or (f"Last run {K.when(ran, w.now)}" if ran else ""), tone),
         K.tile("Rows", "not loaded" if t["rows"] is None else f"{t['rows']:,}",
                f"New rows last loaded {K.when(t['loaded_at'], w.now)}" if t["loaded_at"] else ""),
-        K.tile("Columns", str(len(cols)) if cols else "not recorded yet"),
+        K.tile("Columns", str(len(cols)) if cols else "not recorded yet", "", "", "#columns" if cols else ""),
         K.tile("Checks at last load", f"{passed} of {total}" if total else "none yet",
                "all passed" if total and passed == total else (f"{total - passed} failed" if total else ""),
-               "ok" if total and passed == total else ("bad" if total else "")))
+               "ok" if total and passed == total else ("bad" if total else ""),
+               ("#checks" if whole else "#columns") if total else ""))
     steps = w.built_from(t["pipeline_id"])
     nodes = "".join(
         f'<a class="node" href="/data/in/{quote(s["source_id"])}" style="color:inherit;text-decoration:none">'
@@ -364,7 +365,8 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
     columns = columns_section(w, "table", t["table"], cols, eng, check_cell, query, base)
     whole_rows = [[said(c), K.Raw(_check_cell([c], result, lambda _c: ""))] for c in whole]
     whole_sec = (K.section("Checks on the whole table", f'<div style="border-top:1px solid var(--line)">'
-                           f'{K.table(["Check", "At the last load"], whole_rows)}</div>', right=K.chip(str(len(whole_rows))))
+                           f'{K.table(["Check", "At the last load"], whole_rows)}</div>', right=K.chip(str(len(whole_rows))),
+                           hid="checks")
                  if whole_rows else "")
     recent = changes_section(w, changes(w, pid=t["pipeline_id"]), f"/activity?table={quote(t['table'])}", base)
     engineer = ""
@@ -400,8 +402,10 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
     ok = int(c.get("on time") or 0)
     tiles = K.tiles(
         K.tile("State", s["state"].capitalize(), W.cadence(s["cadence"]) if s.get("cadence") else "", tone_of(s["state"])),
-        K.tile(f"Files, last {M.RECENT_DAYS} days", f"{s['files']:,}"),
-        K.tile("On time", f"{ok} of {due}" if due else "no schedule", "", "ok" if due and ok == due else ("warn" if due else "")),
+        K.tile(f"Files, last {M.RECENT_DAYS} days", f"{s['files']:,}", "", "",
+               f"/health/ingestion?source={quote(sid)}&range=7" if s["files"] else ""),
+        K.tile("On time", f"{ok} of {due}" if due else "no schedule", "", "ok" if due and ok == due else ("warn" if due else ""),
+               f"/health/ingestion?source={quote(sid)}&range=7" if due else ""),
         K.tile("Last arrival", W.ago(s.get("last_arrival"), w.clock_now) if s.get("last_arrival") else "not yet",
                W.when(s.get("last_arrival"), w.clock_now) if s.get("last_arrival") else ""))
     used = [t for t in w.tables if sid in t["sources"]]

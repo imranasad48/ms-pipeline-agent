@@ -117,12 +117,12 @@ def render_business(paths: Paths, pipelines: list, query: dict | None = None, no
     for r in doc["rules"]:
         acts = ""
         if live:
-            acts = (f'<form class="inline" method="post" action="/business/close">'
+            acts = (f'<div class="bt nowrap"><form class="inl" method="post" action="/business/close">'
                     f'<input type="hidden" name="rule_id" value="{e(r["id"])}">'
-                    '<button class="secondary" type="submit">Close all its open alerts</button></form>'
-                    f'<form class="inline" method="post" action="/business/remove">'
+                    '<button class="btn sm" type="submit">Close open alerts</button></form>'
+                    f'<form class="inl" method="post" action="/business/remove">'
                     f'<input type="hidden" name="id" value="{e(r["id"])}">'
-                    '<button class="secondary" type="submit">Remove rule</button></form>')
+                    '<button class="btn sm ghost" type="submit">Remove rule</button></form></div>')
         n = per_rule.get(r["id"], 0)
         rule_rows.append([Raw(f'<b>{e(r["name"])}</b><br><span class="muted">alert when {e(B.describe(r))}</span>'),
                           B.TREATMENT_LABEL[r["treatment"]],

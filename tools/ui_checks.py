@@ -1,0 +1,144 @@
+"""What a page must not do, checked in Chrome (brief X2, stage 1 items 2 and 3). Shared by
+tools/ui_proof.py and tools/ui_clickthrough.py.
+
+    sideways      the page scrolls sideways (px)
+    cut           text cut off by its box (ellipsis or hidden overflow)
+    wide_tables   a table wider than its box
+    wide_boxes    a grid, chart or card wider than the card it sits in (the arrival grid at 90 days)
+    wrapped       a button whose words wrap onto a second line
+    stacked       buttons of one row drawn one under the other (laptop width only: a phone may
+                  wrap a row of buttons by design)
+    overlap       two controls drawn over each other
+    blank         a control with no words and no icon
+    unstyled      a button drawn in the browser's own grey (no part of the design system styles it)
+    uneven        rows of one list of the same make whose heights differ widely (a row that broke)
+
+``LAYOUT_JS`` returns {kind: [...]}; ``faults(result, width)`` gives the list a run fails on.
+"""
+from __future__ import annotations
+
+LAYOUT_JS = r"""(width) => {
+  const vw = document.documentElement.clientWidth;
+  const out = {sideways: Math.max(0, document.documentElement.scrollWidth - vw), cut: [], wide_tables: [], wide_boxes: [],
+               wrapped: [], stacked: [], overlap: [], blank: [], unstyled: [], uneven: [], off_screen: []};
+  const probe = document.createElement('button'); document.body.appendChild(probe);
+  const ua = getComputedStyle(probe); const uaBg = ua.backgroundColor, uaBorder = ua.borderTopStyle + ua.borderTopColor; probe.remove();
+  const seen = new Set();
+  function where(el){ let s = el.tagName.toLowerCase(); if (el.id) s += '#' + el.id;
+    if (el.className && typeof el.className === 'string') s += '.' + el.className.trim().split(/\s+/).slice(0,2).join('.'); return s }
+  function visible(el){ const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && !el.closest('[hidden]') }
+  function closedAway(el){ return !!el.closest('details:not([open]) > :not(summary)') }
+  function inScroller(el){ for (let p = el.parentElement; p; p = p.parentElement){ const o = getComputedStyle(p).overflowX; if (o === 'auto' || o === 'scroll') return true } return false }
+  const scope = document.querySelectorAll('main *, .side *, .top *, .asst *');
+  for (const el of scope) {
+    if (!visible(el) || closedAway(el)) continue;
+    const cs = getComputedStyle(el);
+    const text = (el.innerText || '').trim();
+    if (text && (cs.textOverflow === 'ellipsis' || cs.overflowX === 'hidden' || cs.overflow === 'hidden')
+        && el.scrollWidth > el.clientWidth + 1 && !['svg','canvas','i','textarea'].includes(el.tagName.toLowerCase())) {
+      const k = where(el) + text.slice(0, 40); if (!seen.has(k)) { seen.add(k); out.cut.push({el: where(el), text: text.slice(0, 80), over: el.scrollWidth - el.clientWidth}) }
+    }
+    if (el.tagName === 'TABLE' && el.parentElement && el.scrollWidth > el.parentElement.clientWidth + 1)
+      out.wide_tables.push({el: where(el.parentElement), over: el.scrollWidth - el.parentElement.clientWidth});
+    const r = el.getBoundingClientRect();
+    if (r.right > vw + 1 && !inScroller(el) && text && el.children.length === 0)
+      out.off_screen.push({el: where(el), text: text.slice(0, 60), right: Math.round(r.right)});
+  }
+  // a box wider than the card it is in (grids, charts, the map)
+  for (const card of document.querySelectorAll('main .card')) {
+    if (!visible(card) || closedAway(card)) continue;
+    const cr = card.getBoundingClientRect();
+    for (const el of card.querySelectorAll('.hm, .chartbox, .cg, .erd, svg.map, .grid, .tw')) {
+      if (!visible(el) || inScroller(el.parentElement || el) && !el.classList.contains('tw')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.right > cr.right + 1 || el.scrollWidth > el.clientWidth + 1)
+        out.wide_boxes.push({el: where(el), card: (card.querySelector('h2') || {}).innerText || '', over: Math.round(Math.max(r.right - cr.right, el.scrollWidth - el.clientWidth))});
+    }
+  }
+  // controls
+  const ctl = [...document.querySelectorAll('main .btn, main button, main a.chip, main select, main input:not([type=hidden]), main summary.btn, .top .btn, .top .iconbtn, .top .pill, .asst .btn, .asst button')]
+              .filter(el => visible(el) && !closedAway(el));
+  for (const el of ctl) {
+    const isBtn = el.matches('.btn, button, summary.btn, a.chip');
+    if (!isBtn) continue;
+    const txt = (el.innerText || '').trim();
+    const ecs = getComputedStyle(el);
+    if (el.matches('button') && ecs.backgroundColor === uaBg && (ecs.borderTopStyle + ecs.borderTopColor) === uaBorder)
+      out.unstyled.push({el: where(el), text: txt.slice(0, 40)});
+    if (!txt && !el.querySelector('svg, img') && !el.getAttribute('aria-label'))
+      out.blank.push({el: where(el), w: Math.round(el.getBoundingClientRect().width)});
+    // the words on more than one line: the line boxes of its own text
+    if (txt) {
+      const tops = [];
+      const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let t = tw.nextNode(); t; t = tw.nextNode()) {
+        if (!t.textContent.trim()) continue;
+        const rg = document.createRange(); rg.selectNodeContents(t);
+        for (const q of rg.getClientRects()) if (q.width > 1 && q.height > 4) tops.push(q.top);
+      }
+      const fs = parseFloat(getComputedStyle(el).fontSize) || 14;
+      if (tops.length > 1 && Math.max(...tops) - Math.min(...tops) > fs * 0.8)
+        out.wrapped.push({el: where(el), text: txt.slice(0, 50), h: Math.round(el.getBoundingClientRect().height)});
+    }
+  }
+  // two controls over each other (neither inside the other)
+  const boxes = ctl.map(el => [el, el.getBoundingClientRect()]);
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    const [a, ra] = boxes[i], [b, rb] = boxes[j];
+    if (a.contains(b) || b.contains(a)) continue;
+    const w = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left), h = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+    if (w > 2 && h > 2) out.overlap.push({a: where(a) + ' ' + (a.innerText || '').trim().slice(0, 24), b: where(b) + ' ' + (b.innerText || '').trim().slice(0, 24)});
+  }
+  // buttons of one row drawn one under the other (laptop width): the buttons that belong to one
+  // line of a list or a heading, grouped by that line
+  if (width >= 1000) {
+    const groups = new Map();
+    for (const el of ctl) {
+      if (!el.matches('.btn, button, summary.btn')) continue;
+      const host = el.closest('.row, tr, .head .act, .need, .bt, .ah, .hd, .ft');
+      if (!host || el.closest('.pop, .askbox, .more, .acard dl')) continue;
+      if (!groups.has(host)) groups.set(host, []);
+      groups.get(host).push(el);
+    }
+    for (const [host, els] of groups) {
+      if (els.length < 2) continue;
+      const rs = els.map(e => e.getBoundingClientRect());
+      for (let i = 1; i < rs.length; i++) {
+        const prev = rs[i - 1], cur = rs[i];
+        if (cur.top >= prev.bottom - 2 && Math.abs(cur.left - prev.left) < prev.width) {
+          out.stacked.push({host: where(host), text: (host.innerText || '').trim().slice(0, 50), buttons: els.map(e => (e.innerText || '').trim().slice(0, 20))}); break }
+      }
+    }
+  }
+  // rows of one list, of the same make, of very different heights
+  for (const list of document.querySelectorAll('main .rows')) {
+    if (!visible(list) || closedAway(list)) continue;
+    const shape = r => [...r.children].map(c => c.className).join('|') + (r.querySelector('.sub') ? '+sub' : '');
+    const by = new Map();
+    for (const r of list.querySelectorAll(':scope > .row, :scope > details > summary.row')) {
+      if (!visible(r)) continue; const k = shape(r); if (!by.has(k)) by.set(k, []); by.get(k).push(r) }
+    for (const [k, rs] of by) {
+      if (rs.length < 3) continue;
+      const hs = rs.map(r => r.getBoundingClientRect().height).sort((x, y) => x - y), med = hs[Math.floor(hs.length / 2)];
+      for (const r of rs) { const hh = r.getBoundingClientRect().height;
+        if (hh > med * 1.8 && hh - med > 30) { out.uneven.push({list: where(list.parentElement || list), text: (r.innerText || '').trim().slice(0, 60), h: Math.round(hh), median: Math.round(med)}); break } }
+    }
+  }
+  out.off_screen = out.off_screen.slice(0, 10);
+  for (const k of ['overlap', 'wrapped', 'stacked', 'blank', 'unstyled', 'uneven', 'cut', 'wide_boxes']) out[k] = out[k].slice(0, 12);
+  return out;
+}"""
+
+FAULT_KINDS = ("cut", "wide_tables", "wide_boxes", "wrapped", "stacked", "overlap", "blank", "unstyled", "uneven")
+
+
+def faults(res: dict) -> list:
+    """The faults a run fails on, as short strings."""
+    out = []
+    if res.get("sideways"):
+        out.append(f"scrolls sideways by {res['sideways']} px")
+    for k in FAULT_KINDS:
+        for x in res.get(k) or []:
+            out.append(f"{k}: {x}")
+    return out

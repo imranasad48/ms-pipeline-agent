@@ -93,7 +93,7 @@ def _tiles(items: list) -> str:
     out = []
     for n, label, href, cls in items:
         inner = f'<div class="n {e(cls)}">{e(str(n))}</div><div class="l">{e(label)}</div>'
-        out.append(f'<a class="tile" href="{e(href)}">{inner}</a>' if href else f'<div class="tile">{inner}</div>')
+        out.append(f'<a class="tile press" href="{e(href)}">{inner}</a>' if href else f'<div class="tile flat">{inner}</div>')
     return f'<div class="grid tiles">{"".join(out)}</div>'
 
 

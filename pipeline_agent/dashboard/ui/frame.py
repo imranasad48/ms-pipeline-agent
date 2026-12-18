@@ -61,12 +61,13 @@ def techbar(active: str = "") -> str:
 
 
 def page(title: str, active: str, body: str, eng: bool = False, here: str = "/", flash: str = "",
-         flash_error: bool = False, now: dt.datetime | None = None, refresh: bool = False, ctx=None) -> str:
+         flash_error: bool = False, now: dt.datetime | None = None, refresh: bool = False, ctx=None,
+         crumb: list | None = None) -> str:
     """One page, in the one layout of kit.py (brief X1). ``ctx``: what the frame says of the
     workspace (kit.Ctx); without it, the workspace the request is for (kit.Ctx.light)."""
     from . import kit as K
     return K.shell(title, active, body, eng, ctx or K.Ctx.light(None, here), flash=flash, flash_error=flash_error,
-                   refresh=refresh)
+                   refresh=refresh, crumb=crumb)
 
 
 def heading(title: str, sub: str = "") -> str:

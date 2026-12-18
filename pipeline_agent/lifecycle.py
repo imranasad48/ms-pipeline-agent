@@ -111,6 +111,42 @@ def by_person(inc: dict) -> bool:
     return (inc.get("check_family") or "") == PERSON_FAMILY
 
 
+def person_can(inc: dict, owned: dict | None) -> dict:
+    """What a person may do with one incident from where they look at it (an opened Incidents row, the
+    Evidence page, the assistant), brief X2: {"close": None | why not, "send_back": None | why not}.
+
+    Close with a note: any incident still open, except while a change is being worked out, tried or
+    waits for review (the proposal is decided on its page), and where a decision of its own is owed
+    (a new column: load it or ignore it; rows set aside: bad or real; a changed table: rebuild or
+    meant) -- closing is never a way round those. Send back with an instruction: what the system
+    ended or only recorded by itself, or what waits because the policy says to ask (as
+    treat_differently allows); never a load or the warehouse."""
+    from .feed import is_quiet
+    status = str(inc.get("status") or "")
+    check = str(inc.get("check_id") or "")
+    why = (owned or {}).get("why")
+    close = None
+    if status == S.RESOLVED:
+        close = "it is already closed"
+    elif status in (S.HEAL_QUEUED, S.HEALING, S.APPLIED, S.VERIFYING):
+        close = "a change for it is being worked out or checked now: wait for that to end"
+    elif status == S.PROPOSAL_READY:
+        close = "a change for it waits for your review: approve or reject it on its page"
+    elif status == S.CONTAINED:
+        close = "its rows are set aside: say whether they are bad or real"
+    elif check.startswith(NEW_COLUMN + ":") and int(inc.get("needs_human") or 0):
+        close = "it is a new column: choose to load it or ignore it on its page"
+    elif check.startswith(WAREHOUSE_PREFIX) and int(inc.get("needs_human") or 0):
+        close = "a table was changed outside its loads: rebuild it or say it was on purpose"
+    back = None
+    if check.startswith(NEVER_HEALED):
+        back = "it is about a load or the warehouse, not the data: no change to a pipeline treats it"
+    elif not (is_quiet(inc) or (status in (S.OPEN, S.ESCALATED) and why in ("ask", "block"))
+              or (status in (S.ESCALATED, S.HEAL_FAILED) and why == "instruction")):
+        back = "the system did not handle it by itself"
+    return {"close": close, "send_back": back}
+
+
 OWNED = "owned:"                              # meta key prefix: this occurrence is a person's to close
 ASKED_REASON = "a person asked for this to be treated differently"
 NEW_COLUMN = "schema.new_column"
@@ -943,6 +979,23 @@ class Lifecycle:
                                   resolution=S.BY_PERSON, needs_human=0,
                                   # a check's finding a person closed is not raised again on the same evidence
                                   accepted_fingerprint=None if by_person(inc) else inc["fingerprint"])
+        return self.store.incident(incident_id)
+
+    def close_with_note(self, incident_id: str, note: str, decided: dict | None = None) -> dict:
+        """A person closes an incident with a note (brief X2): nothing is changed in any pipeline or
+        table; the same evidence does not raise it again. Refused where person_can says why."""
+        inc = self._mine(incident_id)
+        why_not = person_can(inc, self.owned(inc))["close"]       # first, always: never a way round a decision
+        if why_not:
+            raise ValueError(f"{incident_id} cannot be closed here: {why_not}")
+        if by_person(inc) or self.owned(inc):
+            return self.resolve_reported(incident_id, note, decided)
+        text = " ".join(str(note or "").split())
+        if not text:
+            raise ValueError("say why it can be closed: the note is kept in the decision record")
+        with self.store.tx():
+            self.store.transition(incident_id, S.RESOLVED, self._said("closed with a note by", decided, text),
+                                  resolution=S.BY_PERSON, needs_human=0, accepted_fingerprint=inc["fingerprint"])
         return self.store.incident(incident_id)
 
     # ---- a new column: a person decides (healing/column.py)

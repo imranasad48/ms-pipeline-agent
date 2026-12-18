@@ -24,7 +24,8 @@ from urllib.parse import urlencode
 APP = "datAutonomic"                    # the name as the logo draws it
 PROSE = "Datautonomic"                  # the name in a sentence
 COOKIE = "pa_engineer"
-PAGE_ROWS = 10                          # every list: 10 rows, then "Load more"
+PAGE_ROWS = 10                          # every list: 10 rows, then "Load more" and "Load all"
+ASK_ABOVE = 2000                        # "Load all" of more rows than this asks first, saying how many
 
 
 class Raw(str):
@@ -241,27 +242,32 @@ def shell(title: str, active: str, body: str, eng: bool, ctx: Ctx, crumb: list |
     side = (f'<aside class="side"><a class="brand" href="/" style="text-decoration:none">{MARK}{WORD}</a>{button}'
             f'<div class="navt">{"Engineer" if eng else "Workspace"}</div><nav class="nav" aria-label="Main">{"".join(nav)}</nav>'
             f'{pop}<span class="grow"></span>{view}{me}</aside>')
-    parts = []
-    for label, href in crumb or []:
-        parts.append(f'<a href="{e(href)}">{e(label)}</a>' if href else e(label))
-        parts.append('<span class="faint">/</span>')
+    # the page's name is its big heading only (brief X2): a page below another says where it belongs
+    # with one small "← Parent" link above its heading
+    up = next(((label, href) for label, href in reversed(crumb or []) if href), None)
+    parent_ = parent(*up) if up else ""
     pills = ""
-    if ctx.replay_day is not None:
-        pills += (f'<span class="pill replay" title="This workspace is replaying past data: its clock stands still">'
-                  f'{icon("clock")}Replaying · today is {e(ctx.replay_day.strftime("%-d %b %Y"))}</span>')
+    if ctx.replay_day is not None:                 # only a workspace in replay (clock.py) has a replay day
+        day = ctx.replay_day.strftime("%-d %b %Y")
+        pills += (f'<details class="pillpop" id="replay-pill"><summary class="pill replay" aria-label="What replaying means">'
+                  f'{icon("clock")}Replaying · today is {e(day)}</summary><div class="popbox" role="note">'
+                  f'<b>This workspace is replaying past data.</b><p>Its date is frozen at {e(day)}: it does not move '
+                  'with the real clock, and no new file is due until someone moves it.</p><p>"Late", "expired" and '
+                  f'"today" are judged against {e(day)}, not against the real date. Loads, checks and the times '
+                  'shown for them still happen in real time.</p></div></details>')
     if ctx.stopped:
         pills += '<span class="pill"><span class="dot bad"></span>Stopped checking</span>'
     elif ctx.checked_at is not None:
         pills += f'<span class="pill"><span class="dot ok live"></span>Checked {e(ago(ctx.checked_at))}</span>'
     bell = (f'<a class="iconbtn" href="{"/incidents" if eng else "/activity?show=needs"}" aria-label="What needs you">'
             f'{icon("bell")}{f"<span class=n>{ctx.needs}</span>" if ctx.needs else ""}</a>')
-    cta = (f'<a class="btn primary cta sm" href="/new">{icon("plus")}New pipeline</a>' if eng else "")
-    top = (f'<header class="top"><div class="crumb">{"".join(parts)}<b>{e(title)}</b></div><span class="sp"></span>'
+    cta = ""                                       # "New pipeline" lives on the Pipelines page only (brief X2)
+    top = (f'<header class="top"><span class="sp"></span>'
            f'{pills}{cta}{bell}</header>')
     note_ = (f'<div class="note {"warn" if flash_error else "acc"}" role="status" id="flash">{e(flash)}</div>' if flash else "")
     from ..render import REFRESH_JS
     full = APP if active == "home" and not eng else f"{title} · {APP}"
-    main = f'<main class="page">{note_}' + (f'<div id="live-region" style="display:contents">{body}</div>' if refresh else body) + "</main>"
+    main = f'<main class="page">{parent_}{note_}' + (f'<div id="live-region" style="display:contents">{body}</div>' if refresh else body) + "</main>"
     return ("<!doctype html>"
             f'<html lang="en" data-mode="{"dark" if eng else "light"}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -300,6 +306,11 @@ def _static_shell(title: str, active: str, body: str, links) -> str:
 
 
 # ------------------------------------------------------------------ pieces
+def parent(label: str, href: str) -> str:
+    """"← Parent page" above a detail page's heading (brief X2)."""
+    return f'<a class="parent" href="{e(href)}">← {h(label)}</a>'
+
+
 def head(title: str, sub: str = "", actions: str = "") -> str:
     return (f'<div class="head"><div><h1>{e(title)}</h1>{f"<p>{h(sub)}</p>" if sub else ""}</div>'
             + (f'<div class="act">{actions}</div>' if actions else "") + "</div>")
@@ -334,10 +345,15 @@ def status(text: str, tone: str = "mut") -> str:
     return f'<span class="st {tone}"><span class="dot {tone}"></span>{h(text)}</span>'
 
 
-def tile(label: str, value, d: str = "", tone: str = "", href: str = "") -> str:
+def tile(label: str, value, d: str = "", tone: str = "", href: str = "", on: bool = False) -> str:
+    """A count box (brief X2): with ``href`` it is pressable -- it filters the list below it, or opens
+    the page that has the list -- and looks it; without, it is drawn flat. ``on``: its filter is the
+    one in use."""
     tag = "a" if href else "div"
-    return (f'<{tag} class="tile {tone}"{f" href={chr(34)}{e(href)}{chr(34)}" if href else ""}>'
-            f'<span class="l">{h(label)}</span><span class="v num">{h(value)}</span>'
+    cls = f"tile {tone}" + (" press" if href else " flat") + (" on" if on else "")
+    return (f'<{tag} class="{cls}"{f" href={chr(34)}{e(href)}{chr(34)}" if href else ""}'
+            f'{" aria-current=true" if on else ""}>'
+            f'<span class="l">{h(label)}{icon("chev", "go") if href else ""}</span><span class="v num">{h(value)}</span>'
             + (f'<span class="d">{h(d)}</span>' if d else "") + f"</{tag}>")
 
 
@@ -435,23 +451,33 @@ def more(href: str, list_id: str, shown: int, total: int) -> str:
     """"Load more": fetches only the next rows of the list ``list_id`` (app.js); a plain link without it."""
     if shown >= total:
         return ""
+    rest = total - shown
+    every = href + ("&" if "?" in href else "?") + "all=1"
+    ask = (f' data-confirm="Load all {rest:,} remaining rows? A list this long can take a while to show."'
+           if rest > ASK_ABOVE else "")
     return (f'<div class="loadmore" data-more-of="{e(list_id)}"><a class="btn sm" href="{e(href)}" data-more="{e(list_id)}">'
-            f'Load more <span class="faint">({shown} of {total} shown)</span></a></div>')
+            f'Load more <span class="faint">({shown:,} of {total:,} shown)</span></a>'
+            f'<a class="btn sm ghost" href="{e(every)}" data-more="{e(list_id)}" data-all{ask}>Load all'
+            f'{f" {total:,}" if rest > ASK_ABOVE else ""}</a></div>')
 
 
 def page_of(query: dict, size: int = PAGE_ROWS) -> tuple:
-    """(offset, limit) from ``?offset=`` and ``?limit=`` (limit at most 200)."""
+    """(offset, limit) from ``?offset=`` and ``?limit=`` (limit at most 200); ``?all=1``: every row
+    from the offset on ("Load all")."""
     def num(k, d):
         try:
-            return max(0, int((query.get(k) or [d])[0]))
+            v = query.get(k)
+            return max(0, int((v if isinstance(v, list) else [v])[0] if v not in (None, [], "") else d))
         except (TypeError, ValueError):
             return d
+    if str((query.get("all") or [""])[0] if isinstance(query.get("all"), list) else query.get("all") or "") == "1":
+        return num("offset", 0), 10 ** 9
     return num("offset", 0), min(200, num("limit", size) or size)
 
 
 def url(path: str, query: dict, **change) -> str:
     """``path`` with ``query`` (as parse_qs gives it) changed by ``change`` (None removes a key)."""
-    q = {k: (v[0] if isinstance(v, list) else v) for k, v in (query or {}).items() if k not in ("msg", "err", "part")}
+    q = {k: (v[0] if isinstance(v, list) else v) for k, v in (query or {}).items() if k not in ("msg", "err", "part", "all")}
     for k, v in change.items():
         if v is None or v == "":
             q.pop(k, None)

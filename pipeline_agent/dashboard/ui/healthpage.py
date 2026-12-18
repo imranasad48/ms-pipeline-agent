@@ -83,9 +83,14 @@ def ingestion(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     h = w.health["ingestion"]
     t = d["totals"]
     bad_range = t[HD.LATE] + t[HD.MISSING] + t[HD.INCOMPLETE]
-    tiles = K.tiles(K.tile("Files expected today", h["expected"]),
-                    K.tile("Arrived on time", h["on_time"], "", "ok" if h["expected"] and h["on_time"] == h["expected"] else ""),
-                    K.tile("Late or missing", h["late"], "", "warn" if h["late"] else ""),
+    show = (query.get("state") or [""])[0] if isinstance(query.get("state"), list) else (query.get("state") or "")
+    here = "/health/ingestion"
+    tiles = K.tiles(K.tile("Files expected today", h["expected"], "every source", "", K.url(here, query, state=None, offset=None),
+                           not show),
+                    K.tile("Arrived on time", h["on_time"], "", "ok" if h["expected"] and h["on_time"] == h["expected"] else "",
+                           K.url(here, query, state="ontime", offset=None), show == "ontime"),
+                    K.tile("Late or missing", h["late"], "", "warn" if h["late"] else "", K.url(here, query, state="late", offset=None),
+                           show == "late"),
                     K.tile(f"Files in {scope.days or 'all'} days", f"{t['files']:,}",
                            f"{bad_range} late, missing or incomplete" if bad_range else "all on time"))
     charts = ('<div class="g2">'
@@ -101,6 +106,8 @@ def ingestion(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
         latest = s.get("latest") or {}
         st = latest.get("state") or ("available" if s.get("files") else "missing")
         tone = "ok" if st in ("on time", "available") else "mut" if st == "still arriving" else "warn"
+        if (show == "ontime" and tone != "ok") or (show == "late" and tone != "warn"):
+            continue                                          # a count box chose these (brief X2)
         rows.append({"cells": [w.source_name(s["source_id"]), schedule_short(s.get("schedule")),
                                K.Raw(K.status(st.capitalize(), tone)),
                                f"{int(c.get('on time') or 0)} of {due}" if due else "no schedule",
@@ -115,30 +122,48 @@ def ingestion(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     return tiles, charts, lst + eng_detail
 
 
+HEAT_MAX_COLS = 45     # columns the arrival grid fits in a phone's card at >= 3 px each; more days are grouped
+
+
 def _heat(w: M.World, d, days) -> str:
-    """One row per source, one cell per day, coloured by its worst file (the arrival grid, D7)."""
+    """One row per source, one cell per day, coloured by its worst file (the arrival grid, D7).
+    The grid always fits its card: cells shrink with the card, and when there are more days than
+    HEAT_MAX_COLS (a cell would fall under 3 px on a phone), neighbouring days share one cell, which
+    takes the worst of them. A date axis runs under the grid."""
     rank = {"missing": 3, "incomplete": 2, "late": 2, "still arriving": 1, "on time": 0}
     tone = {3: "bad", 2: "warn", 1: "na", 0: "ok"}
-    idx = {x: i for i, x in enumerate(days)}
+    per = max(1, -(-len(days) // HEAT_MAX_COLS))              # days per cell
+    groups = [days[i:i + per] for i in range(0, len(days), per)]
+    col = {x: g for g, grp in enumerate(groups) for x in grp}
+
+    def span(grp) -> str:
+        return _label(grp[0]) if len(grp) == 1 else f"{_label(grp[0])} – {_label(grp[-1])}"
     out = []
     for s in d["sources"]:
-        worst = [None] * len(days)
+        worst = [None] * len(groups)
         for sl in s.get("slots") or []:
-            i = idx.get(sl.get("day"))
+            i = col.get(sl.get("day"))
             if i is None or sl.get("state") not in rank:
                 continue
             worst[i] = max(worst[i] if worst[i] is not None else -1, rank[sl["state"]])
         if all(x is None for x in worst) and s.get("cadence") in ("static", None, ""):
             continue                                          # one file, no schedule: nothing to draw per day
-        cells = "".join(f'<span class="c {tone.get(x, "na")}" title="{e(_label(days[i]))}: '
+        cells = "".join(f'<span class="c {tone.get(x, "na")}" title="{e(span(groups[i]))}: '
                         f'{e({3: "missing", 2: "late or incomplete", 1: "arriving", 0: "on time"}.get(x, "nothing due"))}"></span>'
                         for i, x in enumerate(worst))
         out.append(f'<a class="lab" href="/data/in/{quote(s["source_id"])}" style="color:inherit">{e(w.source_name(s["source_id"]))}</a>{cells}')
     if not out:
         return K.empty("Not recorded yet.", "No source has a schedule to judge arrivals by.")
-    return (f'<div class="hm" style="--n:{len(days)}">{"".join(out)}</div>'
-            '<p class="faint" style="font-size:12.5px;margin-top:8px">One cell per day; sources delivered once, with no '
-            "schedule, are not drawn. Hover a cell for its day.</p>")
+    # the axis: the first day, about four in between, and the last
+    n = len(groups)
+    marks = {0, n - 1} | {round(k * (n - 1) / 4) for k in range(1, 4)} if n > 1 else {0}
+    axis = '<span class="lab"></span>' + "".join(
+        f'<span class="x{" on" if i in marks else ""}">{e(_label(g[0]) if i in marks else "")}</span>'
+        for i, g in enumerate(groups))
+    what = "One cell per day" if per == 1 else f"One cell per {per} days (the worst of them)"
+    return (f'<div class="hm fit" style="--n:{n}">{"".join(out)}{axis}</div>'
+            f'<p class="faint" style="font-size:12.5px;margin-top:8px">{what}; sources delivered once, with no '
+            "schedule, are not drawn. Hover a cell for its days.</p>")
 
 
 def _grid(d, scope) -> str:
@@ -159,9 +184,14 @@ def storage(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     cloud = HE._cloud_bytes(w.paths)
     size = (W.size(cloud["held"]) if cloud else W.size(st["bytes"]) if st.get("exists") else "not recorded yet")
     rows_total = sum(t["rows"] for t in st["tables"])
+    show = (query.get("state") or [""])[0] if isinstance(query.get("state"), list) else (query.get("state") or "")
+    here = "/health/storage"
     tiles = K.tiles(K.tile("Tables up to date", f"{h['loaded'] - len([t for t in w.tables if t['state'] != W.FRESH and t['state'] != W.NOT_LOADED])} of {h['tables']}",
-                           "", "ok" if not h["why"] else "warn"),
-                    K.tile("Rows", f"{rows_total:,}"), K.tile("Loads on hold", h["held"], "", "warn" if h["held"] else ""),
+                           "", "ok" if not h["why"] else "warn", K.url(here, query, state=None if show else "fresh", offset=None),
+                           show == "fresh"),
+                    K.tile("Rows", f"{rows_total:,}"),
+                    K.tile("Loads on hold", h["held"], "", "warn" if h["held"] else "",
+                           K.url(here, query, state="attention", offset=None) if h["held"] else "", show == "attention"),
                     K.tile("Stored", size, "in BigQuery, live area" if cloud else "the warehouse file"))
     wall_days = [dt.date.today() - dt.timedelta(days=i) for i in range((scope.days or 30) - 1, -1, -1)]
     idx = {x: i for i, x in enumerate(wall_days)}
@@ -190,6 +220,8 @@ def storage(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     rows = []
     for t in sorted(w.tables, key=lambda t: t["state"] == W.FRESH):
         tone = "ok" if t["state"] == W.FRESH else "mut" if t["state"] == W.NOT_LOADED else "warn"
+        if (show == "fresh" and tone != "ok") or (show == "attention" and tone == "ok"):
+            continue
         rows.append({"cells": [t["name"], f"{t['rows']:,}" if t["rows"] is not None else "not loaded",
                                K.when(t["loaded_at"], w.now) or "never", K.Raw(K.status(t["state"].capitalize(), tone))],
                      "href": f"/data/{quote(t['table'])}"})
@@ -209,9 +241,12 @@ def quality(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     tiles = K.tiles(K.tile("Checks at the last load", f"{passed} of {total}" if total else "none yet",
                            "all passed" if total and passed == total else (f"{total - passed} failed" if total else ""),
                            "ok" if total and passed == total else ("bad" if total else "")),
-                    K.tile("Needs you", len(w.needs), "", "warn" if w.needs else ""),
-                    K.tile("Rows set aside", f"{h['set_aside']:,}", "kept, not deleted" if h["set_aside"] else "", "warn" if h["set_aside"] else ""),
-                    K.tile(f"Found in {scope.days or 'all'} days", len(q["in_range"]), f"{len(q['resolved'])} settled"))
+                    K.tile("Needs you", len(w.needs), "", "warn" if w.needs else "",
+                           "/incidents" if eng else "/activity?show=needs"),
+                    K.tile("Rows set aside", f"{h['set_aside']:,}", "kept, not deleted" if h["set_aside"] else "", "warn" if h["set_aside"] else "",
+                           ("/rules?tab=policy" if eng else "/governance#set-aside") if h["set_aside"] else ""),
+                    K.tile(f"Found in {scope.days or 'all'} days", len(q["in_range"]), f"{len(q['resolved'])} settled", "",
+                           "/incidents?tab=resolved" if eng else "/activity"))
     wall_days = [dt.date.today() - dt.timedelta(days=i) for i in range((scope.days or 30) - 1, -1, -1)]
     idx = {x: i for i, x in enumerate(wall_days)}
     failed, ok = [0] * len(wall_days), [0] * len(wall_days)
@@ -272,7 +307,8 @@ def querying(w: M.World, scope, query, eng: bool, sql: str = "", result=None) ->
     log = Q.load_log(w.paths.query_log_db, since=scope.wall_from(), limit=2000)
     t = log["totals"]
     share = (f"{g['used'] / g['allowance']:.1%}" if g.get("used") is not None and g.get("allowance") else "")
-    tiles = K.tiles(K.tile("Questions asked", t["queries"], f"in {scope.days or 'all'} days, in the query box"),
+    tiles = K.tiles(K.tile("Questions asked", t["queries"], f"in {scope.days or 'all'} days, in the query box", "",
+                           "#health-list" if t["queries"] else ""),
                     K.tile("Free query allowance used", share or "not recorded yet", "this month" if share else ""),
                     K.tile("How fast tables answer", "Not measured yet", "no dashboard tool is connected", "mut"),
                     K.tile("The system's own counts", f"{t.get('system', 0):,}", "not listed below"))

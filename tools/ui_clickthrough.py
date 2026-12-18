@@ -22,6 +22,13 @@ workspace menu says BigQuery). Never pressed, even with --write: switching works
 (a 5-15 minute agent run; tests/dashboard/test_generate.py), the setup conversation's buttons (it
 rebuilds the workspace). These are also stopped in the browser itself, whatever is clicked.
 
+Layout (brief X2): every start page and every page behind a row, in both views, is loaded with EVERY
+value of every filter, range and tab it offers (and, one level further, every value the page so
+reached offers), at 1440 and at 390 px, with its rows and sections opened; each must pass
+tools/ui_checks.py: no sideways scrolling, nothing cut off, no grid or table wider than its card, no
+button whose words wrap, no buttons of one row stacked, no controls drawn over each other, no
+blank or unstyled control, no uneven rows. ``--no-layout`` skips it; ``--layout-only`` does only it.
+
 Every press must answer within 3 s. A link already pressed on an earlier page is not pressed again
 (the same address); it is counted. Writes <outdir>/clickthrough.json and prints a summary.
 """
@@ -37,7 +44,12 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ui_checks import LAYOUT_JS, faults  # noqa: E402
+
 LIMIT_MS = 3000
+# the pages behind rows that the layout sweep loads too (found on the workspace at run time)
+DETAIL_STARTS: list = []
 START = {False: ["/", "/data", "/data?tab=sources", "/health", "/health/ingestion", "/health/storage", "/health/quality",
                  "/health/querying", "/activity", "/activity?tab=business", "/governance", "/governance?tab=business",
                  "/governance?tab=record", "/governance?tab=guarantees", "/settings", "/settings?s=storage",
@@ -240,7 +252,7 @@ class Run:
                     on = pg.evaluate('n => document.querySelector(\'[data-ct="\'+n+\'"]\').classList.contains("on")', n)
                     self.rec(path, ctl, on, round((time.monotonic() - t0) * 1000), "tab shown" if on else "tab not shown", eng)
                 elif k == "filter-select":
-                    for v in ctl["options"][:8]:
+                    for v in ctl["options"]:                     # every value (brief X2)
                         ok, ms, what = self.part_wait(pg, lambda v=v: el.select_option(v))
                         self.rec(path, {**ctl, "text": f'{ctl["name"]}={v}'}, ok, ms, what, eng)
                     if ctl["options"]:
@@ -345,19 +357,116 @@ class Run:
             self.rec(path, {**ctl, "text": f'{ctl["action"]} {ctl.get("text","")}'}, False, None, f"{type(ex).__name__}: {str(ex)[:120]}", eng)
 
 
+VARIANTS_JS = r"""() => {
+  const here = location.pathname, out = new Set();
+  const skip = k => ['part', 'offset', 'all', 'msg', 'err', 'limit'].includes(k);
+  function norm(u){ const x = new URL(u, location.href); for (const k of [...x.searchParams.keys()]) if (skip(k)) x.searchParams.delete(k);
+    x.hash = ''; return x.pathname + (x.search || '') }
+  for (const a of document.querySelectorAll('main a[href], .top a[href]')) {
+    const h = a.getAttribute('href'); if (!h || h.startsWith('#') || h.startsWith('http') || a.hasAttribute('data-more')) continue;
+    const u = new URL(h, location.href); if (u.pathname !== here) continue;
+    if (a.closest('.tabs, .seg, .chips, .filters, .tiles, .range, .pickers, .ranges, .legend, .pager') || a.classList.contains('chip')
+        || a.classList.contains('tile')) out.add(norm(u.href));
+  }
+  for (const f of document.querySelectorAll('main form[method=get], main form[data-filter], main form:not([method])')) {
+    const act = new URL(f.getAttribute('action') || location.href, location.href); if (act.pathname !== here) continue;
+    const base = new URLSearchParams(location.search);
+    for (const el of f.querySelectorAll('input[type=hidden]')) base.set(el.name, el.value);
+    for (const sel of f.querySelectorAll('select[name]')) for (const o of sel.options) {
+      const q = new URLSearchParams(base); if (o.value === '') q.delete(sel.name); else q.set(sel.name, o.value);
+      out.add(norm(here + '?' + q.toString()));
+    }
+  }
+  return [...out];
+}"""
+
+OPEN_JS = """() => { for (const d of document.querySelectorAll('main details.sect, main details.opn, main details.grp')) d.open = true }"""
+
+
+VIEW_KEYS = {"tab", "s", "show", "range"}
+
+
+def layout_sweep(b, base: str, starts: dict, out: Path, run: "Run", max_per_start: int = 400) -> dict:
+    """Every page with every value of its filters, ranges and tabs, at both widths, in both views."""
+    found, checked, loaded = [], 0, []
+    for eng in (False, True):
+        for width, height in ((1440, 900), (390, 844)):
+            ctx = b.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
+            ctx.add_cookies([{"name": "pa_engineer", "value": "1" if eng else "0", "url": base}])
+            ctx.route("**/*", lambda route, req: route.abort() if req.method != "GET" else route.continue_())
+            pg = ctx.new_page()
+            seen: set = set()
+            for start in starts[eng]:
+                queue, n = [(start, 0)], 0
+                while queue and n < max_per_start:
+                    path, depth = queue.pop(0)
+                    if path in seen:
+                        continue
+                    seen.add(path)
+                    n += 1
+                    try:
+                        resp = pg.goto(base + path, wait_until="load", timeout=60_000)
+                        pg.wait_for_timeout(150)
+                        if resp is not None and resp.status >= 400:
+                            found.append({"page": path, "engineer": eng, "width": width, "fault": f"HTTP {resp.status}"})
+                            continue
+                        variants = pg.evaluate(VARIANTS_JS)
+                        res = pg.evaluate(LAYOUT_JS, width)
+                        pg.evaluate(OPEN_JS)                       # rows and sections open, as a person opens them
+                        pg.wait_for_timeout(60)
+                        res2 = pg.evaluate(LAYOUT_JS, width)
+                        if pg.locator("#replay-pill").count():     # the replay pill explains itself, on screen
+                            pg.click("#replay-pill > summary")
+                            box = pg.evaluate("() => { const r = document.querySelector('#replay-pill .popbox').getBoundingClientRect();"
+                                              " return [r.left, r.right, r.height, document.documentElement.clientWidth] }")
+                            if box[2] < 20 or box[0] < 0 or box[1] > box[3] + 1:
+                                found.append({"page": path, "engineer": eng, "width": width, "fault": f"replay explanation off screen {box}"})
+                            pg.click("#replay-pill > summary")
+                    except Exception as ex:                        # noqa: BLE001
+                        found.append({"page": path, "engineer": eng, "width": width, "fault": f"{type(ex).__name__}: {str(ex)[:120]}"})
+                        continue
+                    checked += 1
+                    loaded.append([width, "engineer" if eng else "everyday", path])
+                    for f in sorted(set(faults(res)) | set(faults(res2))):
+                        found.append({"page": path, "engineer": eng, "width": width, "fault": f})
+                        print(f"  LAYOUT {width} {'E' if eng else ' '} {path}: {f}", flush=True)
+                    # one level: every value of every filter, range and tab of the start page; a second
+                    # level only from a page that is another view (a tab, a range, a section): its own values
+                    from urllib.parse import parse_qs, urlparse as _up
+                    keys = set(parse_qs(_up(path).query)) - set(parse_qs(_up(start).query))
+                    if depth == 0 or (depth == 1 and keys & VIEW_KEYS):
+                        queue += [(v, depth + 1) for v in variants if v not in seen]
+            ctx.close()
+            print(f"layout {width} px, {'engineer' if eng else 'everyday'}: {checked} page loads checked so far", flush=True)
+    (out / "layout.json").write_text(json.dumps({"checked": checked, "faults": found, "pages": loaded}, indent=2))
+    for f in found:
+        run.failed.append({"page": f["page"], "engineer": f["engineer"], "kind": f"layout-{f['width']}", "what": f["fault"]})
+    return {"checked": checked, "faults": len(found)}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("base")
     ap.add_argument("out", type=Path)
     ap.add_argument("--write", action="store_true", help="also press buttons that change something (scratch only)")
     ap.add_argument("--pages", default="", help="only these start pages (comma list)")
+    ap.add_argument("--no-layout", action="store_true", help="skip the layout sweep")
+    ap.add_argument("--layout-only", action="store_true", help="only the layout sweep (read-only)")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     run = Run(a.base, a.out, a.write)
     t_all = time.monotonic()
     with sync_playwright() as p:
         b = p.chromium.launch(channel="chrome", headless=True)
-        for eng in (False, True):
+        layout = None
+        if not a.no_layout:
+            starts = {e_: (START[e_] if not a.pages else [x for x in a.pages.split(",") if x]) for e_ in (False, True)}
+            if not a.pages:                          # and the first page behind each kind of row
+                from ui_proof import detail_pages
+                DETAIL_STARTS[:] = sorted({d[1] for d in detail_pages(run.base)})
+                starts = {e_: v + DETAIL_STARTS for e_, v in starts.items()}
+            layout = layout_sweep(b, run.base, starts, a.out, run)
+        for eng in ((False, True) if not a.layout_only else ()):
             ctx = b.new_context(viewport={"width": 1440, "height": 900})
             ctx.add_cookies([{"name": "pa_engineer", "value": "1" if eng else "0", "url": run.base}])
             blocked = []
@@ -405,7 +514,7 @@ def main() -> int:
     for r in run.pressed:
         kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
     slow = sorted((r for r in run.pressed if r.get("ms")), key=lambda r: -r["ms"])[:10]
-    summary = {"pressed": len(run.pressed), "failed": len(run.failed), "by_kind": kinds,
+    summary = {"pressed": len(run.pressed), "failed": len(run.failed), "by_kind": kinds, "layout": layout,
                "links_to_an_address_already_pressed": run.same_href, "not_pressed": len(run.skipped),
                "minutes": round((time.monotonic() - t_all) / 60, 1), "slowest": slow, "failures": run.failed,
                "write": a.write}
