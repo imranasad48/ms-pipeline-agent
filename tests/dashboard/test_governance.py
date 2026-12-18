@@ -117,13 +117,14 @@ def test_dashboard_reject_and_approve_log_channel_dashboard(live, monkeypatch): 
     assert status == 303
     idx = json.loads(toy.settings.index_path.read_text())[pid]
     assert idx["decided_via"] == "dashboard" and idx["decided_by"]
-    _, _, html = _req(port, "GET", "/governance/audit")
+    _, _, html = _req(port, "GET", "/rules?tab=audit")                # Rules › Governance audit
     assert pid in html and "nope" in html and "(dashboard)" in html
 
 
 def test_governance_route_nav_and_no_refresh(live):  # noqa: F811
     _, _, port = live
-    status, _, html = _req(port, "GET", "/governance/audit")
+    assert _req(port, "GET", "/governance/audit")[:2] == (303, "/rules?tab=audit")
+    status, _, html = _req(port, "GET", "/rules?tab=audit")
     assert status == 200 and "setInterval" not in html and "http-equiv" not in html
     assert 'href="/"' in html
     _, _, main = _req(port, "GET", "/")

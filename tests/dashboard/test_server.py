@@ -53,15 +53,20 @@ def _inc_status(toy, iid):
     return toy.status(iid)
 
 
+ENG = {"Cookie": "pa_engineer=1"}
+
+
 def test_page_shows_ready_card_with_buttons_diff_validation_and_refresh(live):
     toy, pid, port = live
-    status, _, html = _req(port, "GET", "/overview")
+    status, _, html = _req(port, "GET", "/overview")                   # the engineer Overview lists it
     assert status == 200
-    assert "Awaiting your approval" in html and pid in html
-    assert 'action="/approve"' in html and 'action="/reject"' in html
+    assert "Proposals awaiting approval" in html and pid in html and f"/review/{pid}" in html
     assert 'id="live-region"' in html and "DOMParser" in html and "location.reload" not in html
-    assert "Diagnosis" in html and "Proposed change" in html and 'class="add"' in html
-    assert "Validation (before vs after)" in html and "<table>" in html
+    status, _, html = _req(port, "GET", f"/review/{pid}", headers=ENG)  # and it is decided on its page
+    assert status == 200
+    assert 'action="/approve"' in html and 'action="/reject"' in html
+    assert "What would change" in html and "How it was tested" in html
+    assert "The exact change" in html and 'class="add"' in html          # the diff, for engineers
 
 
 def test_approve_applies_and_starts_verification_of_the_incident(live):
@@ -75,9 +80,10 @@ def test_approve_applies_and_starts_verification_of_the_incident(live):
     assert _inc_status(toy, "inc_aaaa1111") == "applied"             # not resolved: verified first
     [job] = toy.store.jobs(kind="verify")
     assert job["status"] == "queued" and job["payload"]["proposal_id"] == pid
-    _, _, html = _req(port, "GET", "/overview")                              # next refresh shows it
-    assert "Awaiting your approval" not in html
-    assert ">applied<" in html and "APPLIED" in html
+    _, _, html = _req(port, "GET", "/proposals")                             # no longer waiting
+    assert pid not in html
+    _, _, html = _req(port, "GET", "/proposals?tab=history")                 # recorded as applied
+    assert pid in html and ">Applied<" in html and "APPLIED" in html
 
 
 def test_reject_archives_with_reason(live):
@@ -132,10 +138,10 @@ def test_approve_refused_while_generation_job_active_reject_still_allowed(live, 
     d.mkdir(parents=True)
     (d / "job.json").write_text(json.dumps({"job_id": d.name, "pipeline_id": "newpipe",
                                             "status": "generating", "pid": os.getpid()}))
-    _, _, html = _req(port, "GET", "/overview")
-    card = html.split("Awaiting your approval", 1)[1].split("</section>", 1)[0]
-    assert "approve after it finishes" in card and 'action="/approve"' not in card
-    assert 'action="/reject"' in card and "/jobs/g-20261128-010101-abcd" in card
+    _, _, html = _req(port, "GET", f"/review/{pid}")
+    card = html.split("Your decision", 1)[1].split("</section>", 1)[0]
+    assert "approve when it has finished" in card and 'action="/approve"' not in card
+    assert 'action="/reject"' in card
     status, loc, _ = _req(port, "POST", "/approve", {"proposal_id": pid, "confirm": "apply"})
     assert status == 303 and "err=1" in loc
     assert "approve after it finishes" in urllib.parse.unquote_plus(loc)

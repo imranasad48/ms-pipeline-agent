@@ -241,6 +241,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Dash:
+    """The dashboard over HTTP. The older technical pages are read at /classic/<address>: their
+    markup is what the parsers above read; the pages a person uses now are dashboard/ui."""
     def __init__(self, base: str, timeout: float = 60):
         self.base, self.timeout = base.rstrip("/"), timeout
         self._post = urllib.request.build_opener(_NoRedirect)
@@ -282,22 +284,22 @@ class Dash:
 
     # -- what the pages say
     def incidents(self) -> tuple[list, list, list]:
-        page = self.get("/incidents")
+        page = self.get("/classic/incidents")
         return open_incidents(page), held_loads(page), waiting(page)
 
     def feed(self) -> list:
-        return feed_entries(self.get("/handled?show=all"))
+        return feed_entries(self.get("/classic/handled?show=all"))
 
     def ready(self) -> list:
         """What waits for approval, as a person sees it on Home ("/", under "What needs you"). Home
         names no identifiers, so those are read from the engineers' Overview; a proposal counts
         only when Home lists it too."""
         home = self.get("/")
-        return [c for c in ready_cards(self.get("/overview")) if f'data-need="proposal:{c["proposal"]}"' in home]
+        return [c for c in ready_cards(self.get("/classic/overview")) if f'data-need="proposal:{c["proposal"]}"' in home]
 
     def business(self) -> dict:
         """{"open": {rule id: n}, "names": {rule id: name}, "alerts": {alert id: {...}}}, every page of every rule."""
-        first = business_page(self.get("/business?show=open"))
+        first = business_page(self.get("/classic/business?show=open"))
         out = {"open": {k: v["open"] for k, v in first["rules"].items()},
                "names": {k: v["name"] for k, v in first["rules"].items()},
                "treatment": {k: v["treatment"] for k, v in first["rules"].items()}, "alerts": {}}
@@ -306,7 +308,7 @@ class Dash:
                 continue
             pg, pages = 1, 1
             while pg <= pages:
-                b = business_page(self.get(f"/business?show=open&rule={urllib.parse.quote(rid)}&page={pg}"))
+                b = business_page(self.get(f"/classic/business?show=open&rule={urllib.parse.quote(rid)}&page={pg}"))
                 pages = b["pages"]
                 for a in b["alerts"]:
                     if a["alert_id"]:
@@ -790,7 +792,7 @@ class Sweep:
     def dest(self) -> dict:
         if not hasattr(self, "_dest"):
             self._dest = {}
-            for heads, rows in _tables(self.dash.get("/pipelines")):
+            for heads, rows in _tables(self.dash.get("/classic/pipelines")):
                 if "destination" in heads:
                     for r in rows:
                         self._dest[text(r[heads.index("pipeline")])] = text(r[heads.index("destination")])

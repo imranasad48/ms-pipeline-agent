@@ -401,7 +401,7 @@ def test_generate_over_http_end_to_end(server):
     assert json.loads(_req(port, "GET", f"{loc}/poll?offset={poll['offset']}")[2])["log"] == ""
     status, _, html = _req(port, "GET", "/pipeline/customers_daily")
     assert status == 200 and "Created by" in html
-    assert jid in _req(port, "GET", "/jobs")[2]
+    assert jid in _req(port, "GET", "/system?tab=jobs")[2]            # System › Jobs (brief X1)
 
 
 def test_http_refusals(server):

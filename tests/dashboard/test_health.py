@@ -145,7 +145,13 @@ def test_every_link_on_the_pages_resolves(system):
         if href.startswith(("/new", "/jobs", "/setup", "/switch", "/view", "/static")):
             continue          # the generation pages need the job manager; the frame's own addresses are the server's
         u = urllib.parse.urlparse(href)
-        assert route(paths, u.path, urllib.parse.parse_qs(u.query))[0] == 200, href
+        from pipeline_agent.dashboard.ui import serve as UI
+        q = urllib.parse.parse_qs(u.query)
+        got = UI.get(paths, u.path, q, True)                        # the pages of dashboard/ui first, as the server
+        if got is not None and got[2] == "redirect":
+            u = urllib.parse.urlparse(got[1])
+            got = UI.get(paths, u.path, urllib.parse.parse_qs(u.query), True)
+        assert (got[0] if got is not None else route(paths, u.path, q)[0]) == 200, href
 
 
 def test_replay_mode_is_labelled_and_data_axes_use_the_workspace_clock(system):

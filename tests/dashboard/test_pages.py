@@ -72,10 +72,16 @@ def test_nav_highlights_current_page(world):  # noqa: F811
 
 def test_live_routes_over_http(live):  # noqa: F811
     toy, pid, port = live
-    for path in ["/overview", "/pipelines", "/incidents", "/proposals", "/governance/audit", "/incidents?severity=warn"]:
+    for path in ["/overview", "/pipelines", "/incidents", "/proposals", "/rules?tab=audit", "/system",
+                 "/incidents?severity=warn"]:
         status, _, html = _req(port, "GET", path)
         assert status == 200 and _nav_ok(html), path
     assert pid in _req(port, "GET", "/proposals")[2]
+    for old, new in [("/governance/audit", "/rules?tab=audit"), ("/handled", "/incidents?tab=handled"),
+                     ("/policy", "/rules?tab=policy"), ("/business", "/rules?tab=business"),
+                     ("/jobs", "/system?tab=jobs")]:                  # the older pages folded into the engineer view
+        status, loc, _ = _req(port, "GET", old)
+        assert status == 303 and loc == new, old
 
 
 def test_overview_tiles_link_to_filtered_pages(world):  # noqa: F811
@@ -113,7 +119,7 @@ def test_unknown_filter_value_gives_empty_state(world, q):  # noqa: F811
 def test_bad_filter_over_http_is_not_a_traceback(live):  # noqa: F811
     _, _, port = live
     status, _, html = _req(port, "GET", "/incidents?severity=%ff&period=&&pipeline=" + "x" * 300)
-    assert status == 200 and "Traceback" not in html and "No open incidents for this filter." in html
+    assert status == 200 and "Traceback" not in html and "Change the search or the filters." in html
 
 
 def test_proposals_status_filter(world):  # noqa: F811
@@ -169,12 +175,12 @@ def test_approve_without_confirm_step_is_refused(live):  # noqa: F811
 
 def test_approve_is_a_two_step_inline_control(live):  # noqa: F811
     _, pid, port = live
-    html = _req(port, "GET", "/overview")[2]
-    card = html.split("Awaiting your approval", 1)[1].split("</section>", 1)[0]
-    step = card.split('<details class="confirm">', 1)[1].split("</details>", 1)[0]
-    assert "Approve &amp; apply" in step.split("</summary>")[0]                 # first click opens it
+    html = _req(port, "GET", f"/review/{pid}")[2]                  # where a proposal is decided
+    card = html.split("Your decision", 1)[1].split("</section>", 1)[0]
+    step = card.split('<details class="ask">', 1)[1].split("</details>", 1)[0]
+    assert ">Approve</summary>" in step                                          # first click opens it
     assert 'action="/approve"' in step and 'name="confirm" value="apply"' in step
-    assert "Confirm apply to production" in step and "dags/toy/pipeline.py" in step  # what will change
+    assert "Yes, approve and apply it" in step and "changes your live data pipeline" in step  # what it does
     assert card.count('action="/approve"') == 1                                  # no one-click path
     assert not re.search(r"\b(alert|confirm|prompt)\(", html)                    # no browser dialogs
 
@@ -184,7 +190,7 @@ def test_reject_without_reason_still_refused_and_textarea_required(live):  # noq
     _, loc, _ = _req(port, "POST", "/reject", {"proposal_id": pid})
     assert "err=1" in loc and "reason is required" in urllib.parse.unquote_plus(loc)
     assert {p["proposal_id"]: p["status"] for p in list_proposals(toy.settings)}[pid] == "READY_FOR_APPROVAL"
-    assert re.search(r'<textarea name="reason"[^>]*required', _req(port, "GET", "/overview")[2])
+    assert re.search(r'<textarea class="ta" name="reason"[^>]*required', _req(port, "GET", f"/review/{pid}")[2])
 
 
 def test_refresh_script_pauses_for_input_and_keeps_scroll(live):  # noqa: F811
@@ -193,7 +199,7 @@ def test_refresh_script_pauses_for_input_and_keeps_scroll(live):  # noqa: F811
     js = html.split("<script>", 1)[1].split("</script>", 1)[0]
     assert "activeElement" in js and ".value" in js and "details[open]" in js    # pause conditions
     assert "scrollTo" in js and "location.reload" not in js and "http-equiv" not in html
-    for path in ("/pipelines", "/incidents", "/proposals", "/governance/audit"):
+    for path in ("/pipelines", "/incidents", "/proposals", "/rules?tab=audit", "/system"):
         assert "<script>" not in _req(port, "GET", path)[2]          # app.js only: no page refreshes itself
 
 

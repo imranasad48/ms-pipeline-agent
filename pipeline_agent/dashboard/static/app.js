@@ -83,3 +83,24 @@ document.addEventListener('click',function(ev){
 });
 /* a rule's choice is saved as soon as it is picked (form[data-autosubmit]) */
 document.addEventListener('change',function(ev){var f=ev.target.closest('form[data-autosubmit]');if(f&&ev.target.tagName==='SELECT')f.submit()});
+/* New pipeline (D21): the three steps follow what is filled in; the id follows the name until edited */
+(function(){var f=document.querySelector('form[data-newpipe]');if(!f)return;
+  var pid=f.querySelector('[data-pid]'),nm=f.querySelector('[data-name]'),pr=f.querySelector('[data-prompt]'),touched=!!pid.value;
+  function slug(s){return (s||'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').replace(/^[^a-z]+/,'').slice(0,48)}
+  function upd(){var boxes=f.querySelectorAll('input[name=source]:checked'),keys=[].map.call(boxes,function(b){return b.value});
+    var c=document.querySelector('[data-picked]');if(c)c.textContent=keys.length+' selected';
+    var s=f.querySelector('[data-rv=src]');if(s)s.textContent=keys.length?keys.join(', '):'choose at least one source';
+    if(!touched&&!nm.value&&keys.length){pid.value=boxes[0].getAttribute('data-suggest')||''}
+    var p=f.querySelector('[data-rv=pid]');if(p)p.textContent=pid.value||'the new table';
+    var at=!keys.length?1:(!pid.value||!pr.value.trim())?2:3;
+    document.querySelectorAll('[data-steps] .step').forEach(function(li){var n=+li.getAttribute('data-step');
+      li.classList.toggle('on',n===at);li.classList.toggle('done',n<at)})}
+  nm.addEventListener('input',function(){if(!touched)pid.value=slug(nm.value);upd()});
+  pid.addEventListener('input',function(){touched=true;upd()});
+  f.addEventListener('change',upd);pr.addEventListener('input',upd);
+  var find=document.querySelector('[data-srcfind]');
+  if(find){find.addEventListener('input',function(){var v=find.value.toLowerCase();
+    f.querySelectorAll('label.src').forEach(function(r){r.hidden=v&&r.getAttribute('data-key').indexOf(v)<0});
+    if(v)f.querySelectorAll('details.grp,details.grp-more').forEach(function(d){d.open=true})});
+    find.addEventListener('keydown',function(ev){if(ev.key==='Enter')ev.preventDefault()})}
+  upd()})();

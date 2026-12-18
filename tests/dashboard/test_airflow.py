@@ -246,7 +246,7 @@ def test_pages_never_call_airflow_synchronously(gw):
     port = srv.server_address[1]
     try:
         t0 = time.monotonic()
-        for p in ("/", "/pipelines", "/pipeline/orders", "/incidents", "/governance", "/new", "/jobs"):
+        for p in ("/", "/pipelines", "/pipeline/orders", "/incidents", "/governance", "/new", "/system"):
             assert _req(port, "GET", p)[0] == 200
         assert time.monotonic() - t0 < 1.4                           # did not wait for the 1.5 s status call
         assert set(af.call_threads) <= {"airflow-status"}            # only the background refresher

@@ -466,3 +466,10 @@ input[type=text],input[type=time],input[type=number],input[type=email],input[typ
 .join{font-size:13px;color:var(--ink-3);text-align:center}
 .step5 .item .title span{font-size:13px;margin-left:8px}
 @media (max-width:900px){.bub{max-width:96%}}
+
+/* the form for a new pipeline (D21) */
+label.lbl{display:flex;flex-direction:column;gap:6px;font-weight:580}
+label.row.src{cursor:pointer} label.row.src input{width:16px;height:16px;accent-color:var(--accent);flex:none}
+details.grp>summary{display:flex;align-items:center;gap:8px;padding:12px 18px;border-top:1px solid var(--line);cursor:pointer;list-style:none;font-weight:600}
+details.grp>summary::-webkit-details-marker,details.grp-more>summary::-webkit-details-marker{display:none}
+details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display:none}

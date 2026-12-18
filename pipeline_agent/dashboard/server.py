@@ -134,11 +134,12 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
         def _gen_get(self, path: str, q: dict):
             """(code, body, ctype) for /new and /jobs*, or None when the path is not one of them."""
-            if jobs is None or not (path == "/new" or path == "/jobs" or path.startswith("/jobs/")):
+            if jobs is None or not (path == "/new" or path.startswith("/jobs/")):     # /jobs: System › Jobs
                 return None
             pipes = _pipeline_ids(paths)
-            if path == "/new":
-                return 200, render_new(jobs, paths.manifests, pipes), None
+            if path == "/new":                                     # D21: three steps, in the one layout
+                from .ui import engineer as E
+                return 200, E.new_pipeline(paths, jobs), "text/html; charset=utf-8"
             if path == "/jobs":
                 return 200, render_jobs(jobs, pipes), None
             m = _JOB.match(path)
@@ -195,20 +196,26 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(303, b"", headers=[("Location", back), ("Set-Cookie", UF.cookie_for(on))])
             from .ui import frame as UF, serve as UI
             eng = UF.engineer_on(self.headers.get("Cookie"))
+            if url.path.startswith("/classic/"):     # the older technical pages, unlinked, as tools read them
+                url = url._replace(path=url.path[len("/classic"):])     # (the demo sweep: evaluation/sweep.py)
             try:
-                first = self._setup_get(url.path.rstrip("/") or "/", q, eng)
+                first = None if self.path.startswith("/classic/") else self._setup_get(url.path.rstrip("/") or "/", q, eng)
                 if first is not None:
                     return first
-                gen = self._gen_get(url.path.rstrip("/") or "/", q)
+                gen = None if self.path.startswith("/classic/") else self._gen_get(url.path.rstrip("/") or "/", q)
                 if gen is not None:
                     code, page, ctype = gen
                     if not ctype:
                         page = UI.dress(page, eng, self.path)
                     return self._send(code, page.encode(), *( [ctype] if ctype else []))
-                new = UI.get(paths, url.path, q, eng,                 # the everyday pages (dashboard/ui)
+                new = None if self.path.startswith("/classic/") else UI.get(paths, url.path, q, eng,  # dashboard/ui
                              generating=self._generating() if url.path.startswith("/review/") else None,
-                             runtime=service.status() if service is not None and (url.path.rstrip("/") in ("", "/health")
-                                                                     or url.path.startswith("/health/")) else None)
+                             runtime=service.status() if service is not None and (url.path.rstrip("/") in (
+                                 "", "/health", "/overview", "/system") or url.path.startswith("/health/")) else None,
+                             jobs=jobs, airflow=airflow_status.get() if airflow_status is not None
+                             and url.path.rstrip("/") == "/pipelines" else None)
+                if new is not None and new[2] == "redirect":          # an old address: its new place (brief X1)
+                    return self._send(303, b"", headers=[("Location", new[1])])
                 if new is not None:
                     return self._send(new[0], new[1].encode(), new[2])
                 rpath = UI.MOVED.get(url.path.rstrip("/"), url.path)  # the technical pages, at their addresses
@@ -605,7 +612,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     job_id = jobs.submit(form)
                 except Refused as ex:
                     busy = jobs.active() is not None
-                    page = render_new(jobs, paths.manifests, _pipeline_ids(paths), form, ex.args[0])
+                    from .ui import engineer as E
+                    page = E.new_pipeline(paths, jobs, form, ex.args[0])
                     return self._send(409 if busy else 400, page.encode())
                 return self._send(303, b"", headers=[("Location", f"/jobs/{job_id}")])
             m = _JOB.match(self.path)

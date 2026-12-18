@@ -19,7 +19,8 @@ from . import model as M
 from . import words as W
 
 MOVED = {"/overview": "/", "/governance/audit": "/governance"}       # address -> what pages.route calls it
-BACK = re.compile(r"/(?:$|\?|data(?:/|$|\?)|health(?:/|$|\?)|activity(?:$|\?)|governance(?:$|\?|/)|settings(?:$|\?|/)|review/|evidence/)")
+BACK = re.compile(r"/(?:$|\?|data(?:/|$|\?)|health(?:/|$|\?)|activity(?:$|\?)|governance(?:$|\?|/)|settings(?:$|\?|/)|review/|evidence/"
+                  r"|(?:overview|pipelines|incidents|proposals|rules|system)(?:$|\?))")
 
 
 # the same place in the other view (D10): turning Engineer on or off keeps a person where they were
@@ -81,12 +82,26 @@ def said(path: str, form: dict, msg: str, err: bool) -> str:
     return SAID.get((path, action)) or W.scrub(msg)
 
 
-def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None):
-    """(code, body, content type) for an everyday page, or None when the address is not one."""
+# the older technical pages folded into the engineer pages (D10, D13, D18-D20): old address -> new place
+REDIRECTS = {"/handled": "/incidents?tab=handled", "/policy": "/rules?tab=policy", "/business": "/rules?tab=business",
+             "/governance/audit": "/rules?tab=audit", "/jobs": "/system?tab=jobs", "/evaluation": "/system?tab=evaluation"}
+
+
+def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None, jobs=None, airflow=None):
+    """(code, body, content type) for a page of dashboard/ui, ("303", address, "redirect") for an
+    old address, or None when the address is not one."""
     K.CURRENT.set(paths)
     p = path.rstrip("/") or "/"
     if p == "/index.html":
         p = "/"
+    if p in REDIRECTS:
+        from urllib.parse import urlencode
+        rest = {k: v for k, v in query.items() if k not in ("tab",)}
+        to = REDIRECTS[p]
+        return 303, to + (("&" if "?" in to else "?") + urlencode(rest, doseq=True) if rest else ""), "redirect"
+    from . import engineer as E
+    if p in E.PAGES:
+        return 200, E.PAGES[p](M.world(paths), query, runtime, jobs, airflow=airflow), "text/html; charset=utf-8"
     flash = W.scrub((query.get("msg") or [""])[0])
     err = "err" in query
     html = "text/html; charset=utf-8"
