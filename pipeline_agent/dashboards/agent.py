@@ -1,0 +1,352 @@
+"""Making, accepting, changing and removing dashboards (brief X3, stage 3).
+
+``draft(ws, request, who)`` runs the dashboard agent (__main__.py: Agent SDK, subscription, read-only
+tools) on a person's request in their own words. Its definition goes through the fixed checks
+(checks.py); when charts fail, the agent is told why and may revise, at most MAX_TRIES times in all.
+The result is saved as a DRAFT: nothing appears in Grafana until a person accepts it. Every run is
+recorded in <workspace>/dashboards/record.jsonl.
+
+``accept`` / ``discard`` / ``remove`` are a person's decisions, recorded under their name. Accept
+writes the dashboard's Grafana file (grafana.py); a change accepted later writes it again; remove
+takes it away. A person's own copy in Grafana ("Save as") is never touched.
+
+``ARGV`` starts the agent's process; a test replaces it with a stand-in.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import checks as CK
+from . import definition as D
+
+ARGV = [sys.executable, "-m", "pipeline_agent.dashboards", "agent"]
+MAX_TRIES = 3                                      # the first definition and at most two revisions
+TIME_LIMIT_S = 900.0
+NO_KEY = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_API_KEY")     # the subscription sign-in only
+_lock = threading.Lock()
+
+
+class DraftError(RuntimeError):
+    pass
+
+
+def work_dir(root) -> Path:
+    p = D.folder(root) / "agent"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def context(root):
+    """The tools' context: the pages' World, the live ready storage, the chart catalog."""
+    from .. import workspace as W
+    from ..dashboard import health_data as HD
+    from ..dashboard.data import Paths
+    from ..dashboard.ui import model as M
+    from ..runtime.storage import workspace as SW
+    from . import catalog as DC
+    from . import tools as TL
+    ws = W.load(root)
+    HD.clear_cache()
+    w = M.world(Paths.from_workspace(ws))
+    live = SW.live(ws)
+    return TL.Context(w, live, DC.build(w, live))
+
+
+# ------------------------------------------------------------------ the agent's process
+class Session:
+    def __init__(self, root: Path):
+        repo = str(Path(__file__).resolve().parents[2])
+        env = {k: v for k, v in os.environ.items() if k not in NO_KEY}
+        env.update(PYTHONUNBUFFERED="1", PYTHONPATH=os.pathsep.join([repo] + [x for x in env.get("PYTHONPATH", "").split(os.pathsep) if x]))
+        self.proc = subprocess.Popen(list(ARGV) + ["--workspace", str(root)], cwd=str(work_dir(root)),
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, env=env, start_new_session=True)
+
+    def _line(self, limit: float) -> dict | None:
+        box: list = []
+
+        def rd():
+            box.append(self.proc.stdout.readline())
+        t = threading.Thread(target=rd, daemon=True)
+        t.start()
+        t.join(limit)
+        if not box or not box[0]:
+            return None
+        try:
+            return json.loads(box[0])
+        except ValueError:
+            return None
+
+    def ask(self, q: str, limit: float = TIME_LIMIT_S) -> dict:
+        if self.proc.poll() is not None:
+            return {"error": "the agent's process ended"}
+        try:
+            self.proc.stdin.write(json.dumps({"q": q}) + "\n")
+            self.proc.stdin.flush()
+        except OSError as ex:
+            return {"error": f"the agent could not be asked: {ex}"}
+        while True:
+            got = self._line(limit)
+            if got is None:
+                return {"error": "the agent did not answer in time"}
+            if not got.get("ready"):
+                return got
+
+    def close(self) -> None:
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+def _first_message(request: str, replaces: dict | None) -> str:
+    out = f"The person asks, in their own words:\n<request>\n{request}\n</request>\n"
+    if replaces:
+        spec = {k: replaces.get(k) for k in ("title", "sentence")}
+        spec["charts"] = [{k: v for k, v in c.items() if k != "checks"} for c in replaces.get("charts") or []]
+        out += ("\nThey want to CHANGE this dashboard, which is live now. Hand back the whole dashboard as it "
+                f"should be after the change:\n{json.dumps(spec, ensure_ascii=False)}\n")
+    return out
+
+
+def _revise_message(errors: list, dropped: list) -> str:
+    lines = [f"- the dashboard: {x}" for x in errors]
+    lines += [f"- chart {d['chart'].get('id')} ({d['chart'].get('title')}): {d['reason']}" for d in dropped]
+    return ("These did not pass the checks, so they would not be shown:\n" + "\n".join(lines)
+            + "\nRevise them (try_chart first) or leave them out, and submit the whole dashboard again.")
+
+
+# ------------------------------------------------------------------ drafting
+def drafting_file(root) -> Path:
+    return D.folder(root) / "drafting.json"
+
+
+def drafting(root) -> dict | None:
+    """The draft being made now ({request, who, started_at}), or None."""
+    try:
+        d = json.loads(drafting_file(root).read_text())
+    except (OSError, ValueError):
+        return None
+    pid = d.get("pid")
+    if pid and pid != os.getpid():
+        try:
+            os.kill(int(pid), 0)
+        except OSError:
+            return None                                 # the service that was making it is gone
+    return d
+
+
+def check_request(text: str) -> str:
+    """A request in a person's words: what is wrong with it ("" when it may be sent)."""
+    t = " ".join(str(text or "").split())
+    if len(t) < 8:
+        return "Say in a few words what you want to see."
+    if len(t) > 600:
+        return "Keep it under 600 characters."
+    return ""
+
+
+def draft(root, request: str, who: str, replaces: str | None = None, origin: str = "page", ctx=None) -> dict:
+    """Run the agent, check its charts, save the draft. Returns the draft (with "dropped")."""
+    root = Path(root)
+    started = time.monotonic()
+    at = dt.datetime.now().isoformat(timespec="seconds")
+    base = D.load(root, replaces) if replaces else None
+    if replaces and (base is None or base.get("status") != "live"):
+        raise DraftError("Only a live dashboard can be changed.")
+    ctx = ctx or context(root)
+    entry = {"kind": "agent_run", "request": request, "by": who, "origin": origin, "replaces": replaces or "",
+             "started_at": at}
+    if not ctx.catalog["tables"]:
+        D.record(root, {**entry, "error": "no table is loaded yet", "seconds": 0})
+        raise DraftError("No table is loaded yet, so there is nothing to show.")
+    sess = Session(root)
+    tries, doc, checked, errors, err, turns, used = 0, None, None, [], "", 0, []
+    proposed = 0
+    try:
+        msg = _first_message(request, base)
+        while tries < MAX_TRIES:
+            tries += 1
+            got = sess.ask(msg)
+            turns += int(got.get("turns") or 0)
+            used += list(got.get("tools_used") or [])
+            if got.get("error") and not got.get("definition"):
+                err = str(got["error"])
+                break
+            doc = got.get("definition") or {}
+            proposed = max(proposed, len(doc.get("charts") or []))
+            errors = D.errors(doc, ctx.catalog)
+            charts = (doc.get("charts") or [])[:D.MAX_CHARTS]
+            for i, ch in enumerate(charts):
+                if isinstance(ch, dict):
+                    ch.setdefault("id", f"c{i + 1}")
+            checked = CK.try_dashboard({**doc, "charts": [c for c in charts if isinstance(c, dict)]}, ctx.catalog, ctx.live)
+            if not errors and not checked["dropped"]:
+                break
+            if not checked["charts"] and tries >= MAX_TRIES:
+                break
+            msg = _revise_message(errors, checked["dropped"])
+    finally:
+        sess.close()
+    seconds = round(time.monotonic() - started, 1)
+    run = {**entry, "seconds": seconds, "tries": tries, "turns": turns, "tools_used": used, "proposed": proposed,
+           "passed": len((checked or {}).get("charts") or []), "dropped": [
+               {"title": d["chart"].get("title"), "reason": d["reason"]} for d in (checked or {}).get("dropped") or []],
+           "error": err, "bytes_scanned": sum(int(c["checks"].get("bytes_scanned") or 0)
+                                              for c in (checked or {}).get("charts") or [])}
+    if err or not checked or not checked["charts"]:
+        D.record(root, {**run, "error": err or "no chart passed its checks"})
+        raise DraftError(("The dashboard could not be drafted: " + err) if err else
+                         "No chart passed its checks, so there is nothing to show. Try asking in other words.")
+    did = D.new_id(checked.get("title") or "dashboard")
+    out = {"id": did, "title": str(checked.get("title") or "Dashboard")[:120], "sentence": str(checked.get("sentence") or "")[:300],
+           "charts": checked["charts"], "dropped": checked["dropped"], "status": "draft", "request": request,
+           "made_by": who, "made_at": at, "origin": origin, "replaces": replaces or "", "seconds": seconds,
+           "tries": tries}
+    D.save(root, out)
+    D.record(root, {**run, "dashboard": did})
+    return out
+
+
+def start_draft(root, request: str, who: str, replaces: str | None = None, origin: str = "page", on_done=None) -> str:
+    """Start ``draft`` in the background (one at a time). "" when started, else why not."""
+    why = check_request(request)
+    if why:
+        return why
+    with _lock:
+        if drafting(root):
+            return "A dashboard is being drafted already. Wait for it, then ask again."
+        f = drafting_file(root)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"request": request, "who": who, "replaces": replaces or "", "pid": os.getpid(),
+                                 "started_at": dt.datetime.now().isoformat(timespec="seconds")}))
+
+    def go():
+        result = None
+        try:
+            result = draft(root, request, who, replaces=replaces, origin=origin)
+        except Exception as ex:                                        # noqa: BLE001
+            last = {"kind": "draft_failed", "request": request, "by": who, "why": str(ex)[:400]}
+            D.record(root, last)
+        finally:
+            try:
+                drafting_file(root).unlink()
+            except OSError:
+                pass
+            if on_done:
+                on_done(result)
+    threading.Thread(target=go, daemon=True, name="dashboard-draft").start()
+    return ""
+
+
+# ------------------------------------------------------------------ a person's decisions
+def _grafana_json(root, doc: dict, ctx=None) -> dict:
+    from .. import clock as CK_
+    from .. import workspace as W
+    from . import grafana as GF
+    ws = W.load(root)
+    cat = (ctx.catalog if ctx else context(root).catalog)
+    return GF.render(doc, cat, f"http://localhost:{ws.dashboard_port}", CK_.load(root).now().date(), ws.timezone)
+
+
+def accept(root, did: str, who: str, ctx=None) -> dict:
+    """A draft goes live: its Grafana file is written. A change replaces the live dashboard it changes
+    (same address in Grafana)."""
+    from . import grafana as GF
+    doc = D.load(root, did)
+    if doc is None or doc.get("status") != "draft":
+        raise DraftError("There is no draft with this address.")
+    at = dt.datetime.now().isoformat(timespec="seconds")
+    target = doc.get("replaces") or ""
+    if target:
+        live = D.load(root, target)
+        if live is None or live.get("status") != "live":
+            raise DraftError("The dashboard this draft changes is no longer there.")
+        new = {**live, "title": doc["title"], "sentence": doc["sentence"], "charts": doc["charts"],
+               "dropped": doc.get("dropped") or [], "changed_by": who, "changed_at": at,
+               "history": list(live.get("history") or []) + [{"at": at, "by": who, "request": doc.get("request"),
+                                                             "draft": did}]}
+        GF.publish(root, new, _grafana_json(root, new, ctx))
+        D.save(root, new)
+        D.path_of(root, did).unlink()
+        D.record(root, {"kind": "changed", "dashboard": target, "title": new["title"], "by": who, "draft": did})
+        return new
+    doc = {**doc, "status": "live", "accepted_by": who, "accepted_at": at}
+    GF.publish(root, doc, _grafana_json(root, doc, ctx))
+    D.save(root, doc)
+    D.record(root, {"kind": "accepted", "dashboard": did, "title": doc["title"], "by": who})
+    return doc
+
+
+def discard(root, did: str, who: str) -> None:
+    doc = D.load(root, did)
+    if doc is None or doc.get("status") != "draft":
+        raise DraftError("There is no draft with this address.")
+    D.remove(root, did)
+    D.record(root, {"kind": "discarded", "dashboard": did, "title": doc.get("title"), "by": who})
+
+
+def remove(root, did: str, who: str) -> None:
+    from . import grafana as GF
+    doc = D.load(root, did)
+    if doc is None or doc.get("status") != "live":
+        raise DraftError("There is no live dashboard with this address.")
+    GF.unpublish(root, did)
+    D.remove(root, did)
+    for d in D.all_(root):                              # a waiting change of it has nothing left to change
+        if d.get("status") == "draft" and d.get("replaces") == did:
+            D.remove(root, d["id"])
+    D.record(root, {"kind": "removed", "dashboard": did, "title": doc.get("title"), "by": who})
+
+
+def republish_all(root) -> int:
+    """Write every live dashboard's Grafana file again (after `pa up`, or when the files were lost).
+    Only what a person accepted is written; nothing a person made in Grafana is touched."""
+    from . import grafana as GF
+    n = 0
+    ctx = None
+    for d in D.all_(root):
+        if d.get("status") == "live":
+            ctx = ctx or context(root)
+            GF.publish(root, d, _grafana_json(root, d, ctx))
+            n += 1
+    return n
+
+
+# ------------------------------------------------------------------ what to suggest
+def suggestions(catalog: dict, n: int = 5) -> list:
+    """Questions a person might ask, written from this workspace's own tables (no AI): plain words
+    from the tables' friendly names and their time and number columns."""
+    out = []
+    tables = sorted(catalog.get("tables", {}).items(), key=lambda kv: -(kv[1].get("rows") or 0))
+    for t, info in tables:
+        name = info["name"]
+        cols = info["columns"]
+        times = [c for c, v in cols.items() if v["kind"] == "time"]
+        nums = [v["name"] for c, v in cols.items() if v["kind"] == "number"]
+        texts = [v["name"] for c, v in cols.items() if v["kind"] == "text" and not c.endswith(("_id", "_ref", "id"))]
+        if times:
+            out.append(f"How many {name.lower()} are there each week?")
+        if nums:
+            out.append(f"What is the average {nums[0].lower()} in {name.lower()}, and how does it change over time?")
+        if texts:
+            out.append(f"Which {texts[0].lower()} has the most {name.lower()}?")
+        if len(out) >= n * 2:
+            break
+    seen, uniq = set(), []
+    for q in out:
+        if q not in seen:
+            seen.add(q)
+            uniq.append(q)
+    return uniq[:n]
