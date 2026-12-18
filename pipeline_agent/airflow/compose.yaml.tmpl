@@ -115,5 +115,48 @@ services:
     command: scheduler
     restart: unless-stopped
 
+  # Grafana (brief X3, pipeline_agent/dashboards/grafana.py): on this computer only, no sign-in, its own
+  # volume; its data source and the accepted dashboards are files of the workspace, read-only here.
+  grafana:
+    image: @@GRAFANA_IMAGE@@
+    ports:
+      - "127.0.0.1:@@GRAFANA_PORT@@:3000"
+    mem_limit: @@GRAFANA_MEMORY@@
+    environment:
+      GOMEMLIMIT: @@GRAFANA_GOMEMLIMIT@@
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      GF_AUTH_DISABLE_LOGIN_FORM: 'true'
+      GF_AUTH_BASIC_ENABLED: 'false'
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_USERS_DEFAULT_THEME: light
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+      GF_NEWS_NEWS_FEED_ENABLED: 'false'
+      GF_PLUGINS_PREINSTALL: @@GRAFANA_PLUGIN@@
+      GF_PLUGINS_PREINSTALL_SYNC: @@GRAFANA_PLUGIN@@
+      GF_PLUGINS_PREINSTALL_AUTO_UPDATE: 'false'
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: ''
+      TZ: @@TZ@@
+    volumes:
+      - grafana:/var/lib/grafana
+      - type: bind
+        source: @@GRAFANA_PROVISIONING@@
+        target: /etc/grafana/provisioning
+        read_only: true
+      - type: bind
+        source: @@GRAFANA_DASHBOARDS@@
+        target: /etc/grafana/datautonomic-dashboards
+        read_only: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      retries: 6
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  grafana:

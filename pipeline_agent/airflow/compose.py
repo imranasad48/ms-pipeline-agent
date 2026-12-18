@@ -34,6 +34,7 @@ import yaml
 PKG = Path(__file__).resolve().parent.parent           # the pipeline_agent package
 SYSTEM_DAGS = Path(__file__).resolve().parent / "dags"
 TEMPLATE = Path(__file__).resolve().parent / "compose.yaml.tmpl"
+from ..dashboards import grafana as GF                     # noqa: E402  (Grafana's pins and files)
 C_WS = "/opt/pa/workspace"
 C_DATA = "/opt/pa/data"
 C_WAREHOUSE_DIR = "/opt/pa/warehouse"
@@ -143,12 +144,32 @@ def render(ws) -> str:
         "PORT": str(port),
         "ADMIN_USER": str(af.get("admin_user", "admin")),
         "ADMIN_PASSWORD": str(af.get("admin_password", "admin")),
+        "GRAFANA_IMAGE": GF.image_ref(),
+        "GRAFANA_PORT": str(int(ws.grafana["port"])),
+        "GRAFANA_MEMORY": str(ws.grafana["memory"]),
+        "GRAFANA_GOMEMLIMIT": _gomem(str(ws.grafana["memory"])),
+        "GRAFANA_PLUGIN": f"{GF.PLUGIN}@{GF.PLUGIN_VERSION}",
+        "GRAFANA_PROVISIONING": str(GF.folder(ws.root) / "provisioning"),
+        "GRAFANA_DASHBOARDS": str(GF.dashboards_dir(ws.root)),
     }
     text = TEMPLATE.read_text()
     for k, v in subs.items():
-        text = text.replace("@@" + k + "@@", json.dumps(v) if k not in ("PROJECT", "PORT") else v)
+        text = text.replace("@@" + k + "@@", json.dumps(v) if k not in ("PROJECT", "PORT", "GRAFANA_PORT") else v)
     yaml.safe_load(text)                      # fail here, not in docker, if the result is not YAML
     return text
+
+
+def _gomem(limit: str) -> str:
+    """Go's soft memory limit for Grafana: 80 % of the container's limit (``384m`` -> ``307MiB``)."""
+    import re as _re
+    m = _re.fullmatch(r"(\d+)([mg])", limit.strip().lower())
+    mib = int(m.group(1)) * (1024 if m.group(2) == "g" else 1) if m else 384
+    return f"{int(mib * 0.8)}MiB"
+
+
+def services(ws) -> list:
+    """The long-running containers `pa up` starts: Airflow's, and Grafana when it is enabled."""
+    return ["postgres", "airflow-webserver", "airflow-scheduler"] + (["grafana"] if ws.grafana.get("enabled", True) else [])
 
 
 def write(ws) -> Path:
@@ -158,6 +179,7 @@ def write(ws) -> Path:
         d.mkdir(parents=True, exist_ok=True)
     if not ws.thresholds.exists():
         ws.thresholds.write_text("{}\n")
+    GF.write_provisioning(ws)
     f = compose_file(ws)
     f.write_text(render(ws))
     (ws.airflow_dir / ".env").write_text(f"COMPOSE_PROJECT_NAME={project_name(ws)}\n")
@@ -249,7 +271,7 @@ def up(ws, log=print) -> bool:
             log("airflow: init failed:\n" + "\n".join((p.stderr or p.stdout).splitlines()[-15:]))
             return False
         initialised_marker(ws).write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
-    p = run(ws, "up", "-d", "postgres", "airflow-webserver", "airflow-scheduler", timeout=900)
+    p = run(ws, "up", "-d", *services(ws), timeout=900)
     if p.returncode != 0:
         log("airflow: docker compose up failed:\n" + "\n".join((p.stderr or p.stdout).splitlines()[-15:]))
         return False
@@ -258,6 +280,13 @@ def up(ws, log=print) -> bool:
         return False
     log(f"airflow: healthy  http://localhost:{int(ws.airflow.get('webserver_port', 8080))}"
         f"  (login {ws.airflow.get('admin_user', 'admin')}/{ws.airflow.get('admin_password', 'admin')})")
+    if ws.grafana.get("enabled", True):
+        end = time.monotonic() + 180
+        while time.monotonic() < end and not GF.state(ws)["up"]:
+            time.sleep(3)
+        g = GF.state(ws)
+        log(f"grafana: {'up' if g['up'] else 'NOT answering yet'}  {g['url']}  (no sign-in: anyone on this computer "
+            f"can open it)  {g['dashboards']} dashboard(s)")
     return True
 
 

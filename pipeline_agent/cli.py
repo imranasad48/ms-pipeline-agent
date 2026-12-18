@@ -318,6 +318,11 @@ def cmd_status(a) -> int:
     state = ("healthy" if compose.healthy(ws) else "unhealthy" if h else "down")
     print(f"airflow     {state}  http://localhost:{int(ws.airflow.get('webserver_port', 8080))}"
           + ("".join(f"\n              {c['service']:<20} {c['state']} {c['health']}" for c in ctr)))
+    from .dashboards import grafana as GF
+    g = GF.state(ws)
+    if g["enabled"]:
+        print(f"grafana     {'up' if g['up'] else 'down'}  {g['url']}  {g['image']}  {g['plugin']}  "
+              f"dashboards {g['dashboards']}  (no sign-in: anyone on this computer can open it)")
     svc = service_state(ws)
     st = None
     if svc:

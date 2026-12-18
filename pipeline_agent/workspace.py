@@ -53,6 +53,9 @@ DEFAULTS: dict = {
     "airflow": {"image": "apache/airflow:2.10.4", "webserver_port": 8080,
                 "admin_user": "admin", "admin_password": "admin", "extra_pip": ["openpyxl"]},
     "dashboard": {"port": 8099},
+    # Grafana (brief X3): a container of this workspace's Docker stack, on this computer only; the
+    # image and its one plugin are pinned in dashboards/grafana.py
+    "grafana": {"enabled": True, "port": 3000, "memory": "384m"},
     "alerts": {"enabled": True, "backend": "file", "dashboard_url": None, "scan_seconds": 30,
                "digest_time": "08:00",        # the daily digest, local time ("off": none)
                "smtp": {"host": None, "port": 587, "user": None, "from": None, "to": None}},
@@ -158,6 +161,10 @@ class Workspace:
     @property
     def dashboard_port(self) -> int:
         return int(_merge(DEFAULTS["dashboard"], self.cfg.get("dashboard") or {})["port"])
+
+    @property
+    def grafana(self) -> dict:
+        return _merge(DEFAULTS["grafana"], self.cfg.get("grafana") or {})
 
     @property
     def alerts(self) -> dict:

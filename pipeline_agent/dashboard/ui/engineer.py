@@ -170,6 +170,15 @@ def system_parts(w: M.World, runtime: dict | None) -> list:
                 "Stopped" if stopped else ("Running" if last else "Not recorded yet"), "bad" if stopped else "ok" if last else "mut"))
     running = ((rt.get("parts") or {}).get("worker") or {}).get("running") or {}
     out.append(("Healing agent", "Claude subscription", "Working" if running else "Idle", "acc" if running else "mut"))
+    try:
+        from ...dashboards import grafana as GF
+        g = GF.state_cached(w.ws)
+        if g["enabled"]:
+            out.append(("Grafana", f"dashboards · localhost:{w.ws.grafana['port']} · no sign-in · "
+                                   f"{W.count(g['dashboards'], 'dashboard')}",
+                        "Answering" if g["up"] else "Not running", "ok" if g["up"] else "mut"))
+    except Exception:                                                  # noqa: BLE001
+        pass
     return out
 
 
@@ -578,7 +587,7 @@ def rules(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=None
 # ------------------------------------------------------------------ System (D10, D21: jobs; F8: evaluation)
 def system(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=None) -> str:
     tab = _q(query, "tab", "jobs")
-    tab = tab if tab in ("jobs", "service", "evaluation", "storage") else "jobs"
+    tab = tab if tab in ("jobs", "service", "evaluation", "storage", "dashboards") else "jobs"
     all_jobs = _all_jobs(w, jobs)
     ev_root = (w.d.get("evaluation_root"))
     from ...evaluation import latest as L
@@ -594,7 +603,8 @@ def system(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=Non
     ev_day = at.strftime("%-d %b") if at else ""
     tabs = K.tabs([("Jobs", "/system", tab == "jobs", len(all_jobs), ""), ("Service", "/system?tab=service", tab == "service", "", ""),
                    ("Evaluation", "/system?tab=evaluation", tab == "evaluation", ev_day, ""),
-                   ("Storage", "/system?tab=storage", tab == "storage", "", "")])
+                   ("Storage", "/system?tab=storage", tab == "storage", "", ""),
+                   ("Dashboards", "/system?tab=dashboards", tab == "dashboards", "", "")])
     if tab == "jobs":
         inner = _jobs(w, all_jobs, query)
         if _q(query, "part") == "job-list":
@@ -615,12 +625,57 @@ def system(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=Non
             card = ""
         inner = f'<div class="bd tech">{card}</div>' if card else K.empty("No evaluation result is on disk yet.",
                                                                            "Run pa evaluation to make one.")
+    elif tab == "dashboards":
+        inner = dashboards_tab(w)
     else:
         from . import settingspage as SP
         inner = f'<div class="bd vstack">{SP.storage_section(w, True)}</div>'
     body = (K.head("System", "Jobs the agents ran, the service itself, and the latest evaluation.")
             + f'<section class="card">{tabs}{inner}</section>')
     return _shell(w, "System", body, "system", K.url("/system", query, offset=None), runtime)
+
+
+def dashboards_tab(w: M.World) -> str:
+    """Brief X3: every chart definition, its compiled query, its check results, the cache, the bytes
+    scanned on BigQuery, and the dashboard agent's runs."""
+    from ...dashboards import definition as DD
+    from ...dashboards import grafana as GF
+    from ...dashboards import serve as DS
+    g = GF.state_cached(w.ws)
+    cache = {(c["dashboard"], c["chart"]): c for c in DS.cache_state(w.root)}
+    parts = [K.kv([("Grafana", f"{g['url']} · {'answering' if g['up'] else 'not answering'}" + (f" · {g['version']}" if g["version"] else "")),
+                   ("Image", f"{GF.IMAGE}@{GF.IMAGE_DIGEST}"), ("Plugin", f"{GF.PLUGIN} {GF.PLUGIN_VERSION}"),
+                   ("Provisioned files", K.Raw(f'<span class="mono">{e(str(GF.dashboards_dir(w.root)))}</span>')),
+                   ("Published", ", ".join(GF.published(w.root)) or "none")])]
+    docs = DD.all_(w.root)
+    for d in docs:
+        rows = []
+        for c in d.get("charts") or []:
+            ck = c.get("checks") or {}
+            spec = {k: v for k, v in c.items() if k != "checks"}
+            hit = cache.get((d["id"], c.get("id")))
+            ticks = " ".join(("✓ " if r["passed"] else "✗ ") + r["id"] for r in ck.get("results") or [])
+            rows.append(f'<details class="opn"><summary class="row"><div class="grow"><div class="ttl">{e(c.get("id") or "")} · '
+                        f'{e(c.get("title") or "")}</div><div class="sub mono">{e(ticks)}</div></div><div class="end">'
+                        f'{e(f"{(ck.get("bytes_scanned") or 0) / 1e6:,.2f} MB scanned")} · '
+                        f'{e("cached " + K.when(hit["at"], w.now) if hit else "not cached")}</div>{K.icon("chev", "chev")}</summary>'
+                        f'<div class="more"><pre class="code">{e(json.dumps(spec, indent=1, ensure_ascii=False))}</pre>'
+                        f'<pre class="code">{e(ck.get("sql") or "")}</pre>'
+                        f'<p class="faint mono" style="font-size:12px">{e(json.dumps(ck.get("params") or []))}</p>'
+                        f'<pre class="code">{e(json.dumps(ck.get("results") or [], indent=1, ensure_ascii=False))}</pre></div></details>')
+        for x in d.get("dropped") or []:
+            rows.append(K.row(f"dropped · {x['chart'].get('title') or ''}", str(x.get("reason") or ""), K.status("Dropped", "mut")))
+        parts.append(f'<h3 class="sm-h" style="margin:16px 16px 4px">{e(d.get("title") or "")} '
+                     f'<span class="faint mono" style="font-size:12px">{e(d["id"])} · {e(d.get("status") or "")}</span></h3>'
+                     + K.rows(rows, "No chart."))
+    runs = [r for r in DD.read_record(w.root, 200) if r.get("kind") in ("agent_run", "draft_failed")]
+    run_rows = [[K.when(r.get("at"), w.now), r.get("by") or "", (r.get("request") or "")[:120],
+                 f"{r.get('seconds', '')} s" if r.get("seconds") is not None else "",
+                 f"{r.get('passed', '')}/{r.get('proposed', '')}" if r.get("proposed") is not None else "",
+                 str(r.get("tries", "")), r.get("error") or r.get("why") or "ok"] for r in runs]
+    parts.append('<h3 class="sm-h" style="margin:16px 16px 4px">The dashboard agent\'s runs</h3>'
+                 + K.table(["When", "By", "Asked", "Took", "Charts passed", "Tries", "Outcome"], run_rows, "No run yet."))
+    return '<div class="bd vstack" id="dash-eng">' + "".join(parts) + "</div>"
 
 
 def _all_jobs(w: M.World, jobs) -> list:
