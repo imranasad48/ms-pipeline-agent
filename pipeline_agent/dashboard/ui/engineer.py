@@ -550,9 +550,15 @@ def rules(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=None
                                      for h in hist[:K.PAGE_ROWS]]) if hist else K.empty("Never changed.")) + "</div>",
             sub=f"Version {pol.version}")
     elif tab == "business":
-        inner = f'<div class="bd">{_technical_body(w, "/business", query)}</div>'
+        from . import businesspage as BP
+        inner = BP.render(w, query)                                    # D18: Rules / Alerts / Rule changes
+        if _q(query, "part") == "biz-alerts":
+            return inner
     else:
-        inner = f'<div class="bd">{_technical_body(w, "/governance", query)}</div>'
+        from . import auditpage as AP
+        inner = AP.render(w, query)                                    # D20: four parts
+        if _q(query, "part") == "audit-list":
+            return inner
     body = (K.head("Rules", "How each kind of finding is treated, the business rules, and the audit record.")
             + f'<section class="card">{tabs}{inner}</section>')
     return _shell(w, "Rules", body, "rules", K.url("/rules", query, offset=None), runtime,

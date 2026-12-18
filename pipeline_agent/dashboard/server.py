@@ -519,8 +519,10 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 if service is None:
                     return self._redirect("Closing needs the running service (`pa up`), or `pa business close`.", True,
                                           to="/business")
-                n = service.close_business_alerts([f("alert_id")] if f("alert_id") else [], f("rule_id"), f("note"),
-                                                  "dashboard")
+                ticked = [x.strip() for x in form.get("alert_id") or [] if x.strip()]   # one, or several ticked
+                if not ticked and not f("rule_id"):
+                    return self._redirect("Tick at least one alert to close.", True, to="/business")
+                n = service.close_business_alerts(ticked, f("rule_id"), f("note"), "dashboard")
                 return self._redirect(f"{n} business alert(s) closed. Recorded with your name.", to="/business")
             except (B.RuleError, ValueError, SystemExit) as ex:
                 return self._redirect(f"Not saved: {ex}", True, to="/business")

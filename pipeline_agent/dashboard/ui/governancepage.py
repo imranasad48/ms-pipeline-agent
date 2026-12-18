@@ -49,7 +49,8 @@ def record(w: M.World) -> list:
         waiting = decision == "Waiting"
         out.append({"at": r.get("created_at") if waiting else r.get("decided_at"),
                     "what": f"Proposed change to {table}, after this was seen: {P.name(r.get('check_id') or '').lower()}",
-                    "decision": decision, "who": "" if waiting else str(r.get("decided_by") or "")})
+                    "decision": decision, "who": "" if waiting else str(r.get("decided_by") or ""),
+                    "href": f"/review/{r['proposal_id']}" if r.get("proposal_id") else ""})
     for h in T.history(w.root):
         out.append({"at": h.get("at"), "what": "Rule changed: " + W.scrub(str(h.get("change") or "")),
                     "decision": "Changed", "who": str(h.get("by") or "")})

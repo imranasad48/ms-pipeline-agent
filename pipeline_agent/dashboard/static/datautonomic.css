@@ -568,3 +568,16 @@ details.pgroup .earlier[open]>summary{display:none}
 /* D19: a rule changed but not saved yet */
 .row.changed{box-shadow:inset 3px 0 0 var(--accent)} .savebar[hidden]{display:none}
 .savebar{z-index:30} .savebar .what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* D18: a form laid out in a grid of labelled fields; a row's menu; the business tag */
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.fgrid label.f{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--ink-2);min-width:0} .fgrid label.f.wide{grid-column:1/-1}
+.askbox.wide{width:min(760px,calc(100vw - 40px));right:0}
+details.ask.menu>.askbox{right:0;min-width:250px} details.ask.menu .ask{display:block}
+.bgroup>.more{padding:0;gap:0}
+/* D20: the guarantees as cards; a prompt in full */
+h3.lbl{font-size:12px;font-weight:620;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3);margin:0}
+.gcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.gcard{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.gcard .t{font-weight:620} .gcard p{color:var(--ink-2);font-size:13.5px} .gcard.ok{border-left:3px solid var(--ok-solid)}
+.gcard code{font-family:var(--mono);font-size:12px;overflow-wrap:anywhere;color:var(--ink-2)} .gcard summary{font-size:12.5px;cursor:pointer}
+pre.prompt{margin:0;padding:10px 12px;border-left:3px solid var(--line-2);background:var(--surface);white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.5 var(--sans);color:var(--ink-2)}
