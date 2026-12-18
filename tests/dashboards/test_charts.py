@@ -294,8 +294,9 @@ def test_the_definition_has_no_field_for_sql_and_at_most_ten_charts():
 def test_the_guarantees_say_charts_are_checked_and_ai_never_writes_their_query():
     said = {t: (d, w) for t, d, w in G.NEVER}
     d, w = said["Show a chart whose numbers it has not checked"]
+    assert f"{len(CK.CHECKS)} fixed checks" in d
     for _, check in CK.CHECKS:
-        assert check.lower() in d.lower()
+        assert check.lower() in w.lower()
     assert "Use AI to write the query behind a chart" in said
     assert "compile_chart" in said["Use AI to write the query behind a chart"][1]
 

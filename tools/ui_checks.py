@@ -144,12 +144,15 @@ LAYOUT_JS = r"""(width) => {
     }
   }
   // a label that ends without its value: a block whose own words end on "since", "at", "by", ... or a colon
-  const ends = /(?:^|\s)(since|until|at|as of|last|due|by)\s*$|[:·–—]\s*$/i;
+  // (a lone dash is a value: "nothing"; a label ending on a colon whose value is the next block is whole)
+  const ends = /(?:^|\s)(since|until|at|as of|last|due|by)\s*$|\w\s*[:·–—]\s*$/i;
   const blocks = document.querySelectorAll('main p, main li, main td, main dd, main .sub, main .ttl, main .muted, main .q, main .kv div, main .need, main .row');
   for (const el of blocks) {
     if (!visible(el) || closedAway(el) || el.closest('form, label, .askbox, .pop, code, pre')) continue;
     const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
     if (!txt || txt.length > 400 || el.querySelector('input, select, textarea, button')) continue;
+    const nx = el.nextElementSibling;
+    if (/:\s*$/.test(txt) && nx && visible(nx) && (nx.innerText || '').trim()) continue;
     if (ends.test(txt)) out.dangling.push({el: where(el), text: txt.slice(-60)});
   }
   out.off_screen = out.off_screen.slice(0, 10);

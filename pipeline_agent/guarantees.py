@@ -51,10 +51,10 @@ def _dashboards() -> tuple:
     checks = "; ".join(said[0].lower() + said[1:] for _, said in CK.CHECKS)
     return (
         ("Show a chart whose numbers it has not checked",
-         f"Every chart passes {len(CK.CHECKS)} fixed checks before anyone sees it: {checks}. A chart that fails one "
-         "is left out of the dashboard, with the reason, and is never drawn.",
-         "dashboards/checks.py run (CHECKS) decides; try_dashboard keeps only the charts that pass, and "
-         "dashboards/serve.py chart_rows runs the checks again before it gives a chart's rows."),
+         f"Every chart passes {len(CK.CHECKS)} fixed checks before anyone sees it, among them that its numbers add "
+         "up. A chart that fails one is left out, with the reason.",
+         f"dashboards/checks.py CHECKS ({checks}); try_dashboard keeps only the charts that pass, and "
+         "dashboards/serve.py chart_rows runs them again before it gives a chart's rows."),
         ("Use AI to write the query behind a chart",
          "AI suggests what a dashboard shows, as a structured description (a table, a measure, a grouping). The "
          "query is written by fixed rules from that description; AI never writes it.",
