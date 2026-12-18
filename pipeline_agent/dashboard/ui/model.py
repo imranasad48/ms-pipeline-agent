@@ -34,7 +34,7 @@ from pathlib import Path
 
 from ... import plain as P
 from .. import health_data as HD
-from ..data import Paths, assemble, load_holds, load_incidents, unresolved
+from ..data import Paths, assemble, load_holds, load_incidents, seen_at, unresolved
 from . import words as W
 
 KEEP_S = 8.0                      # how long one gathering is reused
@@ -375,7 +375,7 @@ class World:
                         "text": f"{self.said(inc)} Found in {self.where(inc)}. "
                                 + ("I tested the rule in the test area: the good rows load and the others are kept for you."
                                    if contain else "I tested a fix in the test area and it passed every check."),
-                        "at": r.get("created_at") or inc.get("detected_at"), "pipeline_id": r.get("pipeline_id"),
+                        "at": r.get("created_at") or seen_at(inc), "pipeline_id": r.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": r, "choices": [], "hold": None})
         held = {h.get("incident_id"): (pid, h) for pid, hs in (self.holds or {}).items() for h in hs}
         sent = self.sent_back()
@@ -414,7 +414,7 @@ class World:
             elif kind == "stuck":
                 text += " The system could not settle this by itself; the evidence shows what was found."
             out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text,
-                        "at": inc.get("detected_at"), "pipeline_id": inc.get("pipeline_id"),
+                        "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": None,
                         "choices": choices, "hold": hold[1] if hold else None})
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
@@ -441,7 +441,7 @@ class World:
         said = str(back.get("instruction") or "").strip()
         # the person's words end the sentence when they end with a stop of their own
         asked = f"You asked: “{said}”" + ("" if said[-1:] in ".!?" else ".")
-        base = {"key": "incident:" + iid, "at": back.get("at") or inc.get("detected_at"),
+        base = {"key": "incident:" + iid, "at": back.get("at") or seen_at(inc),
                 "pipeline_id": inc.get("pipeline_id"), "source_id": inc.get("source_id") or "", "incident": inc,
                 "proposal": None, "hold": None, "instruction": back.get("instruction") or ""}
         if status in ("heal_failed", "escalated"):

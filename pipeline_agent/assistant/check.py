@@ -12,6 +12,8 @@ sees it. The agent is not trusted: what does not hold is dropped, and what was d
   date, files on time or things that need the person differs from what Home shows, or that says all
   tables are up to date while the same answer (or the page) has one behind, is left out
   (``contradictions``). A figure that is in some tool result is not enough on its own.
+- A time is given the way the pages give it: a sentence with a raw timestamp ("2026-12-06 at 20:55",
+  "2026-12-06T20:55") is left out (brief X3, 1.2).
 - An answer left with nothing says plainly that it does not know."""
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ INC_RE = re.compile(r"\binc_[0-9a-f]{16}\b")
 PROP_RE = re.compile(r"\bp-[0-9a-f]{8}-\d{14}\b")
 URL_RE = re.compile(r"https?://\S+")
 SENT_RE = re.compile(r"(?<=[.!?:])\s+(?=[A-Z0-9“\"(*])")
+RAW_TIME = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:T| at | )\d{1,2}:\d{2}")
 DONT_KNOW = "I do not know: I could not find that in your data."
 
 
@@ -162,6 +165,9 @@ def vet(reply: dict, w, results: list, jobs=None) -> dict:
         kept = []
         for s in [x for x in SENT_RE.split(line) if x and x.strip()]:
             k += 1
+            if RAW_TIME.search(s):
+                dropped.append("a raw timestamp: " + RAW_TIME.search(s).group(0))
+                continue
             if k in clash:
                 dropped.append("a figure that contradicts the page: " + clash[k])
                 continue

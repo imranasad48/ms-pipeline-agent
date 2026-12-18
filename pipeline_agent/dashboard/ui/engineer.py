@@ -15,6 +15,7 @@ from html import escape as e
 from urllib.parse import quote
 
 from ... import plain as P
+from ..data import first_seen, seen_at
 from . import kit as K
 from . import model as M
 from . import words as W
@@ -65,6 +66,14 @@ def state_of(inc: dict) -> tuple:
 def seen(inc: dict) -> K.Raw:
     cid = str(inc.get("check_id") or "")
     return K.Raw(f'<div style="font-weight:600">{e(P.name(cid))}</div><div class="mono faint">{e(cid)}</div>')
+
+
+def seen_when(inc: dict, now) -> str:
+    """When a finding was seen THIS time (brief X3, 1.2); a finding seen again keeps its first time
+    as history underneath ("first seen 6 Dec")."""
+    first = first_seen(inc)
+    return (e(K.short_day(seen_at(inc), now))
+            + (f'<div class="sub faint">first seen {e(K.short_day(first, now))}</div>' if first else ""))
 
 
 def where(inc: dict) -> K.Raw:
@@ -119,9 +128,9 @@ def overview(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=N
                                                                          f"{held} held" if held else "") if x), "", "/pipelines")
              + K.tile("Runs today", len(runs), f"{ok} succeeded" + (f" · {len(runs) - ok} not" if len(runs) - ok else ""), "", "/health/storage")
              + "</div>")
-    rows = [{"cells": [K.short_day(i.get("detected_at"), w.now), K.Raw(sev_chip(i.get("severity"))), seen(i), where(i),
+    rows = [{"cells": [K.Raw(seen_when(i, w.now)), K.Raw(sev_chip(i.get("severity"))), seen(i), where(i),
                        K.Raw(K.status(*state_of(i)))], "href": f"/incidents?id={quote(i['incident_id'])}"}
-            for i in sorted(open_, key=lambda i: str(i.get("detected_at") or ""), reverse=True)[:K.PAGE_ROWS]]
+            for i in sorted(open_, key=lambda i: str(seen_at(i) or ""), reverse=True)[:K.PAGE_ROWS]]
     needs = K.card("Needs a decision", K.table(["When", "Severity", "What was seen", "Pipeline · source", "State"], rows,
                                                "Nothing is open."),
                    right='<a href="/incidents">All incidents</a>')
@@ -271,6 +280,7 @@ def _incident_detail(w: M.World, i: dict) -> str:
     pid = i.get("proposal_id")
     prop = next((p for p in (w.d.get("proposals") or []) if p.get("proposal_id") == pid), None) if pid else None
     pairs = [("Why it is open" if i.get("status") != "resolved" else "How it ended", i.get("reason") or state_of(i)[0]),
+             ("Seen", K.when(seen_at(i), w.now) + (f" · first seen {K.when(first_seen(i), w.now)}" if first_seen(i) else "")),
              ("Period", i.get("period") or "-"),
              ("Id", K.Raw(f'<span class="mono">{e(iid)}</span> <button class="btn sm ghost copybtn" type="button" '
                           f'data-copy="{e(iid)}" aria-label="Copy the id">{K.icon("copy")}Copy</button>'))]
@@ -336,15 +346,15 @@ def _incident_list(w: M.World, query: dict, base: list, tab: str) -> str:
              and (not sev or i.get("severity") == sev) and (not pid or i.get("pipeline_id") == pid)
              and (not fam or i.get("check_family") == fam) and (not st or i.get("status") == st)
              and (not src or i.get("source_id") == src)
-             and (cut is None or ((W.parse_time(i.get("detected_at")) or cut) >= cut))]
-    items.sort(key=lambda i: str(i.get("detected_at") or ""), reverse=True)
+             and (cut is None or ((W.parse_time(seen_at(i)) or cut) >= cut))]
+    items.sort(key=lambda i: str(seen_at(i) or ""), reverse=True)
     if one:
         items.sort(key=lambda i: i["incident_id"] != one)
     off, lim = K.page_of(query)
     rows = []
     for i in items[off:off + lim]:
         # D15: one row per incident under column headers; it opens in place with its detail and buttons
-        cells = [(K.short_day(i.get("detected_at"), w.now), "When", "num"),
+        cells = [(K.Raw(seen_when(i, w.now)), "When", "num"),
                  (K.Raw(sev_chip(i.get("severity"))), "Severity", ""),
                  (K.Raw(f'<div class="ttl">{e(P.name(i.get("check_id") or ""))}</div><div class="code">{e(i.get("check_id") or "")}</div>'),
                   "What was seen", ""),

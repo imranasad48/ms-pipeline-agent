@@ -11,6 +11,7 @@ from urllib.parse import quote
 from ... import feed as F
 from ... import plain as P
 from ...state import read_only
+from ..data import first_seen, seen_at
 from ..layout import diff_files, diff_html, markdown_to_html
 from . import change as C
 from . import frame as U
@@ -20,6 +21,34 @@ from . import words as W
 
 def _md(text: str) -> str:
     return markdown_to_html(W.scrub(text)) if text else ""
+
+
+def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | None:
+    """What a change's review page says, worked out once for the page AND the assistant's read-only
+    ``review`` tool (brief X3, 1.3): what was seen, what would change, how it was tested, and the
+    comparison with the table in use. None when the change is not waiting for a decision."""
+    n = n or next((x for x in w.needs if x.get("proposal") and x["proposal"]["proposal_id"] == proposal_id), None)
+    if n is None:
+        return None
+    r, inc = n["proposal"], n["incident"]
+    pid = r["pipeline_id"]
+    table = w.table_name(w.pipeline_table(pid))
+    contain = n["kind"] == "set_aside_proposal"
+    pending = str(r.get("decision") or "") == "CONTAIN_PENDING"
+    files = list(dict.fromkeys(re.sub(r"^(?:live|staged)/", "", f) for f in diff_files(r.get("diff") or "")))
+    from ..render import redefined_names
+    red = r.get("redefined") or {}
+    rec = C.records(w.paths, w.ws, proposal_id)
+    desc = {str(c.get("id")): str(c.get("description") or "") for c in (w.contracts.get(pid) or {}).get("checks") or []
+            if isinstance(c, dict) and c.get("description")}
+    period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
+    return {"proposal": r, "incident": inc, "pipeline_id": pid, "table": table, "contain": contain, "pending": pending,
+            "files": files, "redefined": red, "need": redefined_names(red), "records": rec,
+            "seen": P.seen(inc), "found_in": w.where(inc), "period": period, "seen_when": seen_line(inc, w.now),
+            "purpose": C.purpose(inc, contain, pending, table), "changes": C.parts(files, table),
+            "rewrites": C.rewritten(red, table, w.source_name, desc),
+            "tested": C.tested(rec["validation"], rec["trial"], w.source_name, desc, rec["full_load_failed"]),
+            "compared": C.compared(rec["compare"], table)}
 
 
 def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | None = None) -> str | None:
@@ -35,19 +64,10 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                          '<a href="/governance#record">Governance</a>.</p>'))
         return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now,
                   crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
-    r, inc = n["proposal"], n["incident"]
-    pid = r["pipeline_id"]
-    table = w.table_name(w.pipeline_table(pid))
-    contain = n["kind"] == "set_aside_proposal"
-    pending = str(r.get("decision") or "") == "CONTAIN_PENDING"
-    files = [re.sub(r"^(?:live|staged)/", "", f) for f in diff_files(r.get("diff") or "")]
-    files = list(dict.fromkeys(files))
-    from ..render import redefined_card, redefined_names
-    red = r.get("redefined") or {}
-    need = redefined_names(red)
-    rec = C.records(w.paths, w.ws, proposal_id)
-    desc = {str(c.get("id")): str(c.get("description") or "") for c in (w.contracts.get(pid) or {}).get("checks") or []
-            if isinstance(c, dict) and c.get("description")}
+    f = review_facts(w, proposal_id, n)
+    r, inc, pid, table, contain, pending = f["proposal"], f["incident"], f["pipeline_id"], f["table"], f["contain"], f["pending"]
+    files, red, need, rec, rewrites = f["files"], f["redefined"], f["need"], f["records"], f["rewrites"]
+    from ..render import redefined_card
     back = "/"
 
     def sentences(lines, cls=""):
@@ -55,11 +75,11 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
 
     period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
     seen = U.card("What was seen", f"<p>{e(P.seen(inc))}</p>"
-                  + f'<p class="sm-note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ".</p>"
+                  + f'<p class="sm-note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ". "
+                  + e(seen_line(inc, w.now)) + "</p>"
                   + U.for_engineers(f'<p>The agent\'s diagnosis, as written:</p><div class="md">{_md(r.get("diagnosis"))}</div>'
                                     if r.get("diagnosis") else "", eng, "For engineers: the diagnosis"))
-    what = C.parts(files, table)
-    rewrites = C.rewritten(red, table, w.source_name, desc)
+    what = f["changes"]
     rules = ("" if not rewrites else
              f"<p><b>The fix also changes {W.count(len(rewrites), 'rule')} that the data is checked against.</b> "
              "A rule the fix changes is not counted as proof that the fix works, so you are asked to confirm each "
@@ -67,7 +87,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
              + "".join(f"<li><b>{e(label)}</b>: {e('; '.join(x))}.</li>" for _, label, x in rewrites) + "</ul>")
     change = U.card(
         "What would change",
-        f"<p>{e(C.purpose(inc, contain, pending, table))}</p>"
+        f"<p>{e(f['purpose'])}</p>"
         + ("<p>To do that, it changes:</p><ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in what) + "</ul>" if what else
            ("<p>A rule is added that sets those rows aside.</p>" if contain else ""))
         + rules
@@ -78,13 +98,13 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                              if r.get("diff") else '<p class="empty">No change to a file is recorded.</p>'),
                           eng, "For engineers: the exact change"))
     tested = U.card("How it was tested",
-                    sentences(C.tested(rec["validation"], rec["trial"], w.source_name, desc, rec["full_load_failed"]))
+                    sentences(f["tested"])
                     + U.for_engineers((f'<div class="md" data-exact>{_md(r.get("validation"))}</div>' if r.get("validation") else "")
                                       + ("<p>In the test area, as recorded:</p><ul>"
                                          + "".join(f"<li>{e(x)}</li>" for x in rec["test_area"]) + "</ul>"
                                          if rec["test_area"] else ""), eng, "For engineers: every check, before and after"),
                     lead="The fix was tried in the test area first, on a copy. Your live tables were not touched.")
-    cmp_lines = C.compared(rec["compare"], table)
+    cmp_lines = f["compared"]
     compared = U.card("Compared with the table in use",
                       sentences(cmp_lines) if cmp_lines else
                       '<p class="empty">The fixed table was not compared with the table in use.</p>',
@@ -122,6 +142,17 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                   crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
 
 
+def seen_line(inc: dict, now) -> str:
+    """"Seen today, 01:53 (first seen 6 December, 20:55)." (brief X3, 1.2): when it was seen THIS
+    time, the first time kept as history."""
+    at = W.when(seen_at(inc), now)
+    if not at:
+        return ""
+    at = at[0].lower() + at[1:] if at.startswith(("Today", "Yesterday")) else at
+    first = first_seen(inc)
+    return f"Seen {at}" + (f" (first seen {W.when(first, now)})" if first else "") + "."
+
+
 EVENT_WORDS = ((r"^raised$", "Found."),
                (r"^policy: this check is not healed automatically$", "Your rules say this kind of problem is not fixed "
                                                                        "automatically: it is recorded for you."),
@@ -140,7 +171,8 @@ def _event(x: dict) -> str:
 
 
 def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
-    rows = read_only(w.paths.incidents, "SELECT * FROM incidents WHERE incident_id=?", (iid,))
+    from ..data import SEEN_AT
+    rows = read_only(w.paths.incidents, f"SELECT *, {SEEN_AT} AS seen_at FROM incidents WHERE incident_id=?", (iid,))
     if not rows:
         return None
     inc = rows[0]
@@ -207,7 +239,7 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
     acts = own + person_actions(w, inc, back, need)
     todo = U.card("What happens next", f'<p>{e(P.goes_away(inc))}</p>'
                   + (f'<div class="acts">{acts}</div>' if acts else ""))
-    body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}.") + summary + todo + tri + evidence + history
+    body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}. {seen_line(inc, w.now)}") + summary + todo + tri + evidence + history
             + engineer)
     return U.page("Evidence", "activity", body, eng, f"/evidence/{quote(iid)}", now=w.now,
                   crumb=[("Incidents", "/incidents")] if eng else [("Activity", "/activity")])

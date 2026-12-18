@@ -116,17 +116,38 @@ def load_incidents(db: Path) -> pd.DataFrame:
         return pd.DataFrame(columns=cols)
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
-        return pd.read_sql_query(f"SELECT {', '.join(cols)} FROM incidents", con)
+        return pd.read_sql_query(f"SELECT {', '.join(cols[:-1])}, {SEEN_AT} AS seen_at FROM incidents", con)
     except (sqlite3.Error, pd.errors.DatabaseError):     # no store yet, or one of an older shape
-        return pd.DataFrame(columns=cols)
+        try:
+            df = pd.read_sql_query(f"SELECT {', '.join(cols[:-1])} FROM incidents", con)
+            df["seen_at"] = df["detected_at"]
+            return df
+        except (sqlite3.Error, pd.errors.DatabaseError):
+            return pd.DataFrame(columns=cols)
     finally:
         con.close()
 
 
 INCIDENT_COLUMNS = ("incident_id", "detected_at", "period", "pipeline_id", "source_id", "check_id", "check_family",
                     "severity", "status", "occurrence", "needs_human", "backlog", "reason", "proposal_id",
-                    "resolution", "updated_at")
+                    "resolution", "updated_at", "seen_at")
+# brief X3, 1.2: when the finding was seen THIS time: the start of its current occurrence (the first
+# event of that occurrence in its trail). ``detected_at`` stays the first time it was ever seen.
+SEEN_AT = ("COALESCE((SELECT MIN(e.at) FROM events e WHERE e.incident_id = incidents.incident_id "
+           "AND e.occurrence = incidents.occurrence), detected_at)")
 RESOLVED = "resolved"
+
+
+def seen_at(i: dict):
+    """When a finding was seen this time (its current occurrence began); the first time for one
+    seen once."""
+    return i.get("seen_at") or i.get("detected_at")
+
+
+def first_seen(i: dict):
+    """The first time a finding seen again was ever seen (None when this is its first time)."""
+    a, b = str(i.get("detected_at") or ""), str(seen_at(i) or "")
+    return i.get("detected_at") if a and b and a[:16] != b[:16] else None
 
 
 def unresolved(df: pd.DataFrame) -> pd.DataFrame:

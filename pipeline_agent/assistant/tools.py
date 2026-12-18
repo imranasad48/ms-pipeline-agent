@@ -17,18 +17,30 @@ from ..dashboard.ui import model as M
 from ..dashboard.ui import words as W
 
 
-def _when(t) -> str:
+def _when(t, w) -> str:
+    """A time as the pages say it ("Today, 01:53", "6 December, 20:55"; brief X3, 1.2): the agent
+    is never given a raw timestamp to repeat."""
     x = W.parse_time(t)
-    return x.isoformat(timespec="minutes") if x else ""
+    return W.when(x, w.now) if x else ""
+
+
+def _seen(i: dict, w) -> dict:
+    """When a finding was seen this time, and (for one seen again) when it was first seen."""
+    from ..dashboard.data import first_seen, seen_at
+    out = {"seen": _when(seen_at(i), w)}
+    if first_seen(i):
+        out["first_seen"] = _when(first_seen(i), w)
+        out["times_seen"] = int(i.get("occurrence") or 1)
+    return out
 
 
 def _table(w, t: dict) -> dict:
     from ..dashboard.ui.datapage import table_state
     words, _ = table_state(w, t)
     return {"table": t["table"], "name": t["name"], "state": words, "why": t["why"] or "", "rows": t["rows"],
-            "last_run_started_at": _when((t["run"] or {}).get("started_at")),
+            "last_run_started_at": _when((t["run"] or {}).get("started_at"), w),
             "last_run_state": str((t["run"] or {}).get("state") or ""),
-            "new_rows_loaded_at": _when(t["loaded_at"]), "built_from": [w.source_name(s) for s in t["sources"]],
+            "new_rows_loaded_at": _when(t["loaded_at"], w), "built_from": [w.source_name(s) for s in t["sources"]],
             "source_ids": list(t["sources"]), "checks_at_last_load": {"passed": t["checks"][0], "total": t["checks"][1]},
             "page": f"/data/{quote(t['table'])}"}
 
@@ -93,7 +105,7 @@ def sources(w: M.World) -> dict:
         out.append({"source_id": s["id"], "name": s["name"], "state": s["state"], "cadence": s.get("cadence"),
                     "files_recent": s["files"], "on_time": int(c.get("on time") or 0), "due": due,
                     "late": int(c.get("late") or 0), "missing": int(c.get("missing") or 0),
-                    "last_arrival": _when(s.get("last_arrival")), "tables_built_from_it": [t["name"] for t in w.tables if s["id"] in t["sources"]],
+                    "last_arrival": _when(s.get("last_arrival"), w), "tables_built_from_it": [t["name"] for t in w.tables if s["id"] in t["sources"]],
                     "page": f"/data/in/{quote(s['id'])}"})
     return {"count": len(out), "sources": out, "page": "/data?tab=sources"}
 
@@ -106,11 +118,12 @@ def incidents(w: M.World, state: str = "open", table: str = "", limit: int = 30)
         return {"error": f"no table called {table!r}", "known": [x["table"] for x in w.tables]}
     if t:
         items = [i for i in items if i.get("pipeline_id") == t["pipeline_id"]]
-    items = sorted(items, key=lambda i: str(i.get("detected_at") or ""), reverse=True)
+    from ..dashboard.data import seen_at
+    items = sorted(items, key=lambda i: str(seen_at(i) or ""), reverse=True)
     out = [{"incident_id": i["incident_id"], "what": P.name(i.get("check_id") or ""), "check": i.get("check_id"),
             "table": w.table_name(w.pipeline_table(i.get("pipeline_id") or "")), "source": w.source_name(i.get("source_id") or ""),
             "severity": i.get("severity"), "status": i.get("status"), "resolution": i.get("resolution") or "",
-            "found_at": _when(i.get("detected_at")), "page": f"/evidence/{quote(i['incident_id'])}"}
+            **_seen(i, w), "page": f"/evidence/{quote(i['incident_id'])}"}
            for i in items[:max(1, min(int(limit or 30), 100))]]
     return {"count": len(items), "shown": len(out), "items": out,
             "page": "/incidents" + ("" if state == "open" else "?tab=resolved")}
@@ -127,7 +140,7 @@ def incident(w: M.World, incident_id: str) -> dict:
     return {"incident_id": incident_id, "what": P.name(i.get("check_id") or ""), "check": i.get("check_id"),
             "table": w.table_name(w.pipeline_table(i.get("pipeline_id") or "")), "source": w.source_name(i.get("source_id") or ""),
             "status": i.get("status"), "resolution": i.get("resolution") or "", "severity": i.get("severity"),
-            "found_at": _when(i.get("detected_at")), "period": i.get("period"),
+            **_seen(i, w), "period": i.get("period"),
             "closes_by_itself_when": P.goes_away(i),
             "can_close_with_note": can["close"] is None, "why_not_close": can["close"] or "",
             "can_send_back": can["send_back"] is None, "why_not_send_back": can["send_back"] or "",
@@ -138,7 +151,7 @@ def incident(w: M.World, incident_id: str) -> dict:
 def handled(w: M.World, unseen_only: bool = True) -> dict:
     """What the system handled by itself (Activity › Handled for you), newest first."""
     items = [x for x in w.feed if not unseen_only or not x.get("acknowledged")]
-    return {"count": len(items), "items": [{"key": x["key"], "what": x.get("title"), "at": _when(x.get("at")),
+    return {"count": len(items), "items": [{"key": x["key"], "what": x.get("title"), "at": _when(x.get("at"), w),
                                             "seen": bool(x.get("acknowledged")), "incident_id": x.get("incident_id") or "",
                                             "data_text": {"why": x.get("why") or "", "effect": x.get("effect") or ""}}
                                            for x in items[:40]],
@@ -156,6 +169,27 @@ def proposals(w: M.World) -> dict:
                          "page": f"/review/{quote(p['proposal_id'])}"} for p in waiting[:20]],
             "note": "Approving or rejecting a proposal is done by the person on its review page, never through the assistant.",
             "page": "/proposals"}
+
+
+def review(w: M.World, proposal_id: str) -> dict:
+    """What a proposed change's review page says (brief X3, 1.3), in its words: what was seen, what
+    would change, how it was tested, and the comparison with the table in use. Read only: approving
+    or rejecting is done by the person on that page, never through the assistant."""
+    from ..dashboard.ui.review import review_facts
+    f = review_facts(w, proposal_id)
+    if f is None:
+        waiting = [p["proposal_id"] for p in w.d.get("proposals") or [] if str(p.get("status")) == "READY_FOR_APPROVAL"]
+        return {"error": f"no change waiting for a decision with the id {proposal_id!r}", "waiting": waiting}
+    return {"proposal_id": proposal_id, "kind": "a rule to set rows aside" if f["contain"] else "a fix",
+            "table": f["table"], "what_was_seen": {"found_in": f["found_in"], "period": f["period"], "when": f["seen_when"],
+                                                   "data_text": {"seen": f["seen"]}},
+            "what_would_change": {"purpose": f["purpose"], "changes": list(f["changes"]),
+                                  "rules_it_changes": [{"rule": label, "what": list(x)} for _, label, x in f["rewrites"]],
+                                  "note": "Nothing is changed until the person approves."},
+            "how_it_was_tested": list(f["tested"]),
+            "compared_with_the_table_in_use": list(f["compared"]) or ["The fixed table was not compared with the table in use."],
+            "decision": "Approving or rejecting is done by the person on this page, never through the assistant.",
+            "page": f"/review/{quote(proposal_id)}"}
 
 
 def health(w: M.World, vital: str = "ingestion") -> dict:
@@ -235,6 +269,8 @@ TOOLS = {
     "incident": (incident, "One finding in detail, and whether a person can close it or send it back.", {"incident_id": "string"}),
     "handled": (handled, "What the system handled by itself; unseen_only true (default) or false.", {"unseen_only": "boolean"}),
     "proposals": (proposals, "Proposed changes: waiting for approval and outcomes so far.", {}),
+    "review": (review, "One proposed change, as its review page says it: what was seen, what would change, how it "
+                       "was tested, and the comparison with the table in use. Read only.", {"proposal_id": "string"}),
     "health": (health, "One health question: ingestion, storage, quality or querying.", {"vital": "string"}),
     "business": (business, "The business rules and their open alerts.", {}),
     "policy": (policy, "How each kind of finding is treated, and the choices each kind allows.", {}),

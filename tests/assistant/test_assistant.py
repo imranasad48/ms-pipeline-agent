@@ -92,6 +92,9 @@ def test_every_tool_only_reads_and_none_opens_the_answer_key(asst):
     iid = w.incidents[0]["incident_id"]
     for name, (_, _, spec) in TL.TOOLS.items():
         args = {"incident_id": iid} if "incident_id" in spec else {"table": w.tables[0]["table"]} if name == "table" else {}
+        if "proposal_id" in spec:                                       # nothing waits here: it says so (see below)
+            assert "error" in TL.run(w, name, {"proposal_id": "p-00000000-20260101000000"})
+            continue
         out = TL.run(w, name, args)
         assert isinstance(out, dict) and "error" not in out, (name, out)
         assert "page" in out, name
@@ -415,3 +418,71 @@ def test_an_answer_whose_figures_contradict_the_page_or_each_other_is_cut(asst):
     other = w.tables[1]["name"]
     v = C.vet({"text": f"{other} is behind."}, w, results)               # the page says it is up to date
     assert v["text"] == C.DONT_KNOW
+
+
+# ------------------------------------------------------------------ brief X3, 1.2: seen this time, first seen as history
+def _seen_again(s):
+    """Make one finding of the fixture first seen long ago and seen again now (a new occurrence)."""
+    import sqlite3
+    from pipeline_agent import state as ST
+    paths = Paths.from_workspace(s.ws)
+    store = ST.Store(paths.incidents)
+    iid = store.incidents()[0]["incident_id"]
+    con = sqlite3.connect(paths.incidents)
+    con.execute("UPDATE incidents SET detected_at='2026-01-06T20:55:00' WHERE incident_id=?", (iid,))
+    con.execute("UPDATE events SET at='2026-01-06T20:55:00' WHERE incident_id=?", (iid,))
+    con.commit()
+    con.close()
+    cur = store.incident(iid)
+    store.transition(iid, ST.RESOLVED, "the condition is gone", resolution="condition_gone")
+    store.transition(iid, ST.OPEN, "reopened: the condition returned", occurrence=cur["occurrence"] + 1, resolved_at=None)
+    from pipeline_agent.dashboard import health_data as HD
+    HD.clear_cache()
+    return iid
+
+
+def test_a_finding_seen_again_shows_when_it_was_seen_this_time(asst):
+    s = asst
+    iid = _seen_again(s)
+    w = world(s)
+    i = next(x for x in w.incidents if x["incident_id"] == iid)
+    assert str(i["seen_at"])[:10] == __import__("datetime").date.today().isoformat()
+    out = TL.incident(w, iid)
+    assert out["seen"].startswith("Today, ") and out["first_seen"] == "6 January, 20:55"
+    assert "2026-" not in json.dumps(out)                              # no raw timestamp reaches the agent
+    listed = next(x for x in TL.incidents(w, "all")["items"] if x["incident_id"] == iid)
+    assert listed["seen"].startswith("Today, ")
+    _, html = get(s, f"/incidents?id={iid}", ENG)
+    assert "first seen 6 Jan" in html
+    _, html = get(s, f"/evidence/{iid}")
+    assert "Seen today, " in html and "(first seen 6 January, 20:55)" in html
+
+
+def test_an_answer_with_a_raw_timestamp_is_cut(asst):
+    w = world(asst)
+    v = C.vet({"text": "It was found on 2026-12-06 at 20:55. It is open."}, w, [{"result": '{"a": "2026-12-06T20:55"}'}])
+    assert v["text"] == "It is open." and "raw timestamp" in v["dropped"][0]
+
+
+# ------------------------------------------------------------------ brief X3, 1.3: what a fix changes and how it was tested
+def test_the_review_tool_says_what_the_review_page_says_and_changes_nothing(asst):
+    from tests.dashboard.test_ui import _ready, rename, visible
+    from tests.healing.test_redefined import alias_and_redefine_agent
+    s = asst
+    s.agent = alias_and_redefine_agent
+    rename(s.rides())
+    s.detect()
+    s.work()
+    p = _ready(s)
+    w = world(s)
+    before = _digest(s.root)
+    out = TL.run(w, "review", {"proposal_id": p["proposal_id"]})
+    assert _digest(s.root) == before and out["page"] == f"/review/{p['proposal_id']}"
+    page = visible(get(s, f"/review/{p['proposal_id']}")[1])
+    for line in (out["what_would_change"]["purpose"], *out["what_would_change"]["changes"], *out["how_it_was_tested"],
+                 *out["compared_with_the_table_in_use"]):
+        assert line in page, line                                       # the page's own words, nothing else
+    assert out["what_would_change"]["rules_it_changes"] and "never through the assistant" in out["decision"]
+    assert any("rows" in x for x in out["compared_with_the_table_in_use"])
+    with pytest.raises(A.Refused):                                      # it still never approves
+        A.check(w, "approve_proposal", {"proposal_id": p["proposal_id"]})
