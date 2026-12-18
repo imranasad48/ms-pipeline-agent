@@ -70,7 +70,9 @@ def cmd_init(a) -> int:
         extra = {"setup": {"pending": True}}
     ws = W.init(a.path, data, name=a.name, timezone=a.timezone, user=a.user,
                 restricted_files=a.restricted or [], extra=extra)
-    print(f"workspace {ws.name} created at {ws.root}")
+    from . import workspaces as WL
+    WL.add(ws.root, ws.name)                       # the workspace menu offers it (D11)
+    print(f"workspace {ws.name} created at {ws.root}  (on the list: pa workspaces list)")
     print(f"  data_root  {ws.data_root}" if extra is None else "  data_root  not set yet: the setup conversation asks for it")
     print(f"  timezone   {ws.timezone}   restricted_files {list(ws.restricted_files) or 'none'}")
     print(f"next: cd {ws.root} && pa up" + ("" if extra is None else f", then open http://localhost:{ws.dashboard_port}/"))
@@ -89,6 +91,8 @@ def cmd_up(a) -> int:
     if getattr(a, "service_only", False):          # the detached child: Airflow is already up
         return run_service(ws, a.port, log=_stamped)
     print(f"workspace {ws.name}: {ws.root}")
+    from . import workspaces as WL
+    WL.add(ws.root, ws.name)                       # a workspace made before the list existed joins it
     running = service_state(ws)
     if running:
         why = service_unanswered(ws)
@@ -118,24 +122,60 @@ def cmd_up(a) -> int:
         print(f"pipelines: {len(dags)} in {ws.pipelines}  (enable with: pa pipelines enable --all)")
     if not a.detach:
         return run_service(ws, a.port)
-    import subprocess
-    ws.service_log.parent.mkdir(parents=True, exist_ok=True)
-    argv = [sys.executable, "-m", "pipeline_agent", "--workspace", str(ws.root), "up", "--service-only"]
-    if a.port:
-        argv += ["--port", str(a.port)]
-    env = {**os.environ, "PYTHONUNBUFFERED": "1",
-           "PYTHONPATH": str(Path(__file__).resolve().parent.parent)
-                         + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
-    with open(ws.service_log, "a") as out:
-        proc = subprocess.Popen(argv, cwd=str(ws.root), stdin=subprocess.DEVNULL, stdout=out,
-                                stderr=subprocess.STDOUT, env=env, start_new_session=True)
-    st = wait_for_service(ws, proc.pid, timeout=90)
+    proc, st = start_service_detached(ws, a.port)
     if st is None:
         print(f"the service did not come up; see {ws.service_log}")
         return 1
     print(f"service: running in the background  pid {proc.pid}  http://localhost:{st['port']}")
     print(f"         pid file {ws.service_file}   log {ws.service_log}")
     print("         `pa status` shows each part; `pa down` stops everything")
+    return 0
+
+
+def start_service_detached(ws, port: int | None = None, timeout: float = 90):
+    """Start the service in the background, as `pa up --detach` does once Airflow is up (also the
+    switcher's last step). (process, its status once it answers, or None)."""
+    import subprocess
+    from .service import wait_for_service
+    ws.service_log.parent.mkdir(parents=True, exist_ok=True)
+    argv = [sys.executable, "-m", "pipeline_agent", "--workspace", str(ws.root), "up", "--service-only"]
+    if port:
+        argv += ["--port", str(port)]
+    env = {**os.environ, "PYTHONUNBUFFERED": "1",
+           "PYTHONPATH": str(Path(__file__).resolve().parent.parent)
+                         + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
+    env.pop("PA_WORKSPACE", None)                  # the workspace is the one named, never an inherited one
+    with open(ws.service_log, "a") as out:
+        proc = subprocess.Popen(argv, cwd=str(ws.root), stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    return proc, wait_for_service(ws, proc.pid, timeout=timeout)
+
+
+def cmd_workspaces(a) -> int:
+    """The workspaces on this computer (D11): the list the dashboard's workspace menu offers."""
+    from . import workspaces as WL
+    if a.action == "add":
+        if not a.path:
+            print("pa workspaces add <folder>")
+            return 2
+        ws = W.load(a.path)
+        WL.add(ws.root, ws.name)
+        print(f"added {ws.name}: {ws.root}")
+        return 0
+    if a.action == "remove":
+        if not a.path:
+            print("pa workspaces remove <folder>")
+            return 2
+        ok = WL.remove(str(a.path))
+        print("taken off the list (its folder is untouched)" if ok else "not on the list")
+        return 0 if ok else 1
+    items = WL.listed()
+    print(f"list: {WL.list_file()}")
+    if not items:
+        print("no workspaces yet: pa init <folder> makes one")
+        return 0
+    for x in items:
+        print(f"  {x['name']:<24} {x['state']:<8} {x['sub']:<32} {x['root']}")
     return 0
 
 
@@ -1148,6 +1188,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--service-only", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_up)
     sub.add_parser("down", help="stop the service and Airflow").set_defaults(fn=cmd_down)
+    p = sub.add_parser("workspaces", help="the workspaces on this computer: list / add / remove (the workspace menu)")
+    p.add_argument("action", choices=["list", "add", "remove"], nargs="?", default="list")
+    p.add_argument("path", nargs="?", type=Path, help="add / remove: the workspace folder")
+    p.set_defaults(fn=cmd_workspaces)
     sub.add_parser("status", help="each part, the job queue, the clock").set_defaults(fn=cmd_status)
     p = sub.add_parser("clock", help="the time schedule checks judge against (wall clock, or a replay time)")
     p.add_argument("action", choices=["show", "set", "advance", "live"], nargs="?", default="show")

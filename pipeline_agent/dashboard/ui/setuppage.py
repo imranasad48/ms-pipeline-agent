@@ -44,7 +44,8 @@ def _shell(title: str, sub: str, body: str, doc: dict, eng: bool, flash: str, er
     """The setup conversation in the one layout (kit.shell): its steps under the heading."""
     from ..render import REFRESH_JS
     from . import kit as K
-    inner = (f'<div id="live-region" style="display:contents">{K.head(title, sub, _pills(doc["step"], busy))}{body}</div>'
+    back = K.btn("Back to Home", "/", ghost=True, sm=True) if home else ""   # a workspace with tables already
+    inner = (f'<div id="live-region" style="display:contents">{K.head(title, sub, _pills(doc["step"], busy) + back)}{body}</div>'
              '<p class="faint" style="font-size:12.5px">Nothing is built or changed until you confirm it. Every answer is '
              'written into the record of decisions.<span id="generated-at" hidden></span></p>')
     return K.shell("Set up your data", "settings", inner, eng, K.Ctx.light(None, "/setup"), crumb=[("Settings", "/settings")],

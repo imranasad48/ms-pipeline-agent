@@ -34,6 +34,7 @@ ever waits for the airflow CLI.
 from __future__ import annotations
 
 import http.server
+import json
 from pathlib import Path
 import re
 import urllib.parse
@@ -196,6 +197,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(303, b"", headers=[("Location", back), ("Set-Cookie", UF.cookie_for(on))])
             from .ui import frame as UF, serve as UI
             eng = UF.engineer_on(self.headers.get("Cookie"))
+            if url.path in ("/switching", "/switch/status", "/workspaces/add"):    # D11
+                return self._switch_get(url.path, q, eng)
             if url.path.startswith("/classic/"):     # the older technical pages, unlinked, as tools read them
                 url = url._replace(path=url.path[len("/classic"):])     # (the demo sweep: evaluation/sweep.py)
             try:
@@ -267,6 +270,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._gen_post(form)
             if self.path == "/health/query":
                 return self._query(form)
+            if self.path in ("/switch", "/workspaces/add"):
+                return self._switch_post(form)
             if self.path == "/load-anyway":
                 iid = (form.get("incident_id") or [""])[0].strip()
                 if (form.get("confirm") or [""])[0] != "load":
@@ -344,6 +349,70 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     from ..setup.flow import Setup
                     _setup_box["flow"] = Setup(WS.load(root), jobs=jobs)
             return _setup_box["flow"]
+
+        def _switch_get(self, path: str, q: dict, eng: bool):
+            """D11: the switching progress (this service answers until it is stopped), Add workspace."""
+            from .. import switcher as SW
+            from .ui import switchpage
+            if path == "/switch/status":
+                body = json.dumps(switchpage.status(SW.read(), "service", str(paths.root.resolve()) if paths.root else ""))
+                return self._send(200, body.encode(), "application/json; charset=utf-8")
+            if path == "/switching":
+                doc = SW.read()
+                if not doc:
+                    return self._send(303, b"", headers=[("Location", "/")])
+                return self._send(200, switchpage.render(doc).encode())
+            from .ui import serve as UI
+            page = UI.add_workspace_page(paths, eng, (q.get("msg") or [""])[0], "err" in q)
+            return self._send(200, page.encode())
+
+        def _switch_post(self, form: dict):
+            """Switch to a workspace on the list, or make a new one and switch to it (its Home is the
+            setup conversation). Only the running service switches: it is the one being stopped."""
+            from .. import switcher as SW, workspaces as WL, workspace as WS
+
+            def f(k):
+                return (form.get(k) or [""])[0].strip()
+            back = "/workspaces/add" if self.path == "/workspaces/add" else "/"
+
+            def refuse(msg):
+                q = urllib.parse.urlencode({"msg": msg, "err": "1"})
+                return self._send(303, b"", headers=[("Location", f"{back}?{q}")])
+            if service is None or paths.root is None:
+                return refuse("Switching needs the running service (pa up). From a terminal: pa down here, "
+                              "then pa up --detach in the other workspace's folder.")
+            if SW.busy():
+                return self._send(303, b"", headers=[("Location", "/switching")])
+            if self.path == "/switch":
+                entry = WL.find(f("to"))
+                if entry is None:
+                    return refuse("That workspace is not on the list (pa workspaces list).")
+                target = entry["root"]
+            else:
+                name = f("name")
+                slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:40]
+                if not slug or not slug[0].isalpha():
+                    return refuse("Give the workspace a name that starts with a letter.")
+                folder = Path(f("folder")).expanduser() if f("folder") else paths.root.resolve().parent / slug
+                if not folder.is_absolute():
+                    return refuse("The folder must be a full path, like /Users/you/workspaces/sales.")
+                if folder.exists() and any(folder.iterdir()):
+                    return refuse(f"{folder} already exists and is not empty. Choose another folder.")
+                try:
+                    cur = WS.load(paths.root)
+                    data = folder / "data"
+                    data.mkdir(parents=True, exist_ok=True)
+                    ws = WS.init(folder, data, name=slug, timezone=cur.timezone, user=cur.user,
+                                 extra={"setup": {"pending": True}})
+                except (Exception, SystemExit) as ex:                 # noqa: BLE001
+                    return refuse(f"The workspace was not made: {ex}")
+                WL.add(ws.root, ws.name)
+                target = str(ws.root)
+            try:
+                SW.start(paths.root, target, self.server.server_address[1])
+            except (Exception, SystemExit) as ex:                     # noqa: BLE001
+                return refuse(f"Not switched: {ex}")
+            return self._send(303, b"", headers=[("Location", "/switching")])
 
         def _setup_get(self, path: str, q: dict, eng: bool):
             """The setup page; and Home of a workspace with no pipelines is the setup conversation."""

@@ -142,7 +142,7 @@ def test_every_link_on_the_pages_resolves(system):
             seen.add(href.replace("&amp;", "&"))
     assert any(h.startswith("/health/files") for h in seen) and any(h.startswith("/health/runs") for h in seen)
     for href in sorted(seen):
-        if href.startswith(("/new", "/jobs", "/setup", "/switch", "/view", "/static")):
+        if href.startswith(("/new", "/jobs", "/setup", "/switch", "/workspaces", "/view", "/static")):
             continue          # the generation pages need the job manager; the frame's own addresses are the server's
         u = urllib.parse.urlparse(href)
         from pipeline_agent.dashboard.ui import serve as UI

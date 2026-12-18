@@ -139,7 +139,7 @@ class Ctx:
             nxt = max(0, (checked + dt.timedelta(minutes=float(det["interval_minutes"])) - dt.datetime.now()).total_seconds())
         try:
             from ... import workspaces as WL
-            others = WL.listed()
+            others = WL.listed(getattr(ws, "root", None))
         except Exception:                                   # noqa: BLE001
             others = []
         return cls(name=name, storage=storage, tables=len(getattr(w, "tables", []) or []), needs=len(w.needs),
@@ -192,19 +192,23 @@ def _switcher(ctx: Ctx) -> str:
     items = [f'<div class="it on"><span class="av ws-av">{e(initials(ctx.name))}</span><div class="grow">'
              f'<div style="font-weight:600">{e(ctx.name)}</div><div class="faint" style="font-size:12px">{e(sub)}</div></div>'
              f'<span class="st ok"><span class="dot ok"></span>Running</span></div>']
-    for o in ctx.workspaces:
+    for o in ctx.workspaces:                   # switching stops this one and starts that one (switcher.py)
         if o.get("current"):
             continue
-        items.append(f'<a class="it" href="/switch?to={e(o["key"])}" style="color:inherit;text-decoration:none">'
-                     f'<span class="av ws-av off">{e(initials(o["name"]))}</span><div class="grow">'
-                     f'<div style="font-weight:600">{e(o["name"])}</div><div class="faint" style="font-size:12px">'
-                     f'{e(o.get("sub") or "")}</div></div><span class="st mut"><span class="dot"></span>'
-                     f'{e(o.get("state") or "Stopped")}</span></a>')
+        inner = (f'<span class="av ws-av off">{e(initials(o["name"]))}</span><div class="grow">'
+                 f'<div style="font-weight:600">{e(o["name"])}</div><div class="faint" style="font-size:12px">'
+                 f'{e(o.get("sub") or "")}</div></div><span class="st {"warn" if o.get("state") == "Missing" else "mut"}">'
+                 f'<span class="dot"></span>{e(o.get("state") or "Stopped")}</span>')
+        if o.get("state") == "Missing":
+            items.append(f'<div class="it" title="{e(o.get("root") or "")}">{inner}</div>')
+        else:
+            items.append(f'<form method="post" action="/switch" class="it-form"><input type="hidden" name="to" value="{e(o["key"])}">'
+                         f'<button class="it" type="submit" title="Switch to {e(o["name"])}">{inner}</button></form>')
     pop = ('<div class="pop" role="menu"><div class="ttl">Workspaces</div>' + "".join(items) + '<div class="sepr"></div>'
-           f'<a class="it" href="/setup?add=1" style="color:inherit;text-decoration:none">{icon("plus")}'
+           f'<a class="it" href="/workspaces/add" style="color:inherit;text-decoration:none">{icon("plus")}'
            '<div style="font-weight:550">Add workspace</div></a>'
            '<div class="faint" style="font-size:12px;padding:4px 10px 8px">One workspace runs at a time on this computer. '
-           'Switching takes a few minutes.</div></div>')
+           'Switching takes about a minute.</div></div>')
     button = (f'<button class="ws" type="button" data-switch aria-haspopup="menu"><span class="av">{e(initials(ctx.name))}</span>'
               f'<span><div class="nm">{e(ctx.name)}</div><div class="sub">{e(sub)}</div></span>{icon("updown")}</button>')
     return button, pop

@@ -156,3 +156,26 @@ def dress(page: str, eng: bool, here: str) -> str:
     if a < 0 or b < a:
         return page
     return page[:a] + U.topbar("", eng, here) + page[b + len(TOPBAR_CLOSE):]
+
+
+def add_workspace_page(paths, eng: bool, msg: str = "", err: bool = False) -> str:
+    """D11: a new workspace. It is made like `pa init` (no data yet), put on the list, and switched
+    to; its Home is the setup conversation, which asks for the data and the storage."""
+    from html import escape as e
+    from pathlib import Path
+    here = Path(paths.root).resolve().parent if getattr(paths, "root", None) else Path.home()
+    body = (K.head("Add a workspace", "A workspace is one set of data with its own tables, checks and history.")
+            + K.card("New workspace", '<div class="bd vstack" style="gap:14px;max-width:640px">'
+                     + K.note("Only one workspace runs at a time on this computer. When you add this one, the one running now "
+                              "is stopped (it keeps its data and its history) and the new one opens on the setup conversation, "
+                              "which asks where its data is and where its tables go. This takes about a minute.")
+                     + '<form method="post" action="/workspaces/add" class="vstack" style="gap:14px">'
+                       '<label class="lbl">Name<input class="in" type="text" name="name" required maxlength="40" '
+                       'placeholder="e.g. Retail sales" autocomplete="off"></label>'
+                       f'<label class="lbl">Folder <span class="faint" style="font-weight:400">(leave empty for a new folder in '
+                       f'{W.scrub(str(here))})</span><input class="in mono" type="text" name="folder" placeholder="{e(str(here))}/…" '
+                       'autocomplete="off"></label>'
+                       '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Add it and switch to it</button>'
+                       '<a class="btn ghost" href="/">Cancel</a></div></form></div>'))
+    ctx = K.Ctx.light(paths, "/workspaces/add")
+    return K.shell("Add a workspace", "", body, eng, ctx, crumb=[("Workspaces", None)], flash=W.scrub(msg), flash_error=err)

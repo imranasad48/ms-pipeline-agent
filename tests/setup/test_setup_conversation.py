@@ -110,8 +110,9 @@ def test_the_whole_conversation_from_an_empty_workspace_to_loaded_tables(fresh):
     assert (s.ws.contracts / "trips.yaml").is_file() and (s.ws.pipelines / "trips" / "models" / "trips.sql").is_file()
     text = plain(s.get("/setup"))
     assert "Built and loaded" in text and "Open Home" in text
-    home = plain(s.get("/"))                                       # Home now, with the names the person confirmed
-    assert "Tell me about your data" not in home and "Rides" in home
+    home = plain(s.get("/"))                                       # Home now, no longer the conversation
+    assert "Tell me about your data" not in home and "Rides" in plain(s.get("/data"))   # the names confirmed
+    # (Home lists only the tables that need a look since brief X1; every table is on Data)
     data = plain(s.get("/data/trips"))
     assert "Ride number" in data and "Every ride with the size of the dock it started from." in data
     names = N.load(s.ws.contracts)
@@ -334,7 +335,7 @@ def test_every_answer_and_confirmation_is_in_the_decision_record(fresh):
         < min(i for i, t in enumerate(told) if t[1] == "applied")   # confirmed first, applied after
     described = next(r for r in rec if r["what"] == "Described the business")
     assert "We rent out bikes" in described["value"]
-    gov = plain(s.get("/governance"))
+    gov = plain(s.get("/governance?tab=record"))                   # Governance › Record (brief X1)
     assert "Setup, build: Confirmed: build these tables with these decisions" in gov
     assert "Setup, explain: Corrected what was understood about Ride ledger: call it Trip book" in gov
 
@@ -431,7 +432,8 @@ def test_start_again_from_settings_offers_only_what_no_table_reads_yet(fresh):
     assert "4 sources found, 2 more already in use" in text
     s.post("/setup/data", path=str(s.tmp))
     assert "already builds tables from its folder" in s.flash()
-    assert "Rides" in plain(s.get("/"))                            # Home stays Home
+    home = plain(s.get("/"))                                       # Home stays Home
+    assert "Your data" in home and "Add more of your data" not in home
 
 
 # ------------------------------------------------------------------ words only
@@ -449,7 +451,7 @@ def test_the_names_the_setup_saves_never_change_the_data(fresh):
     assert after[0] == before[0]
     changed = {k for k in set(before[1]) | set(after[1]) if before[1].get(k) != after[1].get(k)}
     assert changed <= {"contracts/shared/names.yaml", "contracts/shared/names.log.jsonl"}, changed
-    assert "Something else entirely" in plain(s.get("/"))
+    assert "Something else entirely" in plain(s.get("/data"))
 
 
 def test_a_column_the_reader_delivers_under_a_normalised_header_keeps_its_name():
