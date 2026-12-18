@@ -143,6 +143,16 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
     if p == "/settings":
         from . import settingspage
         return 200, settingspage.render(world(), eng, flash, err, runtime, query), html
+    if p == "/dashboards":                              # brief X3, stage 3
+        from . import dashboardspage as DP
+        return 200, DP.render(world(), eng, flash, err, runtime), html
+    if p == "/dashboards/ask":
+        from . import dashboardspage as DP
+        return 200, DP.render_ask(world(), eng, query, flash, err, runtime), html
+    if p.startswith("/dashboards/") and p.count("/") == 2:
+        from . import dashboardspage as DP
+        return page(DP.render_one(world(), unquote(p[len("/dashboards/"):]), eng, flash, err, runtime),
+                    "There is no dashboard with this address.")
     if p.startswith("/review/"):
         from . import review
         return page(review.render_review(world(), unquote(p[len("/review/"):]), eng, generating), "There is no such change to review.")

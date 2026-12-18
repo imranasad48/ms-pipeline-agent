@@ -42,6 +42,8 @@ document.addEventListener('change',function(ev){var f=ev.target.closest('form[da
 document.addEventListener('input',function(ev){var f=ev.target.closest('form[data-filter]');
   if(f&&ev.target.type==='search'){clearTimeout(timer);timer=setTimeout(function(){filt(f)},250)}});
 document.addEventListener('submit',function(ev){var f=ev.target.closest('form[data-filter]');if(f){ev.preventDefault();filt(f)}});
+// a button that removes or discards something asks first (the page still works without it)
+document.addEventListener('submit',function(ev){var b=ev.submitter;if(b&&b.hasAttribute('data-confirm')&&!confirm(b.getAttribute('data-confirm')))ev.preventDefault()});
 function sortBy(th){
   var table=th.closest('table'),tb=q('tbody',table),i=Array.prototype.indexOf.call(th.parentNode.children,th);
   var dir=th.getAttribute('data-dir')==='asc'?'desc':'asc';qa('th',table).forEach(function(x){x.removeAttribute('data-dir')});th.setAttribute('data-dir',dir);

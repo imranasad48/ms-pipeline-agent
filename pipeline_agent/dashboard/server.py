@@ -288,6 +288,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._notify_post(form)
             if self.path == "/settings/people":
                 return self._people_post(form)
+            if self.path == "/dashboards/ask" or re.fullmatch(r"/dashboards/[a-z0-9-]{1,60}/(accept|discard|remove)", self.path):
+                return self._dashboards_post(form)
             if self.path.startswith("/setup/"):
                 return self._setup_post(form)
             if jobs is not None and (self.path == "/generate" or _JOB.match(self.path) or _ORCH.match(self.path)):
@@ -616,6 +618,38 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
         def _json(self, code: int, doc: dict):
             return self._send(code, json.dumps(doc, default=str).encode(), "application/json")
+
+        def _dashboards_post(self, form: dict):
+            """Dashboards (brief X3): ask for one (the agent drafts it in the background), or a person's
+            decision on one: accept, discard, remove. Each decision is recorded under the person's name."""
+            from ..dashboards import agent as DA
+            root = Path(paths.root or Path(paths.manifests).parent)
+            who = settings.actor or (service.ws.user if service is not None else "")
+            if self.path == "/dashboards/ask":
+                q = " ".join((self._form.get("q") or [""])[0].split())
+                change = (self._form.get("change") or [""])[0].strip() or None
+                why = DA.start_draft(root, q, who, replaces=change, origin="page")
+                if why:
+                    back = "/dashboards/ask" + (f"?change={urllib.parse.quote(change)}" if change else "")
+                    return self._redirect(why, True, to=back)
+                return self._redirect("Your dashboard is being drafted. It appears here in a few minutes; "
+                                      "nothing is shown in Grafana until you accept it.", to="/dashboards")
+            did, action = self.path.split("/")[2], self.path.split("/")[3]
+            try:
+                if action == "accept":
+                    doc = DA.accept(root, did, who)
+                    return self._redirect(f"“{doc['title']}” is live. It appears in Grafana within a few seconds.",
+                                          to=f"/dashboards/{doc['id']}")
+                if action == "discard":
+                    DA.discard(root, did, who)
+                    return self._redirect("The draft is discarded. Nothing was shown in Grafana.", to="/dashboards")
+                DA.remove(root, did, who)
+                return self._redirect("The dashboard is removed from Grafana. Copies you saved there yourself stay.",
+                                      to="/dashboards")
+            except DA.DraftError as ex:
+                return self._redirect(str(ex), True, to="/dashboards")
+            except Exception as ex:                                   # noqa: BLE001
+                return self._redirect(f"Not done: {type(ex).__name__}: {str(ex)[:200]}", True, to="/dashboards")
 
         def _people_post(self, form: dict):
             """The owner's name (Settings > People, brief X3, 1.5): validated, written to workspace.yaml,

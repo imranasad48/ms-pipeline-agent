@@ -84,6 +84,20 @@ def record(w: M.World) -> list:
                         "who": f"through the assistant, by {h['who'] or 'unknown'}"})
     except Exception:                                                  # noqa: BLE001
         pass
+    try:                                                               # brief X3: dashboards
+        from ...dashboards import definition as DD
+        said = {"accepted": ("Accepted", "Dashboard accepted: it is shown in Grafana"),
+                "changed": ("Changed", "Dashboard changed in Grafana"),
+                "removed": ("Removed", "Dashboard removed from Grafana"),
+                "discarded": ("Discarded", "Dashboard draft discarded")}
+        for h in DD.read_record(w.root, 1000):
+            if h.get("kind") in said:
+                word, what = said[h["kind"]]
+                out.append({"at": h.get("at"), "what": f"{what}: {W.scrub(str(h.get('title') or ''))[:200]}",
+                            "decision": word, "who": str(h.get("by") or ""),
+                            "href": f"/dashboards/{h['dashboard']}" if h["kind"] in ("accepted", "changed") else ""})
+    except Exception:                                                  # noqa: BLE001
+        pass
     out = [x for x in out if W.parse_time(x["at"]) is not None]
     out.sort(key=lambda x: W.parse_time(x["at"]), reverse=True)
     return out

@@ -144,8 +144,36 @@ def people_section(w: M.World, eng: bool) -> str:
 
 
 def viz_section(w: M.World, eng: bool) -> str:
-    return K.card("Where your dashboards are made", K.empty("No dashboard tool is connected yet.",
-                                                             "When one is, it will read the ready-to-use tables only."))
+    """Grafana, where dashboards are shown (brief X3): its state, how dashboards are made, and the
+    note about a person's own copies."""
+    from ...dashboards import checks as CK
+    from ...dashboards import definition as DD
+    from ...dashboards import grafana as GF
+    g = GF.state_cached(w.ws)
+    live = [d for d in DD.all_(w.root) if d.get("status") == "live"]
+    drafts = [d for d in DD.all_(w.root) if d.get("status") == "draft"]
+    if not g["enabled"]:
+        state = K.row("Grafana", "switched off in this workspace's settings (grafana: enabled: false)", K.status("Off", "mut"))
+    else:
+        state = K.row("Grafana", f"on this computer only, at {g['url']}" + (f" · version {g['version']}" if g["version"] else ""),
+                      K.status("Running" if g["up"] else "Not running", "ok" if g["up"] else "mut"))
+    rows = [state,
+            K.row("Dashboards in Grafana", f"{W.count(len(live), 'dashboard')} in the folder “{GF.FOLDER}”"
+                  + (f"; {W.count(len(drafts), 'draft')} waiting for you" if drafts else ""),
+                  f'<a class="btn sm ghost" href="/dashboards">Dashboards</a>'),
+            K.row("Sign-in", "Grafana has no sign-in. Anyone who can use this computer can open it and change what they "
+                             "see there. It cannot be reached from another computer.", K.status("None", "mut"))]
+    opener = (f'<a class="btn" href="{e(g["url"])}" target="_blank" rel="noopener">Open Grafana</a>' if g["up"] else "")
+    how = K.card("How dashboards are made", '<div class="bd prose">'
+                 "<p>You say in your own words what you want to see (Dashboards › Ask for a dashboard). An AI assistant "
+                 "picks the charts from your ready-to-use tables. It never writes the query behind a chart: fixed rules "
+                 f"write it, and every chart must pass {len(CK.CHECKS)} checks before you see it, among them that its "
+                 "numbers add up. A chart that fails is left out, with the reason.</p>"
+                 "<p>You see a draft first. Nothing appears in Grafana until you accept it.</p>"
+                 "<p><b>Your own versions:</b> if you change a dashboard inside Grafana, keep it with “Save as”. The "
+                 "system never touches your copy. The system's own dashboards change only when you accept a change "
+                 "in this app.</p></div>", hid="how")
+    return K.card("Where your dashboards are shown", K.rows(rows), right=opener, hid="grafana") + how
 
 
 def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, runtime: dict | None = None,

@@ -42,6 +42,8 @@ ICONS = {
     "home": '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/>',
     "data": '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 9.5h17M9 9.5v10"/>',
     "health": '<path d="M3 12h4l2.5-6 4 12 2.5-6h5"/>',
+    "dashboards": '<rect x="3.5" y="3.5" width="7.5" height="9" rx="1.5"/><rect x="13" y="3.5" width="7.5" height="5" rx="1.5"/>'
+                  '<rect x="3.5" y="14.5" width="7.5" height="6" rx="1.5"/><rect x="13" y="10.5" width="7.5" height="10" rx="1.5"/>',
     "activity": '<path d="M8 6.5h12M8 12h12M8 17.5h12"/><circle cx="4" cy="6.5" r=".6"/><circle cx="4" cy="12" r=".6"/>'
                 '<circle cx="4" cy="17.5" r=".6"/>',
     "governance": '<path d="M12 3.5 5 6v5.5c0 4.3 2.9 7.4 7 9 4.1-1.6 7-4.7 7-9V6z"/><path d="m9.2 12 2 2 3.6-3.8"/>',
@@ -90,7 +92,7 @@ WORD = '<span class="word">dat<b>A</b>utonomic</span>'
 
 # ------------------------------------------------------------------ the two menus
 EVERYDAY = (("home", "Home", "/"), ("data", "Data", "/data"), ("health", "Health", "/health"),
-            ("activity", "Activity", "/activity"), ("governance", "Governance", "/governance"),
+            ("dashboards", "Dashboards", "/dashboards"), ("activity", "Activity", "/activity"), ("governance", "Governance", "/governance"),
             ("settings", "Settings", "/settings"))
 ENGINEER = (("overview", "Overview", "/overview"), ("pipelines", "Pipelines", "/pipelines"),
             ("incidents", "Incidents", "/incidents"), ("proposals", "Proposals", "/proposals"),

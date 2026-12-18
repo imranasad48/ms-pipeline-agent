@@ -620,3 +620,25 @@ pre.prompt{margin:0;padding:10px 12px;border-left:3px solid var(--line-2);backgr
 .asst .a p{margin:0} .asst .a ul.asl{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
 /* the general .box (line 422) stacks its contents; the text box and its send button sit in one row */
 .asst .af .box{flex-direction:row} .asst .af textarea{padding:4px 0;min-width:0}
+
+/* Dashboards (brief X3, stage 3): the list, the ask page, the draft review. No chart is drawn here. */
+.need.low .bar{background:var(--line)}
+.row.dash{align-items:flex-start;gap:14px}
+.row.dash .ttl a{color:inherit;text-decoration:none}
+.row.dash .ttl a:hover{text-decoration:underline}
+.row.dash .end{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.row.dash .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.row.dash .sub{overflow-wrap:anywhere}
+.chartdef .ticks{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
+.chartdef .ticks li{display:flex;gap:6px;align-items:baseline}
+.chartdef .ticks li svg{flex:none;width:15px;height:15px;position:relative;top:2px}
+.chartdef .ticks li.ok svg{color:var(--ok)}
+.chartdef .ticks li.bad svg{color:var(--bad)}
+.eng-q summary{cursor:pointer;font-size:13px;color:var(--muted)}
+.eng-q pre.code,#dash-eng pre.code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:var(--bg-2,var(--surface));padding:10px;border-radius:8px;margin:8px 0}
+.sugg .chip{white-space:normal;text-align:left}
+@media (max-width:700px){
+  .row.dash{flex-direction:column}
+  .row.dash .end{align-items:flex-start;width:100%}
+  .row.dash .acts{justify-content:flex-start}
+}

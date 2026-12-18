@@ -14,7 +14,7 @@ COOKIE = "pa_engineer"
 
 # the menu a person sees: (key, label, address)
 MENU = (("home", "Home", "/"), ("data", "Data", "/data"), ("health", "Health", "/health"),
-        ("activity", "Activity", "/activity"), ("governance", "Governance", "/governance"),
+        ("dashboards", "Dashboards", "/dashboards"), ("activity", "Activity", "/activity"), ("governance", "Governance", "/governance"),
         ("settings", "Settings", "/settings"))
 
 # today's technical pages, reached in the engineer view: (key of layout.NAV or its own, label, address)
