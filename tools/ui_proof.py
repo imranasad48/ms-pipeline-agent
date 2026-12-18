@@ -55,6 +55,9 @@ FIXED = [
     ("e-rules-audit-provenance", "/rules?tab=audit&s=provenance", True, ""),
     ("e-rules-audit-guarantees", "/rules?tab=audit&s=guarantees", True, ""),
     ("e-rules-audit-trail", "/rules?tab=audit&s=trail", True, ""),
+    # brief X3: dashboards
+    ("dashboards", "/dashboards", False, ""), ("dashboards-ask", "/dashboards/ask", False, ""),
+    ("e-system-dashboards", "/system?tab=dashboards", True, ""),
 ]
 
 CHECK_JS = r"""() => {
@@ -98,7 +101,8 @@ def detail_pages(base: str) -> list:
             ("review", "/proposals?tab=history", r'href="(/review/[^"?]+)"', True, ""),
             ("e-pipeline-detail", "/pipelines", r'href="(/pipeline/[^"?]+)"', True, ""),
             ("e-evidence", "/incidents?tab=resolved", r'href="(/evidence/[^"?]+)"', True, ""),
-            ("e-review", "/proposals?tab=history", r'href="(/review/[^"?]+)"', True, "")]
+            ("e-review", "/proposals?tab=history", r'href="(/review/[^"?]+)"', True, ""),
+            ("dashboard-detail", "/dashboards", r'href="(/dashboards/(?!ask)[a-z0-9-]+)"', False, "")]
     for name, src, rx, eng, ref in pick:
         try:
             m = re.search(rx, get(src, eng))

@@ -106,7 +106,7 @@ def confirm(paths, form: dict, who: str, service=None, jobs=None) -> dict:
     HD.clear_cache()                                    # the next page says what is true after this
     R.write(paths.root, {"conv": conv, "type": "confirmed", "card_id": card_id, "by": who, "kind": card["kind"],
                          "args": card["args"], "title": card["title"], "result": result})
-    if card["kind"] == "build_pipeline":
+    if card["kind"] in A.OPENS_A_PAGE:
         return {"c": conv, "go": card["link"]}
     return {"c": conv, "html": body(paths, conv)}
 

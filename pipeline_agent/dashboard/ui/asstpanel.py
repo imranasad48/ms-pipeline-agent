@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from . import kit as K
 from .kit import e, h
+from ...assistant import actions as A
 
 HINT = "It answers from your data and prepares actions for you to confirm. It never approves a fix for you."
 
@@ -81,7 +82,7 @@ def _card(conv: str, c: dict, done: dict | None, dismissed: bool) -> str:
                 f'<input type="hidden" name="c" value="{e(conv)}"><input type="hidden" name="card" value="{e(c["card_id"])}">'
                 f'<button class="btn sm primary" type="submit" name="do" value="confirm">{h(c.get("confirm") or "Confirm")}</button>'
                 f'<button class="btn sm ghost" type="submit" name="do" value="dismiss">Not now</button>'
-                + (f'<a class="btn sm ghost" href="{e(c["link"])}">Open its page</a>' if c.get("link") and c["kind"] != "build_pipeline" else "")
+                + (f'<a class="btn sm ghost" href="{e(c["link"])}">Open its page</a>' if c.get("link") and c["kind"] not in A.OPENS_A_PAGE else "")
                 + '</form>')
     return f'<div class="acard" id="card-{e(c["card_id"])}"><div class="t">{h(c.get("title") or "")}</div>{kv}{tail}</div>'
 

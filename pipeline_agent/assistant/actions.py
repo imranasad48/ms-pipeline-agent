@@ -22,7 +22,9 @@ ACTIONS = {
     "change_treatment": "Change how one kind of finding is treated",
     "close_rule_alerts": "Close a business rule's open alerts",
     "run_pipeline": "Run a pipeline now",
+    "make_dashboard": "Make or change a dashboard (opens the request, filled in; you send it, and you accept the draft)",
 }
+OPENS_A_PAGE = ("build_pipeline", "make_dashboard")     # confirming opens a page filled in; nothing runs
 
 NEVER = {
     "approve_proposal": ("Approving a proposed change is yours to do on its review page.", "/proposals"),
@@ -34,6 +36,9 @@ NEVER = {
     "storage": ("Storage is changed in Settings.", "/settings"),
     "secrets": ("Passwords and keys are set with `pa secrets`, never here.", "/settings"),
     "switch_workspace": ("Switching workspace is done from the workspace menu.", "/workspaces/add"),
+    "accept_dashboard": ("A dashboard draft is accepted on its own page.", "/dashboards"),
+    "discard_dashboard": ("A dashboard draft is discarded on its own page.", "/dashboards"),
+    "remove_dashboard": ("A dashboard is removed on the Dashboards page.", "/dashboards"),
 }
 
 
@@ -76,6 +81,28 @@ def check(w, kind: str, args: dict, jobs=None) -> dict:
                 + ([("Left out", "unknown: " + ", ".join(unknown))] if unknown else []),
                 "confirm": "Open the review", "link": f"/new?{q}",
                 "done": "Opened for you to review · you press Generate"}
+    if kind == "make_dashboard":
+        from ..dashboards import agent as DA
+        from ..dashboards import definition as DD
+        request = _s(args, "request", 600)
+        why = DA.check_request(request)
+        if why:
+            raise Refused(why)
+        change = _s(args, "dashboard_id", 60)
+        q = [("q", request)]
+        what = [("You ask", request)]
+        if change:
+            doc = DD.load(w.root, change)
+            if doc is None or doc.get("status") != "live":
+                raise Refused(f"There is no live dashboard {change}.")
+            q.append(("change", change))
+            what.append(("Changes", doc.get("title") or change))
+        return {"kind": kind, "args": {"request": request, "dashboard_id": change},
+                "title": "Change a dashboard" if change else "Make a dashboard",
+                "what": what + [("What happens", "The request opens, filled in. You send it; the draft is shown to you, "
+                                                 "and nothing appears in Grafana until you accept it")],
+                "confirm": "Open the request", "link": f"/dashboards/ask?{urlencode(q)}",
+                "done": "Opened for you · you send it, and you accept the draft"}
     if kind in ("close_incident", "send_back"):
         from ..dashboard.ui.acts import owned_of
         from ..lifecycle import person_can
@@ -182,6 +209,8 @@ def run(card: dict, service=None, jobs=None, root=None, warehouse=None, actor: s
     kind, a = card["kind"], card["args"]
     if kind == "build_pipeline":
         return "The New pipeline review opens, filled in. Nothing is built until you press Generate."
+    if kind == "make_dashboard":
+        return "The request opens, filled in. Nothing is drafted until you send it, and nothing is shown until you accept."
     if kind in ("close_incident", "send_back", "mark_seen", "close_rule_alerts") and service is None:
         raise Refused("This needs the running service (`pa up`).")
     if kind == "close_incident":

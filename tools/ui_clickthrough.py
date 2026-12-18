@@ -17,7 +17,8 @@ On each page, in the everyday view and in the engineer view, it presses:
   seen, set aside ...), once per kind, with any text it needs        the page answers with a message
 
 --write is for the scratch LOCAL workspace only: never on supply_chain (the script refuses when the
-workspace menu says BigQuery). Never pressed, even with --write: switching workspace or adding one
+workspace menu says BigQuery), so a real workspace's dashboards are never accepted, discarded or
+removed. Never pressed, even with --write: asking for a dashboard (a real agent run), switching workspace or adding one
 (stops the system; proved by tools/ui_switch.py), starting a generation job or replacing a pipeline
 (a 5-15 minute agent run; tests/dashboard/test_generate.py), the setup conversation's buttons (it
 rebuilds the workspace). These are also stopped in the browser itself, whatever is clicked.
@@ -53,12 +54,16 @@ DETAIL_STARTS: list = []
 START = {False: ["/", "/data", "/data?tab=sources", "/health", "/health/ingestion", "/health/storage", "/health/quality",
                  "/health/querying", "/activity", "/activity?tab=business", "/governance", "/governance?tab=business",
                  "/governance?tab=record", "/governance?tab=guarantees", "/settings", "/settings?s=storage",
-                 "/settings?s=notifications", "/settings?s=people", "/settings?s=visualization", "/workspaces/add"],
+                 "/settings?s=notifications", "/settings?s=people", "/settings?s=visualization", "/workspaces/add",
+                 "/dashboards", "/dashboards/ask"],
          True: ["/overview", "/pipelines", "/incidents", "/incidents?tab=resolved", "/incidents?tab=handled",
                 "/proposals", "/proposals?tab=history", "/health", "/rules", "/rules?tab=business", "/rules?tab=audit",
-                "/system", "/system?tab=service", "/system?tab=evaluation", "/system?tab=storage", "/new"]}
+                "/system", "/system?tab=service", "/system?tab=evaluation", "/system?tab=storage", "/system?tab=dashboards",
+                "/new"]}
 NEVER_POST = re.compile(r"^/(switch|workspaces/add|generate|setup|jobs/.*/cancel|engineer-view|pipeline/[^/]+/replace"
-                        r"|assistant/)")                  # a question starts a real agent session: never pressed
+                        r"|assistant/|dashboards/ask)")   # a question or a dashboard request starts a real agent run
+# brief X3: on a real workspace (BigQuery: read-only) a dashboard is never accepted, discarded or removed;
+# the read-only run sends no form at all, and --write refuses such a workspace
 BAD_TEXT = ("could not be rendered", "Traceback", "Internal Server Error")
 
 TAG_JS = r"""() => {

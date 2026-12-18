@@ -258,6 +258,30 @@ def pipelines(w: M.World) -> dict:
                            "page": f"/pipeline/{quote(p['pipeline_id'])}"} for p in w.pipelines], "page": "/pipelines"}
 
 
+def dashboards(w: M.World) -> dict:
+    """The dashboards of this workspace (brief X3): live ones and drafts waiting for the person. Read only."""
+    from ..dashboards import agent as DA
+    from ..dashboards import definition as DD
+    names = {t["table"]: t["name"] for t in w.tables}
+    out = []
+    for d in DD.all_(w.root):
+        reads = []
+        for c in d.get("charts") or []:
+            for t in [c.get("table"), *(c.get("joins") or [])]:
+                if names.get(t, t) not in reads:
+                    reads.append(names.get(t, t))
+        out.append({"dashboard_id": d["id"], "title": d.get("title"), "sentence": d.get("sentence"),
+                    "state": "live" if d.get("status") == "live" else "draft, waiting for the person",
+                    "charts": [c.get("title") for c in d.get("charts") or []], "tables_read": reads,
+                    "left_out": len(d.get("dropped") or []),
+                    "when": _when(d.get("changed_at") or d.get("accepted_at") or d.get("made_at"), w),
+                    "by": d.get("changed_by") or d.get("accepted_by") or d.get("made_by") or "",
+                    "page": f"/dashboards/{d['id']}"})
+    busy = DA.drafting(w.root)
+    return {"count": len(out), "dashboards": out, "being_drafted": (busy or {}).get("request") or "",
+            "page": "/dashboards", "note": "a draft is accepted, discarded or removed by the person on its page"}
+
+
 TOOLS = {
     "overview": (overview, "What Home says: what needs the person, the four vitals, today's date on the workspace clock.", {}),
     "needs_you": (needs_you, "Every decision the person owes now.", {}),
@@ -276,6 +300,7 @@ TOOLS = {
     "policy": (policy, "How each kind of finding is treated, and the choices each kind allows.", {}),
     "pipelines": (pipelines, "Every pipeline, the table it writes.", {}),
     "sources_to_build_from": (sources_to_build_from, "The files and tables a new pipeline can be built from.", {}),
+    "dashboards": (dashboards, "The dashboards: live ones and drafts waiting for the person (read only).", {}),
 }
 
 
