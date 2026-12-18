@@ -202,7 +202,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
 /* ---------- needs-you cards ---------- */
 .need{display:flex;gap:14px;align-items:center;padding:14px 18px;border-top:1px solid var(--line)}
 .need:first-child{border-top:0} .need .bar{width:3px;align-self:stretch;border-radius:3px;background:var(--warn-solid);flex:none}
-.need.bad .bar{background:var(--bad-solid)} .need .grow{flex:1;min-width:0}
+.need.bad .bar{background:var(--bad-solid)} .need.working .bar{background:var(--line)} .need .grow{flex:1;min-width:0}
 
 /* ---------- charts & grids ---------- */
 .chart{width:100%;height:auto;display:block} .chart text{font-family:var(--sans);font-size:11px;fill:var(--ink-3)}

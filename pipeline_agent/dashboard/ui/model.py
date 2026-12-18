@@ -288,6 +288,7 @@ class World:
         self.contracts = {c["pipeline_id"]: c for c in _safe(self._contracts, [])}
         self._names()
         self.needs = self._needs()
+        self.working = self._working()
         self.sources = self._sources()
         self.tables = self._tables()
         self.cleaned = self._cleaned()
@@ -357,6 +358,26 @@ class World:
         return self.source_name(sid)
 
     # ------------------------------------------------------------------ what waits for a person
+    WORKING = ("open", "heal_queued", "healing", "applied", "verifying", "contained_pending")
+
+    def _working(self) -> list:
+        """What the system is still working on by itself (brief X3, 1.4): an open finding, found in new
+        data, that does not wait for the person (yet). Home lists each as "being worked on", so an
+        amber headline always has a visible reason; it is never counted as needing the person."""
+        taken = {(n.get("incident") or {}).get("incident_id") for n in self.needs}
+        out = []
+        for inc in self.open:
+            if inc["incident_id"] in taken or int(inc.get("backlog") or 0) or str(inc.get("status")) not in self.WORKING:
+                continue
+            out.append({"key": "working:" + inc["incident_id"], "kind": "working",
+                        "title": f"{P.name(inc.get('check_id') or '')}: being worked on",
+                        "text": f"{self.said(inc)} Found in {self.where(inc)}. The system is working on it; "
+                                "nothing is needed from you yet.",
+                        "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"), "source_id": inc.get("source_id") or "",
+                        "incident": inc})
+        out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
+        return out
+
     def _needs(self) -> list:
         """Everything that waits for a person's decision, newest first. Each item:
         {key, kind, title, text, at, pipeline_id, source_id, incident (the record), proposal (the
@@ -641,10 +662,15 @@ class World:
         due_today = [x for x in slots if str(x.get("day")) == today and x.get("state") != "not due"]
         on_time = sum(1 for x in due_today if x.get("state") == "on time")
         late = sum(1 for x in due_today if x.get("state") in ("late", "missing", "incomplete"))
+        arriving = sum(1 for x in due_today if x.get("state") == "still arriving")
         bad_sources = [s for s in self.sources if s["state"] in (W.MISSING, W.INCOMPLETE, W.LATE)]
-        ingestion = {"state": W.LOOK if bad_sources else W.GOOD, "expected": len(due_today), "on_time": on_time,
-                     "late": late, "why": [f"{s['name']} is {s['state']}" for s in bad_sources],
+        why = [f"{s['name']} is {s['state']}" for s in bad_sources]
+        if late and not why:
+            why = [f"{W.count(late, 'file')} due today {'is' if late == 1 else 'are'} late or missing"]
+        ingestion = {"state": W.LOOK if why else W.GOOD, "expected": len(due_today), "on_time": on_time,
+                     "late": late, "arriving": arriving, "why": why,
                      "rows": [self._on_time_row(s) for s in self.sources]}
+        ingestion["line"] = self._ingestion_line(ingestion)
 
         loaded = [t for t in self.tables if t["state"] != W.NOT_LOADED]
         held = sum(len(v) for v in (self.holds or {}).values())
@@ -681,6 +707,23 @@ class World:
                    "failing": failing}
         querying = self._querying()
         return {"ingestion": ingestion, "storage": storage, "quality": quality, "querying": querying}
+
+    @staticmethod
+    def _ingestion_line(ing: dict) -> str:
+        """The Ingestion vital's sentence (brief X3, 1.5): it never disagrees with its status word.
+        Good: every file due today so far is on time, the rest are still to come. Needs a look: the
+        sentence says what is late or missing."""
+        n, ok, late, coming = ing["expected"], ing["on_time"], ing["late"], ing["arriving"]
+        if ing["state"] == W.GOOD:
+            if not n:
+                return "No file was due today"
+            if not ok and coming:
+                return f"{W.count(coming, 'file')} due today, all still to come"
+            return f"{ok} of {n} files on time today" + (f", {coming} still to come" if coming else "")
+        if late:
+            return (f"{ok} of {n} files on time today, {late} late or missing"
+                    + (f", {coming} still to come" if coming else ""))
+        return ing["why"][0][:1].upper() + ing["why"][0][1:]
 
     def _on_time_row(self, s: dict) -> dict:
         c = s["counts"]
@@ -805,7 +848,10 @@ class World:
         if n:
             return {"healthy": False, "tone": "warn", "title": needs_you(n), "text": fresh.strip(), "bad": bad}
         if bad:
-            return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "text": fresh.strip(), "bad": bad}
+            busy = len(getattr(self, "working", []) or [])
+            return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "bad": bad,
+                    "text": fresh.strip() + (f" The system is working on {W.count(busy, 'finding')}; nothing is needed "
+                                             "from you yet." if busy else "")}
         all_ = "The one table is" if len(tables) == 1 else f"All {len(tables)} tables are"
         return {"healthy": True, "tone": "ok", "title": "Your data is healthy",
                 "text": f"{all_} up to date and nothing needs you.", "bad": []}

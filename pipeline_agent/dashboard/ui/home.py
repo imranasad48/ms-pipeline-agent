@@ -198,8 +198,7 @@ def vitals(w: M.World) -> str:
     ing, sto, qua, que = h["ingestion"], h["storage"], h["quality"], h["querying"]
     tone = {W.GOOD: "ok", W.LOOK: "warn"}
     lines = {
-        "ingestion": (ing["state"], (f'{ing["on_time"]} of {ing["expected"]} files on time today' if ing["expected"]
-                                     else "No file was due today")),
+        "ingestion": (ing["state"], ing["line"]),
         "storage": (sto["state"], (f'{sto["up_to_date"]} of {sto["tables"]} tables up to date'
                                    if not sto["why"] else sto["why"][0][:1].upper() + sto["why"][0][1:])),
         "quality": (W.needs_word(len(w.needs)) if w.needs else qua["state"],
@@ -237,6 +236,16 @@ def need_row(n: dict, back: str) -> str:
     return (f'<div class="need" data-need="{e(n["key"])}"><span class="bar"></span><div class="grow">'
             f'<div class="ttl" style="font-weight:600">{e(n["title"])}</div>'
             f'<div class="muted" style="font-size:13.5px">{e(n["text"])}</div></div>{need_actions(n, back)}</div>')
+
+
+def working_row(x: dict) -> str:
+    """A finding the system is still working on (not waiting for the person)."""
+    iid = (x.get("incident") or {}).get("incident_id") or ""
+    return (f'<div class="need working" data-working="{e(x["key"])}"><span class="bar"></span><div class="grow">'
+            f'<div class="ttl" style="font-weight:600">{e(x["title"])}</div>'
+            f'<div class="muted" style="font-size:13.5px">{e(x["text"])}</div></div>'
+            f'<div class="acts">{K.status("Being worked on", "mut")}'
+            f'<a class="btn sm ghost" href="/evidence/{quote(iid)}">See the evidence</a></div></div>')
 
 
 def data_card(w: M.World) -> str:
@@ -300,12 +309,17 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, ru
     back = "/"
     needs = w.needs
     need_card = ""
-    if needs:
+    if needs or w.working:
         shown = needs[:K.PAGE_ROWS]
+        working = w.working[:max(0, K.PAGE_ROWS - len(shown))]
         rest = (f'<div class="ft"><a href="/activity?show=needs">See all {len(needs)} under Activity</a></div>'
                 if len(needs) > len(shown) else "")
-        need_card = K.card("Needs you", "".join(need_row(n, back) for n in shown) + rest,
-                           right=K.chip(f"{len(needs)} waiting", "warn", dot=True), hid="needs")
+        # brief X3, 1.4: what the system is still working on is listed too ("being worked on"), so the
+        # headline always has a visible reason; it is not counted as waiting for you
+        chips = (K.chip(f"{len(needs)} waiting", "warn", dot=True) if needs else "") + (
+            K.chip(f"{len(w.working)} being worked on", "", dot=True) if w.working else "")
+        need_card = K.card("Needs you", "".join(need_row(n, back) for n in shown)
+                           + "".join(working_row(x) for x in working) + rest, right=chips, hid="needs")
     rule = ""
     if eng:
         rule = K.section("When the headline says healthy", f'<div class="bd prose"><p>{e(M.RULE)}</p><p class="faint">'
