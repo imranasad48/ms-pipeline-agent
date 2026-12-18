@@ -32,10 +32,13 @@ def conv_of(v: str) -> str:
     return v if CONV_RE.match(v) else S.new_conv()
 
 
-def _world(paths):
+def _world(paths, fresh: bool = False):
+    """The World the pages read. ``fresh``: read again, not from the pages' cache (before an action
+    runs); otherwise shared with the pages, so opening the panel never slows the next page."""
     from . import health_data as HD
     from .ui import model as M
-    HD.clear_cache()
+    if fresh:
+        HD.clear_cache()
     return M.world(paths)
 
 
@@ -55,9 +58,9 @@ def page(paths, query: dict, eng: bool) -> str:
     inner = AP.body(w, conv, R.read(paths.root, conv))
     q = (query.get("q") or [""])[0][:2000]
     flash = (query.get("msg") or [""])[0]
-    text = K.card("Assistant", '<p>The assistant is open beside this page. It answers from your data and prepares '
-                  'actions for you to confirm; nothing changes until you press Confirm.</p>'
-                  f'<p><a href="{K.e(back)}">Back to where you were</a></p>')
+    text = K.card("Assistant", '<div class="bd vstack" style="gap:8px"><p>The assistant is open beside this page. It '
+                  'answers from your data and prepares actions for you to confirm; nothing changes until you press '
+                  f'Confirm.</p><p><a href="{K.e(back)}">Back to where you were</a></p></div>')
     html = K.shell("Assistant", "", f'<h1 class="h1">Assistant</h1>{text}', eng, K.Ctx.of(w), flash=flash,
                    flash_error="err" in query, asst_open=(conv, inner, True, back))
     if q:
@@ -89,7 +92,7 @@ def confirm(paths, form: dict, who: str, service=None, jobs=None) -> dict:
         R.write(paths.root, {"conv": conv, "type": "dismissed", "card_id": card_id, "by": who, "kind": prop["kind"]})
         return {"c": conv, "html": body(paths, conv)}
     try:
-        card = A.check(_world(paths), prop["kind"], prop["args"], jobs)     # again: what was true may not be now
+        card = A.check(_world(paths, fresh=True), prop["kind"], prop["args"], jobs)   # again: what was true may not be now
         result = A.run(card, service=service, jobs=jobs, root=paths.root, warehouse=paths.warehouse, actor=who)
     except (A.Refused, SystemExit, ValueError, KeyError) as ex:
         R.write(paths.root, {"conv": conv, "type": "refused", "card_id": card_id, "by": who, "kind": prop["kind"],

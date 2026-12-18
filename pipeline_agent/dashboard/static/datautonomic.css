@@ -607,3 +607,5 @@ pre.prompt{margin:0;padding:10px 12px;border-left:3px solid var(--line-2);backgr
 @media (max-width:900px){.app.with-asst{grid-template-columns:minmax(0,1fr)} .asst{width:100vw}}
 /* the assistant's answer: paragraphs and a plain list (built on the .asst block above) */
 .asst .a p{margin:0} .asst .a ul.asl{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
+/* the general .box (line 422) stacks its contents; the text box and its send button sit in one row */
+.asst .af .box{flex-direction:row} .asst .af textarea{padding:4px 0;min-width:0}

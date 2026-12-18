@@ -57,7 +57,8 @@ START = {False: ["/", "/data", "/data?tab=sources", "/health", "/health/ingestio
          True: ["/overview", "/pipelines", "/incidents", "/incidents?tab=resolved", "/incidents?tab=handled",
                 "/proposals", "/proposals?tab=history", "/health", "/rules", "/rules?tab=business", "/rules?tab=audit",
                 "/system", "/system?tab=service", "/system?tab=evaluation", "/system?tab=storage", "/new"]}
-NEVER_POST = re.compile(r"^/(switch|workspaces/add|generate|setup|jobs/.*/cancel|engineer-view|pipeline/[^/]+/replace)")
+NEVER_POST = re.compile(r"^/(switch|workspaces/add|generate|setup|jobs/.*/cancel|engineer-view|pipeline/[^/]+/replace"
+                        r"|assistant/)")                  # a question starts a real agent session: never pressed
 BAD_TEXT = ("could not be rendered", "Traceback", "Internal Server Error")
 
 TAG_JS = r"""() => {
@@ -66,6 +67,8 @@ TAG_JS = r"""() => {
   function vis(el){ const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
   function add(el, kind, extra){ el.setAttribute('data-ct', String(n)); out.push(Object.assign({n: n++, kind, text: (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().slice(0, 60)}, extra || {})) }
   for (const el of document.querySelectorAll('a[href]')) {
+    if (el.id === 'ask-open') { add(el, 'assistant', {visible: vis(el)}); continue }    // opens the panel, no page
+    if (el.closest('#asst')) continue;                                                  // the panel's own: its check
     const h = el.getAttribute('href');
     if (!h || h.startsWith('#') || h.startsWith('http') || h.startsWith('mailto:') || h.startsWith('/static/')) continue;
     if (el.hasAttribute('data-more')) { if (vis(el)) add(el, 'loadmore', {href: h}); continue }
@@ -234,6 +237,19 @@ class Run:
                         el.click(timeout=5_000)                 # hides itself once open: it stays open)
                     self.rec(path, ctl, after is None or after != before, ms,
                              ("opened" if after else "closed") if after != before else "did not open or close", eng)
+                elif k == "assistant" and ctl.get("visible"):
+                    t0 = time.monotonic()
+                    el.click()
+                    try:
+                        pg.wait_for_selector("#asst-body .sugg a, #asst-body .q", timeout=30_000)
+                        opened = pg.evaluate("() => !document.getElementById('asst').hidden")
+                    except Exception:                                       # noqa: BLE001
+                        opened = False
+                    ms = round((time.monotonic() - t0) * 1000)
+                    pg.click("#asst-close")
+                    closed = pg.evaluate("() => document.getElementById('asst').hidden")
+                    self.rec(path, ctl, opened and closed, ms, "the assistant opened and closed" if opened and closed
+                             else f"the assistant {'did not open' if not opened else 'did not close'}", eng)
                 elif k == "menu" and ctl.get("visible"):
                     t0 = time.monotonic()
                     el.click()
@@ -386,9 +402,32 @@ OPEN_JS = """() => { for (const d of document.querySelectorAll('main details.sec
 VIEW_KEYS = {"tab", "s", "show", "range", "preview", "sort", "pick", "pcol"}
 
 
+def panel_check(pg, width: int) -> str:
+    """Open the assistant from "Ask", see its body, check the page with it open, close it: "" when
+    all is well, else what is wrong. Only GETs: nothing is asked."""
+    pg.click("#ask-open")
+    try:
+        pg.wait_for_selector("#asst-body .sugg a, #asst-body .q", timeout=30_000)
+    except Exception:                                                       # noqa: BLE001
+        return "it opened without its suggestions or its thread"
+    box = pg.evaluate("() => { const a = document.getElementById('asst'); const r = a.getBoundingClientRect();"
+                      " return {hidden: a.hidden, w: r.width, x: r.left, pos: getComputedStyle(a).position,"
+                      " sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth,"
+                      " app: document.querySelector('.app').classList.contains('with-asst')} }")
+    want = 420 if width >= 421 else width
+    if box["hidden"] or not box["app"] or abs(box["w"] - want) > 2 or box["sw"] > box["cw"] + 1:
+        return f"open but wrong: {box}"
+    if (width < 1680) != (box["pos"] == "fixed"):
+        return f"it should {'float over' if width < 1680 else 'sit beside'} the page: {box['pos']}"
+    pg.click("#asst-close")
+    if not pg.evaluate("() => document.getElementById('asst').hidden && !document.querySelector('.app.with-asst')"):
+        return "it did not close"
+    return ""
+
+
 def layout_sweep(b, base: str, starts: dict, out: Path, run: "Run", max_per_start: int = 400) -> dict:
     """Every page with every value of its filters, ranges and tabs, at both widths, in both views."""
-    found, checked, loaded = [], 0, []
+    found, checked, loaded, panels = [], 0, [], []
     for eng in (False, True):
         for width, height in ((1440, 900), (390, 844)):
             ctx = b.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
@@ -396,6 +435,7 @@ def layout_sweep(b, base: str, starts: dict, out: Path, run: "Run", max_per_star
             ctx.route("**/*", lambda route, req: route.abort() if req.method != "GET" else route.continue_())
             pg = ctx.new_page()
             seen: set = set()
+            panel_seen: set = set()
             for start in starts[eng]:
                 queue, n = [(start, 0)], 0
                 while queue and n < max_per_start:
@@ -427,6 +467,14 @@ def layout_sweep(b, base: str, starts: dict, out: Path, run: "Run", max_per_star
                         continue
                     checked += 1
                     loaded.append([width, "engineer" if eng else "everyday", path])
+                    page_key = urlparse(path).path
+                    if page_key not in panel_seen and pg.locator("#ask-open").count():   # the assistant, once a page
+                        panel_seen.add(page_key)
+                        why = panel_check(pg, width)
+                        panels.append([width, "engineer" if eng else "everyday", page_key, why or "ok"])
+                        if why:
+                            found.append({"page": path, "engineer": eng, "width": width, "fault": f"assistant panel: {why}"})
+                            print(f"  PANEL {width} {'E' if eng else ' '} {path}: {why}", flush=True)
                     for f in sorted(set(faults(res)) | set(faults(res2))):
                         found.append({"page": path, "engineer": eng, "width": width, "fault": f})
                         print(f"  LAYOUT {width} {'E' if eng else ' '} {path}: {f}", flush=True)
@@ -438,7 +486,8 @@ def layout_sweep(b, base: str, starts: dict, out: Path, run: "Run", max_per_star
                         queue += [(v, depth + 1) for v in variants if v not in seen]
             ctx.close()
             print(f"layout {width} px, {'engineer' if eng else 'everyday'}: {checked} page loads checked so far", flush=True)
-    (out / "layout.json").write_text(json.dumps({"checked": checked, "faults": found, "pages": loaded}, indent=2))
+    (out / "layout.json").write_text(json.dumps({"checked": checked, "faults": found, "pages": loaded,
+                                                 "assistant_panel": panels}, indent=2))
     for f in found:
         run.failed.append({"page": f["page"], "engineer": f["engineer"], "kind": f"layout-{f['width']}", "what": f["fault"]})
     return {"checked": checked, "faults": len(found)}

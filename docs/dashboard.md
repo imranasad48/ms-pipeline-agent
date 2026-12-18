@@ -192,3 +192,12 @@ a phone. It stays open from page to page in the same tab. Without a script, "Ask
   Confirmations appear in the decision record as "through the assistant, by <person>".
 - Addresses: `GET /assistant`, `GET /assistant/body?c=`, `POST /assistant/ask`,
   `POST /assistant/confirm` (`dashboard/asstroutes.py`).
+
+## Brief X2, stage 4: proof tools
+
+- `tools/ui_clickthrough.py` opens and closes the assistant panel once on every page of the layout
+  sweep (`assistant_panel` in layout.json), presses "Ask" as an open-look-close control, and never
+  sends a question or a Confirm (`/assistant/` is in NEVER_POST: a question starts a real agent session).
+- `tools/ui_proof.py` also shoots the pages this brief added (the map with a pick, Preview rows, the
+  assistant page, sorted Pipelines, the Business and Governance audit parts).
+- Results of the X2 proof: `../evaluation/ui_x2/`.

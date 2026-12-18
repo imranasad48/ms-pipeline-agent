@@ -45,6 +45,16 @@ FIXED = [
     ("e-system", "/system", True, "e-system"), ("e-system-service", "/system?tab=service", True, ""),
     ("e-system-evaluation", "/system?tab=evaluation", True, ""), ("e-system-storage", "/system?tab=storage", True, ""),
     ("e-new-pipeline", "/new", True, "e-new-pipeline"),
+    # brief X2: the pages and parts it added
+    ("data-relate-picked", "/data?pick=t:stock_counts#relate", False, ""),
+    ("data-detail-preview", "/data/stock_counts?preview=1#preview", False, ""),
+    ("assistant", "/assistant?back=/data", False, ""), ("e-assistant", "/assistant?back=/incidents", True, ""),
+    ("e-pipelines-sorted", "/pipelines?sort=-rows", True, ""), ("e-health-ingestion", "/health/ingestion", True, ""),
+    ("e-rules-business-alerts", "/rules?tab=business&s=alerts", True, ""),
+    ("e-rules-business-changes", "/rules?tab=business&s=changes", True, ""),
+    ("e-rules-audit-provenance", "/rules?tab=audit&s=provenance", True, ""),
+    ("e-rules-audit-guarantees", "/rules?tab=audit&s=guarantees", True, ""),
+    ("e-rules-audit-trail", "/rules?tab=audit&s=trail", True, ""),
 ]
 
 CHECK_JS = r"""() => {

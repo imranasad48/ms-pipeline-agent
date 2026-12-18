@@ -25,6 +25,7 @@ NOT_A_WAREHOUSE = {
     "dashboard/query.py": "the query page's own log of statements people ran",
     "dashboard/data.py": "the incident store",
     "dashboard/health_data.py": "the incident store",
+    "dashboard/ui/model.py": "the incident store, read-only: what the pages show, to know when their cache is stale",
     "evaluation/scorer.py": "the incident store of an evaluation replay",
     "evaluation/healing_arm.py": "the incident stores of an evaluation replay",
 }
