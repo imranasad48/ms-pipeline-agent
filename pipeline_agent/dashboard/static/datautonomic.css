@@ -539,3 +539,32 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
 .listline.bt{display:flex} .listline .sp{flex:1}
 /* a table that must fit its card whatever its columns hold (Preview rows): fixed columns, words wrap */
 @media (min-width:701px){.fitt table.t{table-layout:fixed;width:100%} .fitt th,.fitt td{white-space:normal;overflow-wrap:anywhere}}
+/* D14: a header that sorts the list (by the server) */
+.t th.sort.link::after{content:none} .t th.sort.link a{color:inherit;text-decoration:none;display:inline-flex;gap:5px;align-items:center}
+.t th.sort.link a::after{content:"↕";opacity:.45} .t th.sort.link.asc a::after{content:"↑";opacity:1} .t th.sort.link.desc a::after{content:"↓";opacity:1}
+.t th.sort.link.asc,.t th.sort.link.desc{color:var(--ink)}
+/* D15: a list of rows that open, under column headers (Incidents) */
+.gridt{--gcols:70px 96px minmax(0,2fr) minmax(0,1.4fr) minmax(150px,1.1fr) 16px}
+.gridt .gc .st{white-space:normal;align-items:flex-start} .gridt .gc .st .dot{margin-top:5px;flex:none}
+.gridt>.gh{display:grid;grid-template-columns:var(--gcols);gap:14px;padding:9px 18px;font-size:12px;font-weight:600;color:var(--ink-3);
+  text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--line);background:var(--surface-2)}
+.gridt summary.gr{display:grid;grid-template-columns:var(--gcols);gap:14px;align-items:center}
+.gridt .gc{min-width:0;overflow-wrap:anywhere} .gridt .gc .ttl{font-weight:580} .gridt .gc .code{font-family:var(--mono);font-size:12px;color:var(--ink-3)}
+.gridt .gc .sub{font-size:12px;color:var(--ink-3)}
+.gridt>details:first-of-type>summary.row{border-top:0}
+.gridt .more{padding-left:18px}
+.morefilt{display:contents} .morefilt>summary{list-style:none} .morefilt>summary::-webkit-details-marker{display:none}
+.morefilt[open]>.filters{flex-basis:100%;display:flex;flex-wrap:wrap;gap:8px}
+@media (max-width:700px){
+  .gridt>.gh{display:none}
+  .gridt summary.gr{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 16px;gap:6px 12px}
+  .gridt .gc:nth-child(3),.gridt .gc:nth-child(4),.gridt .gc:nth-child(5){grid-column:1 / 3}
+  .gridt .gc::before{content:attr(data-l);display:block;font-size:11px;color:var(--ink-3);text-transform:uppercase;letter-spacing:.04em}
+  .gridt summary.gr>.chev{grid-column:3;grid-row:1}
+}
+/* D16: a proposal group opened in the list: attempts in a table, the earlier ones behind a button */
+details.pgroup>.more{padding:0;gap:0} details.pgroup .earlier>summary{list-style:none;margin:10px 18px} details.pgroup .earlier>summary::-webkit-details-marker{display:none}
+details.pgroup .earlier[open]>summary{display:none}
+/* D19: a rule changed but not saved yet */
+.row.changed{box-shadow:inset 3px 0 0 var(--accent)} .savebar[hidden]{display:none}
+.savebar{z-index:30} .savebar .what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

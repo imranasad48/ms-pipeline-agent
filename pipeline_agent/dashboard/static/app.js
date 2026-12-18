@@ -109,3 +109,33 @@ document.addEventListener('change',function(ev){var f=ev.target.closest('form[da
 (function(){function openHash(){var id=location.hash.slice(1);if(!id)return;var el=document.getElementById(id);if(!el)return;
   if(el.tagName==='DETAILS')el.open=true}
   window.addEventListener('hashchange',openHash);if(document.readyState!=='loading')openHash();else document.addEventListener('DOMContentLoaded',openHash)})();
+/* D19: policy changes are held until "Save changes"; the bar says how many and which; Discard puts
+   every choice back; "changed from default · reset" puts one rule back to its default (held too) */
+(function(){
+  var f=document.getElementById('policyform'),bar=document.getElementById('savebar');if(!f||!bar)return;
+  function sels(){return Array.prototype.slice.call(document.querySelectorAll('select[form=policyform]'))}
+  function resets(){return Array.prototype.slice.call(f.querySelectorAll('input[name=reset]'))}
+  function name(s){return (s.getAttribute('aria-label')||'').replace('What the system does: ','')}
+  function upd(){
+    var ch=[],rs=resets().map(function(i){return i.value});
+    sels().forEach(function(s){var kind=s.name.slice(2),c=s.value!==s.getAttribute('data-was')||rs.indexOf(kind)>=0;
+      var row=s.closest('.row');if(row)row.classList.toggle('changed',c);
+      if(c)ch.push(name(s)+' → '+s.options[s.selectedIndex].text+(rs.indexOf(kind)>=0?' (default)':''))});
+    bar.hidden=!ch.length;
+    bar.querySelector('.n').textContent=ch.length+' unsaved change'+(ch.length===1?'':'s');
+    bar.querySelector('.what').textContent=ch.slice(0,2).join(' · ')+(ch.length>2?' · and '+(ch.length-2)+' more':'');
+  }
+  document.addEventListener('change',function(ev){if(ev.target.matches&&ev.target.matches('select[form=policyform]')){
+    var kind=ev.target.name.slice(2);resets().forEach(function(i){if(i.value===kind)i.remove()});upd()}});
+  document.addEventListener('click',function(ev){
+    var r=ev.target.closest&&ev.target.closest('[data-reset]');
+    if(r){ev.preventDefault();var s=document.querySelector('select[name="t:'+r.value+'"]');if(!s)return;
+      s.value=r.getAttribute('data-default');
+      if(!resets().some(function(i){return i.value===r.value})){var i=document.createElement('input');i.type='hidden';i.name='reset';i.value=r.value;f.appendChild(i)}
+      upd();return}
+    if(ev.target.closest&&ev.target.closest('[data-discard]')){ev.preventDefault();
+      sels().forEach(function(s){s.value=s.getAttribute('data-was')});resets().forEach(function(i){i.remove()});upd()}
+  });
+  f.addEventListener('submit',function(){f._saving=true});
+  window.addEventListener('beforeunload',function(ev){if(!bar.hidden&&!f._saving){ev.preventDefault();ev.returnValue=''}});
+})();

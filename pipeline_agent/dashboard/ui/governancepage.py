@@ -113,13 +113,26 @@ def _summary(rs: list) -> str:
 
 
 def _rule_row(r: dict, back: str) -> str:
+    """One rule: its choice is held until "Save changes" (D19: the bar says what is unsaved); a rule
+    changed from the default says so, with a reset."""
     opts = "".join(f'<option value="{e(t)}"{" selected" if t == r["treatment"] else ""}>{e(_label(t))}</option>'
                    for t in r["choices"])
-    pick = (f'<form method="post" action="/policy/set" class="inl" data-autosubmit>{K.hidden({"kind": r["kind"], "back": back})}'
-            f'<label class="sel"><select name="treatment" aria-label="What the system does: {e(r["name"])}">{opts}</select></label>'
-            '<noscript><button class="btn sm" type="submit">Save</button></noscript></form>')
-    sub = r["seen"] + (" · changed from the default" if r["set"] else "")
-    return K.row(r["name"], sub, pick, cls="sub-row")
+    pick = (f'<label class="sel"><select name="t:{e(r["kind"])}" form="policyform" data-was="{e(r["treatment"])}" '
+            f'aria-label="What the system does: {e(r["name"])}">{opts}</select></label>')
+    reset = (f'<button class="chip acc btnlike" type="submit" form="policyform" name="reset" value="{e(r["kind"])}" '
+             f'data-reset data-default="{e(r["default"])}" title="Back to the default: {e(_label(r["default"]))}">'
+             "changed from default · reset</button>" if r["set"] else "")
+    return K.row(r["name"], r["seen"], f'<div class="bt nowrap">{reset}{pick}</div>', cls="sub-row")
+
+
+def savebar(back: str) -> str:
+    """The one place a policy change is saved or thrown away (D19)."""
+    return (f'<form id="policyform" method="post" action="/policy/save">{K.hidden({"back": back})}</form>'
+            '<div class="savebar" id="savebar" hidden><span class="n">0 unsaved changes</span>'
+            '<span class="what faint" style="font-weight:400;color:inherit;opacity:.7"></span><span class="sp"></span>'
+            '<button class="btn ghost sm" type="button" data-discard>Discard</button>'
+            '<button class="btn primary sm" type="submit" form="policyform">Save changes</button></div>'
+            '<noscript><button class="btn primary sm" type="submit" form="policyform">Save changes</button></noscript>')
 
 
 def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str:
@@ -171,7 +184,7 @@ def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str
                  '<p class="faint" style="font-size:12.5px;margin-top:6px">You are also told the first time a rule sets rows aside.</p>')
     err = (K.note(f"The rules file cannot be read, so the defaults apply until it is fixed: {W.scrub(g['error'])}", "warn")
            if g["error"] else "")
-    return (f'<div class="bd vstack" style="gap:12px">{err}<details class="sect" style="background:var(--surface-2);'
+    return (savebar("/rules" if on_rules else "/governance?tab=rules") + f'<div class="bd vstack" style="gap:12px">{err}<details class="sect" style="background:var(--surface-2);'
             f'border-radius:10px"><summary class="row">{K.icon("chev", "chev")}<span>What each choice means</span></summary>'
             f'<div class="bd prose">{means}<p class="faint">A load that fails, or a table that is missing, is not in this '
             'list: you are always told about those at once.</p></div></details>'

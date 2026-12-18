@@ -412,20 +412,40 @@ def openrow(title: str, sub: str, end: str, detail: str, lead: str = "", cls: st
             f'<div class="more">{detail}</div></details>')
 
 
+def gridhead(labels: list) -> str:
+    """The column headers of a list of rows that open (D15): drawn as a table's header."""
+    return '<div class="gh" aria-hidden="true">' + "".join(f"<span>{h(x)}</span>" for x in labels) + "<span></span></div>"
+
+
+def gridrow(cells: list, detail: str, attrs: str = "") -> str:
+    """A row under column headers that opens in place: ``cells`` are (value, label, class). On a phone
+    each cell carries its label, as a table's rows do."""
+    tds = "".join(f'<span class="gc {cls}" data-l="{e(lab)}">{h(v)}</span>' for v, lab, cls in cells)
+    return (f'<details class="opn grow-t" {attrs}><summary class="row gr">{tds}{icon("chev", "chev")}</summary>'
+            f'<div class="more">{detail}</div></details>')
+
+
 def rows(items: list, empty_title: str = "Nothing to show.", empty_text: str = "") -> str:
     return f'<div class="rows">{"".join(items)}</div>' if items else empty(empty_title, empty_text)
 
 
 def table(headers: list, body_rows: list, empty_title: str = "Nothing to show.", stack: bool = True,
-          right: tuple = (), sort: bool = False, labels: list | None = None) -> str:
+          right: tuple = (), sort: bool = False, labels: list | None = None, sort_links: list | None = None) -> str:
     """A table that never scrolls sideways: on a phone each row becomes a card (``stack``).
     ``body_rows``: lists of cells (text, Raw, or (cell, css class)); a row may be a dict
     {"cells": [...], "href": address}. Text in a cell wraps; nothing is cut off."""
     if not body_rows:
         return empty(empty_title)
     labels = labels or headers
-    th = "".join(f'<th{" class=r" if i in right else ""}{" class=sort data-sort" if sort else ""}>{h(x)}</th>'
-                 for i, x in enumerate(headers))
+    def head_cell(i, x):
+        link = (sort_links or [None] * len(headers))[i] if i < len(sort_links or []) else None
+        if link:                                         # sorted by the server: every row, not only those loaded
+            href, state = link
+            cls = "sort link" + (f" {state}" if state else "") + (" r" if i in right else "")
+            aria = {"asc": "ascending", "desc": "descending"}.get(state, "none")
+            return f'<th class="{cls}" aria-sort="{aria}"><a href="{e(href)}">{h(x)}</a></th>'
+        return f'<th{" class=r" if i in right else ""}{" class=sort data-sort" if sort else ""}>{h(x)}</th>'
+    th = "".join(head_cell(i, x) for i, x in enumerate(headers))
     out = []
     for r in body_rows:
         href = None
@@ -487,7 +507,7 @@ def url(path: str, query: dict, **change) -> str:
 
 
 def listing(list_id: str, items: list, total: int, offset: int, path: str, query: dict, empty_title: str,
-            empty_text: str = "", wrap_rows: bool = True, count: int | None = None) -> str:
+            empty_text: str = "", wrap_rows: bool = True, count: int | None = None, head: str = "") -> str:
     """A list with its "Load more": the rows from ``offset`` and the button for the rest. The list
     has an id, so a filter or "Load more" can fetch only it (``?part=<list_id>``). ``count``: how
     many entries ``items`` holds when it also holds separators (day bands)."""
@@ -498,7 +518,7 @@ def listing(list_id: str, items: list, total: int, offset: int, path: str, query
         return body + nxt
     if not items:
         return f'<div id="{e(list_id)}" data-list>{empty(empty_title, empty_text)}</div>'
-    inner = f'<div class="rows">{body}</div>' if wrap_rows else body
+    inner = f'<div class="rows{" gridt" if head else ""}">{head}{body}</div>' if wrap_rows else body
     return f'<div id="{e(list_id)}" data-list>{inner}{nxt}</div>'
 
 

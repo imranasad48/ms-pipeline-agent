@@ -78,14 +78,24 @@ def _shell(w, title, body, active, here, runtime, crumb=None, flash="", err=Fals
 
 
 def _part_rows(list_id: str, rows: list, total: int, off: int, path: str, query: dict, heads: list, empty: str,
-               right=(), sort=False) -> str:
+               right=(), sort=False, sort_links=None) -> str:
     """A table with "Load more" that fetches only its rows (?part=<list_id>)."""
-    tbl = K.table(heads, rows, empty, right=right, sort=sort)
+    tbl = K.table(heads, rows, empty, right=right, sort=sort, sort_links=sort_links)
     nxt = K.more(K.url(path, query, offset=off + len(rows), part=list_id), list_id, off + len(rows), total)
     if off:
         m = re.search(r"<tbody>(.*)</tbody>", tbl, flags=re.S)
         return f'<table><tbody>{m.group(1) if m else ""}</tbody></table>' + nxt
     return f'<div id="{list_id}" data-list>{tbl}{nxt}</div>'
+
+
+def _sort_link(query: dict, key, col: str, desc: bool):
+    """(address, "asc"|"desc"|"") of a sortable column header; None for a column that is not sorted."""
+    if key is None:
+        return None
+    if key != col:
+        first = "-" if key in ("checks", "last", "rows") else ""       # biggest and newest first, names A to Z
+        return K.url("/pipelines", query, sort=first + key, offset=None, part=None), ""
+    return K.url("/pipelines", query, sort=("" if desc else "-") + key, offset=None, part=None), "desc" if desc else "asc"
 
 
 # ------------------------------------------------------------------ Overview (D12)
@@ -216,11 +226,19 @@ def pipelines(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=
         rows.append({"pid": pid, "name": name, "srcs": srcs, "cad": str(cad), "checks": checks,
                      "last": p.get("last_loaded_at"), "rows": p.get("rows"), "state": state, "tone": tone,
                      "rank": 0 if held else 1 if n_open else 2})
-    key = {"pipeline": lambda r: r["pid"], "schedule": lambda r: r["cad"], "checks": lambda r: -r["checks"],
-           "last": lambda r: str(r["last"] or ""), "rows": lambda r: -(r["rows"] or 0)}.get(sort)
-    rows.sort(key=key or (lambda r: (r["rank"], r["pid"])))
-    if sort == "last":
-        rows.reverse()
+    # D14: pressing a column's header sorts by it; pressing it again turns the order round
+    # (sort=<column> ascending, sort=-<column> descending; no sort: problems first)
+    keys = {"pipeline": lambda r: r["pid"], "sources": lambda r: ", ".join(r["srcs"]),
+            "schedule": lambda r: (_ORDER.index(r["cad"]) if r["cad"] in _ORDER else 9, r["cad"]),
+            "checks": lambda r: r["checks"], "last": lambda r: str(r["last"] or ""), "rows": lambda r: r["rows"] or 0,
+            "state": lambda r: (r["rank"], r["pid"])}
+    col, desc = sort.lstrip("-"), sort.startswith("-")
+    if col in keys:
+        rows.sort(key=lambda r: r["pid"])
+        rows.sort(key=keys[col], reverse=desc)
+    else:
+        col, desc = "", False
+        rows.sort(key=lambda r: (r["rank"], r["pid"]))
     off, lim = K.page_of(query)
     cells = [{"cells": [K.Raw(f'<div class="mono" style="white-space:nowrap">{e(r["pid"])}</div><div class="faint" style="font-size:12.5px">{e(r["name"])}</div>'),
                         K.Raw(f'<span class="mono faint">{e(", ".join(r["srcs"]))}</span>'), W.cadence(r["cad"]) if r["cad"] != "static" else "static",
@@ -230,17 +248,17 @@ def pipelines(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=
              for r in rows[off:off + lim]]
     lst = _part_rows("pipe-list", cells, len(rows), off, "/pipelines", query,
                      ["Pipeline", "Sources", "Schedule", "Checks", "Last new data", "Rows", "In Airflow", "State"],
-                     "No pipeline matches." if (q or sched or has_open) else "No pipeline yet.", right=(3, 5))
+                     "No pipeline matches." if (q or sched or has_open) else "No pipeline yet.", right=(3, 5),
+                     sort_links=[_sort_link(query, k, col, desc) for k in
+                                 ("pipeline", "sources", "schedule", "checks", "last", "rows", None, "state")])
     if _q(query, "part") == "pipe-list":
         return lst
     cads = sorted({r["cad"] for r in rows} | ({sched} if sched else set()), key=lambda c: (_ORDER.index(c) if c in _ORDER else 9))
     n_open = sum(1 for p in w.pipelines if by_pid_open.get(p["pipeline_id"]))
-    sorts = [("", "Problems first"), ("pipeline", "Pipeline"), ("schedule", "Schedule"), ("checks", "Most checks"),
-             ("last", "Last new data"), ("rows", "Most rows")]
     filt = K.filters("/pipelines", "pipe-list", K.search("q", q, "Find a pipeline, source or table")
                      + K.select("schedule", "Schedule", [("", "Any")] + [(c, c) for c in cads], sched)
                      + K.select("open", "Has open incidents", [("", f"Any"), ("1", f"Yes · {n_open}")], "1" if has_open else "")
-                     + K.select("sort", "Sort", sorts, sort))
+                     + K.hidden({"sort": sort} if col else {}))
     body = (K.head("Pipelines", "One pipeline per table, with its checks.",
                    K.btn("New pipeline", "/new", primary=True))
             + f'<section class="card"><div class="bd">{filt}</div>{lst}</section>')
@@ -308,25 +326,36 @@ def _report_form(w: M.World) -> str:
 def _incident_list(w: M.World, query: dict, base: list, tab: str) -> str:
     q = _q(query, "q").strip().lower()
     sev, pid, fam, st = _q(query, "severity"), _q(query, "pipeline"), _q(query, "family"), _q(query, "state")
+    src, since = _q(query, "source"), _q(query, "since")
     one = _q(query, "id")
+    cut = None
+    if since.isdigit():
+        cut = w.now - dt.timedelta(days=int(since))
     items = [i for i in base if (not q or q in " ".join(str(i.get(k) or "") for k in ("incident_id", "check_id", "source_id",
                                                                                      "pipeline_id")).lower())
              and (not sev or i.get("severity") == sev) and (not pid or i.get("pipeline_id") == pid)
-             and (not fam or i.get("check_family") == fam) and (not st or i.get("status") == st)]
+             and (not fam or i.get("check_family") == fam) and (not st or i.get("status") == st)
+             and (not src or i.get("source_id") == src)
+             and (cut is None or ((W.parse_time(i.get("detected_at")) or cut) >= cut))]
     items.sort(key=lambda i: str(i.get("detected_at") or ""), reverse=True)
     if one:
         items.sort(key=lambda i: i["incident_id"] != one)
     off, lim = K.page_of(query)
     rows = []
     for i in items[off:off + lim]:
-        lead = f'<span class="tm">{e(K.short_day(i.get("detected_at"), w.now))}</span>'
-        title = P.name(i.get("check_id") or "")
-        sub = f'{i.get("check_id")} · {i.get("pipeline_id") or "-"}' + (f' · {i.get("source_id")}' if i.get("source_id") else "")
-        end = sev_chip(i.get("severity")) + " " + K.status(*state_of(i))
-        rows.append(K.openrow(title, sub, end, _incident_detail(w, i), lead=lead,
+        # D15: one row per incident under column headers; it opens in place with its detail and buttons
+        cells = [(K.short_day(i.get("detected_at"), w.now), "When", "num"),
+                 (K.Raw(sev_chip(i.get("severity"))), "Severity", ""),
+                 (K.Raw(f'<div class="ttl">{e(P.name(i.get("check_id") or ""))}</div><div class="code">{e(i.get("check_id") or "")}</div>'),
+                  "What was seen", ""),
+                 (K.Raw(f'<span class="mono">{e(i.get("pipeline_id") or "-")}</span><div class="sub mono">{e(i.get("source_id") or "")}</div>'),
+                  "Pipeline · source", ""),
+                 (K.Raw(K.status(*state_of(i))), "State", "")]
+        rows.append(K.gridrow(cells, _incident_detail(w, i),
                               attrs=f'id="i-{e(i["incident_id"])}"' + (" open" if i["incident_id"] == one else "")))
     lst = K.listing("inc-list", rows, len(items), off, "/incidents", query, "Nothing open." if tab == "open" else "Nothing resolved yet.",
-                    "Change the search or the filters." if (q or sev or pid or fam or st) else "")
+                    "Change the search or the filters." if (q or sev or pid or fam or st or src or since) else "",
+                    head=K.gridhead(["When", "Severity", "What was seen", "Pipeline · source", "State"]))
     if _q(query, "part") == "inc-list":
         return lst
     sevs, fams = {}, {}
@@ -339,11 +368,21 @@ def _incident_list(w: M.World, query: dict, base: list, tab: str) -> str:
     chips += "".join(K.chip(f"{k} · {n}", "", href=K.url("/incidents", query, family=None if fam == k else k, offset=None))
                      for k, n in sorted(fams.items(), key=lambda x: -x[1]) if k)
     states = sorted({str(i.get("status")) for i in base})
+    srcs = sorted({str(i.get("source_id")) for i in base if i.get("source_id")})
+    more_on = bool(fam or src or since)
+    more = (f'<details class="morefilt"{" open" if more_on else ""}><summary class="btn ghost sm">More filters'
+            + (f' · {sum(1 for x in (fam, src, since) if x)}' if more_on else "") + '</summary><div class="filters">'
+            + K.select("family", "Kind of check", [("", "Any")] + [(k, k) for k in sorted(fams) if k], fam)
+            + K.select("source", "Source", [("", "Any")] + [(x, x) for x in srcs], src)
+            + K.select("since", "Seen", [("", "Any time"), ("1", "In the last day"), ("7", "In the last 7 days"),
+                                         ("30", "In the last 30 days")], since)
+            + "</div></details>")
     filt = K.filters("/incidents", "inc-list", K.hidden({"tab": tab if tab != "open" else None})
                      + K.search("q", q, "Find by check, source or id")
                      + K.select("severity", "Severity", [("", "Any"), ("critical", "critical"), ("warn", "warn")], sev)
                      + K.select("pipeline", "Pipeline", [("", "Any")] + [(p["pipeline_id"], p["pipeline_id"]) for p in w.pipelines], pid)
-                     + K.select("state", "State", [("", "Any")] + [(s, STATE.get(s, (s, ""))[0]) for s in states], st))
+                     + K.select("state", "State", [("", "Any")] + [(s, STATE.get(s, (s, ""))[0]) for s in states], st)
+                     + more)
     return f'<div class="bd vstack" style="gap:10px">{filt}<div class="chips" style="display:flex;gap:6px;flex-wrap:wrap">{chips}</div></div>{lst}'
 
 
@@ -419,6 +458,9 @@ def proposals(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=
                   flash=W.scrub(_q(query, "msg")), err="err" in query)
 
 
+GROUP_FIRST = 3
+
+
 def _history(w: M.World, allp: list, query: dict) -> str:
     q, out, pid, kind, days = (_q(query, "q").lower(), _q(query, "outcome"), _q(query, "pipeline"), _q(query, "kind"),
                                _q(query, "days"))
@@ -437,16 +479,23 @@ def _history(w: M.World, allp: list, query: dict) -> str:
         g.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
         latest = g[0]
         word, tone = _outcome(latest)
-        tbl = K.table(["Proposal", "Created", "Agent chose", "Outcome", "Decided by"],
-                      [{"cells": [K.Raw(f'<span class="mono">{e(x["proposal_id"])}</span>'), day_time(x.get("created_at")),
-                                  str(x.get("decision") or "-"),
-                                  K.Raw(K.status(*_outcome(x)) + f'<div class="mono faint">{e(x.get("status") or "")}'
-                                        + (f' · {e(x["verdict"])}' if x.get("verdict") and x.get("verdict") != x.get("status") else "")
-                                        + "</div>"), x.get("decided_by") or "—"],
-                        "href": f"/review/{quote(x['proposal_id'])}"} for x in g])
+        def attempts(xs):
+            return K.table(["Proposal", "Created", "Agent chose", "Outcome", "Decided by"],
+                           [{"cells": [K.Raw(f'<span class="mono">{e(x["proposal_id"])}</span>'), day_time(x.get("created_at")),
+                                       str(x.get("decision") or "-"),
+                                       K.Raw(K.status(*_outcome(x)) + f'<div class="mono faint">{e(x.get("status") or "")}'
+                                             + (f' · {e(x["verdict"])}' if x.get("verdict") and x.get("verdict") != x.get("status") else "")
+                                             + "</div>"), x.get("decided_by") or "—"],
+                             "href": f"/review/{quote(x['proposal_id'])}"} for x in xs])
+        # D16: the group opens inside the list: its newest attempts, the earlier ones a press away
+        tbl = attempts(g[:GROUP_FIRST])
+        if len(g) > GROUP_FIRST:
+            tbl += (f'<details class="earlier"><summary class="btn ghost sm">Show {W.count(len(g) - GROUP_FIRST, "earlier attempt")}'
+                    f'</summary>{attempts(g[GROUP_FIRST:])}</details>')
+        first = not rows and not off
         rows.append(K.openrow(P.name(latest.get("check_id") or ""),
                               f'{latest.get("pipeline_id")} · {W.count(len(g), "attempt")}', '<span class="faint">latest</span> ' + K.status(word, tone),
-                              tbl))
+                              tbl, cls="pgroup", attrs="open" if first else ""))
     lst = K.listing("prop-list", rows, len(order), off, "/proposals", query, "No proposal matches.",
                     "Change the search or the filters." if (q or out or pid or kind or days) else "")
     if not off:

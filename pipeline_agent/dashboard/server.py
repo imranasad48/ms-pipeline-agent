@@ -291,7 +291,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._incident_post(form)
             if self.path in ("/feed/ack", "/feed/treat"):
                 return self._feed_post(form)
-            if self.path in ("/policy/set", "/policy/unset", "/policy/rows"):
+            if self.path in ("/policy/set", "/policy/unset", "/policy/rows", "/policy/save"):
                 return self._policy_post(form)
             if self.path in ("/business/rule", "/business/remove", "/business/close"):
                 return self._business_post(form)
@@ -559,6 +559,29 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             decided = decision_record("dashboard", settings.actor)
             _root = paths.root or Path(paths.manifests).parent
             try:
+                if self.path == "/policy/save":
+                    # D19: every rule changed on the page, saved at once: resets, then the choices that
+                    # differ from what is in force (validated one by one by treatment.py)
+                    back = f("back") if f("back") in ("/rules", "/governance?tab=rules", "/policy") else "/policy"
+                    pol = T.load(_root)
+                    from .policy import informational                 # as the page shows it
+                    now_ = {r["kind"]: r["treatment"] for r in pol.table(informational(paths))}
+                    resets = [k for k in form.get("reset") or [] if k]
+                    done = []
+                    for k in dict.fromkeys(resets):
+                        T.unset(_root, k, decided, contracts_dir=paths.manifests)
+                        done.append(T.describe(k, T.default_for(k)) + " (the default)")
+                    for key, vals in form.items():
+                        if not key.startswith("t:") or key[2:] in resets:
+                            continue
+                        kind, val = key[2:], (vals or [""])[0]
+                        if kind in now_ and val and val != now_[kind]:
+                            T.set_treatment(_root, kind, val, decided, contracts_dir=paths.manifests)
+                            done.append(T.describe(kind, val))
+                    if not done:
+                        return self._redirect("Nothing to save: no rule was changed.", to=back)
+                    return self._redirect(f"Saved {len(done)} change{'s' if len(done) > 1 else ''}: " + "; ".join(done)
+                                          + ". The change is logged with your name.", to=back)
                 if self.path == "/policy/rows":
                     pol = T.set_notify_rows(_root, int(f("rows") or 0), decided)
                     said = f"You are told when one load sets aside {pol.quarantine_notify_rows:,} rows or more."
