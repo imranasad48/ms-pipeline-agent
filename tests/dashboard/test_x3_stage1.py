@@ -112,3 +112,78 @@ def test_the_owner_name_is_changed_in_settings_people_and_used_for_decisions(sys
     assert s.svc.settings.actor == "Grace Hopper"                       # decisions from now on carry it
     status, where, msg, err, _ = post(s, "/settings/people", name='<script>"', back="/settings?s=people")
     assert err and yaml.safe_load((root / "workspace.yaml").read_text())["user"] == "Grace Hopper"
+
+
+# ------------------------------------------------------------------ 1.6: layout slips
+def test_the_overview_says_since_when_a_proposal_is_ready(system):
+    """The Overview's proposal row ended "ready since" with no time: the reader of the proposal index
+    left out when the proposal was made."""
+    import re
+
+    from tests.dashboard.test_ui import _ready, rename, visible
+    from tests.healing.test_redefined import alias_and_redefine_agent
+    s = system
+    s.agent = alias_and_redefine_agent
+    rename(s.rides())
+    s.detect()
+    s.work()
+    p = _ready(s)
+    assert world(s).ready[0]["created_at"] == p["created_at"]
+    text = visible(get(s, "/overview", ENG)[1])
+    assert re.search(r"ready since \d\d:\d\d", text), re.findall(r".{40}ready since.{20}", text)
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def chrome():
+    pw = pytest.importorskip("playwright.sync_api")
+    try:
+        p = pw.sync_playwright().start()
+        b = p.chromium.launch(channel="chrome", headless=True)
+    except Exception as ex:                                            # noqa: BLE001
+        pytest.skip(f"no Chrome: {ex}")
+    yield b
+    b.close()
+    p.stop()
+
+
+def _page(chrome, url, eng=False, width=1440):
+    ctx = chrome.new_context(viewport={"width": width, "height": 900})
+    if eng:
+        ctx.add_cookies([{"name": list(ENG.values())[0].split("=")[0], "value": "1", "url": url.split("/", 3)[0] + "//" + url.split("/", 3)[2]}])
+    pg = ctx.new_page()
+    pg.goto(url)
+    return ctx, pg
+
+
+def test_the_pipeline_page_puts_its_title_above_its_description(system, chrome):
+    s = system
+    ctx, pg = _page(chrome, f"http://127.0.0.1:{s.port}/pipeline/trips", eng=True)
+    h1 = pg.locator(".head h1").first.bounding_box()
+    sub = pg.locator(".head p.sub").first.bounding_box()
+    ctx.close()
+    assert sub["y"] >= h1["y"] + h1["height"] - 1, (h1, sub)          # under it, not beside it
+
+
+def test_a_status_word_in_the_decision_record_is_never_broken_in_the_middle(system, chrome):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    from ui_checks import LAYOUT_JS
+    from tests.dashboard.test_ui import _ready, rename
+    from tests.healing.test_redefined import alias_and_redefine_agent
+    s = system
+    s.agent = alias_and_redefine_agent
+    rename(s.rides())
+    s.detect()
+    s.work()
+    p = _ready(s)
+    post(s, "/reject", proposal_id=p["proposal_id"], back="/", reason="Film capture: demonstration only, not applied; " * 6)
+    for width in (1440, 390):
+        ctx, pg = _page(chrome, f"http://127.0.0.1:{s.port}/governance?tab=record", width=width)
+        res = pg.evaluate(LAYOUT_JS, width)
+        ctx.close()
+        assert not res["broken_words"], res["broken_words"]
+        assert not res["dangling"], res["dangling"]

@@ -480,3 +480,37 @@ def test_lateness_is_not_set_for_a_source_with_no_fixed_schedule(tmp_path):
     th = yaml.safe_load(Path(ws.thresholds).read_text())
     assert th["sources"] == {"daily_one": {"freshness": {"late_tolerance_hours": 4.0}}}
     assert out[0]["ok"] and "now_and_then" not in out[0]["said"]
+
+
+# ------------------------------------------------------------------ brief X3, 1.6: layout slips of the conversation
+def test_the_understood_blocks_have_no_gutter_and_the_preview_has_the_page_width(fresh):
+    pw = pytest.importorskip("playwright.sync_api")
+    s = fresh()
+    s.explained()
+    try:
+        p = pw.sync_playwright().start()
+        b = p.chromium.launch(channel="chrome", headless=True)
+    except Exception as ex:                                            # noqa: BLE001
+        pytest.skip(f"no Chrome: {ex}")
+    try:
+        pg = b.new_page(viewport={"width": 1440, "height": 900})
+        pg.goto(f"{s.base}/setup")
+        # what was understood: its sentences start where its name starts, on the card's own background
+        gap = pg.evaluate("""() => { const u = document.querySelector('#setup-understood .und .text');
+            const b = u.querySelector('b').getBoundingClientRect(), t = u.querySelector('.says');
+            return [t.getBoundingClientRect().left - b.left, getComputedStyle(t).backgroundColor,
+                    getComputedStyle(u.closest('.card')).backgroundColor] }""")
+        assert abs(gap[0]) < 2 and gap[1] in ("rgba(0, 0, 0, 0)", gap[2]), gap
+        s.post("/setup/confirm")
+        pg.goto(f"{s.base}/setup")
+        # what will be built spans the page; its preview rows keep each value on one line
+        w = pg.evaluate("""() => [document.querySelector('#setup-plan').getBoundingClientRect().width,
+                                  document.querySelector('main').getBoundingClientRect().width]""")
+        assert w[0] > 0.8 * w[1], w
+        pg.evaluate("() => document.querySelectorAll('#setup-plan details').forEach(d => d.open = true)")
+        tall = pg.evaluate("""() => [...document.querySelectorAll('#setup-plan .t.rows td')].filter(td =>
+            td.getBoundingClientRect().height > 2.4 * parseFloat(getComputedStyle(td).lineHeight || 20)).length""")
+        assert tall == 0
+    finally:
+        b.close()
+        p.stop()

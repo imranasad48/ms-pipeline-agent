@@ -12,6 +12,8 @@ tools/ui_proof.py and tools/ui_clickthrough.py.
     blank         a control with no words and no icon
     unstyled      a button drawn in the browser's own grey (no part of the design system styles it)
     uneven        rows of one list of the same make whose heights differ widely (a row that broke)
+    broken_words  a word broken in the middle onto two lines ("Confirme / d"; brief X3, 1.6)
+    dangling      a label that ends without its value ("ready since", "Owner:" with nothing after)
 
 ``LAYOUT_JS`` returns {kind: [...]}; ``faults(result, width)`` gives the list a run fails on.
 """
@@ -20,7 +22,8 @@ from __future__ import annotations
 LAYOUT_JS = r"""(width) => {
   const vw = document.documentElement.clientWidth;
   const out = {sideways: Math.max(0, document.documentElement.scrollWidth - vw), cut: [], wide_tables: [], wide_boxes: [],
-               wrapped: [], stacked: [], overlap: [], blank: [], unstyled: [], uneven: [], off_screen: []};
+               wrapped: [], stacked: [], overlap: [], blank: [], unstyled: [], uneven: [], off_screen: [],
+               broken_words: [], dangling: []};
   const probe = document.createElement('button'); document.body.appendChild(probe);
   const ua = getComputedStyle(probe); const uaBg = ua.backgroundColor, uaBorder = ua.borderTopStyle + ua.borderTopColor; probe.remove();
   const seen = new Set();
@@ -125,12 +128,37 @@ LAYOUT_JS = r"""(width) => {
         if (hh > med * 1.8 && hh - med > 30) { out.uneven.push({list: where(list.parentElement || list), text: (r.innerText || '').trim().slice(0, 60), h: Math.round(hh), median: Math.round(med)}); break } }
     }
   }
+  // a word broken in the middle onto two lines: its letters lie on line boxes with different tops
+  // (a hyphen or a soft hyphen is a break by design; ids and addresses are not words)
+  let budget = 6000;
+  const words = document.createTreeWalker(document.querySelector('main') || document.body, NodeFilter.SHOW_TEXT);
+  for (let t = words.nextNode(); t && budget > 0; t = words.nextNode()) {
+    const host = t.parentElement;
+    if (!host || !visible(host) || closedAway(host) || host.closest('code, pre, .mono, .code, svg, script, style, textarea, .diff')) continue;
+    const re = /[A-Za-z][a-z]{3,}/g; let m;
+    while ((m = re.exec(t.textContent)) && budget-- > 0) {
+      const rg = document.createRange(); rg.setStart(t, m.index); rg.setEnd(t, m.index + m[0].length);
+      const rs = [...rg.getClientRects()].filter(q => q.width > 0.5);
+      if (rs.length > 1 && Math.max(...rs.map(q => q.top)) - Math.min(...rs.map(q => q.top)) > 4) {
+        out.broken_words.push({el: where(host), word: m[0], text: (host.innerText || '').trim().slice(0, 60)}); break }
+    }
+  }
+  // a label that ends without its value: a block whose own words end on "since", "at", "by", ... or a colon
+  const ends = /(?:^|\s)(since|at|on|by|from|until|of|for|to|with|in|was|is)\s*$|[:·–—]\s*$/i;
+  const blocks = document.querySelectorAll('main p, main li, main td, main dd, main .sub, main .ttl, main .muted, main .q, main .kv div, main .need, main .row');
+  for (const el of blocks) {
+    if (!visible(el) || closedAway(el) || el.closest('form, label, .askbox, .pop, code, pre')) continue;
+    const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+    if (!txt || txt.length > 400 || el.querySelector('input, select, textarea, button')) continue;
+    if (ends.test(txt)) out.dangling.push({el: where(el), text: txt.slice(-60)});
+  }
   out.off_screen = out.off_screen.slice(0, 10);
-  for (const k of ['overlap', 'wrapped', 'stacked', 'blank', 'unstyled', 'uneven', 'cut', 'wide_boxes']) out[k] = out[k].slice(0, 12);
+  for (const k of ['overlap', 'wrapped', 'stacked', 'blank', 'unstyled', 'uneven', 'cut', 'wide_boxes', 'broken_words', 'dangling']) out[k] = out[k].slice(0, 12);
   return out;
 }"""
 
-FAULT_KINDS = ("cut", "wide_tables", "wide_boxes", "wrapped", "stacked", "overlap", "blank", "unstyled", "uneven")
+FAULT_KINDS = ("cut", "wide_tables", "wide_boxes", "wrapped", "stacked", "overlap", "blank", "unstyled", "uneven",
+               "broken_words", "dangling")
 
 
 def faults(res: dict) -> list:

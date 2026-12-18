@@ -213,8 +213,8 @@ def _understood_card(doc: dict, eng: bool, busy: bool) -> str:
             f'<p><code>{e(key)}</code> &middot; id <code>{e(s["id"])}</code> &middot; pattern <code>{e(str(f.get("pattern") or ""))}</code>'
             f' &middot; keys found <code>{e(str(f.get("keys") or []))}</code></p>', eng)
         rows += (f'<div class="und"><div class="text"><b>{e(u["name"])}</b>'
-                 f'<div class="more">{e(u.get("meaning") or "")}</div>'
-                 f'<div class="more">{e(understood_line(s, sources))}</div>{cols}{engineer}</div>{correct}</div>')
+                 f'<div class="says">{e(u.get("meaning") or "")}</div>'
+                 f'<div class="says">{e(understood_line(s, sources))}</div>{cols}{engineer}</div>{correct}</div>')
     if not rows:
         return ""
     dropped = (doc.get("dropped") or {}).get("understand") or []
@@ -371,7 +371,7 @@ def _screen_b(doc: dict, eng: bool, busy: bool) -> str:
               "what passes is then loaded for real, and your decisions are set.</div>"
               '<button class="big" type="submit" form="dec" formaction="/setup/build">Build my pipelines</button>')
     return ('<form id="dec" method="post" action="/setup/decide"><input type="hidden" name="decisions" value="1"></form>'
-            f'<div class="setup"><div class="decide">{_decisions(doc, eng)}</div>'
+            f'<div class="setup b"><div class="decide">{_decisions(doc, eng)}</div>'
             f'<div class="will">{_will_build(doc, eng, busy)}{go}</div></div>')
 
 
@@ -397,7 +397,7 @@ def _screen_build(doc: dict, eng: bool) -> str:
     start = b.get("start") or {}
     items = (f'<div class="item"><div class="text"><div class="title">Getting the system ready '
              f'<span class="{tone.get(start.get("status"), "quiet")}">{word.get(start.get("status"), "")}</span></div>'
-             f'<div class="more">{e(start.get("said") or "")} {e(start.get("can") or "")}</div></div></div>')
+             f'<div class="says">{e(start.get("said") or "")} {e(start.get("can") or "")}</div></div></div>')
     for tid, t in (b.get("tables") or {}).items():
         retry = _post("retry", "Try again", {"id": tid}) if t["status"] == "failed" and not running else ""
         engineer = U.for_engineers(
@@ -406,7 +406,7 @@ def _screen_build(doc: dict, eng: bool) -> str:
             + f'<p>table <code>{e(tid)}</code>, attempt {int(t.get("attempts") or 0)}</p>', eng)
         items += (f'<div class="item"><div class="text"><div class="title">{e((plan.get(tid) or t)["name"])} '
                   f'<span class="{tone[t["status"]]}">{word[t["status"]]}</span></div>'
-                  f'<div class="more">{e(t.get("said") or "")} {e(t.get("can_said") or "") if t["status"] == "failed" else ""}</div>'
+                  f'<div class="says">{e(t.get("said") or "")} {e(t.get("can_said") or "") if t["status"] == "failed" else ""}</div>'
                   f'{engineer}</div><div class="acts">{retry}</div></div>')
     applied = ""
     if b.get("applied"):

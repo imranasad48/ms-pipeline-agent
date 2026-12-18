@@ -88,7 +88,7 @@ def need_actions(n: dict, back: str) -> str:
 
 def need_item(n: dict, back: str) -> str:
     return (f'<div class="item" data-need="{e(n["key"])}"><div class="text"><div class="title">{e(n["title"])}</div>'
-            f'<div class="more">{e(n["text"])}</div></div>{need_actions(n, back)}</div>')
+            f'<div class="says">{e(n["text"])}</div></div>{need_actions(n, back)}</div>')
 
 
 def feed_actions(x: dict, back: str) -> str:

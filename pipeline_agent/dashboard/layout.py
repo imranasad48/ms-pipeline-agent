@@ -419,7 +419,7 @@ def page(title: str, active: str, body: str, links: Links, now: dt.datetime | No
 
 
 def heading(title: str, sub: str = "") -> str:
-    return f'<div class="head"><h1>{e(title)}</h1>{f"<p class=sub>{sub}</p>" if sub else ""}</div>'
+    return f'<div class="head"><div><h1>{e(title)}</h1>{f"<p class=sub>{sub}</p>" if sub else ""}</div></div>'  # title above its description (X3 1.6)
 
 
 def not_found(message: str, links: Links, now: dt.datetime | None = None) -> str:

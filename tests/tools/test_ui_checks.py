@@ -73,3 +73,26 @@ def test_a_clean_page_has_none(chrome):
     from ui_checks import faults
     assert faults(_check(chrome, GOOD)) == []
     assert faults(_check(chrome, GOOD, 390)) == []
+
+
+BROKEN = """<div class="app"><aside class="side"></aside><div class="main"><main class="page"><section class="card">
+<div class="bd"><table><tr><td style="width:62px;word-break:break-all;font-size:14px">Confirmed</td><td>Owner</td></tr></table>
+<div class="rows"><div class="row"><div class="grow"><div class="ttl">A fix</div><div class="sub">p-1 · ready since </div></div></div></div>
+</div></section></main></div></div>"""
+
+FINE = """<div class="app"><aside class="side"></aside><div class="main"><main class="page"><section class="card">
+<div class="bd"><table><tr><td style="white-space:nowrap">Confirmed</td><td>Owner</td></tr></table>
+<p>A long sentence that wraps onto the next line between words, as text does, in a narrow box of words.</p>
+<div class="rows"><div class="row"><div class="grow"><div class="ttl">A fix</div><div class="sub">p-1 · ready since 09:12</div></div></div></div>
+</div></section></main></div></div>"""
+
+
+def test_a_word_broken_in_the_middle_and_a_label_without_its_value_are_found(chrome):
+    """Brief X3, 1.6: "Confirme / d" in the decision record, "ready since" with no time."""
+    from ui_checks import faults
+    r = _check(chrome, BROKEN)
+    assert r["broken_words"] and r["broken_words"][0]["word"] == "Confirmed"
+    assert r["dangling"] and r["dangling"][0]["text"].endswith("ready since")
+    f = _check(chrome, FINE)
+    assert not f["broken_words"] and not f["dangling"], (f["broken_words"], f["dangling"])
+    assert faults(_check(chrome, FINE, 390)) == []

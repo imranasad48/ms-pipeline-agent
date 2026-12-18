@@ -259,6 +259,7 @@ def load_proposals(index_path: Path) -> list[dict]:
     rows = [{"proposal_id": k, "status": v.get("status", ""), "decision": v.get("decision") or "",
              "pipeline_id": v.get("pipeline_id", ""), "check_id": v.get("check_id", ""),
              "incident_id": v.get("incident_id", ""), "updated_at": v.get("updated_at", ""),
+             "created_at": v.get("created_at") or "",
              "incident_ids": list(v.get("incident_ids") or ([v["incident_id"]] if v.get("incident_id") else [])),
              "period": v.get("period", ""), "occurrence": v.get("occurrence"),
              "redefined_checks": list(v.get("redefined_checks") or []),

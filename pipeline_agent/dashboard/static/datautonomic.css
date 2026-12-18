@@ -292,6 +292,7 @@ details.sect>summary.hd{cursor:pointer;border-bottom:0} details.sect[open]>summa
 details.sect>summary.hd .chev{transition:transform .15s;color:var(--ink-3)} details.sect[open]>summary.hd .chev{transform:rotate(90deg)}
 .row>.chev{color:var(--ink-3);flex:none}
 .t td>span{display:block;min-width:0;overflow-wrap:anywhere}
+.t td>span.st,.t td .st,.gridt .gc .st{overflow-wrap:normal;word-break:normal}  /* a status word wraps between words only ("Confirme / d", X3 1.6) */
 .t td.nw>span,.t td.nw .st{white-space:nowrap}
 .t a.rowlink{color:inherit;font-weight:580}
 .t tr[data-href]{cursor:pointer}
@@ -422,7 +423,7 @@ details.grp>summary .chev{transform:rotate(0)} details.grp[open]>summary .chev{t
 .box{border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:8px;min-width:0}
 .box.ready{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
 .item{border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
-.item .text{flex:1 1 300px;min-width:0}.item .title{font-size:14.5px;font-weight:600}.item .more{font-size:13px;color:var(--ink-2);line-height:1.5}
+.item .text{flex:1 1 300px;min-width:0}.item .title{font-size:14.5px;font-weight:600}.item .says{font-size:13px;color:var(--ink-2);line-height:1.5}  /* not .more: that is an opened row's grey panel (X3 1.6) */
 .setting{display:flex;gap:12px;align-items:center;justify-content:space-between;border:1px solid var(--line);border-radius:10px;padding:14px}
 .setting>div:first-child{flex:1 1 auto;min-width:0}.setting+.setting{margin-top:10px}
 p.empty,.empty:not(div){margin:0;font-size:14px;color:var(--ink-3)}
@@ -447,6 +448,9 @@ input[type=text],input[type=time],input[type=number],input[type=email],input[typ
 .pills .on{background:var(--accent);color:#fff}.pills button{cursor:pointer}.pills form{margin:0}
 .setup{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
 .chat{flex:1 1 380px;min-width:0}.cards{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:16px}
+/* the Decide step: one column, so what will be built and its preview rows have the page's width (X3 1.6) */
+.setup.b{flex-direction:column;align-items:stretch}.setup.b>.decide,.setup.b>.will{flex:none;width:100%}
+.t.rows td>span{overflow-wrap:normal;white-space:nowrap}
 .decide{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:16px}.will{flex:1 1 380px;min-width:0;display:flex;flex-direction:column;gap:16px}
 .bub{max-width:88%;border-radius:12px;padding:11px 14px;font-size:14px;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}
 .bub.sys{align-self:flex-start;background:var(--surface-2)}.bub.me{align-self:flex-end;background:var(--accent);color:#fff}
@@ -454,7 +458,7 @@ input[type=text],input[type=time],input[type=number],input[type=email],input[typ
 .send{display:flex;gap:8px;margin-top:8px}.send textarea{flex:1;min-width:0;min-height:42px;height:42px}
 .send button,.btn.dark{min-height:40px;padding:0 16px;border:0;border-radius:10px;background:var(--ink);color:var(--surface);font-size:14px;font-weight:600;cursor:pointer}
 .und{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start;justify-content:space-between;padding:12px 0;border-top:1px solid var(--line)}
-.und .text{flex:1 1 300px;min-width:0}.und b{font-size:14px;font-weight:600}.und .more{font-size:13px;color:var(--ink-2);line-height:1.5}
+.und .text{flex:1 1 300px;min-width:0}.und b{font-size:14px;font-weight:600}.und .says{font-size:13px;color:var(--ink-2);line-height:1.5;margin-top:2px}
 .opts{display:flex;flex-direction:column;gap:8px}
 .opt{display:flex;gap:10px;align-items:center;min-height:44px;padding:8px 14px;border:1px solid var(--line);border-radius:10px;font-size:14px;cursor:pointer}
 .opt:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
