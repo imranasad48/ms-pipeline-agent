@@ -130,6 +130,68 @@ def source_chip(w: M.World, sid: str) -> str:
     return K.chip(label, tone, dot=True)
 
 
+TREND_DAYS = 14
+
+
+def trends(w: M.World) -> dict:
+    """{vital: [value per day or None]} for the last TREND_DAYS days, only from what is recorded:
+    ingestion: the share of due files that came on time (workspace days); storage: tables that got a
+    successful load (wall days); quality: the share of checks that passed at the loads of the day;
+    querying: questions asked in the query box. A day with nothing recorded is a gap, not a zero."""
+    import datetime as dt
+    from .. import health_data as HD
+    out = {}
+    try:
+        scope = HD.scope_of(w.paths, {"range": ["30"]})
+    except Exception:                                                  # noqa: BLE001
+        return out
+    try:                                                               # ingestion, on the workspace clock
+        d = HD.ingestion(w.paths, scope)
+        end = scope.clock_now.date()
+        days = [end - dt.timedelta(days=i) for i in range(TREND_DAYS - 1, -1, -1)]
+        idx = {x: i for i, x in enumerate(days)}
+        due, ok = [0] * len(days), [0] * len(days)
+        for src in d["sources"]:
+            for sl in src.get("slots") or []:
+                i = idx.get(sl.get("day"))
+                if i is None or sl.get("state") in ("not due", "still arriving"):
+                    continue
+                due[i] += 1
+                ok[i] += sl.get("state") == "on time"
+        out["ingestion"] = [(o / n if n else None) for o, n in zip(ok, due)]
+    except Exception:                                                  # noqa: BLE001
+        pass
+    wall = [dt.date.today() - dt.timedelta(days=i) for i in range(TREND_DAYS - 1, -1, -1)]
+    widx = {x: i for i, x in enumerate(wall)}
+    try:                                                               # storage and quality, from the runs
+        q = HD.quality(w.paths, scope)
+        tables = [set() for _ in wall]
+        passed, total = [0] * len(wall), [0] * len(wall)
+        for r in q["checks"]["runs"]:
+            t = W.parse_time(r.get("started_at"))
+            i = widx.get(t.date()) if t else None
+            if i is None:
+                continue
+            if str(r.get("status") or "succeeded") in ("succeeded", "success", "ok") and r.get("pipeline_id"):
+                tables[i].add(r["pipeline_id"])
+            n = int(r.get("checks_total") or 0)
+            total[i] += n
+            passed[i] += n - int(r.get("checks_failed") or 0)
+        out["storage"] = [len(x) if x else None for x in tables]
+        out["quality"] = [(p / n if n else None) for p, n in zip(passed, total)]
+    except Exception:                                                  # noqa: BLE001
+        pass
+    try:                                                               # querying, from the query log
+        from .. import query as Q
+        log = Q.load_log(w.paths.query_log_db, since=dt.datetime.combine(wall[0], dt.time()), limit=5000)
+        by = {x[0]: x[1] + x[2] for x in log["by_day"]}
+        vals = [by.get(x.isoformat()) for x in wall]
+        out["querying"] = vals if any(v for v in vals) else []
+    except Exception:                                                  # noqa: BLE001
+        pass
+    return out
+
+
 def vitals(w: M.World) -> str:
     """The four health questions, one line each (D7: each opens its dashboard)."""
     h = w.health
@@ -146,10 +208,12 @@ def vitals(w: M.World) -> str:
         "querying": (que["state"], que.get("line") or ""),
     }
     out = []
+    tr = trends(w)
     for k, (state, line) in lines.items():
         t = "warn" if (k == "quality" and w.needs) else "mut" if state == W.NOT_MEASURED else tone.get(state, "mut")
+        line_tone = {"ok": "ok", "warn": "warn"}.get(t, "accent")
         out.append(f'<a class="vital" href="/health/{k}"><div class="t">{k.capitalize()}{K.status(state, t)}</div>'
-                   f'<div class="q">{e(line)}</div></a>')
+                   f'<div class="q">{e(line)}</div>{K.spark(tr.get(k) or [], line_tone)}</a>')
     return f'<div class="vitals">{"".join(out)}</div>'
 
 

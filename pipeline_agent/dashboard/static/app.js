@@ -139,3 +139,51 @@ document.addEventListener('change',function(ev){var f=ev.target.closest('form[da
   f.addEventListener('submit',function(){f._saving=true});
   window.addEventListener('beforeunload',function(ev){if(!bar.hidden&&!f._saving){ev.preventDefault();ev.returnValue=''}});
 })();
+// the assistant (brief X2, stage 3): "Ask" opens the panel; it stays open from page to page (this tab)
+(function(){
+  var box=document.getElementById('asst'),app=document.querySelector('.app');
+  if(!box||!app||!window.fetch)return;
+  function qa(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
+  var body=document.getElementById('asst-body'),form=document.getElementById('asst-form'),ta=form&&form.querySelector('textarea');
+  var key='pa-asst',conv=box.getAttribute('data-c')||sessionStorage.getItem(key+'-c')||'';
+  var startedOpen=!box.hidden;
+  function setC(c){if(c){conv=c;sessionStorage.setItem(key+'-c',c);qa('input[name=c]',box).forEach(function(i){i.value=c})}}
+  function load(){return fetch('/assistant/body?c='+encodeURIComponent(conv),{headers:{Accept:'application/json'}})
+    .then(function(r){return r.json()}).then(function(d){setC(d.c);body.innerHTML=d.html;body.scrollTop=body.scrollHeight})}
+  function open(){box.hidden=false;app.classList.add('with-asst');sessionStorage.setItem(key,'1');load();if(ta)ta.focus()}
+  function shut(){box.hidden=true;app.classList.remove('with-asst');sessionStorage.removeItem(key);var b=document.getElementById('ask-open');if(b)b.focus()}
+  function post(url,data){
+    var think=document.createElement('div');think.className='think';think.setAttribute('role','status');
+    think.innerHTML='<span class="spin" aria-hidden="true"></span>Looking at your data…';
+    var t0=Date.now();body.appendChild(think);body.scrollTop=body.scrollHeight;
+    var fd=new URLSearchParams();Object.keys(data).forEach(function(k){fd.append(k,data[k])});fd.append('c',conv);
+    return fetch(url,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:fd.toString()})
+      .then(function(r){return r.json()}).then(function(d){
+        setC(d.c);if(d.go){location.href=d.go;return}
+        if(d.html)body.innerHTML=d.html;
+        if(d.error){var n=document.createElement('div');n.className='note warn';n.setAttribute('role','alert');n.textContent=d.error;body.appendChild(n)}
+        body.setAttribute('data-ms',String(Date.now()-t0));body.scrollTop=body.scrollHeight})
+      .catch(function(){think.textContent='It could not be reached. Try again.'});
+  }
+  function ask(text){text=(text||'').trim();if(!text)return;
+    var qd=document.createElement('div');qd.className='q';qd.textContent=text;
+    var sg=body.querySelector('.sugg');if(sg){body.innerHTML=''}
+    body.appendChild(qd);if(ta)ta.value='';post('/assistant/ask',{q:text})}
+  document.addEventListener('click',function(ev){
+    var b=ev.target.closest('#ask-open');
+    if(b){ev.preventDefault();if(box.hidden)open();else shut();return}
+    if(ev.target.closest('#asst-close')){ev.preventDefault();if(startedOpen&&location.pathname==='/assistant'){location.href=ev.target.closest('a').href;return}shut();return}
+    var s=ev.target.closest('.asst [data-ask]');
+    if(s){ev.preventDefault();ask(s.getAttribute('data-ask'));return}
+  });
+  document.addEventListener('keydown',function(ev){if(ev.key==='Escape'&&!box.hidden&&box.contains(document.activeElement))shut()});
+  if(form){form.addEventListener('submit',function(ev){ev.preventDefault();ask(ta.value)});
+    ta.addEventListener('keydown',function(ev){if(ev.key==='Enter'&&!ev.shiftKey){ev.preventDefault();ask(ta.value)}});
+    ta.addEventListener('input',function(){ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,120)+'px'})}
+  body.addEventListener('submit',function(ev){var f=ev.target.closest('form[data-asst]');if(!f)return;ev.preventDefault();
+    var btn=ev.submitter||f.querySelector('button[name=do]');
+    qa('button',f).forEach(function(x){x.disabled=true});
+    post(f.getAttribute('action'),{card:f.querySelector('input[name=card]').value,'do':btn?btn.value:'confirm'})});
+  if(startedOpen){setC(conv);app.classList.add('with-asst');var u=new URL(location.href);if(u.searchParams.get('q')&&ta)ta.focus()}
+  else if(sessionStorage.getItem(key)==='1'){open()}
+})();

@@ -63,6 +63,9 @@ ICONS = {
     "ok": '<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-4.9"/>',
     "stop": '<circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5h5v5h-5z"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
+    "chat": '<path d="M4.5 5.5h15v10h-8l-4.5 3.5v-3.5h-2.5z"/><path d="M8.5 9.5h7M8.5 12.5h4.5"/>',
+    "send": '<path d="M4.5 12 19.5 4.5 15.5 19.5l-3.5-6z"/><path d="M12 13.5l7.5-9"/>',
+    "x": '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
     "more": '<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>',
     "chev": '<path d="m9.5 6 6 6-6 6"/>',
     "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
@@ -108,6 +111,9 @@ def cookie_for(on: bool) -> str:
 # the workspace the request being answered is for (ui/serve.py sets it): pages without a World of their own
 import contextvars as _cv  # noqa: E402
 CURRENT = _cv.ContextVar("pa_current_paths", default=None)
+# what the running service says of itself for the request being answered (ui/serve.py sets it): every
+# page's frame shows "Checked ... ago" from it, not only the pages that are handed it (brief X2)
+RUNTIME = _cv.ContextVar("pa_current_runtime", default=None)
 
 
 class Ctx:
@@ -134,6 +140,7 @@ class Ctx:
             pass
         sc = getattr(w, "scope", None)
         replay = sc.clock_now if sc is not None and getattr(sc, "replay", False) else None
+        runtime = runtime or RUNTIME.get()
         det = (runtime or {}).get("detection") or {}
         checked = W.parse_time(det.get("last_pass_at"))
         nxt = None
@@ -218,7 +225,7 @@ def _switcher(ctx: Ctx) -> str:
 
 def shell(title: str, active: str, body: str, eng: bool, ctx: Ctx, crumb: list | None = None,
           flash: str = "", flash_error: bool = False, head_extra: str = "", refresh: bool = False,
-          static=None) -> str:
+          static=None, asst_open: tuple | None = None) -> str:
     """One page. ``crumb``: [(label, address or None)] before the title in the top bar. ``static``:
     the Links of the static build (`pa dashboard build`): then every link is a relative file name,
     the style sheet is inside the page, and there is no script and nothing to switch."""
@@ -263,8 +270,9 @@ def shell(title: str, active: str, body: str, eng: bool, ctx: Ctx, crumb: list |
     bell = (f'<a class="iconbtn" href="{"/incidents" if eng else "/activity?show=needs"}" aria-label="What needs you">'
             f'{icon("bell")}{f"<span class=n>{ctx.needs}</span>" if ctx.needs else ""}</a>')
     cta = ""                                       # "New pipeline" lives on the Pipelines page only (brief X2)
+    from . import asstpanel as AP
     top = (f'<header class="top"><span class="sp"></span>'
-           f'{pills}{cta}{bell}</header>')
+           f'{pills}{cta}{AP.ask_button(here)}{bell}</header>')
     note_ = (f'<div class="note {"warn" if flash_error else "acc"}" role="status" id="flash">{e(flash)}</div>' if flash else "")
     from ..render import REFRESH_JS
     full = APP if active == "home" and not eng else f"{title} · {APP}"
@@ -277,8 +285,8 @@ def shell(title: str, active: str, body: str, eng: bool, ctx: Ctx, crumb: list |
             '<link rel="preload" href="/static/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>'
             '<link rel="stylesheet" href="/static/datautonomic.css">'
             f'<script src="/static/app.js" defer></script>{REFRESH_JS if refresh else ""}{head_extra}</head>'
-            f'<body data-view="{"engineer" if eng else "plain"}"><div class="app">{side}<div class="main">{top}{main}'
-            '</div></div></body></html>')
+            f'<body data-view="{"engineer" if eng else "plain"}"><div class="app{" with-asst" if asst_open else ""}">{side}'
+            f'<div class="main">{top}{main}</div>{AP.aside(*asst_open) if asst_open else AP.aside(back=here)}</div></body></html>')
 
 
 _CSS_CACHE: list = []
@@ -569,10 +577,11 @@ def spark(values: list, tone: str = "ok") -> str:
     lo, hi = min(vals), max(vals)
     span = (hi - lo) or 1
     n = len(values) - 1
+    stroke = f"var(--{tone}-solid)" if tone in ("ok", "warn", "bad") else "var(--accent)"
     pts = " ".join(f"{i * 160 / n:.1f},{(25 - (v - lo) / span * 20) if hi != lo else 14:.1f}"
                    for i, v in enumerate(values) if v is not None)
     return (f'<svg class="spark" viewBox="0 0 160 28" preserveAspectRatio="none"><polyline points="{pts}" fill="none" '
-            f'stroke="var(--{tone}-solid)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" '
+            f'stroke="{stroke}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" '
             'vector-effect="non-scaling-stroke"/></svg>')
 
 

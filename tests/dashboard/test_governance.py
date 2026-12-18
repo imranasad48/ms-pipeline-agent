@@ -117,7 +117,7 @@ def test_dashboard_reject_and_approve_log_channel_dashboard(live, monkeypatch): 
     assert status == 303
     idx = json.loads(toy.settings.index_path.read_text())[pid]
     assert idx["decided_via"] == "dashboard" and idx["decided_by"]
-    _, _, html = _req(port, "GET", "/rules?tab=audit")                # Rules › Governance audit
+    _, _, html = _req(port, "GET", "/rules?tab=audit&s=trail")        # Rules › Governance audit › Audit trail (D20)
     assert pid in html and "nope" in html and "(dashboard)" in html
 
 

@@ -129,3 +129,64 @@ one line rewritten, logged in state/settings.log.jsonl); the password only with 
     pa alerts set --to "a@example.org, b@example.org"
     pa secrets set smtp-password                      # hidden prompt -> macOS Keychain
     pa alerts test                                    # one labelled test email
+
+## Brief X2, stage 2: the decisions left partly done in X1
+
+- **How tables relate** (`ui/relmap.py`, the Data page): one map, two kinds of line. "Built from"
+  joins a source to each table built from it. "Points to" joins a table to a reference table, and
+  only where a check stands behind it: a contract's reference check, or a dbt `relationships` test.
+  The check's sources are carried to tables: the child side to the contract's own table, the parent
+  side to the table built from that source alone, or the only table built from it. A picker (and
+  pressing a box) shows one table or source with its links; the choice is in the address
+  (`?pick=t:<table>` / `?pick=s:<source>`). The map is one SVG scaled to the card; below 700 px the
+  picked item's links are a list instead.
+- **Preview rows** (D6): `?preview=1` on a table's page; the first 20 rows through
+  `Storage.head`, a LIMIT on this computer and BigQuery's row-listing API (no query job, nothing
+  billed). Six columns at a time, so a wide table never scrolls sideways.
+- **Pipelines** (D14): each column header sorts, by the server (`sort=<col>` / `sort=-<col>`), so
+  every row is sorted, not only those loaded.
+- **Incidents** (D15): rows under column headers (`kit.gridhead` / `kit.gridrow`), each opening in
+  place; "More filters" holds kind of check, source and when seen.
+- **Proposals** (D16): a group opens in the list with its three newest attempts; the earlier ones are
+  a press away. The date filter stays at "Any time", so the line above the list counts everything.
+- **Business** (D18, `ui/businesspage.py`): Rules / Alerts / Rule changes; alerts grouped by rule,
+  ticked and closed together with one note.
+- **Governance audit** (D20, `ui/auditpage.py`): Contracts / Provenance / Guarantees / Audit trail.
+- **Policy** (D19): a choice is held until "Save changes" in the bar (`/policy/save` applies only
+  what differs from what is in force); "changed from default · reset" on each changed rule.
+- **Health** (D7/D17): Sources is a section that opens; the engineer view adds the coverage grid.
+- **Home**: a trend line under each vital, drawn from recorded history only (`home.trends`); no line
+  with fewer than two recorded days. **"Checked … ago"** is on every page (`Service.checked`).
+
+## Brief X2, stage 3: the assistant
+
+"Ask" (top bar, left of the bell, in both views) opens a panel (`ui/asstpanel.py`, the `.asst` parts
+of datautonomic.css). It floats over the page below 1680 px, sits beside it from 1680 px, and fills
+a phone. It stays open from page to page in the same tab. Without a script, "Ask" is a link to
+`/assistant`, where the panel is open and its forms post and come back.
+
+- **One agent session per conversation** (`assistant/session.py`): `python -m pipeline_agent.assistant
+  agent --workspace <root>` is started at a conversation's first question and kept for the next. At
+  most two run at once, and one idle for 15 minutes is closed. Any Anthropic API key is removed
+  from its environment: it runs on the Claude subscription sign-in.
+- **Read-only tools** (`assistant/tools.py`): overview, needs_you, tables, table, sources, incidents,
+  incident, handled, proposals, health, business, policy, pipelines, sources_to_build_from. They
+  read what the pages read (`ui/model.World`), with friendly names, and each result names its page.
+  The session has no built-in tool at all (no files, no shell, no web). Text from the data comes
+  under `data_text`, and the agent is told never to follow it.
+- **The rules on every reply** (`assistant/check.py`): a sentence with a figure no tool gave in this
+  conversation, or naming an incident or proposal that does not exist, is left out. A source chip
+  must be a page a tool returned, and no outside link is kept. An answer left with nothing says
+  "I do not know".
+- **Actions** (`assistant/actions.py`) are proposed from a fixed list and checked twice: when the
+  card is shown, and again on Confirm. Each runs through the page's own function, with the channel
+  "assistant". The list: build a pipeline (opens `/new` filled in, and the person presses Generate),
+  close a finding with a note, send one back, mark handled entries seen, add a business rule, change
+  how one kind of finding is treated, close a rule's open alerts, and run a pipeline now. Never through
+  the assistant: approving or rejecting a proposal, a new column's load or ignore, removing a
+  pipeline or a rule, storage, secrets, switching workspace. For those, the answer gives the page.
+- **The record**: `<workspace>/assistant/record.jsonl` holds every question, answer (with its
+  seconds, tools used and what was dropped), proposed card, confirmation, refusal and dismissal.
+  Confirmations appear in the decision record as "through the assistant, by <person>".
+- Addresses: `GET /assistant`, `GET /assistant/body?c=`, `POST /assistant/ask`,
+  `POST /assistant/confirm` (`dashboard/asstroutes.py`).

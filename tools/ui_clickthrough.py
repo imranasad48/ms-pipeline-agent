@@ -383,7 +383,7 @@ VARIANTS_JS = r"""() => {
 OPEN_JS = """() => { for (const d of document.querySelectorAll('main details.sect, main details.opn, main details.grp')) d.open = true }"""
 
 
-VIEW_KEYS = {"tab", "s", "show", "range"}
+VIEW_KEYS = {"tab", "s", "show", "range", "preview", "sort", "pick", "pcol"}
 
 
 def layout_sweep(b, base: str, starts: dict, out: Path, run: "Run", max_per_start: int = 400) -> dict:

@@ -47,9 +47,13 @@ def record(w: M.World) -> list:
         if decision is None:
             continue                                  # not something a person decided or is asked to decide
         waiting = decision == "Waiting"
+        reason = str(r.get("reason") or "").strip() if decision == "Rejected" else ""
+        via = str(r.get("decided_via") or "").strip()
         out.append({"at": r.get("created_at") if waiting else r.get("decided_at"),
-                    "what": f"Proposed change to {table}, after this was seen: {P.name(r.get('check_id') or '').lower()}",
-                    "decision": decision, "who": "" if waiting else str(r.get("decided_by") or ""),
+                    "what": f"Proposed change to {table}, after this was seen: {P.name(r.get('check_id') or '').lower()}"
+                            + (f". Why: {W.scrub(reason)[:200]}" if reason else ""),
+                    "decision": decision,
+                    "who": "" if waiting else str(r.get("decided_by") or "") + (f" ({via})" if via else ""),
                     "href": f"/review/{r['proposal_id']}" if r.get("proposal_id") else ""})
     for h in T.history(w.root):
         out.append({"at": h.get("at"), "what": "Rule changed: " + W.scrub(str(h.get("change") or "")),
@@ -71,6 +75,13 @@ def record(w: M.World) -> list:
             out.append({"at": h.get("at"), "what": "Setup, " + str(h.get("step") or "").lower() + ": " + str(h.get("what") or "")
                         + (f": {W.scrub(said)[:300]}" if said else ""),
                         "decision": "Confirmed" if h.get("kind") == "confirmation" else "Answered", "who": str(h.get("by") or "")})
+    except Exception:                                                  # noqa: BLE001
+        pass
+    try:
+        from ...assistant import record as AR
+        for h in AR.decisions(w.root):
+            out.append({"at": h["at"], "what": W.scrub(h["what"])[:300], "decision": "Confirmed",
+                        "who": f"through the assistant, by {h['who'] or 'unknown'}"})
     except Exception:                                                  # noqa: BLE001
         pass
     out = [x for x in out if W.parse_time(x["at"]) is not None]

@@ -400,6 +400,12 @@ class Service:
             return {"refused": list(ex.args[0])}
         return {"job_id": jid, "job_dir": str(self.jobs.job_dir(jid))}
 
+    def checked(self) -> dict:
+        """What every page's frame needs of the service, cheaply: when it last checked, and how often
+        it checks (the "Checked ... ago" pill, brief X2). One read of the meta table."""
+        return {"detection": {"interval_minutes": detection_interval(self.ws),
+                              "last_pass_at": self.store.meta("last_pass_at") or None}}
+
     def status(self) -> dict:
         s = self.store
         by_status = {r["status"]: r["n"] for r in s.query("SELECT status, COUNT(*) n FROM incidents GROUP BY status")}

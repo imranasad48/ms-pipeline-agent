@@ -744,6 +744,8 @@ def new_pipeline(paths, jobs, form: dict | None = None, errors: list | None = No
     if active:
         warn = K.note(K.Raw(f'A generation job is running for <b>{e(active["pipeline_id"])}</b>: '
                             f'<a href="/jobs/{e(active["job_id"])}">watch it</a>. Only one runs at a time.'), "warn")
+    if (form.get("from") or [""])[0] == "assistant":
+        warn += K.note("Filled in through the assistant. Check it, then press Generate pipeline: nothing is built until you do.", "acc")
     if errors:
         warn += K.note(K.Raw("<b>Not started:</b> " + " ".join(e(str(x)) for x in errors)), "bad")
     steps = ('<div class="steps" data-steps style="margin-bottom:16px"><span class="step on" data-step="1"><span class="no">1</span>Choose sources</span>'

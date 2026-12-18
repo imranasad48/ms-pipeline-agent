@@ -114,12 +114,54 @@ def ingestion(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
                                K.when(s.get("last_arrival"), scope.clock_now) or "nothing yet"],
                      "href": f"/data/in/{quote(s['source_id'])}"})
     lst = _list("health-list", ["Source", "Schedule", "Latest file", "On time", "Last arrival"], rows, query, "/health/ingestion")
+    if (query.get("part") or [""])[0] == "health-list":
+        return tiles, charts, lst
+    # D7/D17: Sources is a section that opens (open when a count box or filter chose some of them)
+    n_src = len(d["sources"])
+    n_ok = sum(1 for s in d["sources"] if ((s.get("latest") or {}).get("state") or ("available" if s.get("files") else "missing"))
+               in ("on time", "available"))
+    chosen = bool(show) or bool((query.get("source") or [""])[0])
+    sources = K.section("Sources", f'<div style="border-top:1px solid var(--line)">{lst}</div>',
+                        right=K.status(f"{n_ok} of {n_src} on time", "ok" if n_ok == n_src else "warn"),
+                        open_=chosen, hid="sources")
     eng_detail = ""
     if eng:
         from .. import health as HE
         from ..layout import Links
-        eng_detail = HE.detail(HE.render_ingestion, w.paths, scope, Links(True))
-    return tiles, charts, lst + eng_detail
+        eng_detail = (coverage_card(w, HD.quality(w.paths, scope), "Coverage: which checks watch which source")
+                      + HE.detail(HE.render_ingestion, w.paths, scope, Links(True)))
+    return tiles, charts, sources + eng_detail
+
+
+SHORT = {"freshness": "fresh", "duplicates": "dupes", "ordering": "order", "value_range": "range", "referential": "refs",
+         "value_set": "sets", "volume_nulls": "nulls", "stale_data": "stale", "out_of_order": "order", "closed_set": "sets", "closed_sets": "sets"}
+
+
+def coverage_card(w: M.World, q: dict, title: str) -> str:
+    """One row per source, one column per kind of check: is that check watching the source (D7/D17).
+    The kinds are named under the grid; a cell says why when pointed at."""
+    cov, fams = {}, []
+    for sid, fam, state, why in q["coverage"]:
+        if fam not in fams:
+            fams.append(fam)
+        cov.setdefault(sid, {})[fam] = (state, why)
+    if not cov:
+        return K.card(title, K.empty("No source is declared yet."))
+    tone = {"active": "ok", "warming up": "warn", "not applicable": "na", "off": "na"}
+    n = {"ok": 0, "warn": 0, "na": 0}
+    cells = []
+    for sid in sorted(cov):
+        cells.append(f'<span class="lab">{e(w.source_name(sid))}</span>')
+        for f in fams:
+            st, why = cov[sid].get(f) or ("none", "")
+            t = tone.get(st, "na")
+            n[t] += 1
+            cells.append(f'<span class="c {t}" title="{e(f)}: {e(st)}. {e(why)}"></span>')
+    axis = "<span></span>" + "".join(f'<span class="x" title="{e(f)}">{e(SHORT.get(f, f))}</span>' for f in fams)
+    legend = K.legend([(f"Watching · {n['ok']}", "ok"), (f"Needs more history · {n['warn']}", "warn"),
+                       (f"Does not apply · {n['na']}", "na")])
+    return K.card(title, f'<div class="bd"><div class="hm fit cov" style="--n:{max(1, len(fams))}">{"".join(cells)}{axis}</div>'
+                  '<p class="faint" style="font-size:12.5px;margin-top:6px">Point at a cell for why.</p></div>', right=legend)
 
 
 HEAT_MAX_COLS = 45     # columns the arrival grid fits in a phone's card at >= 3 px each; more days are grouped
@@ -271,21 +313,7 @@ def quality(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
                                                           {"name": "Settled", "values": settled, "tone": "accent"}],
                   empty_text="Nothing was found in this range.") + "</div>")
               + "</div>")
-    cov = {}
-    fams = []
-    for sid, fam, state, why in q["coverage"]:
-        if fam not in fams:
-            fams.append(fam)
-        cov.setdefault(sid, {})[fam] = (state, why)
-    tone = {"active": "ok", "warming up": "warn", "not applicable": "na", "off": "na"}
-    grid = "".join(f'<span class="lab">{e(w.source_name(sid))}</span>' + "".join(
-        f'<span class="c {tone.get((cov[sid].get(f) or ("", ""))[0], "na")}" title="{e(f)}: {e((cov[sid].get(f) or ("none", ""))[0])}. '
-        f'{e((cov[sid].get(f) or ("", ""))[1])}"></span>' for f in fams) for sid in sorted(cov))
-    coverage = K.card("Which checks watch each source", (
-        f'<div class="bd"><div class="hm" style="--n:{max(1, len(fams))}">{grid}</div>'
-        + K.legend([("Watching", "ok"), ("Needs more history", "warn"), ("Does not apply", "na")])
-        + f'<p class="faint" style="font-size:12.5px;margin-top:6px">Columns, left to right: {e(", ".join(fams))}. Hover a cell for why.</p></div>')
-        if cov else K.empty("No source is declared yet."))
+    coverage = coverage_card(w, q, "Which checks watch each source")
     rows = []
     for name, c in h["failing"]:
         rows.append({"cells": [name, str(c.get("description") or c.get("check_id") or ""), K.Raw(K.status("Failed", "bad"))]})

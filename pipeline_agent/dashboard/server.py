@@ -140,7 +140,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             pipes = _pipeline_ids(paths)
             if path == "/new":                                     # D21: three steps, in the one layout
                 from .ui import engineer as E
-                return 200, E.new_pipeline(paths, jobs), "text/html; charset=utf-8"
+                return 200, E.new_pipeline(paths, jobs, q if (q.get("source") or q.get("pipeline_id")) else None), \
+                    "text/html; charset=utf-8"
             if path == "/jobs":
                 return 200, render_jobs(jobs, pipes), None
             m = _JOB.match(path)
@@ -199,6 +200,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             eng = UF.engineer_on(self.headers.get("Cookie"))
             if url.path in ("/switching", "/switch/status", "/workspaces/add"):    # D11
                 return self._switch_get(url.path, q, eng)
+            if url.path in ("/assistant", "/assistant/body"):                 # brief X2, stage 3
+                return self._asst_get(url.path, q, eng)
             if url.path.startswith("/classic/"):     # the older technical pages, unlinked, as tools read them
                 url = url._replace(path=url.path[len("/classic"):])     # (the demo sweep: evaluation/sweep.py)
             try:
@@ -213,8 +216,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     return self._send(code, page.encode(), *( [ctype] if ctype else []))
                 new = None if self.path.startswith("/classic/") else UI.get(paths, url.path, q, eng,  # dashboard/ui
                              generating=self._generating() if url.path.startswith("/review/") else None,
-                             runtime=service.status() if service is not None and (url.path.rstrip("/") in (
-                                 "", "/health", "/overview", "/system") or url.path.startswith("/health/")) else None,
+                             runtime=(service.status() if (url.path.rstrip("/") in ("", "/health", "/overview", "/system")
+                                                            or url.path.startswith("/health/")) else service.checked())
+                             if service is not None else None,
                              jobs=jobs, airflow=airflow_status.get() if airflow_status is not None
                              and url.path.rstrip("/") == "/pipelines" else None)
                 if new is not None and new[2] == "redirect":          # an old address: its new place (brief X1)
@@ -272,6 +276,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._query(form)
             if self.path in ("/switch", "/workspaces/add"):
                 return self._switch_post(form)
+            if self.path in ("/assistant/ask", "/assistant/confirm"):
+                return self._asst_post(form)
             if self.path == "/load-anyway":
                 iid = (form.get("incident_id") or [""])[0].strip()
                 if (form.get("confirm") or [""])[0] != "load":
@@ -335,6 +341,47 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
                 self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+
+        # ---------------------------------------------------------- the assistant (brief X2, stage 3)
+        def _asst_get(self, path: str, q: dict, eng: bool):
+            from . import asstroutes as AR
+            from .ui import kit as _K
+            if paths.root is None:
+                return self._send(404, b"no workspace", "text/plain")
+            try:
+                _K.RUNTIME.set(service.checked() if service is not None else None)
+                if path == "/assistant/body":
+                    conv = AR.conv_of((q.get("c") or [""])[0])
+                    return self._send(200, AR.as_json({"c": conv, "html": AR.body(paths, conv)}), "application/json; charset=utf-8")
+                return self._send(200, AR.page(paths, q, eng).encode())
+            except Exception as ex:                                        # noqa: BLE001
+                self.log_error("GET %s failed: %s: %s", path, type(ex).__name__, ex)
+                return self._send(500, b"the assistant could not be shown", "text/plain")
+
+        def _asst_post(self, form: dict):
+            from . import asstroutes as AR
+            if paths.root is None:
+                return self._send(404, b"no workspace", "text/plain")
+            who = (service.settings.actor if service is not None else settings.actor) or "unknown"
+            try:
+                if self.path == "/assistant/ask":
+                    out = AR.ask(paths, form, who, jobs)
+                else:
+                    out = AR.confirm(paths, form, who, service=service, jobs=jobs)
+            except Exception as ex:                                        # noqa: BLE001
+                self.log_error("POST %s failed: %s: %s", self.path, type(ex).__name__, ex)
+                out = {"c": AR.conv_of((form.get("c") or [""])[0]), "error": f"It could not be done ({type(ex).__name__})."}
+            if "application/json" in (self.headers.get("Accept") or ""):
+                if out.get("error") and "html" not in out:
+                    out["html"] = AR.body(paths, out["c"])
+                return self._send(200, AR.as_json(out), "application/json; charset=utf-8")
+            if out.get("go"):
+                return self._send(303, b"", headers=[("Location", out["go"])])
+            back = urllib.parse.quote((form.get("back") or ["/"])[0], safe="/")
+            to = f"/assistant?c={out['c']}&back={back}"
+            if out.get("error"):
+                to += "&" + urllib.parse.urlencode({"msg": out["error"], "err": "1"})
+            return self._send(303, b"", headers=[("Location", to)])
 
         # ---------------------------------------------------------- the setup conversation (setup/)
         def _setup(self):

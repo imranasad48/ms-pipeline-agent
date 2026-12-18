@@ -124,3 +124,59 @@ def test_the_save_bar_in_a_browser(system, chrome):
         pg.locator('#savebar button[type="submit"]').click()
     assert "volume.row_count" not in T.load(s.ws.root).kinds
     ctx.close()
+
+
+# ------------------------------------------------------------------ D18, D20, D7/D17, Home
+def test_business_rules_have_three_parts_with_the_same_forms(system):
+    s = system
+    html = get(s, "/rules?tab=business", ENG)[1]
+    for part in ("Rules", "Alerts", "Rule changes"):
+        assert f">{part}" in html
+    assert "Add rule" in html and 'action="/business/rule"' in html and 'name="message"' in html
+    assert "No business rule yet." in html
+    assert "No business alert here." in get(s, "/rules?tab=business&s=alerts", ENG)[1]
+    assert "No rule has been added yet." in get(s, "/rules?tab=business&s=changes", ENG)[1]
+    status, where, msg, err, _ = post(s, "/business/close", back="/rules?tab=business&s=alerts")
+    assert err and "Tick at least one alert" in msg                     # nothing ticked: nothing closed
+
+
+def test_governance_audit_has_four_parts_and_the_trail_is_decisions_only(system):
+    s = system
+    for part, words in (("", "Find a contract"), ("&s=provenance", "trips"), ("&s=guarantees", "It never does"),
+                        ("&s=trail", "No decision recorded yet.")):
+        html = get(s, "/rules?tab=audit" + part, ENG)[1]
+        assert words in html, part
+    g = get(s, "/rules?tab=audit&s=guarantees", ENG)[1]
+    assert g.count('class="gcard"') >= 5 and "Where the code enforces it" in g
+    assert "trips" in get(s, "/rules?tab=audit&q=trips", ENG)[1]
+    assert "No contract matches." in get(s, "/rules?tab=audit&q=nothing-like-this", ENG)[1]
+
+
+def test_ingestion_has_sources_as_a_section_and_engineers_the_coverage(system):
+    s = system
+    plain = get(s, "/health/ingestion")[1]
+    assert '<details class="card sect" id="sources">' in plain and "Coverage: which checks" not in plain
+    assert '<details class="card sect" open id="sources">' in get(s, "/health/ingestion?state=late")[1]
+    eng = get(s, "/health/ingestion", ENG)[1]
+    assert "Coverage: which checks watch which source" in eng and 'class="hm fit cov"' in eng and 'class="x"' in eng
+
+
+def test_home_vitals_draw_trends_only_from_what_is_recorded(system):
+    from pipeline_agent.dashboard.ui import home as H
+    from pipeline_agent.dashboard.ui import model as M
+    from pipeline_agent.dashboard.data import Paths
+    from pipeline_agent.dashboard.ui import kit as K
+    w = M.world(Paths.from_workspace(system.ws))
+    tr = H.trends(w)
+    for k, vals in tr.items():
+        assert len(vals) in (0, H.TREND_DAYS), k
+    assert K.spark([None, None, 3]) == "" and K.spark([]) == ""       # under two recorded days: no line
+    assert "<polyline" in K.spark([1, None, 2])
+
+
+def test_the_checked_pill_is_on_every_page_of_the_running_service(system):
+    s = system
+    s.store.set_meta("last_pass_at", __import__("datetime").datetime.now().isoformat(timespec="seconds"))
+    for path, h in (("/", None), ("/data", None), ("/activity", None), ("/governance", None), ("/settings", None),
+                    ("/incidents", ENG), ("/pipelines", ENG), ("/rules", ENG), ("/data/trips", None)):
+        assert "Checked " in get(s, path, h)[1].split("</header>", 1)[0], path

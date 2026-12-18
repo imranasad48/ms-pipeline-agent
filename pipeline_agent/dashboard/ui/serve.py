@@ -93,6 +93,7 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
     """(code, body, content type) for a page of dashboard/ui, ("303", address, "redirect") for an
     old address, or None when the address is not one."""
     K.CURRENT.set(paths)
+    K.RUNTIME.set(runtime)
     p = path.rstrip("/") or "/"
     if p == "/index.html":
         p = "/"
