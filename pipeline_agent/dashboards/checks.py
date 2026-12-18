@@ -1,0 +1,170 @@
+"""The fixed checks every chart passes before anyone sees it (brief X3, stage 2). No AI here: a chart
+that fails one is dropped from the draft with the reason, and never drawn.
+
+CHECKS, in order (the first that fails stops the rest):
+  valid        the definition is valid, and every table and column exists with a type that fits its use
+  scan         on BigQuery, a dry run first: a chart that would scan more than MAX_SCAN_BYTES is refused
+  runs         its one statement runs read-only and returns at least one row and no more than ROW_LIMIT
+  filled       the measured column is not entirely empty
+  reconciles   the numbers agree: the groups of a grouped chart add up to the total worked out separately
+               (a minimum or maximum: the smallest or largest group is the total; an average or share:
+               the groups weighted by their rows give the total; distinct values: no group has more than
+               the total, and the groups together have at least as many); a count never exceeds the
+               table's row count; a share is between 0 and 100
+
+``run(chart, catalog, live)`` -> {"passed", "checks": [{"id", "said", "passed", "detail"}], "columns",
+"rows", "sql", "params", "tables", "bytes_scanned", "reason"}.
+"""
+from __future__ import annotations
+
+import math
+import time
+
+from ..runtime.storage import ScanTooLarge
+from ..runtime.storage.charts import ROW_LIMIT, ChartError, compile_chart
+from . import definition as D
+
+MAX_SCAN_BYTES = 100 * 1000 * 1000                 # 100 MB a chart may scan on BigQuery
+TOLERANCE = 1e-6
+
+CHECKS = (
+    ("valid", "The definition is valid, and every table and column exists with a type that fits its use"),
+    ("scan", f"It scans no more than {MAX_SCAN_BYTES // 1_000_000} MB (BigQuery: a dry run first)"),
+    ("runs", f"Its query runs read-only and returns between 1 and {ROW_LIMIT} rows"),
+    ("filled", "The measured column is not entirely empty"),
+    ("reconciles", "Its numbers reconcile: the groups add up to the total, a count is never more than the "
+                   "table's rows, a share is between 0 and 100"),
+)
+SAID = dict(CHECKS)
+
+
+def _num(v):
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _close(a, b) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return math.isclose(a, b, rel_tol=1e-9, abs_tol=TOLERANCE * max(1.0, abs(a), abs(b)))
+
+
+def reconcile(chart: dict, total_row: list, base_row: list, groups: list | None) -> tuple:
+    """(passed, detail) of the numbers. ``total_row``: [value, n] of the ungrouped measure;
+    ``base_row``: [table rows, filled]; ``groups``: [groups, sum, smallest, largest, sum of value x
+    rows, sum of rows] over every group (no top N), or None for a chart that is not grouped."""
+    kind = (chart.get("measure") or {}).get("kind")
+    total = _num(total_row[0])
+    rows = _num(base_row[0])
+    if kind in ("count", "count_distinct") and total is not None and rows is not None and total > rows + TOLERANCE:
+        return False, f"it counts {total:,.0f}, more than the {rows:,.0f} rows of the table"
+    if kind == "share" and total is not None and not -TOLERANCE <= total <= 100 + TOLERANCE:
+        return False, f"its share is {total}, not between 0 and 100"
+    if groups is None:
+        return True, "a single figure: " + (f"{total:,.6g}" if total is not None else "no value")
+    n_groups, s, lo, hi, svn, sn = (_num(x) for x in groups)
+    if kind == "share" and ((lo is not None and lo < -TOLERANCE) or (hi is not None and hi > 100 + TOLERANCE)):
+        return False, "a group's share is not between 0 and 100"
+    if kind in ("count", "sum"):
+        ok = _close(s or 0.0, total or 0.0)
+        return ok, f"the {int(n_groups or 0)} groups add up to {(s or 0):,.6g}; the total is {(total or 0):,.6g}"
+    if kind in ("min", "max"):
+        pick = lo if kind == "min" else hi
+        return _close(pick, total), (f"the {'smallest' if kind == 'min' else 'largest'} group is {pick}; "
+                                     f"the total is {total}")
+    if kind in ("avg", "share"):
+        got = (svn / sn) if sn else None
+        return _close(got, total), f"the groups weighted by their rows give {got}; the total is {total}"
+    if kind == "count_distinct":
+        ok = total is not None and (hi or 0) <= total + TOLERANCE and total <= (s or 0) + TOLERANCE
+        return ok, f"the largest group has {(hi or 0):,.0f}, the groups together {(s or 0):,.0f}; the total is {total}"
+    return True, ""
+
+
+def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_bytes: int = MAX_SCAN_BYTES,
+        label: str = "dashboards") -> dict:
+    """Every check, in order; the chart's rows when they all pass."""
+    out = {"passed": False, "checks": [], "columns": [], "rows": [], "sql": "", "params": [], "tables": [],
+           "bytes_scanned": 0, "bytes_billed": 0, "reason": "", "seconds": 0.0}
+    started = time.monotonic()
+
+    def done(cid, ok, detail=""):
+        out["checks"].append({"id": cid, "said": SAID[cid], "passed": bool(ok), "detail": detail})
+        if not ok and not out["reason"]:
+            out["reason"] = detail or SAID[cid]
+        return ok
+
+    errs = D.chart_errors(chart, catalog)
+    q = None
+    if not errs:
+        try:
+            q = compile_chart(chart, catalog, live.chart_engine(), day_range)
+        except ChartError as ex:
+            errs = [str(ex)]
+    if not done("valid", not errs, "; ".join(errs)):
+        out["seconds"] = round(time.monotonic() - started, 2)
+        return out
+    out.update(sql=q.sql, params=q.params, tables=q.tables)
+
+    def select(sql, params):
+        r = live.select(sql, params, q.tables, row_limit=ROW_LIMIT, max_bytes=max_bytes, label=label)
+        out["bytes_scanned"] += int(r.get("dry_run_bytes") or r.get("bytes_processed") or 0)
+        out["bytes_billed"] += int(r.get("bytes_billed") or 0)
+        return r
+    try:
+        main = select(q.sql, q.params)
+    except ScanTooLarge as ex:
+        done("scan", False, f"it would scan {ex.scanned / 1e6:,.1f} MB, more than {ex.limit / 1e6:,.0f} MB")
+        out["bytes_scanned"] = ex.scanned
+        out["seconds"] = round(time.monotonic() - started, 2)
+        return out
+    except Exception as ex:                                          # noqa: BLE001
+        done("scan", True, "")
+        done("runs", False, f"its query did not run: {type(ex).__name__}: {str(ex)[:200]}")
+        out["seconds"] = round(time.monotonic() - started, 2)
+        return out
+    done("scan", True, f"{out['bytes_scanned'] / 1e6:,.2f} MB scanned" if out["bytes_scanned"] else
+         "a local file: nothing is billed")
+    rows = main["rows"]
+    if not done("runs", 1 <= len(rows) and not main.get("cut_off"),
+                f"{len(rows)} rows" if rows and not main.get("cut_off") else
+                "it returned no row" if not rows else f"it returned more than {ROW_LIMIT} rows"):
+        out["seconds"] = round(time.monotonic() - started, 2)
+        return out
+    out["columns"], out["rows"] = list(q.columns), rows          # "group" and "value": the names the reports use
+    try:
+        base = select(*q.check["base"])["rows"][0]
+        total = select(*q.check["total"])["rows"][0]
+        groups = select(*q.check["grouped_all"])["rows"][0] if "grouped_all" in q.check else None
+    except Exception as ex:                                          # noqa: BLE001
+        done("filled", False, f"its checks could not run: {type(ex).__name__}: {str(ex)[:200]}")
+        out["seconds"] = round(time.monotonic() - started, 2)
+        return out
+    if not done("filled", (_num(base[1]) or 0) > 0, f"{int(_num(base[1]) or 0):,} values to measure"):
+        out["seconds"] = round(time.monotonic() - started, 2)
+        return out
+    ok, detail = reconcile(chart, total, base, groups)
+    done("reconciles", ok, detail)
+    out["passed"] = all(c["passed"] for c in out["checks"]) and len(out["checks"]) == len(CHECKS)
+    out["seconds"] = round(time.monotonic() - started, 2)
+    return out
+
+
+def try_dashboard(doc: dict, catalog: dict, live, label: str = "dashboards") -> dict:
+    """Every chart of a draft through the checks: the draft keeps the charts that pass (with their
+    results) and lists the ones dropped with the reason. Returns the draft."""
+    kept, dropped = [], []
+    for i, ch in enumerate(doc.get("charts") or []):
+        ch = dict(ch)
+        ch.setdefault("id", f"c{i + 1}")
+        r = run(ch, catalog, live, label=label)
+        ch["checks"] = {"passed": r["passed"], "results": r["checks"], "sql": r["sql"], "params": r["params"],
+                        "tables": r["tables"], "bytes_scanned": r["bytes_scanned"], "bytes_billed": r["bytes_billed"],
+                        "first_rows": r["rows"][:8], "columns": r["columns"], "rows": len(r["rows"]),
+                        "seconds": r["seconds"]}
+        (kept if r["passed"] else dropped).append(ch if r["passed"] else {"chart": ch, "reason": r["reason"]})
+    return {**doc, "charts": kept, "dropped": list(doc.get("dropped") or []) + dropped}
