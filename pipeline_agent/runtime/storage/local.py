@@ -226,6 +226,50 @@ class LocalStorage(Storage):
         from ... import sqlite_read
         return sqlite_read.read(self.path, fn, timeout_s=timeout_s)
 
+    # ---------------------------------------------------------------- charts (brief X3)
+    def chart_engine(self):
+        from .charts import Engine
+        return Engine("sqlite")
+
+    def select(self, sql, params, tables, *, row_limit=1000, time_limit_s=30.0, max_bytes=None, label="dashboards"):
+        """The file opened read-only (mode=ro, query_only); an authorizer that allows reading
+        ``tables`` and nothing else; one statement; rows up to ``row_limit``; a time limit."""
+        import time as _t
+        if not self.path.exists():
+            raise FileNotFoundError("no table has been loaded yet")
+        allowed = set(tables)
+        denied = []
+
+        def auth(action, a1, a2, _db, _trigger):
+            if action == sqlite3.SQLITE_READ:
+                if a1 in allowed:
+                    return sqlite3.SQLITE_OK
+                denied.append(str(a1))
+                return sqlite3.SQLITE_DENY
+            if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION):
+                return sqlite3.SQLITE_OK if str(a2 or "").lower() not in ("load_extension", "readfile", "writefile") \
+                    else sqlite3.SQLITE_DENY
+            denied.append(f"action {action}")
+            return sqlite3.SQLITE_DENY
+        con = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=10)
+        try:
+            con.execute("PRAGMA query_only=ON")
+            con.set_authorizer(auth)
+            deadline = _t.monotonic() + time_limit_s
+            con.set_progress_handler(lambda: 1 if _t.monotonic() > deadline else 0, 10000)
+            try:
+                cur = con.execute(sql, dict(params))
+            except sqlite3.DatabaseError as ex:
+                if denied:
+                    raise PermissionError(f"the statement reads what a chart may not: {', '.join(sorted(set(denied)))}") from None
+                raise
+            cols = [d[0] for d in cur.description or []]
+            rows = cur.fetchmany(row_limit + 1)
+        finally:
+            con.close()
+        return {"columns": cols, "rows": [list(r) for r in rows[:row_limit]], "bytes_processed": None,
+                "bytes_billed": None, "cut_off": len(rows) > row_limit}
+
     # ---------------------------------------------------------------- destination tables
     def _ro(self, fn, default=None):
         if not self.path.exists():

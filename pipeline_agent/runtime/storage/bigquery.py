@@ -336,13 +336,40 @@ class GoogleApi:
     def query_use(self, since: "dt.datetime") -> dict:
         """What BigQuery itself billed this system's queries in the project since ``since``:
         {"queries", "bytes_billed", "bytes_processed"}. From the list of jobs (no query is run)."""
-        out = {"queries": 0, "bytes_billed": 0, "bytes_processed": 0}
+        out = {"queries": 0, "bytes_billed": 0, "bytes_processed": 0, "by_actor": {}}
         for j in self.client.list_jobs(min_creation_time=since):
             if j.job_type == "query":
                 out["queries"] += 1
                 out["bytes_billed"] += int(j.total_bytes_billed or 0)
                 out["bytes_processed"] += int(j.total_bytes_processed or 0)
+                who = (getattr(j, "labels", None) or {}).get("pa_actor")
+                if who:                                 # a dashboard's chart (brief X3): counted as such
+                    a = out["by_actor"].setdefault(who, {"queries": 0, "bytes_billed": 0})
+                    a["queries"] += 1
+                    a["bytes_billed"] += int(j.total_bytes_billed or 0)
         return out
+
+    def select(self, sql: str, params: list, *, dry_run: bool = False, max_bytes: int | None = None,
+               row_limit: int = 1000, labels: dict | None = None, timeout_s: float = 60.0) -> dict:
+        """One SELECT. A dry run returns what it would scan and runs nothing. A real run is capped
+        by ``max_bytes`` (BigQuery refuses it rather than bill more) and labelled (``labels``)."""
+        bq = self.bq
+
+        def qp(name, v):
+            typ = "INT64" if isinstance(v, int) and not isinstance(v, bool) else "FLOAT64" if isinstance(v, float) else "STRING"
+            return bq.ScalarQueryParameter(name, typ, v)
+        cfg = bq.QueryJobConfig(query_parameters=[qp(n, v) for n, v in params], dry_run=dry_run, use_query_cache=not dry_run,
+                                labels=dict(labels or {}))
+        if max_bytes and not dry_run:
+            cfg.maximum_bytes_billed = int(max(max_bytes, 10 * 1024 ** 2))   # BigQuery bills at least 10 MB a query
+        job = self.client.query(sql, job_config=cfg)
+        if dry_run:
+            return {"bytes_processed": int(job.total_bytes_processed or 0)}
+        it = job.result(timeout=timeout_s, max_results=row_limit + 1)
+        cols = [f.name for f in it.schema]
+        rows = [list(r.values()) for r in it]
+        return {"columns": cols, "rows": rows[:row_limit], "cut_off": len(rows) > row_limit,
+                "bytes_processed": int(job.total_bytes_processed or 0), "bytes_billed": int(job.total_bytes_billed or 0)}
 
     def row_level_allowed(self, name: str) -> tuple:
         """(allowed, why not): try a row-level statement that matches no row."""
@@ -471,6 +498,31 @@ class BigQueryStorage(Storage):
 
     def kind_of_type(self, type_name: str) -> str:
         return T.KIND_OF_BIGQUERY.get(T.BIGQUERY_ALIASES.get(str(type_name), str(type_name)), "string")
+
+    # ---------------------------------------------------------------- charts (brief X3)
+    def chart_engine(self):
+        from .charts import Engine
+        return Engine("bigquery", self.project, self.dataset, self.prefix)
+
+    def select(self, sql, params, tables, *, row_limit=1000, time_limit_s=60.0, max_bytes=None, label="dashboards"):
+        """A dry run first: a statement that would scan more than ``max_bytes`` is refused before it
+        runs. Then the statement, capped at what the dry run said (and BigQuery's minimum), with the
+        job labelled as a dashboard's, so it is counted as one."""
+        from . import ScanTooLarge
+        allowed = {f"`{self.project}.{self.dataset}.{self.prefix}{t}`" for t in tables}
+        import re as _re
+        named = set(_re.findall(r"`[^`]+\.[^`]+\.[^`]+`", sql))
+        if not named <= allowed:
+            raise PermissionError(f"the statement reads what a chart may not: {', '.join(sorted(named - allowed))}")
+        labels = {"pa_actor": _re.sub(r"[^a-z0-9_-]", "_", str(label).lower())[:63]}
+        dry = self.api.select(sql=sql, params=params, dry_run=True, labels=labels)
+        scanned = int(dry.get("bytes_processed") or 0)
+        if max_bytes is not None and scanned > max_bytes:
+            raise ScanTooLarge(scanned, max_bytes)
+        out = self.api.select(sql=sql, params=params, max_bytes=max_bytes, row_limit=row_limit, labels=labels,
+                              timeout_s=time_limit_s)
+        out["dry_run_bytes"] = scanned
+        return out
 
     def query_use(self, since) -> dict | None:
         """What the warehouse says its queries were billed since ``since`` (None: it cannot say)."""

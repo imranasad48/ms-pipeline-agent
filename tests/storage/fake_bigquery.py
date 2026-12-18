@@ -22,6 +22,8 @@ class JobFailed(RuntimeError):
 
 
 class FakeProject:
+    scan_bytes = None                             # what a dry run says a SELECT scans (None: the tables' size)
+
     def __init__(self, billing: bool = False):
         self.billing = billing
         self.datasets: dict = {}                 # dataset id -> {"location", "tables": {name: table}}
@@ -202,6 +204,52 @@ class FakeApi:
             raise JobFailed("Billing has not been enabled for this project: a table cannot be kept longer than 60 days")
         t["expires_ms"] = expires_ms
         t["modified_ms"] = self.p.tick()
+
+    # -- a dashboard chart's SELECT (storage/charts.py, BigQuery dialect), run on a copy in SQLite
+    def select(self, sql: str, params: list, dry_run: bool = False, max_bytes=None, row_limit: int = 1000,
+               labels=None, timeout_s: float = 60.0):
+        import re
+        import sqlite3
+        names = re.findall(r"`([^`.]+)\.([^`.]+)\.([^`]+)`", sql)
+        for _, ds, _n in names:
+            if ds != self.dataset_id:
+                raise JobFailed(f"Access Denied: dataset {ds}")
+        tables = {n for _, _, n in names}
+        scanned = self.p.scan_bytes if getattr(self.p, "scan_bytes", None) is not None else \
+            sum(len(repr(r)) for n in tables for r in (self._live(n) or {"rows": []})["rows"])
+        self.p.jobs.append(("select-dry" if dry_run else "select", self.dataset_id, ",".join(sorted(tables)),
+                            dict(labels or {})))
+        if dry_run:
+            return {"bytes_processed": scanned}
+        if max_bytes and scanned > max(max_bytes, 10 * 1024 ** 2):
+            raise JobFailed("Query exceeded limit for bytes billed")
+        q = re.sub(r"`[^`.]+\.[^`.]+\.([^`]+)`", lambda m: '"' + m.group(1) + '"', sql)
+        q = re.sub(r"(\w+)\.`([^`]+)`", lambda m: f'{m.group(1)}."{m.group(2)}"', q)
+        q = re.sub(r"@(p\d+)", r":\1", q)
+        q = re.sub(r"SAFE_CAST\(([^()]*) AS TIMESTAMP\)", r"\1", q)
+        arg = r"((?:[^(),]|\([^()]*\))+)"
+        q = re.sub(r"DATE_TRUNC\(" + arg + r", WEEK\(MONDAY\)\)", r"date(\1, 'weekday 0', '-6 days')", q)
+        q = re.sub(r"DATE_TRUNC\(" + arg + r", MONTH\)", r"strftime('%Y-%m-01', \1)", q)
+        q = q.replace(" AS STRING)", " AS TEXT)")
+        con = sqlite3.connect(":memory:")
+        try:
+            for n in tables:
+                t = self._live(n)
+                if t is None:
+                    raise JobFailed(f"Not found: Table {n}")
+                cols = [c for c, _ in t["schema"]]
+                con.execute(f'CREATE TABLE "{n}" ({", ".join(chr(34) + c + chr(34) for c in cols)})')
+                con.executemany(f'INSERT INTO "{n}" VALUES ({",".join("?" * len(cols))})',
+                                [tuple(v.isoformat() if hasattr(v, "isoformat") else v for v in r) for r in t["rows"]])
+            cur = con.execute(q, dict(params))
+            cols = [d[0] for d in cur.description]
+            rows = [list(r) for r in cur.fetchmany(row_limit + 1)]
+        except sqlite3.Error as e:
+            raise JobFailed(f"{e}: {q}") from None
+        finally:
+            con.close()
+        return {"columns": cols, "rows": rows[:row_limit], "cut_off": len(rows) > row_limit,
+                "bytes_processed": scanned, "bytes_billed": max(scanned, 10 * 1024 ** 2)}
 
     def row_level_allowed(self, name: str):
         if self.p.billing:

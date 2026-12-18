@@ -49,6 +49,14 @@ class Changed(RuntimeError):
     """The destination or its load state changed between the plan and the load."""
 
 
+class ScanTooLarge(RuntimeError):
+    """A chart's statement would scan more than it may (a dry run said so; nothing was run)."""
+
+    def __init__(self, scanned: int, limit: int):
+        super().__init__(f"it would scan {scanned / 1e6:.1f} MB, more than the {limit / 1e6:.0f} MB a chart may")
+        self.scanned, self.limit = scanned, limit
+
+
 class StorageUnavailable(RuntimeError):
     """The storage could not be reached or read; the message says why in plain words."""
 
@@ -412,6 +420,18 @@ class Storage:
         for k, v in self.mapping.items():                 # the plainest type that is stored this way
             back.setdefault(v, k)
         return back.get(str(type_name), "string")
+
+    # ---------------------------------------------------------------- charts of dashboards (brief X3)
+    def chart_engine(self):
+        """Where a dashboard chart's one SELECT runs (storage/charts.py Engine)."""
+        raise NotImplementedError
+
+    def select(self, sql: str, params: list, tables, *, row_limit: int = 1000, time_limit_s: float = 30.0,
+               max_bytes: int | None = None, label: str = "dashboards") -> dict:
+        """Run ONE read-only SELECT made by storage/charts.py, reading only ``tables`` of this
+        storage. {"columns", "rows", "bytes_processed", "bytes_billed", "cut_off"}. A statement that
+        would scan more than ``max_bytes`` is refused before it runs (``ScanTooLarge``)."""
+        raise NotImplementedError
 
     def count_queries(self, queries: int, bytes_billed: int) -> None:
         """Count what a build asked of the warehouse (nothing where asking costs nothing)."""
