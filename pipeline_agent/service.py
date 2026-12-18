@@ -776,6 +776,11 @@ class Service:
             UM.world(self.paths)
         except Exception as ex:                                        # noqa: BLE001
             self.log(f"page warm-up skipped: {type(ex).__name__}: {ex}")
+        try:                                                           # then kept ready while records change
+            from .dashboard.ui import model as UM
+            UM.keep_fresh(self.paths, self._stop, log=self.log)
+        except Exception as ex:                                        # noqa: BLE001
+            self.log(f"page records kept fresh: stopped: {type(ex).__name__}: {ex}")
 
     def _unanswering(self, why: str) -> None:
         """The watchdog found that the dashboard no longer answers: start again on its own, and

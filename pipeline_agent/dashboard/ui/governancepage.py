@@ -11,6 +11,7 @@ from ... import plain as P
 from ... import treatment as T
 from . import frame as U  # noqa: F401
 from . import kit as K
+from .. import health_data as HD
 from . import model as M
 from . import words as W
 
@@ -28,7 +29,11 @@ def rules(w: M.World) -> dict:
     """The treatment policy for the page: {"policy", "rows", "error"}."""
     from ..policy import informational, policy_summary
     s = policy_summary(w.root)
-    return {"policy": s["policy"], "rows": s["policy"].table(informational(w.paths)), "error": s.get("error"),
+    # which kinds are for information only comes from the learned limits (18-odd YAML files): kept while
+    # none of the files it reads has changed (brief X1, speed: the Rules page asks for it four times)
+    info = HD.cached(("informational", M.folders_key(w.paths.learned, w.paths.thresholds)),
+                     lambda: informational(w.paths), ttl=300.0)
+    return {"policy": s["policy"], "rows": s["policy"].table(info), "error": s.get("error"),
             "history": s.get("history") or []}
 
 
@@ -117,7 +122,7 @@ def _rule_row(r: dict, back: str) -> str:
     return K.row(r["name"], sub, pick, cls="sub-row")
 
 
-def rules_tab(w: M.World, query: dict, eng: bool) -> str:
+def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str:
     back = "/governance"
     g = rules(w)
     pol = g["policy"]
@@ -173,7 +178,7 @@ def rules_tab(w: M.World, query: dict, eng: bool) -> str:
             f'{filt}</div>{lst}'
             + K.section("Exceptions and rows set aside", f'<div class="bd vstack">{exceptions}{rows_form}</div>')
             + (f'<div class="bd faint" style="font-size:12.5px">The policy file and every version: <a href="/rules?tab=policy">'
-               "Rules, for engineers</a>.</div>" if eng else ""))
+               "Rules, for engineers</a>.</div>" if eng and not on_rules else ""))
 
 
 def business_tab(w: M.World, query: dict, eng: bool) -> str:

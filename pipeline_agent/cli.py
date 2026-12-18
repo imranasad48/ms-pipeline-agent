@@ -88,7 +88,7 @@ def cmd_up(a) -> int:
     from .airflow import compose
     from .service import run_service, service_state, wait_for_service
     ws = _ws(a)
-    if getattr(a, "service_only", False):          # the detached child: Airflow is already up
+    if getattr(a, "service_only", False):          # the detached child (Airflow starts after it answers)
         return run_service(ws, a.port, log=_stamped)
     print(f"workspace {ws.name}: {ws.root}")
     from . import workspaces as WL
@@ -113,7 +113,7 @@ def cmd_up(a) -> int:
     if setup_flow.pending(ws):                     # no data yet: the scheduler starts when the first tables are built
         print(f"setup: this workspace has no data yet. Open http://localhost:{a.port or ws.dashboard_port}/ and tell it "
               "about your data; Airflow is started when you confirm what to build.")
-    else:
+    elif not a.detach:                             # in the foreground the service holds the terminal: Airflow first
         if not compose.up(ws):
             print("Airflow did not start; the service was not started.")
             return 1
@@ -122,19 +122,28 @@ def cmd_up(a) -> int:
         print(f"pipelines: {len(dags)} in {ws.pipelines}  (enable with: pa pipelines enable --all)")
     if not a.detach:
         return run_service(ws, a.port)
+    # in the background the service starts first: a load Airflow runs as soon as it is up (a run it
+    # catches up on) writes through the service, and fails when nothing answers (brief X1, Stage 6)
     proc, st = start_service_detached(ws, a.port)
     if st is None:
-        print(f"the service did not come up; see {ws.service_log}")
+        print(f"the service did not come up; see {ws.service_log}. Airflow was not started.")
         return 1
     print(f"service: running in the background  pid {proc.pid}  http://localhost:{st['port']}")
     print(f"         pid file {ws.service_file}   log {ws.service_log}")
-    print("         `pa status` shows each part; `pa down` stops everything")
+    if not setup_flow.pending(ws):
+        if not compose.up(ws):
+            print("Airflow did not start; the service keeps running (`pa down` stops it, `pa up --detach` tries again).")
+            return 1
+        _enable_system_dag(ws)
+        dags = _pipeline_ids(ws)
+        print(f"pipelines: {len(dags)} in {ws.pipelines}  (enable with: pa pipelines enable --all)")
+    print("`pa status` shows each part; `pa down` stops everything")
     return 0
 
 
 def start_service_detached(ws, port: int | None = None, timeout: float = 90):
-    """Start the service in the background, as `pa up --detach` does once Airflow is up (also the
-    switcher's last step). (process, its status once it answers, or None)."""
+    """Start the service in the background, as `pa up --detach` does before Airflow (and the
+    switcher, before the other workspace's Airflow). (process, its status once it answers, or None)."""
     import subprocess
     from .service import wait_for_service
     ws.service_log.parent.mkdir(parents=True, exist_ok=True)

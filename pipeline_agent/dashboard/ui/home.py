@@ -184,6 +184,7 @@ def data_card(w: M.World) -> str:
     t_words = "all up to date" if fresh == len(tab) else f"{fresh} up to date, {len(tab) - fresh} not"
     big = ("<div class=\"bd\"><div class=\"flow\" style=\"gap:18px\">"
            f'<div><div class="num big">{len(src)}</div><div class="muted">source{"s" if len(src) != 1 else ""} · {e(s_words)}</div></div>'
+           f'{K.icon("arrow", "arrow")}'
            f'<div><div class="num big">{len(tab)}</div><div class="muted">table{"s" if len(tab) != 1 else ""} · {e(t_words)}</div></div>'
            "</div></div>")
     need = [t for t in tab if t["state"] != W.FRESH or w.needs_for(pid=t["pipeline_id"])]

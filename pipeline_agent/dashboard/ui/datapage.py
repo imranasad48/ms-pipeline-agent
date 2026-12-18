@@ -348,7 +348,7 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
         + (" · cleaned first" if s["cleaned"] and eng else "") + "</div></a>" for s in steps)
     meaning = " ".join(x for x in (w.names.meaning("table", t["table"]), w.names.row("table", t["table"])) if x)
     flow = (f'<div class="flow"><div style="display:flex;flex-direction:column;gap:10px">{nodes}</div>'
-            f'<div class="node out"><div class="n">{e(t["name"])}</div><div class="s">{e(w.names.row("table", t["table"]) or "Ready to use")}</div></div></div>')
+            f'{K.icon("arrow", "arrow")}<div class="node out"><div class="n">{e(t["name"])}</div><div class="s">{e(w.names.row("table", t["table"]) or "Ready to use")}</div></div></div>')
     sched = (w.contracts.get(t["pipeline_id"]) or {}).get("schedule") or {}
     cadence = sched.get("cadence") if isinstance(sched, dict) else None
     runs_line = (f"Runs {W.cadence(cadence)}. " if cadence else "") + "It is rebuilt only when something new has come in."
@@ -409,7 +409,7 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
                     f'<div class="n">{e(t["name"])}</div><div class="s">{K.status(*table_state(w, t))}</div></a>' for t in used)
     flow = (f'<div class="flow"><div class="node"><div class="n">{e(s["name"])}</div><div class="s">'
             f'{e("Arrives " + str(s.get("schedule") or W.cadence(s["cadence"]) or "when it is delivered"))}</div></div>'
-            f'<div style="display:flex;flex-direction:column;gap:10px">{nodes or "<span class=faint>No table is built from it yet.</span>"}</div></div>')
+            f'{K.icon("arrow", "arrow")}<div style="display:flex;flex-direction:column;gap:10px">{nodes or "<span class=faint>No table is built from it yet.</span>"}</div></div>')
     cl = next((x for x in w.cleaned if x["source_id"] == sid), None)
     cleaned = ""
     if cl and eng:

@@ -424,7 +424,7 @@ def test_start_again_from_settings_offers_only_what_no_table_reads_yet(fresh):
     s.decided()
     s.build()
     settings = plain(s.get("/settings"))
-    assert "Start again" in settings and "Open the setup conversation" in settings
+    assert "Add more data" in settings and "Open the setup conversation" in settings
     text = plain(s.post("/setup/open"))
     assert "Add more of your data" in text and "Back to Home" in text
     doc = s.doc()

@@ -189,7 +189,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
 .t th.sort{cursor:pointer} .t th.sort::after{content:"↕";margin-left:5px;opacity:.5}
 .t td{padding:11px 14px;border-bottom:1px solid var(--line);vertical-align:middle}
 .t tr:last-child td{border-bottom:0} .t tbody tr:hover td{background:var(--surface-2)}
-.t td.r,.t th.r{text-align:right;font-variant-numeric:tabular-nums} .t td .sub{font-size:12px;color:var(--ink-3)}
+.t td.r,.t th.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap} .t td.nw{white-space:nowrap} .t td .sub{font-size:12px;color:var(--ink-3)}
 .t td:first-child,.t th:first-child{padding-left:18px} .t td:last-child,.t th:last-child{padding-right:18px}
 .group>summary{display:flex;align-items:center;gap:12px;padding:13px 18px;border-top:1px solid var(--line)}
 .group:first-child>summary{border-top:0} .group>summary:hover{background:var(--surface-2)}
@@ -292,7 +292,7 @@ details.sect>summary.hd{cursor:pointer;border-bottom:0} details.sect[open]>summa
 details.sect>summary.hd .chev{transition:transform .15s;color:var(--ink-3)} details.sect[open]>summary.hd .chev{transform:rotate(90deg)}
 .row>.chev{color:var(--ink-3);flex:none}
 .t td>span{display:block;min-width:0;overflow-wrap:anywhere}
-.t td.nw>span{white-space:nowrap}
+.t td.nw>span,.t td.nw .st{white-space:nowrap}
 .t a.rowlink{color:inherit;font-weight:580}
 .t tr[data-href]{cursor:pointer}
 .chartbox{position:relative;width:100%}
@@ -462,7 +462,7 @@ input[type=text],input[type=time],input[type=number],input[type=email],input[typ
 .opt small{display:block;font-size:13px;color:var(--ink-2);line-height:1.45}
 .fields{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}.fields label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--ink-2);flex:1 1 180px;min-width:0}
 .fields input{width:100%}
-.big{align-self:flex-end;display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border-radius:10px;background:var(--accent);color:#fff;font-size:15px;font-weight:600;border:0;cursor:pointer;text-decoration:none}
+button.big,a.big{align-self:flex-end;display:inline-flex;align-items:center;min-height:44px;padding:0 20px;border-radius:10px;background:var(--accent);color:#fff;font-size:15px;font-weight:600;border:0;cursor:pointer;text-decoration:none}
 .join{font-size:13px;color:var(--ink-3);text-align:center}
 .step5 .item .title span{font-size:13px;margin-left:8px}
 @media (max-width:900px){.bub{max-width:96%}}
@@ -479,3 +479,16 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
 .ws-av{width:26px;height:26px;border-radius:7px;background:var(--ink);color:var(--surface);display:grid;place-items:center;font-weight:650;font-size:11px;flex:none}
 .ws-av.off{background:var(--surface-3);color:var(--ink-2)}
 .ws .sub{white-space:normal}                 /* F9: the workspace line wraps rather than being cut off */
+
+/* F9: the older technical tables (layout.table) become one card per row on a phone, like the kit's */
+@media (max-width:900px){
+  div.wrap{overflow-x:visible}
+  div.wrap>table,div.wrap>table>tbody{display:block;width:100%}
+  div.wrap>table tr:has(>th){display:none}
+  div.wrap>table tr{display:block;padding:10px 0;border-bottom:1px solid var(--line)}
+  div.wrap>table td{display:grid;grid-template-columns:104px minmax(0,1fr);gap:0 12px;padding:3px 0;border:0;text-align:left;white-space:normal}
+  div.wrap>table td::before{content:attr(data-l);color:var(--ink-3);font-size:12.5px}
+  div.wrap>table td[data-l=""]{display:block} div.wrap>table td[data-l=""]::before{content:none}
+  div.wrap>table td>*{min-width:0;overflow-wrap:anywhere}
+  .top .pill.replay{white-space:normal;line-height:1.25;text-align:left;height:auto;padding-top:4px;padding-bottom:4px}
+}

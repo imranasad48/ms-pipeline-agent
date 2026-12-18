@@ -15,7 +15,10 @@ bin/pa init ~/work/acme --data-root ~/data/acme --name acme [--timezone Asia/Kar
 cd ~/work/acme
 pa up                        # the only thing a person starts: Airflow, then one service process
                              # (dashboard, internal API, job worker, alerting, Airflow status poller)
-pa up --detach               # the same in the background (state/service.pid, logs/service.log)
+pa up --detach               # the same in the background (state/service.pid, logs/service.log); here the
+                             # service starts first, so a load Airflow runs at once finds it answering
+pa workspaces list           # the workspaces the dashboard's menu offers (~/.datautonomic/workspaces.json);
+                             # the menu switches between them (docs/dashboard.md)
 pa pipelines enable --all    # unpause + first run of every pipeline, with row counts
 pa status                    # each part, the job queue, the last detection pass, every DAG, the clock
 pa down                      # stops the service and Airflow (docker compose stop; nothing is removed)
@@ -132,7 +135,7 @@ pa down                      # stops the service and Airflow (docker compose sto
   quarantine, warehouse size and free disk), **Quality** (validation pass rates and failing checks,
   incidents by age, family and how they ended, time to resolve, healing outcomes, check coverage
   per source) and **Querying** (a table browser, a read-only query box and the log of what was
-  asked). Charts are inline SVG drawn by the package; nothing is loaded from elsewhere. What is
+  asked). Charts are drawn with Chart.js, one file kept in the package (`dashboard/static/chart.umd.min.js`), and the Inter font is kept there too; nothing is loaded from elsewhere, and every page works without the charts. What is
   due, late or missing is judged against the workspace clock, runs and incidents are on the wall
   clock, and every chart says which. The query box runs one statement on a read-only connection
   whose authorizer allows only reads (no write, no second statement, no ATTACH, no PRAGMA), stops

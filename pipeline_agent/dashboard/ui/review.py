@@ -108,7 +108,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                    note_required=True, note_name="reason")
     decide = U.card("Your decision", f'<div class="acts">{approve}{reject}</div>', hid="decide")
     engineer = U.for_engineers(
-        f'<p>Proposal <a href="/proposal/{quote(r["proposal_id"])}"><code>{e(r["proposal_id"])}</code></a>, pipeline '
+        f'<p>Proposal <code>{e(r["proposal_id"])}</code>, pipeline '
         f'<a href="/pipeline/{quote(pid)}"><code>{e(pid)}</code></a>, check '
         f'<code>{e(str(r.get("check_id")))}</code>, agent decision <code>{e(str(r.get("decision")))}</code>. Files: '
         + (", ".join(f"<code>{e(f)}</code>" for f in files) or "none") + ".</p>"
@@ -191,7 +191,7 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
                                     for x in events], empty="Nothing is recorded.", widths=("24%", "76%")))
     engineer = U.for_engineers(f'<p>Incident <a href="/incident/{quote(iid)}"><code>{e(iid)}</code></a>, check '
                                f'<code>{e(inc["check_id"])}</code>, status <code>{e(str(inc.get("status")))}</code>'
-                               + (f', proposal <a href="/proposal/{quote(inc["proposal_id"])}"><code>{e(inc["proposal_id"])}</code></a>'
+                               + (f', proposal <a href="/review/{quote(inc["proposal_id"])}"><code>{e(inc["proposal_id"])}</code></a>'
                                   if inc.get("proposal_id") else "") + ".</p>", eng)
     body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}.") + summary + tri + evidence + history + compared + engineer)
     return U.page("Evidence", "activity", body, eng, f"/evidence/{quote(iid)}", now=w.now)

@@ -27,6 +27,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import threading
+import time
 from pathlib import Path
 
 from ... import plain as P
@@ -45,9 +48,218 @@ def _safe(fn, default):
         return default
 
 
+STALE_S = 300.0                   # older than this, a gathering is never shown: the page waits for a new one
+_refreshing: set = set()
+_flight_lock = threading.Lock()
+_build_locks: dict = {}
+
+
 def world(paths: Paths, now: dt.datetime | None = None) -> "World":
+    """The one gathering of the records the pages read (brief X1, speed). Younger than KEEP_S it is
+    reused. Older, up to STALE_S, it is shown at once only if nothing it was gathered from has
+    changed since (the times of its files, ``inputs``), while a fresh one is gathered in the
+    background; the clock moving on alone does not make a page wait for a gathering (1-5 s on
+    supply_chain). When anything it read has changed (a load, a detection pass, a build, a
+    decision), the page waits for a fresh gathering. After any button press (HD.clear_cache) the
+    next page is gathered afresh, and a gathering begun before the press is thrown away."""
     key = ("ui-world", str(paths.manifests), str(paths.incidents), str(now))
-    return HD.cached(key, lambda: World(paths, now), ttl=KEEP_S if now is None else 0.0)
+    if now is not None:
+        return HD.cached(key, lambda: World(paths, now), ttl=0.0)
+    with HD._cache_lock:
+        hit = HD._cache.get(key)
+    if hit is not None:
+        age = time.monotonic() - hit[0]
+        if age < KEEP_S:
+            return hit[1]
+        if age < STALE_S and getattr(hit[1], "_inputs", None) == inputs(paths):
+            _refresh(key, paths)
+            return hit[1]
+    return _gather_now(key, paths)
+
+
+def _stat(p) -> tuple:
+    try:
+        st = os.stat(p)
+        return (st.st_mtime_ns, st.st_size)
+    except (OSError, TypeError, ValueError):
+        return (None, None)
+
+
+def folders_key(*places) -> int:
+    """The times and sizes of these files, and of the files in these folders, as one number: what a
+    result read from them is kept by (the pages keep parsed contracts and limits by it)."""
+    out = []
+    for d in places:
+        if not d:
+            continue
+        out.append((str(d), _stat(d)))
+        if Path(d).is_dir():
+            try:
+                out.extend((f.name, _stat(f)) for f in sorted(Path(d).iterdir()))
+            except OSError:
+                pass
+    return hash(tuple(out))
+
+
+def _incidents_key(f: Path):
+    """What the pages show from the incident store: each incident's state, every event, decisions,
+    acknowledgements, groups, jobs and alerts. Not the file's time: the Airflow poller and the
+    run-health checks write the store every minute (``meta``, ``units``, ``updated_at``) when
+    nothing a person sees has changed. One small read (~1 ms on supply_chain's 76 incidents)."""
+    import sqlite3
+    from contextlib import closing
+    try:
+        with closing(sqlite3.connect(f"file:{f}?mode=ro", uri=True, timeout=2)) as c:
+            rows = c.execute("SELECT incident_id, status, occurrence, needs_human, backlog, confirmed, "
+                             "coalesce(resolution, ''), coalesce(proposal_id, ''), coalesce(group_id, ''), "
+                             "severity, reason FROM incidents ORDER BY incident_id").fetchall()
+            more = []
+            for t in ("events", "feed_acks", "groups", "jobs", "business_alerts", "alert_intents", "digest_items"):
+                try:
+                    more.append(c.execute(f"SELECT count(*), max(rowid) FROM {t}").fetchone())
+                except sqlite3.Error:
+                    more.append(None)
+        return hash((tuple(rows), tuple(more)))
+    except sqlite3.Error:
+        return _stat(f)
+
+
+def _snapshot_key(f: Path):
+    """The Airflow run snapshot without the time it was written (rewritten every poll)."""
+    try:
+        d = json.loads(f.read_text())
+        if isinstance(d, dict):
+            d.pop("written_at", None)
+        return hash(json.dumps(d, sort_keys=True, default=str))
+    except (OSError, ValueError):
+        return _stat(f)
+
+
+# files of the state folder followed by what they hold, and those no page shows
+_BY_CONTENT = {"incidents.db": _incidents_key, "airflow_runs.json": _snapshot_key}
+_NOT_SHOWN = ("alerts.db", "alerts.", "incidents.", "query_log", "service.json", "storage_keep",
+              "warehouse_checks", ".DS_Store")
+
+
+def inputs(paths: Paths) -> tuple:
+    """The times and sizes of what a gathering reads: the incident and state stores, the run records
+    (the local warehouse, or a remote storage's companion file), the contracts, pipelines, learned
+    limits, thresholds, clock and settings, the proposal and generation records, and the data
+    folders (a file that arrives, changes or goes changes its folder or starts a detection pass,
+    which writes the state). About thirty stats: far cheaper than a gathering."""
+    out = []
+    state = Path(paths.incidents).parent
+    try:
+        for f in sorted(state.iterdir()):
+            if f.name in _BY_CONTENT:
+                out.append((f.name, _BY_CONTENT[f.name](f)))
+            elif f.is_file() and not f.name.startswith(_NOT_SHOWN):
+                out.append((f.name, _stat(f)))
+    except OSError:
+        pass
+    wh = str(paths.warehouse)
+    if "://" in wh:
+        from urllib.parse import parse_qs, urlparse
+        wh = (parse_qs(urlparse(wh).query).get("companion") or [""])[0]
+    for f in (wh, wh + "-wal") if wh else ():
+        out.append((f, _stat(f)))
+    for d in (paths.manifests, paths.pipelines_dir, paths.learned, Path(paths.root) / "policy" if paths.root else None):
+        if not d:
+            continue
+        out.append((str(d), _stat(d)))
+        try:
+            for f in sorted(Path(d).iterdir()):
+                out.append((f.name, _stat(f)))
+        except OSError:
+            pass
+    root = Path(paths.root) if paths.root else None
+    for f in (paths.proposals, paths.history, paths.eval_summary, paths.thresholds,
+              root / "workspace.yaml" if root else None, root / "clock.yaml" if root else None):
+        if f:
+            out.append((str(f), _stat(f)))
+    if paths.data_root:
+        try:
+            for f in sorted(Path(paths.data_root).iterdir()):
+                if f.is_dir():
+                    out.append((f.name, _stat(f)))
+        except OSError:
+            pass
+    return tuple(out)
+
+
+def _store(key, w, gen: int) -> None:
+    with HD._cache_lock:
+        if gen != HD.GENERATION[0]:                       # a button was pressed meanwhile: not kept
+            return
+        if len(HD._cache) > 400:
+            HD._cache.clear()
+        HD._cache[key] = (time.monotonic(), w)
+
+
+def _refresh(key, paths) -> None:
+    with _flight_lock:
+        if key in _refreshing:
+            return
+        _refreshing.add(key)
+    gen = HD.GENERATION[0]
+
+    def run():
+        try:
+            seen = inputs(paths)                          # taken before: a change meanwhile is seen next time
+            w = World(paths, None)
+            w._inputs = seen
+            _store(key, w, gen)
+        except Exception:                                 # noqa: BLE001  (the next page gathers it itself)
+            pass
+        finally:
+            with _flight_lock:
+                _refreshing.discard(key)
+    threading.Thread(target=run, name="world-refresh", daemon=True).start()
+
+
+def _gather_now(key, paths) -> "World":
+    """Gathered while the page waits; several pages asking at once wait for one gathering."""
+    with _flight_lock:
+        lock = _build_locks.setdefault(key, threading.Lock())
+    with lock:
+        with HD._cache_lock:
+            hit = HD._cache.get(key)
+        if hit is not None and time.monotonic() - hit[0] < KEEP_S:
+            return hit[1]
+        gen = HD.GENERATION[0]
+        seen = inputs(paths)
+        w = World(paths, None)
+        w._inputs = seen
+        _store(key, w, gen)
+        return w
+
+
+def keep_fresh(paths: Paths, stop: threading.Event, every: float = 5.0, log=None) -> None:
+    """Run by the service in the background (brief X1, speed): every few seconds, when something the
+    gathering read has changed (a detection pass, a load, a decision) or it is about to grow too old
+    to show, gather again now, so the next page finds it ready instead of waiting 2-5 s. Page speed
+    only: it reads what the pages read, and nothing is checked, loaded or changed."""
+    key = ("ui-world", str(paths.manifests), str(paths.incidents), "None")
+    while not stop.wait(every):
+        try:
+            with HD._cache_lock:
+                hit = HD._cache.get(key)
+            if hit is not None:
+                age = time.monotonic() - hit[0]
+                if age < KEEP_S or (age < STALE_S - 60 and getattr(hit[1], "_inputs", None) == inputs(paths)):
+                    continue
+            with _flight_lock:
+                lock = _build_locks.setdefault(key, threading.Lock())
+            with lock:                                     # a page asking meanwhile waits for this one
+                gen = HD.GENERATION[0]
+                seen = inputs(paths)
+                w = World(paths, None)
+                w._inputs = seen
+                _store(key, w, gen)
+        except Exception as ex:                            # noqa: BLE001  (a page gathers for itself then)
+            if log:
+                log(f"page records: background gathering failed: {type(ex).__name__}: {ex}")
+            stop.wait(60)
 
 
 class World:

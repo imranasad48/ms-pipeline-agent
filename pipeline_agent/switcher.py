@@ -4,15 +4,20 @@ One workspace runs at a time on this computer. The dashboard's "switch" button c
 it records the switch in ~/.datautonomic/switch.json and starts this module as its own process
 (python -m pipeline_agent.switcher), which outlives the service it stops. The steps:
 
-  1. stop the current workspace (`pa down`: its service, then its Airflow);
-  2. start the scheduler of the other (Airflow), unless it is not set up yet;
-  3. start its checks and alerts (the service, in the background, on the same port);
+  1. stop the current workspace: wait for the loads that are running to finish, then stop its
+     Airflow, then its service (the service answers for as long as its Airflow runs: a load
+     writes through the service, and a load that cannot reach it fails);
+  2. start the other's checks and alerts (its service, in the background, on the same port);
+  3. start its scheduler (Airflow), unless it is not set up yet;
   4. open Home: the page the person is looking at moves there by itself.
 
-The progress page polls /switch/status. While the old service still runs it answers; while
-neither runs, this process answers on the same address (and shows the progress page for any
-address); once the new service runs, it answers. All three read the same record. This process
-lets go of the address just before the new service takes it.
+The progress page polls /switch/status. While the old service still runs it answers; in the
+few seconds when no service runs, this process answers on the same address (and shows the
+progress page for any address); then the new service answers. All three read the same record.
+
+Why this order (found on 18 Dec 2026, the first real switch): with Airflow started first, the
+daily load Airflow catches up at start-up ran before the service answered, failed, and was
+recorded as a failed load. The service now always comes first and goes last.
 
 If the other workspace does not start, its parts are stopped and the first one is started
 again; the page says what happened. Nothing in either workspace's data is changed by a switch.
@@ -32,7 +37,7 @@ from pathlib import Path
 
 from . import workspaces as WL
 
-EXPECT = {"stop": 10, "scheduler": 45, "service": 15, "home": 3}      # seconds, for the progress bar
+EXPECT = {"stop": 15, "service": 15, "scheduler": 45, "home": 3}      # seconds, for the progress bar
 # (measured on this computer, Dec 2026: stop 4 s, scheduler 30-35 s, service 1-10 s)
 
 
@@ -82,10 +87,11 @@ def _now() -> str:
 
 def _steps(from_name: str, to_name: str, scheduler: bool) -> list:
     return [{"key": "stop", "label": f"Stopping {from_name}", "done_label": f"Stopped {from_name}"},
+            {"key": "service", "label": f"Starting checks and alerts for {to_name}",
+             "done_label": f"Started checks and alerts for {to_name}"},
             {"key": "scheduler", "label": f"Starting the scheduler for {to_name}",
              "done_label": f"Started the scheduler for {to_name}" if scheduler else
              f"{to_name} is not set up yet: its scheduler starts after setup", "skip": not scheduler},
-            {"key": "service", "label": "Starting checks and alerts", "done_label": "Started checks and alerts"},
             {"key": "home", "label": "Opening Home", "done_label": "Opening Home"}]
 
 
@@ -201,47 +207,90 @@ def _step(doc: dict, key: str, state: str, **kw) -> None:
     write(doc)
 
 
-def _pa(root: str, *args, timeout: float = 600) -> tuple[int, str]:
-    env = {**os.environ}
-    env.pop("PA_WORKSPACE", None)
-    r = subprocess.run([sys.executable, "-m", "pipeline_agent", "--workspace", root, *args], capture_output=True,
-                       text=True, timeout=timeout, env=env, cwd=root)
-    return r.returncode, (r.stdout + r.stderr).strip()
-
-
-def _stop(root: str) -> str:
-    """`pa down` of a workspace: "" when it stopped, else why not."""
+def running_loads(ws) -> list:
+    """The pipelines whose last run Airflow reports as running or queued (from the service's own
+    status); [] when the service does not answer."""
+    from .internal_api import ApiError, Client
     try:
-        rc, out = _pa(root, "down")
-    except subprocess.TimeoutExpired:
-        return "it did not stop within 10 minutes"
-    _say("down", root, rc, out.replace("\n", " | "))
-    return "" if rc == 0 else (out.splitlines()[-1] if out else f"pa down ended with {rc}")
+        dags = Client.for_workspace(ws, timeout=10).get("/internal/status").get("dags") or {}
+    except (ApiError, OSError, ValueError):
+        return []
+    return sorted(d for d, i in dags.items() if isinstance(i, dict) and str(i.get("last_run_state")) in ("running", "queued"))
 
 
-def _start_scheduler(root: str, port: int) -> str:
+def _stop(root: str, doc: dict | None = None, wait_s: float = 600) -> str:
+    """Stop a workspace: its running loads finish, then Airflow stops, then the service. "" when it
+    stopped, else why not (and then nothing was stopped, unless the reason says so)."""
+    from . import workspace as W
+    from .airflow import compose
+    from .cli import stop_service
+    from .service import service_state
+    ws = W.load(root)
+    end = time.monotonic() + wait_s
+    while wait_s > 0:                                   # 0: stop now (undoing a switch that failed)
+        busy_ = running_loads(ws)
+        if not busy_:
+            break
+        if time.monotonic() > end:
+            return f"{len(busy_)} load(s) still running after {wait_s / 60:g} minutes ({', '.join(busy_)}); nothing was stopped"
+        if doc is not None:
+            _step(doc, "stop", "run", label=f"Waiting for {len(busy_)} running load(s) to finish: {', '.join(busy_)}")
+        time.sleep(5)
+    if not compose.stop(ws, log=_say):
+        return "its scheduler (Airflow) did not stop"
+    svc = service_state(ws)
+    if svc and not stop_service(ws, svc):
+        return "its service did not stop (its scheduler is stopped)"
+    _say("stopped", root)
+    return ""
+
+
+def _start_service(root: str, port: int) -> str:
+    """The service first: it answers before Airflow can start a load that writes through it."""
     from . import internal_api, workspace as W
+    from .cli import start_service_detached
+    ws = W.load(root)
+    ws.ensure_dirs()
+    internal_api.ensure(ws, port)                       # the container mounts it: before Airflow starts
+    WL.add(ws.root, ws.name)
+    _, st = start_service_detached(ws, port, timeout=150)
+    return "" if st is not None else f"its service did not answer; see {ws.service_log}"
+
+
+def _start_scheduler(root: str) -> str:
+    from . import workspace as W
     from .airflow import compose
     from .cli import _enable_system_dag
     from .setup.flow import pending
     ws = W.load(root)
-    ws.ensure_dirs()
-    internal_api.ensure(ws, port)                       # the container mounts it: before Airflow starts
     if pending(ws):
         return ""
-    if not compose.up(ws):
+    if not compose.up(ws, log=_say):
         return "Airflow did not start"
     _enable_system_dag(ws)
     return ""
 
 
-def _start_service(root: str, port: int) -> str:
-    from . import workspace as W
-    from .cli import start_service_detached
-    ws = W.load(root)
-    WL.add(ws.root, ws.name)
-    _, st = start_service_detached(ws, port, timeout=150)
-    return "" if st is not None else f"its service did not answer; see {ws.service_log}"
+def _start(root: str, port: int, holder: "_Holder", doc: dict | None = None) -> tuple[str, str]:
+    """Start a workspace: its service (the holder lets go of the address just before), then its
+    Airflow. ("", "") when it runs, else (the step that failed, why)."""
+    if doc is not None:
+        _step(doc, "service", "run")
+    holder.release()
+    try:
+        why = _start_service(root, port)
+    except (Exception, SystemExit) as ex:                # noqa: BLE001
+        why = f"{type(ex).__name__}: {ex}"
+    if why:
+        return "service", why
+    if doc is not None:
+        _step(doc, "service", "done")
+        _step(doc, "scheduler", "run")
+    try:
+        why = _start_scheduler(root)
+    except (Exception, SystemExit) as ex:                # noqa: BLE001
+        why = f"{type(ex).__name__}: {ex}"
+    return ("scheduler", why) if why else ("", "")
 
 
 def main() -> int:
@@ -252,73 +301,51 @@ def main() -> int:
     write(doc)
     port, a, b = int(doc["port"]), doc["from_root"], doc["to_root"]
     holder = _Holder(port)
-    holder.start()
+    holder.start()                                       # takes the address once the old service lets go
     _say("switching", a, "->", b, "on port", port)
 
-    def fail(why: str):
-        """The other workspace did not start: stop what of it started, start the first again."""
-        _say("failed:", why)
-        doc["error"] = why
-        write(doc)
-        _stop(b)
-        if holder.srv is None:
-            holder.stop.clear()
-            holder.start()
-        doc["reverted"] = True
-        doc["home"] = a
-        doc["steps"].append({"key": "back", "label": f"Starting {doc['from']} again", "done_label": f"Started {doc['from']} again",
-                             "state": "run", "started": _now(), "ended": None})
-        write(doc)
-        why2 = _start_scheduler(a, port)
-        if not why2:
-            holder.release()
-            why2 = _start_service(a, port)
-        _step(doc, "back", "fail" if why2 else "done")
-        if why2:
-            doc["error"] += f". {doc['from']} did not start again either: {why2}. Run pa up --detach in its folder."
-        doc["done"] = True
-        write(doc)
-        holder.release()
-        return 1
-
     _step(doc, "stop", "run")
-    why = _stop(a)
+    why = _stop(a, doc)
     if why:
         _step(doc, "stop", "fail")
-        doc["error"], doc["done"] = f"{doc['from']} did not stop: {why}. Nothing else was started.", True
+        doc["error"], doc["done"] = f"{doc['from']} was not stopped: {why}.", True
         write(doc)
         holder.release()
         return 1
-    end = time.monotonic() + 60                          # the address is ours before anything new starts
+    _step(doc, "stop", "done", label=f"Stopping {doc['from']}")
+    end = time.monotonic() + 60
     while holder.srv is None and time.monotonic() < end:
         time.sleep(0.2)
-    _step(doc, "stop", "done")
-    sched = next(s for s in doc["steps"] if s["key"] == "scheduler")
-    _step(doc, "scheduler", "run")
-    try:
-        why = _start_scheduler(b, port)
-    except (Exception, SystemExit) as ex:                # noqa: BLE001
-        why = f"{type(ex).__name__}: {ex}"
-    if why:
-        _step(doc, "scheduler", "fail")
-        return fail(why)
-    _step(doc, "scheduler", "skip" if sched.get("skip") else "done")
-    _step(doc, "service", "run")
-    holder.release()
-    try:
-        why = _start_service(b, port)
-    except (Exception, SystemExit) as ex:                # noqa: BLE001
-        why = f"{type(ex).__name__}: {ex}"
-    if why:
-        _step(doc, "service", "fail")
-        return fail(why)
-    _step(doc, "service", "done")
-    _step(doc, "home", "done")
-    doc["done"] = True
-    doc["finished"] = _now()
+    step, why = _start(b, port, holder, doc)
+    if not why:
+        sched = next(s for s in doc["steps"] if s["key"] == "scheduler")
+        _step(doc, "scheduler", "skip" if sched.get("skip") else "done")
+        _step(doc, "home", "done")
+        doc["done"], doc["finished"] = True, _now()
+        write(doc)
+        _say("done")
+        return 0
+    # the other workspace did not start: stop what of it started, start the first one again
+    _say(f"failed at {step}:", why)
+    _step(doc, step, "fail")
+    doc["error"] = f"{doc['to']} did not start: {why}"
     write(doc)
-    _say("done")
-    return 0
+    _stop(b, None, wait_s=0)
+    if holder.srv is None:
+        holder.stop.clear()
+        holder.start()
+    doc["reverted"], doc["home"] = True, a
+    doc["steps"].append({"key": "back", "label": f"Starting {doc['from']} again", "done_label": f"Started {doc['from']} again",
+                         "state": "run", "started": _now(), "ended": None})
+    write(doc)
+    step2, why2 = _start(a, port, holder)
+    _step(doc, "back", "fail" if why2 else "done")
+    if why2:
+        doc["error"] += f". {doc['from']} did not start again either: {why2}. Run pa up --detach in its folder."
+    doc["done"] = True
+    write(doc)
+    holder.release()
+    return 1
 
 
 if __name__ == "__main__":

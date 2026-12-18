@@ -59,9 +59,13 @@ def cached(key: tuple, fn, ttl: float = TTL_S):
     return value
 
 
+GENERATION = [0]                   # bumped by clear_cache: a gathering begun before it is not kept
+
+
 def clear_cache() -> None:
     with _cache_lock:
         _cache.clear()
+        GENERATION[0] += 1
 
 
 def _stat_key(p) -> tuple:

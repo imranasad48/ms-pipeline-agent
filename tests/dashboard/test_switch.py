@@ -81,7 +81,8 @@ def _doc(**kw):
 def test_the_progress_page_says_each_step_like_the_reference():
     html = switchpage.render(_doc())
     assert "Switching to Bike share" in html and "Stopped Supply chain" in html and "12 s" in html
-    assert "Starting the scheduler for Bike share" in html and "about 45 s" in html and 'class="spin"' in html
+    assert "Starting checks and alerts for Bike share" in html and "about 15 s" in html and 'class="spin"' in html
+    assert html.index("checks and alerts") < html.index("the scheduler for")   # the service before Airflow
     assert 'class="ln todo"' in html and "Opening Home" in html
     assert "Supply chain keeps its data and its history" in html and "/switch/status" in html
     s = switchpage.status(_doc(done=True, states=["done"] * 4), "service", "/b")

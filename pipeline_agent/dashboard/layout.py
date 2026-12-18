@@ -306,7 +306,8 @@ def table(headers: list, rows: list, num: set = frozenset(), empty: str = "Nothi
         if _DATE_CELL.match(str(c)) or (isinstance(c, Raw) and _DATE_CELL.match(re.sub(r"<[^>]+>", "", c))):
             cls.append("nowrap")                       # dates and timestamps never wrap
         attr = ' class="' + " ".join(cls) + '"' if cls else ""
-        return f"<td{attr}>{h(c)}</td>"
+        label = e(str(headers[i])) if i < len(headers) else ""
+        return f'<td{attr} data-l="{label}">{h(c)}</td>'     # the column's name, shown on a phone (F9)
 
     body = "".join("<tr>" + "".join(td(i, c) for i, c in enumerate(r)) + "</tr>" for r in rows)
     return f'<div class="wrap{" " + cls if cls else ""}"><table><tr>{th}</tr>{body}</table></div>'

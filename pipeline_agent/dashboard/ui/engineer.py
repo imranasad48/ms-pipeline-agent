@@ -222,11 +222,11 @@ def pipelines(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=
     if sort == "last":
         rows.reverse()
     off, lim = K.page_of(query)
-    cells = [{"cells": [K.Raw(f'<div class="mono">{e(r["pid"])}</div><div class="faint" style="font-size:12.5px">{e(r["name"])}</div>'),
+    cells = [{"cells": [K.Raw(f'<div class="mono" style="white-space:nowrap">{e(r["pid"])}</div><div class="faint" style="font-size:12.5px">{e(r["name"])}</div>'),
                         K.Raw(f'<span class="mono faint">{e(", ".join(r["srcs"]))}</span>'), W.cadence(r["cad"]) if r["cad"] != "static" else "static",
-                        str(r["checks"]), day_time(r["last"]) or "never", f"{r['rows']:,}" if r["rows"] is not None else "-",
-                        K.Raw(scheduler_cell(r["pid"], airflow)),
-                        K.Raw(K.status(r["state"], r["tone"]))], "href": f"/pipeline/{quote(r['pid'])}"}
+                        str(r["checks"]), (day_time(r["last"]) or "never", "nw"), f"{r['rows']:,}" if r["rows"] is not None else "-",
+                        (K.Raw(scheduler_cell(r["pid"], airflow)), "nw"),
+                        (K.Raw(K.status(r["state"], r["tone"])), "nw")], "href": f"/pipeline/{quote(r['pid'])}"}
              for r in rows[off:off + lim]]
     lst = _part_rows("pipe-list", cells, len(rows), off, "/pipelines", query,
                      ["Pipeline", "Sources", "Schedule", "Checks", "Last new data", "Rows", "In Airflow", "State"],
@@ -474,8 +474,8 @@ def rules(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=None
                    ("Governance audit", "/rules?tab=audit", tab == "audit", "", "")])
     if tab == "policy":
         if _q(query, "part") == "rules-list":
-            return G.rules_tab(w, query, True)
-        inner = G.rules_tab(w, query, True).replace('action="/governance"', 'action="/rules"').replace(
+            return G.rules_tab(w, query, True, on_rules=True)
+        inner = G.rules_tab(w, query, True, on_rules=True).replace('action="/governance"', 'action="/rules"').replace(
             'value="/governance"', 'value="/rules"')
         pol = G.rules(w)["policy"]
         hist = G.rules(w).get("history") or []

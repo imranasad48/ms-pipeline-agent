@@ -92,7 +92,7 @@ def sources_section(w: M.World, eng: bool) -> str:
     foot = ('Open a source under <a href="/data?tab=sources">Data</a> to see what arrives and when. New data '
             'is added with <a href="/setup?add=1">the setup conversation</a>.'
             + (' A new pipeline: <a href="/new">New pipeline</a>.' if eng else ""))
-    again = K.card("Start again", '<p class="muted">Run the setup conversation again to add a new area of the business. '
+    again = K.card("Add more data", '<p class="muted">Run the setup conversation again to add a new area of the business. '
                    'It offers only what no table reads yet.</p><form method="post" action="/setup/open" style="margin-top:10px">'
                    '<button class="btn" type="submit">Open the setup conversation</button></form>', hid="start-again", pad=True)
     return K.card("Where your data comes from", K.rows(items, "No source is set up yet."), foot=foot) + again

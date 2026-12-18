@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from .data import (load_holds, load_triage, INCIDENT_FILTERS, RESOLVED, SEVERITIES, unresolved, Paths, assemble, filter_incidents, load_incidents,
-                   load_check_status, load_pipelines, parse_incident_filters, summarize_audit)
+from .data import (load_holds, load_triage, read_manifest, INCIDENT_FILTERS, RESOLVED, SEVERITIES, unresolved, Paths, assemble, filter_incidents, load_incidents,
+                   load_check_status, parse_incident_filters, summarize_audit)
 from .governance import (assemble_governance, audit_stats, audit_table, load_contracts, provenance_html,
                          render_governance)
 from .layers import tables_card
@@ -461,6 +461,66 @@ def _q(query: dict, k: str) -> str:
     return (v[0] if v else "") if isinstance(v, list) else v
 
 
+def _kept(paths, name: str, fn, everything: bool = False):
+    """What a page reads from the contracts and records, kept while none of the files it comes from
+    has changed (their times; at most 5 minutes): re-parsing 100-odd contract files on every load
+    made the pipeline page take 0.5-9 s (brief X1, speed). ``everything``: it also reads the records
+    (incidents, runs, proposals), so any change there counts (ui/model.inputs). A button press
+    clears it."""
+    from . import health_data as HD
+    from .ui import model as UM
+    if everything:
+        return _kept_behind(paths, name, fn)
+    key = UM.folders_key(paths.manifests, paths.learned, paths.thresholds, paths.root and Path(paths.root) / "clock.yaml")
+    return HD.cached(("page-kept", name, str(paths.manifests), key), fn, ttl=300.0)
+
+
+_behind: dict = {}                      # (name, manifests) -> (monotonic time, inputs, generation, value)
+_behind_busy: set = set()
+
+
+def _kept_behind(paths, name: str, fn):
+    """As the shared records (ui/model.world): when something it read has changed, the last
+    gathering is shown at once (at most 5 minutes old) while a new one is gathered in the background;
+    a button press (a new generation) makes the page wait for a fresh one."""
+    import threading
+    import time
+    from . import health_data as HD
+    from .ui import model as UM
+    key = (name, str(paths.manifests))
+    now_in, gen = UM.inputs(paths), HD.GENERATION[0]
+    hit = _behind.get(key)
+
+    def gather():
+        seen, g = UM.inputs(paths), HD.GENERATION[0]
+        v = fn()
+        if HD.GENERATION[0] == g:
+            _behind[key] = (time.monotonic(), seen, g, v)
+        return v
+    if hit is None or hit[2] != gen or time.monotonic() - hit[0] > 300:
+        return gather()
+    if hit[1] != now_in and key not in _behind_busy:
+        _behind_busy.add(key)
+
+        def run():
+            try:
+                gather()
+            except Exception:                                 # noqa: BLE001  (the next page gathers itself)
+                pass
+            finally:
+                _behind_busy.discard(key)
+        threading.Thread(target=run, name=f"page-kept-{name}", daemon=True).start()
+    return hit[3]
+
+
+def _pipeline_ids(paths) -> list:
+    """The pipelines' ids, from their contracts: what the links of a page need. Not load_pipelines,
+    which also reads every table's row count and last load (on BigQuery a 2 s refresh of the run
+    records, twice a page: the Business rules page took 4-7 s; brief X1, speed)."""
+    return _kept(paths, "pipeline-ids", lambda: [m["pipeline_id"] for m in
+                 (read_manifest(p) for p in sorted(Path(paths.manifests).glob("*.yaml"))) if m])
+
+
 def route(paths: Paths, path: str, query: dict | None = None, live: bool = True, now: dt.datetime | None = None,
           flash: str = "", flash_error: bool = False,
           generating: dict | None = None, airflow: dict | None = None,
@@ -478,7 +538,7 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
             if new is not None:
                 return new[0], new[1]
     if path in ("/", "/index.html"):
-        d = assemble(paths)
+        d = dict(_kept(paths, "assemble", lambda: assemble(paths), everything=True))
         try:                                              # F5: the one count of what needs a person (World.needs)
             from .ui import model as UM
             d["needs_you"] = len(UM.world(paths).needs)
@@ -495,42 +555,43 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
                                       extra=governance_card(paths.root or Path(paths.manifests).parent, live))
     if path == "/business":
         from .business import render_business
-        pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
-        return 200, render_business(paths, pipes, query, now, live)
+        return 200, render_business(paths, _pipeline_ids(paths), query, now, live)
     if path.startswith("/quarantine/"):
         from .setaside import render_set_aside
-        pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
+        pipes = _pipeline_ids(paths)
         pid = path[len("/quarantine/"):].strip("/")
         if pid not in pipes:
             return 404, not_found(f"No pipeline “{pid}”.", Links(live, set(pipes)))
         return 200, render_set_aside(paths, pid, pipes, now, live)
     if path == "/policy":
         from .policy import render_policy
-        pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
+        pipes = _pipeline_ids(paths)
         return 200, render_policy(paths, pipes, now, live)
     if path == "/handled" or path.startswith("/incident/"):
         from .handled import render_handled, render_incident
-        pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
+        pipes = _pipeline_ids(paths)
         if path == "/handled":
             return 200, render_handled(paths, query, pipes, now, live)
         html = render_incident(paths, path[len("/incident/"):], pipes, now, live)
         return (200, html) if html else (404, not_found(f"No incident “{path[len('/incident/'):]}”.", Links(live), now))
     if path == "/incidents":
-        pipes = [p["pipeline_id"] for p in load_pipelines(paths.manifests, paths.warehouse)]
+        pipes = _pipeline_ids(paths)
         return 200, render_incidents(load_incidents(paths.incidents), parse_incident_filters(query), pipes, now, live,
                                      load_holds(paths), load_triage(paths))
-    d = assemble(paths)
+    d = dict(_kept(paths, "assemble", lambda: assemble(paths), everything=True))
     pipes = [p["pipeline_id"] for p in d["pipelines"]]
+    contracts = lambda: _kept(paths, "contracts", lambda: load_contracts(paths.manifests))   # noqa: E731
     if path == "/proposals":
         return 200, render_proposals(d["audit"], _q(query, "status").strip(), pipes, now, live)
     if path == "/pipelines":
-        return 200, render_pipelines(d, load_contracts(paths.manifests), now, live, airflow)
+        return 200, render_pipelines(d, contracts(), now, live, airflow)
     if path.startswith("/pipeline/"):
         pid = path[len("/pipeline/"):]
         has_dag = (paths.pipelines_dir / f"{pid}_dag.py").is_file()
         prompt = ((d.get("provenance") or {}).get(pid) or {}).get("prompt") or ""
-        html = render_pipeline(pid, d, load_contracts(paths.manifests), load_incidents(paths.incidents), now, live,
-                               airflow, generating, has_dag, load_check_status(paths, pid),
+        html = render_pipeline(pid, d, contracts(), load_incidents(paths.incidents), now, live,
+                               airflow, generating, has_dag,
+                               _kept(paths, f"checks:{pid}", lambda: load_check_status(paths, pid)),
                                latest_run(paths.warehouse, pid), prompt, load_holds(paths), paths.warehouse,
                                tables_card(paths.root, pid))
         if html is not None:
