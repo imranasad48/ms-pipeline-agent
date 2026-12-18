@@ -130,7 +130,7 @@ def check(w, kind: str, args: dict, jobs=None) -> dict:
         except (B.RuleError, ValueError, KeyError, TypeError) as ex:
             raise Refused(f"The rule does not hold: {ex}") from None
         return {"kind": kind, "args": {"rule": rule}, "title": "Add a business rule",
-                "what": [("Name", str(rule.get("name"))), ("Alert when", B.describe(rule)),
+                "what": [("Name", str(rule.get("name"))), ("Alert when", B.describe(got["rule"])),
                          ("How you are told", B.TREATMENT_LABEL.get(rule.get("treatment") or "record", "")),
                          ("In the data now", f"{got.get('rows', 0):,} rows in {got.get('groups', 0):,} alerts")],
                 "confirm": "Add the rule", "link": "/rules?tab=business",

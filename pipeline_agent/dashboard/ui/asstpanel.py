@@ -40,6 +40,30 @@ def suggestions(w) -> list:
     return out[:4]
 
 
+def _inline(t: str) -> str:
+    """Escaped text with **bold** kept (the only mark-up an answer may carry)."""
+    import re
+    return re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", e(t))
+
+
+def prose(text: str) -> str:
+    """An answer's lines: paragraphs, and "- " lines as a list."""
+    out, items = [], []
+    for ln in text.split("\n"):
+        s = ln.strip()
+        if s.startswith(("- ", "* ", "• ")):
+            items.append(f"<li>{_inline(s[2:])}</li>")
+            continue
+        if items:
+            out.append(f'<ul class="asl">{"".join(items)}</ul>')
+            items = []
+        if s:
+            out.append(f"<p>{_inline(s)}</p>")
+    if items:
+        out.append(f'<ul class="asl">{"".join(items)}</ul>')
+    return "".join(out)
+
+
 def _q(x: dict) -> str:
     return f'<div class="q">{h(x.get("text") or "")}</div>'
 
@@ -63,7 +87,7 @@ def _card(conv: str, c: dict, done: dict | None, dismissed: bool) -> str:
 
 
 def _a(conv: str, x: dict, cards: list, state: dict) -> str:
-    paras = "".join(f"<p>{h(p)}</p>" for p in str(x.get("text") or "").split("\n") if p.strip())
+    paras = prose(str(x.get("text") or ""))
     ref = "".join(f'<p class="faint">I did not prepare that: {h(why)}'
                   + (f' <a href="{e(link)}">Go to its page</a>' if link else "") + "</p>"
                   for why, link in x.get("refused") or [])

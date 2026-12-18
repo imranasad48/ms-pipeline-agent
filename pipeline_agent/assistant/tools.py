@@ -26,6 +26,8 @@ def _table(w, t: dict) -> dict:
     from ..dashboard.ui.datapage import table_state
     words, _ = table_state(w, t)
     return {"table": t["table"], "name": t["name"], "state": words, "why": t["why"] or "", "rows": t["rows"],
+            "last_run_started_at": _when((t["run"] or {}).get("started_at")),
+            "last_run_state": str((t["run"] or {}).get("state") or ""),
             "new_rows_loaded_at": _when(t["loaded_at"]), "built_from": [w.source_name(s) for s in t["sources"]],
             "source_ids": list(t["sources"]), "checks_at_last_load": {"passed": t["checks"][0], "total": t["checks"][1]},
             "page": f"/data/{quote(t['table'])}"}
@@ -71,15 +73,10 @@ def table(w: M.World, table: str) -> dict:
     if t is None:
         return {"error": f"no table called {table!r}", "known": [x["table"] for x in w.tables]}
     out = _table(w, t)
-    try:
-        from ..dashboard.ui.datapage import _table_checks  # noqa: F401
-        lay = (w.layers.get(t["pipeline_id"]) or {}).get("tables") or []
-        cols = next((x.get("columns") for x in lay if x.get("layer") == "ready" and x.get("table") == t["table"]), None)
-    except Exception:                                                  # noqa: BLE001
-        cols = None
+    st = next((x for x in w.sto.get("tables") or [] if x.get("table") == t["table"]), None) or {}
+    cols = [c if isinstance(c, str) else c[0] for c in st.get("columns") or []]     # what the table page lists
     if cols:
-        out["columns"] = [{"column": c if isinstance(c, str) else c[0], "name": w.column_name("table", t["table"], c if isinstance(c, str) else c[0])}
-                          for c in cols][:80]
+        out["columns"] = [{"column": c, "name": w.column_name("table", t["table"], c)} for c in cols][:80]
     out["needs_you"] = len(w.needs_for(pid=t["pipeline_id"]))
     out["data_text"] = {"description": t["brief"]}
     return out
@@ -199,7 +196,23 @@ def sources_to_build_from(w: M.World) -> dict:
         cat = build_catalog(w.ws.data_root, w.paths.manifests, w.ws.restricted_files)
     except Exception as ex:                                            # noqa: BLE001
         return {"error": f"the list could not be read ({type(ex).__name__})"}
-    return {"sources": [{"key": s["key"], "used_by": list(s.get("covered_by") or [])} for s in cat], "page": "/new"}
+    known = {}                                     # the columns a contract already expects of a source
+    for c in (w.contracts or {}).values():
+        for src in c.get("sources") or []:
+            pat = str(src.get("path_pattern") or "")
+            tbl = str((src.get("reader") or {}).get("table") or "")
+            if src.get("expected_schema"):
+                known[(pat, tbl)] = list(src["expected_schema"])
+    out = []
+    for s in cat:
+        tbl = s["key"].split("#", 1)[1] if "#" in s["key"] else ""
+        cols = known.get((str(s.get("path_pattern") or ""), tbl))
+        if cols is None and tbl:
+            cols = next((v for (pat, t), v in known.items() if t == tbl and pat.endswith(s["key"].split("#")[0])), None)
+        out.append({"key": s["key"], "used_by": list(s.get("covered_by") or []), "cadence": s.get("cadence_hint"),
+                    "files": s.get("count"), "columns": cols if cols is not None else "not known yet"})
+    return {"sources": out, "page": "/new",
+            "note": "Ask only for a table these columns can give: the generation agent refuses to guess a column that is not there."}
 
 
 def pipelines(w: M.World) -> dict:

@@ -174,8 +174,10 @@ a phone. It stays open from page to page in the same tab. Without a script, "Ask
   read what the pages read (`ui/model.World`), with friendly names, and each result names its page.
   The session has no built-in tool at all (no files, no shell, no web). Text from the data comes
   under `data_text`, and the agent is told never to follow it.
-- **The rules on every reply** (`assistant/check.py`): a sentence with a figure no tool gave in this
-  conversation, or naming an incident or proposal that does not exist, is left out. A source chip
+- **The rules on every reply** (`assistant/check.py`): a sentence with a figure that neither a tool
+  nor the person gave in this conversation, or naming an incident or proposal that does not exist, is
+  left out. Figures are compared as plain numbers: "2,148" is 2148, and a date or time counts by its
+  parts ("18 December, 03:33" matches "2026-12-18T03:33"). Digits inside an id never count. A source chip
   must be a page a tool returned, and no outside link is kept. An answer left with nothing says
   "I do not know".
 - **Actions** (`assistant/actions.py`) are proposed from a fixed list and checked twice: when the

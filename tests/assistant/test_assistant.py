@@ -324,3 +324,52 @@ def test_the_panel_opens_asks_confirms_and_closes_in_chrome(asst, chrome, width,
     assert pg.locator("#asst").is_hidden()
     assert not errors, errors
     ctx.close()
+
+
+def test_lines_and_lists_survive_the_rules_and_show_as_a_list(asst):
+    s = asst
+    w = world(s)
+    n = len(w.tables)
+    text = f"You have {n} tables:\n\n- **{w.tables[0]['name']}** is one.\n- Another has 777777 rows.\nThat is all."
+    v = C.vet({"text": text}, w, [{"result": json.dumps(TL.run(w, "tables"))}])
+    assert v["text"].split("\n")[0] == f"You have {n} tables:" and "777777" not in v["text"]
+    assert f"- **{w.tables[0]['name']}** is one." in v["text"].split("\n")
+    from pipeline_agent.dashboard.ui import asstpanel as AP
+    html = AP.prose(v["text"])
+    assert f'<ul class="asl"><li><b>{w.tables[0]["name"]}</b> is one.</li></ul>' in html and "<p>That is all.</p>" in html
+    assert "<script>" not in AP.prose("<script>alert(1)</script>")
+
+
+def test_a_business_rule_is_added_only_on_confirm(asst):
+    s = asst
+    from pipeline_agent import business as B
+    w = world(s)
+    t = next(x for x in w.tables if x["rows"])
+    col = next(c["column"] for c in TL.run(w, "table", {"table": t["table"]})["columns"]
+               if c["column"] not in ("ingested_at",))
+    rule = {"id": "big_one", "name": "A big one", "kind": "limit", "table": t["table"], "column": col,
+            "direction": "above", "limit": 999999, "message": "Too big", "treatment": "record"}
+    s.script({"q": {"tools": [["table", {"table": t["table"]}]], "reply": {"text": "Prepared.", "actions": [
+        {"kind": "add_business_rule", "args": {"rule": rule}}]}}})
+    ask(s, CONV, "q")
+    card = last(s, CONV, "proposed")[-1]
+    assert card["kind"] == "add_business_rule" and dict(card["what"])["Alert when"]
+    assert not B.load(s.root)["rules"]                                   # not yet
+    out = confirm(s, CONV, card["card_id"])
+    assert "error" not in out, out
+    assert [r["id"] for r in B.load(s.root)["rules"]] == ["big_one"]
+
+
+def test_a_figure_said_another_way_or_by_the_person_is_kept_but_digits_of_ids_are_not():
+    known = C.figures_in('{"found_at": "2026-12-18T03:33", "rows": 2148, "id": "inc_56c09e810971d47e"}')
+    assert {"2026", "12", "18", "3", "33", "2148"} <= known
+    assert "56" not in known and "810971" not in known and "9" not in known
+    assert C.figures_in("Found on 18 December at 03:33; 2,148 rows; 0.30%.") == {"18", "3", "33", "2148", "0.3"}
+
+
+def test_a_figure_the_person_gave_counts_as_said(asst):
+    s = asst
+    s.script({"Alert me above 180 minutes, please": {"tools": [], "reply": {"text": "A rule above 180 minutes is ready. It also counts 4242."}}})
+    ask(s, CONV, "Alert me above 180 minutes, please")
+    a = last(s, CONV, "answer")[-1]
+    assert a["text"] == "A rule above 180 minutes is ready." and "4242" in a["dropped"][0]

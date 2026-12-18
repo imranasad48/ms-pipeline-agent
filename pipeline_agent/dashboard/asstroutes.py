@@ -41,7 +41,8 @@ def _world(paths):
 
 def body(paths, conv: str) -> str:
     from .ui import asstpanel as AP
-    return AP.body(_world(paths), conv, R.read(paths.root, conv))
+    entries = R.read(paths.root, conv)
+    return AP.body(_world(paths) if not entries else None, conv, entries)   # the World only for the suggestions
 
 
 def page(paths, query: dict, eng: bool) -> str:
@@ -98,6 +99,8 @@ def confirm(paths, form: dict, who: str, service=None, jobs=None) -> dict:
         R.write(paths.root, {"conv": conv, "type": "refused", "card_id": card_id, "by": who, "kind": prop["kind"],
                              "why": f"{type(ex).__name__}: {ex}"})
         return {"c": conv, "error": f"Not done: {type(ex).__name__}: {ex}"}
+    from . import health_data as HD
+    HD.clear_cache()                                    # the next page says what is true after this
     R.write(paths.root, {"conv": conv, "type": "confirmed", "card_id": card_id, "by": who, "kind": card["kind"],
                          "args": card["args"], "title": card["title"], "result": result})
     if card["kind"] == "build_pipeline":

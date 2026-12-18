@@ -159,7 +159,7 @@ document.addEventListener('change',function(ev){var f=ev.target.closest('form[da
     var fd=new URLSearchParams();Object.keys(data).forEach(function(k){fd.append(k,data[k])});fd.append('c',conv);
     return fetch(url,{method:'POST',headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded'},body:fd.toString()})
       .then(function(r){return r.json()}).then(function(d){
-        setC(d.c);if(d.go){location.href=d.go;return}
+        setC(d.c);if(d.go){sessionStorage.removeItem(key);location.href=d.go;return}   // a page to work on: the panel does not cover it
         if(d.html)body.innerHTML=d.html;
         if(d.error){var n=document.createElement('div');n.className='note warn';n.setAttribute('role','alert');n.textContent=d.error;body.appendChild(n)}
         body.setAttribute('data-ms',String(Date.now()-t0));body.scrollTop=body.scrollHeight})

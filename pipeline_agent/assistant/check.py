@@ -16,11 +16,10 @@ import re
 
 from . import actions as A
 
-NUM_RE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w])")
 INC_RE = re.compile(r"\binc_[0-9a-f]{16}\b")
 PROP_RE = re.compile(r"\bp-[0-9a-f]{8}-\d{14}\b")
 URL_RE = re.compile(r"https?://\S+")
-SENT_RE = re.compile(r"(?<=[.!?:])\s+(?=[A-Z0-9“\"(])|\n+")
+SENT_RE = re.compile(r"(?<=[.!?:])\s+(?=[A-Z0-9“\"(*])")
 DONT_KNOW = "I do not know: I could not find that in your data."
 
 
@@ -28,11 +27,22 @@ def _norm(n: str) -> str:
     n = n.replace(",", "")
     if "." in n:
         n = n.rstrip("0").rstrip(".") or "0"
-    return n
+    whole, dot, frac = n.partition(".")
+    return (whole.lstrip("0") or "0") + dot + frac
+
+
+ID_WORD = re.compile(r"\b(?=[\w-]*[A-Za-z])(?=[\w-]*\d)[\w-]+\b")
 
 
 def figures_in(text: str) -> set:
-    return {_norm(m) for m in NUM_RE.findall(text or "")}
+    """The figures of a text, as plain numbers: thousands commas dropped, leading zeros dropped, and a
+    date or time counted by its parts ("2026-12-18T03:33" gives 2026, 12, 18, 3 and 33), so a figure
+    written another way ("18 December, 03:33") is the same figure. Digits inside an id (inc_56c0…,
+    p-1a2b…) are not figures."""
+    t = re.sub(r"(?<=\d)T(?=\d)", " ", str(text or ""))
+    t = re.sub(r"(?<=\d),(?=\d{3}\b)", "", t)
+    t = ID_WORD.sub(" ", t)
+    return {_norm(m) for m in re.findall(r"\d+(?:\.\d+)?", t)}
 
 
 def pages_in(results: list) -> set:
@@ -63,23 +73,29 @@ def vet(reply: dict, w, results: list, jobs=None) -> dict:
     known = set()
     for r in results:
         known |= figures_in(r.get("result", ""))
-    dropped, kept = [], []
+    dropped, lines = [], []
     incs = {i["incident_id"] for i in w.incidents}
     props = {p.get("proposal_id") for p in (w.d.get("proposals") or [])}
-    for s in [x for x in SENT_RE.split(str(reply.get("text") or "")) if x and x.strip()]:
-        if URL_RE.search(s):
-            s = URL_RE.sub("", s).strip()
-            dropped.append("a link outside the dashboard")
-        bad_ids = [x for x in INC_RE.findall(s) if x not in incs] + [x for x in PROP_RE.findall(s) if x not in props]
-        if bad_ids:
-            dropped.append("a sentence naming something that does not exist: " + ", ".join(bad_ids))
-            continue
-        loose = [n for n in figures_in(s) if n not in known]
-        if loose:
-            dropped.append("a sentence with a figure no tool gave: " + ", ".join(sorted(loose)))
-            continue
-        kept.append(s.strip())
-    text = " ".join(kept).strip()
+    for line in str(reply.get("text") or "").split("\n"):
+        kept = []
+        for s in [x for x in SENT_RE.split(line) if x and x.strip()]:
+            if URL_RE.search(s):
+                s = URL_RE.sub("", s).rstrip()
+                dropped.append("a link outside the dashboard")
+            bad_ids = [x for x in INC_RE.findall(s) if x not in incs] + [x for x in PROP_RE.findall(s) if x not in props]
+            if bad_ids:
+                dropped.append("a sentence naming something that does not exist: " + ", ".join(bad_ids))
+                continue
+            loose = [n for n in figures_in(s) if n not in known]
+            if loose:
+                dropped.append("a sentence with a figure no tool gave: " + ", ".join(sorted(loose)))
+                continue
+            kept.append(s.strip())
+        if kept and not (len(kept) == 1 and kept[0] in ("-", "*")):
+            lines.append(" ".join(kept))
+        elif not line.strip() and lines and lines[-1]:
+            lines.append("")
+    text = "\n".join(lines).strip()
     pages = pages_in(results)
     sources, seen = [], set()
     for src in reply.get("sources") or []:

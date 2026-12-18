@@ -37,7 +37,14 @@ ACTIONS YOU MAY PREPARE (the person confirms each; nothing happens until they do
 - close_incident {incident_id, note}
 - send_back {incident_id, instruction}
 - mark_seen {keys: [keys from handled]}
-- add_business_rule {rule: {id, name, kind: limit|later_than|date_passed, table, column, ..., message, treatment}}
+- add_business_rule {rule}: a rule is exactly one of these shapes (no other field), on a ready-to-use
+  table and its columns as the `table` tool names them; "id" is lower_case_with_underscores; "treatment"
+  is "record" (shown, and in the daily digest) or "notify" (an email at once):
+    {"id", "name", "kind": "limit", "table", "column", "direction": "above"|"below", "limit": <number>,
+     "message", "treatment"}
+    {"id", "name", "kind": "later_than", "table", "time": <column>, "reference": <column>,
+     "allowance": "<e.g. 2h>", "message", "treatment"}
+    {"id", "name", "kind": "past_date", "table", "column": <date column>, "message", "treatment"}
 - change_treatment {kind, treatment (one of that kind's choices in policy)}
 - close_rule_alerts {rule_id, note}
 - run_pipeline {pipeline_id}

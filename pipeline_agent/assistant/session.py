@@ -36,6 +36,7 @@ class Session:
         self.used = time.monotonic()
         self.lock = threading.Lock()
         self.results: list = []                        # every tool result of this conversation
+        self.said: list = []                           # every question of this conversation
         self.ready = False
 
     def _line(self, limit: float) -> dict | None:
@@ -127,7 +128,8 @@ class Assistant:
             return R.write(self.root, {"conv": conv, "type": "answer", "text": "I could not answer: " + out["error"] + ".",
                                        "sources": [], "error": out["error"], "seconds": out.get("seconds"),
                                        "tools_used": out.get("tools_used") or []})
-        v = C.vet(out, world, s.results, jobs)
+        s.said.append(q)                                # a figure the person gave is theirs to use
+        v = C.vet(out, world, s.results + [{"result": x} for x in s.said], jobs)
         ans = R.write(self.root, {"conv": conv, "type": "answer", "text": v["text"], "sources": v["sources"],
                                   "refused": v["refused"], "dropped": v["dropped"], "seconds": out.get("seconds"),
                                   "turns": out.get("turns"), "tools_used": out.get("tools_used") or [],
