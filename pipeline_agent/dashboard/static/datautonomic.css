@@ -523,3 +523,19 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
 .tile.on{border-color:var(--accent);background:var(--accent-bg)}
 .listline{padding:10px 18px;font-size:13px;color:var(--ink-2);border-bottom:1px solid var(--line)}
 .loadmore{gap:8px;flex-wrap:wrap}
+
+/* ---- How tables relate (brief X2): two kinds of line, a key, the picked box; a list on a phone ---- */
+.erd.map{width:100%;height:auto;display:block}
+.erd.map a{cursor:pointer} .erd.map a:hover rect{stroke:var(--accent)}
+.erd.map path.bf{stroke:var(--ink-3)} .erd.map path.pt{stroke:var(--accent);stroke-dasharray:5 4;stroke-width:1.4}
+.erd.map path.ah{stroke:var(--accent);stroke-width:1.4}
+.erd.map rect.f{stroke-width:2;fill:var(--accent-bg)}
+.mapkey{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--ink-2)}
+.mapkey i{display:inline-block;width:26px;height:0;margin-right:7px;vertical-align:middle;border-top:1.6px solid var(--ink-3)}
+.mapkey i.pt{border-top:1.6px dashed var(--accent)}
+.mapnarrow{display:none}
+@media (max-width:700px){.mapwide{display:none}.mapnarrow{display:block}}
+.erd.map.all path{opacity:.6}
+.listline.bt{display:flex} .listline .sp{flex:1}
+/* a table that must fit its card whatever its columns hold (Preview rows): fixed columns, words wrap */
+@media (min-width:701px){.fitt table.t{table-layout:fixed;width:100%} .fitt th,.fitt td{white-space:normal;overflow-wrap:anywhere}}

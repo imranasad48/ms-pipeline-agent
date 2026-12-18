@@ -30,7 +30,8 @@ def load_contracts(manifests_dir: Path) -> list[dict]:
                     "version": m.get("version", m.get("manifest_version")),
                     "brief": m.get("brief", ""), "destination": m.get("destination") or {},
                     "sources": m.get("sources") or [], "steps": m.get("steps") or [],
-                    "checks": m.get("validation_checks") or [], "file": p.name})
+                    "checks": m.get("validation_checks") or [], "references": m.get("references") or [],
+                    "file": p.name})
     return out
 
 

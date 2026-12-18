@@ -331,6 +331,19 @@ class LocalStorage(Storage):
             return None
         return pd.DataFrame(got[1], columns=got[0])
 
+    def head(self, table, n: int = 20):
+        if not TABLE_RE.match(table or ""):
+            return None
+        def q(con):
+            cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
+            if not cols:
+                return None
+            return cols, con.execute(f'SELECT * FROM "{table}" LIMIT ?', (int(n),)).fetchall()
+        try:
+            return self._ro(q)
+        except FileNotFoundError:
+            return None
+
     def fetch(self, table):
         def q(con):
             cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]

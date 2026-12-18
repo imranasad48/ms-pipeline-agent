@@ -310,6 +310,11 @@ class Storage:
         """(columns, rows) read from the warehouse itself, as canonical values; None if absent."""
         raise NotImplementedError
 
+    def head(self, table: str, n: int = 20) -> tuple | None:
+        """(columns, the first ``n`` rows) of a live table, as stored; None if absent. Never a paid
+        query (the Data page's "Preview rows", brief X2)."""
+        raise NotImplementedError
+
     def rows(self, table: str) -> tuple | None:
         """(columns, rows) of a table as a reader sees it (canonical values); None if absent."""
         def q(con):

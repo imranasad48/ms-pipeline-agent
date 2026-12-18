@@ -315,6 +315,10 @@ class GoogleApi:
         for r in self.client.list_rows(self.ref.table(name), page_size=50_000):
             yield tuple(r.values())
 
+    def head(self, name: str, n: int) -> list:
+        """The first ``n`` rows (the row-listing API, tabledata.list: no query is run, nothing billed)."""
+        return [tuple(r.values()) for r in self.client.list_rows(self.ref.table(name), max_results=int(n))]
+
     def delete_table(self, name: str) -> None:
         self.client.delete_table(self.ref.table(name), not_found_ok=True)
 
@@ -899,6 +903,14 @@ class BigQueryStorage(Storage):
             cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
             return (cols, con.execute(f'SELECT * FROM "{table}"').fetchall()) if cols else None
         return self.copy.read(q, timeout_s=120)
+
+    def head(self, table, n: int = 20):
+        info = self.api.get_table(self._name(table))
+        if info is None:
+            return None
+        ks = [T.KIND_OF_BIGQUERY.get(t, "string") for _, t in info["schema"]]
+        rows = [tuple(T.from_warehouse(v, k) for v, k in zip(rec, ks)) for rec in self.api.head(self._name(table), n)]
+        return [c for c, _ in info["schema"]], rows
 
     def fetch(self, table):
         info = self.api.get_table(self._name(table))

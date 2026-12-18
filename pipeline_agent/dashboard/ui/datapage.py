@@ -16,6 +16,7 @@ from ... import names as N
 from ... import plain as P
 from . import kit as K
 from . import model as M
+from . import relmap as RM
 from . import words as W
 
 CHANGES_SHOWN = 3
@@ -53,7 +54,7 @@ def table_row(w: M.World, t: dict) -> str:
     chips = " ".join(source_chip(w, s["source_id"]) for s in w.built_from(t["pipeline_id"]))
     return (f'<a class="row" href="/data/{quote(t["table"])}"><div class="grow"><div class="ttl">{e(t["name"])}</div>'
             f'<div class="sub">{e(sub)}</div></div><div class="grow"><span class="from">Built from {chips}</span></div>'
-            f'<div class="end">{K.status(words, tone)}</div></a>')
+            f'<div class="end">{K.status(words, tone)}</div>{K.icon("chev", "chev")}</a>')
 
 
 def source_row(w: M.World, s: dict) -> str:
@@ -63,56 +64,17 @@ def source_row(w: M.World, s: dict) -> str:
     chips = " ".join(table_chip(w, t) for t in used) or '<span class="faint">no table yet</span>'
     return (f'<a class="row" href="/data/in/{quote(s["id"])}"><div class="grow"><div class="ttl">{e(s["name"])}</div>'
             f'<div class="sub">{e(sub)}</div></div><div class="grow"><span class="from">Used to build {chips}</span></div>'
-            f'<div class="end">{K.status(s["state"].capitalize(), tone_of(s["state"]))}</div></a>')
+            f'<div class="end">{K.status(s["state"].capitalize(), tone_of(s["state"]))}</div>{K.icon("chev", "chev")}</a>')
 
 
 def cleaned_row(w: M.World, c: dict) -> str:
     rows = "not loaded yet" if c["rows"] is None else W.count(c["rows"], "row")
     return (f'<a class="row" href="/data/in/{quote(c["source_id"])}#cleaned"><div class="grow"><div class="ttl">'
             f'{e(c["name"])}, cleaned</div><div class="sub">{e(rows)} · built {e(W.ago(c["loaded_at"], w.now))}</div></div>'
-            f'<div class="end">{K.status(c["state"].capitalize(), tone_of(c["state"]))}</div></a>')
+            f'<div class="end">{K.status(c["state"].capitalize(), tone_of(c["state"]))}</div>{K.icon("chev", "chev")}</a>')
 
 
-# ------------------------------------------------------------------ how tables relate
-def relations(w: M.World) -> list:
-    """[(table, column, points to table, its column)] from the contracts' references: a table points to
-    the table that is built from the referenced source alone."""
-    alone = {}
-    for t in w.tables:
-        if len(t["sources"]) == 1:
-            alone.setdefault(t["sources"][0], t)
-    out, seen = [], set()
-    for t in w.tables:
-        for ref in (w.contracts.get(t["pipeline_id"]) or {}).get("references") or []:
-            child = ref.get("child") or {}
-            for par in ref.get("parent") or []:
-                to = alone.get(par.get("source"))
-                if to is None or to["table"] == t["table"]:
-                    continue
-                k = (t["table"], to["table"], child.get("column"))
-                if k not in seen:
-                    seen.add(k)
-                    out.append((t, child.get("column"), to, par.get("column")))
-    return out
-
-
-def relate_card(w: M.World, eng: bool) -> str:
-    rel = relations(w)
-    if not rel:
-        return K.section("How tables relate", K.empty("No table points to another yet.",
-                                                      "Links appear here once a table's rules name a reference table."), hid="relate")
-    by = {}
-    for t, col, to, pcol in rel:
-        by.setdefault(t["table"], (t, []))[1].append((col, to, pcol))
-    rows = []
-    for t, links in by.values():
-        chips = " ".join(K.chip(f'{to["name"]} by {w.column_name("table", t["table"], col) if col else "a key"}'
-                                + (f" ({col})" if eng and col else ""), "acc") for col, to, _ in links)
-        rows.append(f'<a class="row" href="/data/{quote(t["table"])}"><div class="grow" style="flex:0 0 220px">'
-                    f'<div class="ttl">{e(t["name"])}</div></div><div class="grow"><span class="from">points to {chips}</span>'
-                    "</div></a>")
-    return K.section("How tables relate", f'<div class="rows" style="border-top:1px solid var(--line)">{"".join(rows)}</div>',
-                     sub="Each line joins a table to the reference tables it points to", hid="relate")
+# ------------------------------------------------------------------ how tables relate: ui/relmap.py
 
 
 # ------------------------------------------------------------------ the list
@@ -190,7 +152,7 @@ def render(w: M.World, eng: bool, query: dict | None = None) -> str:
             + f'<section class="card">{K.tabs(tabs)}<div class="bd" style="padding-bottom:12px">'
             + K.filters("/data", "data-list", fields) + "</div>"
             + f'<div style="border-top:1px solid var(--line)">{listing}</div></section>'
-            + relate_card(w, eng))
+            + RM.card(w, eng, query))
     here = K.url("/data", query, offset=None)
     return K.shell("Data", "data", body, eng, K.Ctx.of(w, here))
 
@@ -382,10 +344,72 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
                                  [[x.get("layer"), K.Raw(f'<span class="mono">{e(str(x.get("table")))}</span>'),
                                    f'{x["rows"]:,}' if x.get("rows") is not None else "-", K.when(x.get("loaded_at"), w.now) or "-"]
                                   for x in lay.get("tables") or []], "No layer record.") + "</div>")
-    acts = K.btn("See its activity", f"/activity?table={quote(t['table'])}")
-    body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + overview + columns + whole_sec
-            + recent + engineer)
+    want = (query.get("preview") or [""])[0] == "1"
+    acts = (K.btn("Preview rows", f"{base}?preview=1#preview") if not want else "") + K.btn(
+        "See its activity", f"/activity?table={quote(t['table'])}")
+    preview = preview_section(w, t, eng, base, query) if want else ""
+    body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + preview + overview + columns
+            + whole_sec + recent + engineer)
     return K.shell(t["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data")])
+
+
+# ------------------------------------------------------------------ preview rows (D6)
+PREVIEW_ROWS = 20
+CELL_MAX = 60
+
+
+def preview_rows(w: M.World, table: str, n: int = PREVIEW_ROWS):
+    """(columns, rows) of the first ``n`` rows of a live table, or (None, why). Read with the
+    storage's row listing: a LIMIT on this computer, BigQuery's row-listing API (no query is run,
+    nothing is billed)."""
+    from ...runtime.storage import workspace as SW
+    try:
+        got = SW.live(w.ws).head(table, n) if w.ws is not None else None
+    except Exception as ex:                                            # noqa: BLE001
+        return None, f"The rows could not be read just now ({type(ex).__name__})."
+    if got is None:
+        return None, "The table is not in the warehouse yet."
+    return got, ""
+
+
+def _cell(v) -> str:
+    if v is None:
+        return "–"
+    t = str(v)
+    return t if len(t) <= CELL_MAX else t[:CELL_MAX - 1] + "…"
+
+
+PREVIEW_COLS = 6
+
+
+def preview_section(w: M.World, t: dict, eng: bool, base: str, query: dict | None = None) -> str:
+    """The first rows, six columns at a time (a wide table never scrolls sideways): "Columns 1-6 of
+    21" with the previous and next columns a press away; on a phone each row is a card."""
+    got, why = preview_rows(w, t["table"])
+    nav = ""
+    if got is None:
+        inner = K.empty("No rows to show.", why)
+    else:
+        cols, rows = got
+        try:
+            at = max(0, min(int((query or {}).get("pcol", ["0"])[0]), max(0, len(cols) - 1)))
+        except ValueError:
+            at = 0
+        at -= at % PREVIEW_COLS
+        part = cols[at:at + PREVIEW_COLS]
+        heads = [w.column_name("table", t["table"], c) + (f" ({c})" if eng else "") for c in part]
+        inner = ('<div class="fitt">' + K.table(heads, [[_cell(v) for v in r[at:at + PREVIEW_COLS]] for r in rows],
+                                                    "The table has no rows yet.") + "</div>")
+        if len(cols) > PREVIEW_COLS:
+            prev = (K.btn("Previous columns", f"{base}?preview=1&pcol={at - PREVIEW_COLS}#preview", sm=True, ghost=True)
+                    if at else "")
+            nxt = (K.btn("Next columns", f"{base}?preview=1&pcol={at + PREVIEW_COLS}#preview", sm=True, ghost=True)
+                   if at + PREVIEW_COLS < len(cols) else "")
+            nav = (f'<div class="listline bt"><span>Columns {at + 1}–{at + len(part)} of {len(cols)}</span>'
+                   f'<span class="sp"></span>{prev}{nxt}</div>')
+    sub = (f"The first {PREVIEW_ROWS} rows as stored, read without running a query" if got and got[1] else "")
+    return K.section("Preview rows", f'<div style="border-top:1px solid var(--line)">{nav}{inner}</div>', sub=sub,
+                     open_=True, hid="preview", right=K.btn("Hide", base, ghost=True, sm=True))
 
 
 # ------------------------------------------------------------------ a source
