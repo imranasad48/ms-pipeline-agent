@@ -40,6 +40,32 @@ NEVER = (
 )
 
 
+
+def _dashboards() -> tuple:
+    """What is true of dashboards (brief X3), stated from dashboards/checks.py and the definition's
+    schema: the checks are listed as the code lists them, and the definition has no field for SQL."""
+    from .dashboards import checks as CK
+    from .dashboards import definition as DD
+    fields = set(DD.SCHEMA["properties"]["charts"]["items"]["properties"])
+    assert not {f for f in fields if "sql" in f.lower() or "query" in f.lower()}, "a chart definition must not carry SQL"
+    checks = "; ".join(said[0].lower() + said[1:] for _, said in CK.CHECKS)
+    return (
+        ("Show a chart whose numbers it has not checked",
+         f"Every chart passes {len(CK.CHECKS)} fixed checks before anyone sees it: {checks}. A chart that fails one "
+         "is left out of the dashboard, with the reason, and is never drawn.",
+         "dashboards/checks.py run (CHECKS) decides; try_dashboard keeps only the charts that pass, and "
+         "dashboards/serve.py chart_rows runs the checks again before it gives a chart's rows."),
+        ("Use AI to write the query behind a chart",
+         "AI suggests what a dashboard shows, as a structured description (a table, a measure, a grouping). The "
+         "query is written by fixed rules from that description; AI never writes it.",
+         "runtime/storage/charts.py compile_chart is the only code that makes a chart's SQL; a chart's definition "
+         f"has the fields {', '.join(sorted(fields))} and none of them is SQL (dashboards/definition.py SCHEMA)."),
+    )
+
+
+NEVER = NEVER + _dashboards()
+
+
 def policy_of(ws) -> L.Policy:
     if ws is None:
         return L.Policy()
