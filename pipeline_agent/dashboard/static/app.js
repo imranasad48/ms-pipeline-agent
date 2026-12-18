@@ -187,3 +187,60 @@ document.addEventListener('change',function(ev){var f=ev.target.closest('form[da
   if(startedOpen){setC(conv);app.classList.add('with-asst');var u=new URL(location.href);if(u.searchParams.get('q')&&ta)ta.focus()}
   else if(sessionStorage.getItem(key)==='1'){open()}
 })();
+
+/* zoom on the "How tables relate" map (brief X3, 1.7): the drawing's viewBox is changed; nothing else.
+   Buttons zoom in, out and fit; Ctrl/Cmd + wheel zooms at the pointer (a plain wheel scrolls the page);
+   drag pans; two fingers pinch; + - 0 and the arrows work when the map has the focus. */
+(function(){
+function setup(box){
+  var view=box.querySelector('.zview'),svg=view&&view.querySelector('svg');if(!svg)return;
+  var b=svg.getAttribute('viewBox').split(/[ ,]+/).map(Number),W=b[2],H=b[3],MAX=6;
+  var st={s:1,x:0,y:0};
+  function draw(){
+    var w=W/st.s,h=H/st.s;st.x=Math.max(0,Math.min(W-w,st.x));st.y=Math.max(0,Math.min(H-h,st.y));
+    svg.setAttribute('viewBox',st.x.toFixed(1)+' '+st.y.toFixed(1)+' '+w.toFixed(1)+' '+h.toFixed(1));
+    view.classList.toggle('zoomed',st.s>1.001);box.setAttribute('data-scale',st.s.toFixed(3));
+  }
+  function zoom(f,cx,cy){   /* cx, cy: the point that stays put, as a share of the view (0..1) */
+    var ns=Math.max(1,Math.min(MAX,st.s*f));if(ns===st.s)return;
+    var w=W/st.s,h=H/st.s,px=st.x+w*(cx==null?.5:cx),py=st.y+h*(cy==null?.5:cy);
+    st.s=ns;st.x=px-(W/ns)*(cx==null?.5:cx);st.y=py-(H/ns)*(cy==null?.5:cy);draw();
+  }
+  function fit(){st={s:1,x:0,y:0};draw()}
+  function pan(dx,dy){var r=view.getBoundingClientRect();st.x-=dx*(W/st.s)/r.width;st.y-=dy*(H/st.s)/r.height;draw()}
+  box.addEventListener('click',function(ev){var z=ev.target.closest('[data-z]');if(!z)return;
+    var k=z.getAttribute('data-z');if(k==='in')zoom(1.4);else if(k==='out')zoom(1/1.4);else fit()});
+  view.addEventListener('wheel',function(ev){
+    if(!(ev.ctrlKey||ev.metaKey))return;                 /* a plain scroll is the page's */
+    ev.preventDefault();var r=view.getBoundingClientRect();
+    zoom(Math.exp(-ev.deltaY*0.0025),(ev.clientX-r.left)/r.width,(ev.clientY-r.top)/r.height)},{passive:false});
+  view.addEventListener('keydown',function(ev){
+    var k=ev.key,step=40;
+    if(k==='+'||k==='='){zoom(1.4)}else if(k==='-'||k==='_'){zoom(1/1.4)}else if(k==='0'){fit()}
+    else if(k==='ArrowLeft'&&st.s>1){pan(step,0)}else if(k==='ArrowRight'&&st.s>1){pan(-step,0)}
+    else if(k==='ArrowUp'&&st.s>1){pan(0,step)}else if(k==='ArrowDown'&&st.s>1){pan(0,-step)}else return;
+    ev.preventDefault()});
+  var pts={},start=null,moved=false,pinch=null;
+  view.addEventListener('pointerdown',function(ev){
+    pts[ev.pointerId]={x:ev.clientX,y:ev.clientY};var ids=Object.keys(pts);
+    if(ids.length===2){var a=pts[ids[0]],c=pts[ids[1]];pinch={d:Math.hypot(a.x-c.x,a.y-c.y),s:st.s};start=null}
+    else if(st.s>1){start={x:ev.clientX,y:ev.clientY};moved=false}
+  });
+  view.addEventListener('pointermove',function(ev){
+    if(!pts[ev.pointerId])return;pts[ev.pointerId]={x:ev.clientX,y:ev.clientY};var ids=Object.keys(pts);
+    if(pinch&&ids.length===2){var a=pts[ids[0]],c=pts[ids[1]],r=view.getBoundingClientRect();
+      var f=(pinch.s*Math.hypot(a.x-c.x,a.y-c.y)/pinch.d)/st.s;zoom(f,((a.x+c.x)/2-r.left)/r.width,((a.y+c.y)/2-r.top)/r.height);return}
+    if(start){var dx=ev.clientX-start.x,dy=ev.clientY-start.y;
+      if(!moved&&Math.hypot(dx,dy)>4){moved=true;view.classList.add('dragging');try{view.setPointerCapture(ev.pointerId)}catch(e){}}
+      if(moved){pan(dx,dy);start={x:ev.clientX,y:ev.clientY}}}
+  });
+  function up(ev){delete pts[ev.pointerId];if(Object.keys(pts).length<2)pinch=null;
+    if(start&&!Object.keys(pts).length){start=null;view.classList.remove('dragging')}}
+  view.addEventListener('pointerup',up);view.addEventListener('pointercancel',up);
+  /* a drag is not a click on the box under it */
+  view.addEventListener('click',function(ev){if(moved){ev.preventDefault();ev.stopPropagation();moved=false}},true);
+  draw();
+}
+function all(){Array.prototype.forEach.call(document.querySelectorAll('[data-zoom]'),setup)}
+if(document.readyState!=='loading')all();else document.addEventListener('DOMContentLoaded',all);
+})();

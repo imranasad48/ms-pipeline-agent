@@ -144,7 +144,7 @@ LAYOUT_JS = r"""(width) => {
     }
   }
   // a label that ends without its value: a block whose own words end on "since", "at", "by", ... or a colon
-  const ends = /(?:^|\s)(since|at|on|by|from|until|of|for|to|with|in|was|is)\s*$|[:·–—]\s*$/i;
+  const ends = /(?:^|\s)(since|until|at|as of|last|due|by)\s*$|[:·–—]\s*$/i;
   const blocks = document.querySelectorAll('main p, main li, main td, main dd, main .sub, main .ttl, main .muted, main .q, main .kv div, main .need, main .row');
   for (const el of blocks) {
     if (!visible(el) || closedAway(el) || el.closest('form, label, .askbox, .pop, code, pre')) continue;

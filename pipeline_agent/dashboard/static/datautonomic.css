@@ -538,7 +538,14 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
 .mapkey i{display:inline-block;width:26px;height:0;margin-right:7px;vertical-align:middle;border-top:1.6px solid var(--ink-3)}
 .mapkey i.pt{border-top:1.6px dashed var(--accent)}
 .mapnarrow{display:none}
-@media (max-width:700px){.mapwide{display:none}.mapnarrow{display:block}}
+@media (max-width:700px){.mapnarrow{display:block}}   /* a phone: the map (it zooms) and the picked item's links as rows */
+/* zoom on the map (X3 1.7) */
+.mapzoom{display:flex;flex-direction:column;gap:8px}
+.zbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap} .zbar .btn{min-width:34px;justify-content:center}
+.zhint{font-size:12.5px}
+.zview{border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden;touch-action:pan-x pan-y;outline-offset:2px}
+.zview.zoomed{touch-action:none;cursor:grab} .zview.dragging{cursor:grabbing}
+.zview:focus-visible{outline:2px solid var(--accent)}
 .erd.map.all path{opacity:.6}
 .listline.bt{display:flex} .listline .sp{flex:1}
 /* a table that must fit its card whatever its columns hold (Preview rows): fixed columns, words wrap */

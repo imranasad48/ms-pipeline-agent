@@ -164,6 +164,103 @@ def test_the_map_fits_at_1440_and_390(chrome, tmp_path, n, pick):
         fit = pg.evaluate("()=>{const s=document.querySelector('svg.map').getBoundingClientRect(), c=document.querySelector('#relate').getBoundingClientRect(); return s.width<=c.width+1}")
         pg.close()
         assert faults(r) == [], (n, pick, width, faults(r))
-        assert shown == (["block", "none"] if width == 1440 else ["none", "block"])
+        # brief X3, 1.7: a phone shows the map too (it zooms), with the picked item's links as rows under it
+        assert shown == (["block", "none"] if width == 1440 else ["block", "block"])
         if width == 1440:
             assert fit
+
+
+
+# ------------------------------------------------------------------ brief X3, 1.7: zoom on the map
+JS = (ROOT / "pipeline_agent" / "dashboard" / "static" / "app.js").read_text()
+
+
+def _zoom_page(chrome, tmp_path, width, pick=""):
+    w = big(tmp_path, 30)
+    html = RM.card(w, False, {"pick": [pick]} if pick else {}).replace("<details", "<details open", 1)
+    filler = '<div style="height:1600px"></div>'
+    page = (f'<!doctype html><html><head><style>{CSS}</style></head><body><div class="app"><aside class="side"></aside>'
+            f'<div class="main"><main class="page">{html}{filler}</main></div></div><script>{JS}</script></body></html>')
+    pg = chrome.new_page(viewport={"width": width, "height": 900}, has_touch=True)
+    pg.set_content(page)
+    return pg
+
+
+def _state(pg):
+    return pg.evaluate("()=>[parseFloat(document.querySelector('[data-zoom]').getAttribute('data-scale')),"
+                       "document.querySelector('svg.map').getAttribute('viewBox'), window.scrollY]")
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_the_map_zooms_pans_and_fits_and_a_plain_scroll_still_scrolls_the_page(chrome, tmp_path, width):
+    sys.path.insert(0, str(ROOT / "tools"))
+    from ui_checks import LAYOUT_JS, faults
+    pg = _zoom_page(chrome, tmp_path, width)
+    full = _state(pg)[1]
+    assert _state(pg)[0] == 1
+    assert faults(pg.evaluate(LAYOUT_JS, width)) == []
+    pg.click('[data-z="in"]')
+    s1 = _state(pg)
+    assert s1[0] > 1 and s1[1] != full
+    pg.click('[data-z="out"]')
+    assert _state(pg)[0] < s1[0]
+    pg.click('[data-z="fit"]')
+    assert _state(pg)[:2] == [1, full]
+    view = pg.locator(".zview").bounding_box()
+    cx, cy = view["x"] + view["width"] / 2, view["y"] + min(view["height"] / 2, 300)
+    # a plain scroll over the map scrolls the page and leaves the map as it is
+    pg.mouse.move(cx, cy)
+    pg.mouse.wheel(0, 300)
+    pg.wait_for_timeout(200)
+    st = _state(pg)
+    assert st[0] == 1 and st[2] > 0
+    pg.evaluate("()=>window.scrollTo(0,0)")
+    view = pg.locator(".zview").bounding_box()
+    cx, cy = view["x"] + view["width"] / 2, view["y"] + min(view["height"] / 2, 300)
+    # Ctrl + scroll zooms (at the pointer), the page does not move
+    pg.mouse.move(cx, cy)
+    pg.keyboard.down("Control")
+    pg.mouse.wheel(0, -300)
+    pg.keyboard.up("Control")
+    pg.wait_for_timeout(200)
+    z = _state(pg)
+    assert z[0] > 1 and z[2] == 0
+    # drag pans; it is not a click on the box under it (the address stays)
+    url = pg.url
+    pg.mouse.move(cx, cy)
+    pg.mouse.down()
+    pg.mouse.move(cx - 120, cy - 40, steps=6)
+    pg.mouse.up()
+    d = _state(pg)
+    assert d[1] != z[1] and d[0] == z[0] and pg.url == url
+    # the keyboard: the map takes the focus; + zooms, an arrow moves it, 0 fits it
+    pg.focus(".zview")
+    pg.keyboard.press("0")
+    assert _state(pg)[:2] == [1, full]
+    pg.keyboard.press("+")
+    k = _state(pg)
+    assert k[0] > 1
+    pg.keyboard.press("ArrowRight")
+    assert _state(pg)[1] != k[1]
+    # two fingers pinch (pointer events of a touch screen)
+    pg.keyboard.press("0")
+    pg.evaluate("""([x, y]) => { const v = document.querySelector('.zview');
+        const ev = (t, id, px) => v.dispatchEvent(new PointerEvent(t, {pointerId: id, pointerType: 'touch', clientX: px, clientY: y, bubbles: true}));
+        ev('pointerdown', 1, x - 20); ev('pointerdown', 2, x + 20);
+        for (let i = 1; i <= 5; i++) { ev('pointermove', 1, x - 20 - i * 12); ev('pointermove', 2, x + 20 + i * 12); }
+        ev('pointerup', 1, x - 80); ev('pointerup', 2, x + 80); }""", [cx, cy])
+    assert _state(pg)[0] > 2
+    assert faults(pg.evaluate(LAYOUT_JS, width)) == []
+    pg.close()
+
+
+def test_a_new_pick_starts_at_fit_and_the_controls_are_reachable_by_keyboard(chrome, tmp_path):
+    pg = _zoom_page(chrome, tmp_path, 1440, pick="t:table_number_07_with_a_rather_long_name")
+    assert _state(pg)[0] == 1                                       # the page of a pick is drawn whole
+    names = []
+    for _ in range(12):
+        pg.keyboard.press("Tab")
+        names.append(pg.evaluate("()=>document.activeElement.getAttribute('aria-label')||''"))
+    assert {"Zoom in", "Zoom out", "Fit the whole map"} <= set(names)
+    assert any(n.startswith("The map.") for n in names)
+    pg.close()

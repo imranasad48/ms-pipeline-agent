@@ -190,6 +190,20 @@ def svg(w: M.World, L: dict, query: dict, kind: str, ident: str) -> str:
     return "".join(out)
 
 
+def zoomable(map_svg: str) -> str:
+    """The map with zoom (brief X3, 1.7): zoom in, zoom out and fit buttons; drag to pan, pinch on a
+    touch screen, Ctrl or Cmd with the scroll wheel (a plain scroll still scrolls the page); the keys
+    + - 0 and the arrows when the map has the focus. app.js does it by changing the drawing's
+    viewBox; without it the map is drawn whole, as before. A new pick loads the page: it is "fit"."""
+    bar = ('<div class="zbar" role="group" aria-label="Zoom the map">'
+           f'<button class="btn sm ghost" type="button" data-z="in" aria-label="Zoom in">{K.icon("plus")}</button>'
+           f'<button class="btn sm ghost" type="button" data-z="out" aria-label="Zoom out">{K.icon("minus")}</button>'
+           f'<button class="btn sm ghost" type="button" data-z="fit" aria-label="Fit the whole map">{K.icon("fit")}Fit</button>'
+           '<span class="zhint faint">Drag to move · Ctrl or ⌘ and scroll to zoom</span></div>')
+    return (f'<div class="mapzoom" data-zoom>{bar}<div class="zview" tabindex="0" '
+            f'aria-label="The map. Plus and minus zoom, the arrows move it, 0 fits it.">{map_svg}</div></div>')
+
+
 def _by(xs: list, w: M.World) -> str:
     names = [w.column_name("table", x["from"]["table"], x["col"]) for x in xs if x.get("col")]
     dbt = any(x["by"] == "dbt" for x in xs)
@@ -249,7 +263,7 @@ def card(w: M.World, eng: bool, query: dict) -> str:
         said = f"{w.source_name(ident)}: the tables built from it."
     body = (f'<div class="bd vstack">{picker}{key}{none}'
             + (f'<p class="muted">{e(said)}</p>' if said else "")
-            + f'<div class="mapwide">{svg(w, L, query, kind, ident)}</div>'
+            + f'<div class="mapwide">{zoomable(svg(w, L, query, kind, ident))}</div>'
             + f'<div class="mapnarrow">{as_list(w, L, query, kind, ident)}</div></div>')
     n_pairs = len({(x["from"]["table"], x["to"]["table"]) for x in L["points"]})
     sub = f"{len(w.tables)} tables · {n_pairs} points-to links, each from a check"

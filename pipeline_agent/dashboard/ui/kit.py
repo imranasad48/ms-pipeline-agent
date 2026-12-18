@@ -63,6 +63,8 @@ ICONS = {
     "ok": '<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-4.9"/>',
     "stop": '<circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5h5v5h-5z"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
+    "minus": '<path d="M5 12h14"/>',
+    "fit": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
     "chat": '<path d="M4.5 5.5h15v10h-8l-4.5 3.5v-3.5h-2.5z"/><path d="M8.5 9.5h7M8.5 12.5h4.5"/>',
     "send": '<path d="M4.5 12 19.5 4.5 15.5 19.5l-3.5-6z"/><path d="M12 13.5l7.5-9"/>',
     "x": '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
