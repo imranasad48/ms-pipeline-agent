@@ -129,9 +129,16 @@ def storage_section(w: M.World, eng: bool) -> str:
 
 
 def people_section(w: M.World, eng: bool) -> str:
-    owner = (w.ws.cfg.get("user") if w.ws is not None else None) or "The person at this computer"
+    owner = (w.ws.user if w.ws is not None else None) or "The person at this computer"
+    form = ('<form method="post" action="/settings/people" class="flow" style="gap:8px;flex-wrap:wrap">'
+            '<input type="hidden" name="back" value="/settings?s=people">'
+            f'<label class="sr" for="owner-name">Your name</label>'
+            f'<input id="owner-name" name="name" value="{e(str(owner))}" maxlength="80" required autocomplete="name">'
+            '<button class="btn sm" type="submit">Change the name</button></form>')
     return K.card("People", K.rows([K.row(str(owner), "Owner · can approve changes",
-                                          lead=f'<span class="av">{e(K.initials(str(owner)))}</span>')]),
+                                          lead=f'<span class="av">{e(K.initials(str(owner)))}</span>')])
+                  + f'<div class="bd"><p class="muted" style="margin:0 0 8px">Decisions are recorded under this name. '
+                    f'It starts as the full name this computer knows you by.</p>{form}</div>',
                   foot="Inviting people is not available yet: there is no sign-in. Whoever opens these "
                        "pages on this computer decides under this name.")
 

@@ -116,11 +116,7 @@ class Workspace:
             return env
         if self.cfg.get("user"):
             return str(self.cfg["user"])
-        try:
-            import getpass
-            return getpass.getuser()
-        except Exception:
-            return "unknown"
+        return full_name()
 
     @property
     def local_warehouse(self) -> Path:
@@ -332,8 +328,7 @@ def init(path, data_root, name: str | None = None, timezone: str | None = None,
     root.mkdir(parents=True, exist_ok=True)
     cfg = {"name": name or root.name, "data_root": str(data),
            "timezone": timezone or _local_timezone(), "warehouse": DEFAULTS["warehouse"]}
-    if user:
-        cfg["user"] = user
+    cfg["user"] = user or full_name()      # the person's full name (brief X3, 1.5); Settings > People changes it
     cfg["restricted_files"] = list(restricted_files)
     cfg.update({k: v for k, v in DEFAULTS.items() if k in ("airflow", "dashboard", "alerts", "limits", "detection")})
     cfg.update(extra or {})
@@ -371,3 +366,20 @@ def _local_timezone() -> str:
     except OSError:
         pass
     return "UTC"
+
+
+def full_name() -> str:
+    """The person's full name as this computer knows it (the account's full name; brief X3, 1.5),
+    else the account name."""
+    try:
+        import pwd
+        name = (pwd.getpwuid(os.getuid()).pw_gecos or "").split(",")[0].strip()
+        if name:
+            return name
+    except Exception:                                                 # noqa: BLE001
+        pass
+    try:
+        import getpass
+        return getpass.getuser()
+    except Exception:                                                 # noqa: BLE001
+        return "unknown"

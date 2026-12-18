@@ -268,6 +268,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(303, b"", headers=[("Location", UI.safe_back(form)), ("Set-Cookie", UF.cookie_for(on))])
             if self.path == "/settings/notify":
                 return self._notify_post(form)
+            if self.path == "/settings/people":
+                return self._people_post(form)
             if self.path.startswith("/setup/"):
                 return self._setup_post(form)
             if jobs is not None and (self.path == "/generate" or _JOB.match(self.path) or _ORCH.match(self.path)):
@@ -573,6 +575,22 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._redirect(f"{n} business alert(s) closed. Recorded with your name.", to="/business")
             except (B.RuleError, ValueError, SystemExit) as ex:
                 return self._redirect(f"Not saved: {ex}", True, to="/business")
+
+        def _people_post(self, form: dict):
+            """The owner's name (Settings > People, brief X3, 1.5): validated, written to workspace.yaml,
+            logged, and used at once for every decision recorded from here on."""
+            from .. import notify_settings as NS
+            name = (form.get("name") or [""])[0]
+            to = "/settings?s=people"
+            try:
+                out = NS.change_owner(paths.root or Path(paths.manifests).parent, name,
+                                      decision_record("dashboard", settings.actor))
+            except (NS.SettingError, OSError, ValueError) as ex:
+                return self._redirect(f"Not saved: {ex}", True, to=to)
+            settings.actor = out["value"]
+            if service is not None:
+                service.ws.cfg["user"] = out["value"]
+            return self._redirect(out["said"] + " The change is logged.", to=to)
 
         def _notify_post(self, form: dict):
             """A person changes how they are told (notify_settings.py): validated, written, logged."""

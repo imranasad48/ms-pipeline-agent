@@ -222,3 +222,42 @@ def change_mail(root, key: str, value, decided: dict) -> dict:
                             "setting": f"alerts.{key}" if key == "backend" else f"alerts.smtp.{key}",
                             "before": before, "after": new, "change": said}, ensure_ascii=False, default=str) + "\n")
     return {"key": key, "value": new, "before": before, "said": said}
+
+
+# ------------------------------------------------------------------ the owner's name (Settings > People, brief X3, 1.5)
+def change_owner(root, name: str, decided: dict) -> dict:
+    """Set workspace.yaml ``user``: the name decisions are recorded under. Validated, written in
+    place (that one line), read back, logged."""
+    v = " ".join(str(name or "").split())
+    if not v or len(v) > 80 or any(c in v for c in '<>"\\') or any(ord(c) < 32 for c in v):
+        raise SettingError("a name is 1 to 80 characters, without < > \\ or quotes")
+    f = Path(root) / FILE
+    text = f.read_text()
+    old = yaml.safe_load(text) or {}
+    before = old.get("user")
+    written = json.dumps(v, ensure_ascii=False)
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    i = next((k for k, ln in enumerate(lines) if re.match(r"user:(\s|$)", ln)), None)
+    if i is None:
+        lines.append(f"user: {written}\n")
+    else:
+        note = re.search(r"\s+#.*$", lines[i].rstrip("\n"))
+        lines[i] = f"user: {written}{note.group(0) if note else ''}\n"
+    out = "".join(lines)
+    want = json.loads(json.dumps(old, default=str))
+    want["user"] = v
+    if json.loads(json.dumps(yaml.safe_load(out) or {}, default=str)) != want:
+        raise SettingError("workspace.yaml could not be changed safely; nothing was written")
+    from . import workspace as W
+    W.write_settings(root, out)
+    said = f"The owner is now called {v}."
+    log = log_file(root)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as h:
+        h.write(json.dumps({"at": decided.get("decided_at") or dt.datetime.now().isoformat(timespec="seconds"),
+                            "by": decided.get("decided_by", "unknown"), "via": decided.get("decided_via", "unknown"),
+                            "setting": "user", "before": before, "after": v, "change": said},
+                           ensure_ascii=False, default=str) + "\n")
+    return {"key": "user", "value": v, "before": before, "said": said}
