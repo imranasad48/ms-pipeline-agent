@@ -200,7 +200,7 @@ def vitals(w: M.World) -> str:
     lines = {
         "ingestion": (ing["state"], (f'{ing["on_time"]} of {ing["expected"]} files on time today' if ing["expected"]
                                      else "No file was due today")),
-        "storage": (sto["state"], (f'{sto["loaded"]} of {sto["tables"]} tables loaded and up to date'
+        "storage": (sto["state"], (f'{sto["up_to_date"]} of {sto["tables"]} tables up to date'
                                    if not sto["why"] else sto["why"][0][:1].upper() + sto["why"][0][1:])),
         "quality": (W.needs_word(len(w.needs)) if w.needs else qua["state"],
                     "Every check passed at the last load" if not qua["failing"] else
@@ -243,7 +243,7 @@ def data_card(w: M.World) -> str:
     src, tab = w.sources, w.tables
     on_time = sum(1 for s in src if s["state"] in (W.ON_TIME, W.AVAILABLE, W.ARRIVING))
     changed = sum(1 for s in src if s["state"] == W.NEEDS_YOU)
-    fresh = sum(1 for t in tab if t["state"] == W.FRESH)
+    fresh = w.health["storage"]["up_to_date"]
     s_words = (f"all on time" if on_time == len(src) else f"{on_time} on time") + (f", {changed} changed" if changed else "")
     t_words = "all up to date" if fresh == len(tab) else f"{fresh} up to date, {len(tab) - fresh} not"
     big = ("<div class=\"bd\"><div class=\"flow\" style=\"gap:18px\">"

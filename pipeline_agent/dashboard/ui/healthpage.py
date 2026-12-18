@@ -228,7 +228,7 @@ def storage(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     rows_total = sum(t["rows"] for t in st["tables"])
     show = (query.get("state") or [""])[0] if isinstance(query.get("state"), list) else (query.get("state") or "")
     here = "/health/storage"
-    tiles = K.tiles(K.tile("Tables up to date", f"{h['loaded'] - len([t for t in w.tables if t['state'] != W.FRESH and t['state'] != W.NOT_LOADED])} of {h['tables']}",
+    tiles = K.tiles(K.tile("Tables up to date", f"{h['up_to_date']} of {h['tables']}",
                            "", "ok" if not h["why"] else "warn", K.url(here, query, state=None if show else "fresh", offset=None),
                            show == "fresh"),
                     K.tile("Rows", f"{rows_total:,}"),

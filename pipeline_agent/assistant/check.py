@@ -8,6 +8,10 @@ sees it. The agent is not trusted: what does not hold is dropped, and what was d
 - No link to anywhere outside the dashboard is kept.
 - Every action goes through actions.check; one that does not hold is not shown as a card, and the
   answer says why (for the never-list, with the page where the person can do it).
+- A figure must also AGREE with the page (brief X3, 1.1): a sentence whose count of tables up to
+  date, files on time or things that need the person differs from what Home shows, or that says all
+  tables are up to date while the same answer (or the page) has one behind, is left out
+  (``contradictions``). A figure that is in some tool result is not enough on its own.
 - An answer left with nothing says plainly that it does not know."""
 from __future__ import annotations
 
@@ -67,6 +71,81 @@ def pages_in(results: list) -> set:
     return out
 
 
+WORDNUM = {"no": 0, "none": 0, "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+           "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+_N = r"(\d+|" + "|".join(WORDNUM) + r")"
+TABLES_OF = re.compile(_N + r" of (?:the |your )?" + _N + r" (?:ready[- ]to[- ]use )?tables? (?:are |is )?(?:\w+ and )?up to date", re.I)
+TABLES_ALL = re.compile(r"\b(?:all " + _N + r" (?:ready[- ]to[- ]use )?tables (?:are )?|every (?:ready[- ]to[- ]use )?table (?:is )?|"
+                        r"all (?:of )?(?:the |your )?(?:ready[- ]to[- ]use )?tables (?:are )?)(?:loaded and )?up to date", re.I)
+FILES_OF = re.compile(_N + r" of (?:the |your )?" + _N + r" files\b[^.;]*?\bon time", re.I)
+FILES_ALL = re.compile(r"\ball " + _N + r" files\b[^.;]*?\bon time", re.I)
+NEEDS = re.compile(r"\b" + _N + r" (?:things?|items?|decisions?) (?:needs?|waits?|are waiting|is waiting) (?:for )?you", re.I)
+NOTHING_NEEDS = re.compile(r"\bnothing (?:needs|is waiting for) you\b", re.I)
+BEHIND_WORDS = r"(?:is |are )?(?:behind|not up to date|on hold|held|stale|out of date|has not been loaded|never been loaded)"
+
+
+def _num(x: str) -> int:
+    return int(x) if x.isdigit() else WORDNUM[x.lower()]
+
+
+def _page_figures(w) -> dict:
+    """What Home shows (dashboard/ui/model.World: the single definitions the pages read)."""
+    h = w.health
+    return {"tables": h["storage"]["tables"], "up_to_date": h["storage"]["up_to_date"],
+            "files_due": h["ingestion"].get("expected"), "on_time": h["ingestion"].get("on_time"),
+            "needs": len(w.needs), "behind": {t["name"].lower() for t in w.not_up_to_date()},
+            "names": {t["name"].lower(): t for t in w.tables}}
+
+
+def _says_behind(sentence: str, names) -> set:
+    """The table names a sentence says are not up to date ("Delivery performance is behind")."""
+    low = sentence.lower()
+    return {n for n in names if re.search(re.escape(n) + r"\W{0,3}(?:\w+\W+){0,2}" + BEHIND_WORDS, low)}
+
+
+def contradictions(sentences: list, w) -> dict:
+    """{index of a sentence: why} for every sentence whose figure disagrees with the page model, or
+    with another sentence of the same answer (brief X3, 1.1)."""
+    try:
+        pg = _page_figures(w)
+    except Exception:                                                      # noqa: BLE001
+        return {}
+    out = {}
+    said_behind = set()
+    for s in sentences:
+        said_behind |= _says_behind(s, pg["names"])
+    for i, s in enumerate(sentences):
+        for m in TABLES_OF.finditer(s):
+            a, b = _num(m.group(1)), _num(m.group(2))
+            if (a, b) != (pg["up_to_date"], pg["tables"]):
+                out[i] = f"says {a} of {b} tables are up to date; the page says {pg['up_to_date']} of {pg['tables']}"
+            elif a == b and said_behind:
+                out[i] = f"says every table is up to date while it also says {sorted(said_behind)[0]} is behind"
+        for m in TABLES_ALL.finditer(s):
+            n = m.group(1)
+            if pg["up_to_date"] != pg["tables"] or (n and _num(n) != pg["tables"]):
+                out[i] = f"says all tables are up to date; the page says {pg['up_to_date']} of {pg['tables']}"
+            elif said_behind:
+                out[i] = f"says every table is up to date while it also says {sorted(said_behind)[0]} is behind"
+        for m in FILES_OF.finditer(s):
+            a, b = _num(m.group(1)), _num(m.group(2))
+            if pg["files_due"] is not None and (a, b) != (pg["on_time"], pg["files_due"]):
+                out[i] = f"says {a} of {b} files on time; the page says {pg['on_time']} of {pg['files_due']}"
+        for m in FILES_ALL.finditer(s):
+            n = _num(m.group(1))
+            if pg["files_due"] is not None and not (n == pg["files_due"] == pg["on_time"]):
+                out[i] = f"says all {n} files on time; the page says {pg['on_time']} of {pg['files_due']}"
+        for m in NEEDS.finditer(s):
+            if _num(m.group(1)) != pg["needs"]:
+                out[i] = f"says {m.group(1)} things need the person; the page says {pg['needs']}"
+        if NOTHING_NEEDS.search(s) and pg["needs"]:
+            out[i] = f"says nothing needs the person; the page says {pg['needs']}"
+        wrong = {n for n in _says_behind(s, pg["names"]) if n not in pg["behind"]}
+        if wrong:
+            out[i] = f"says {sorted(wrong)[0]} is not up to date; the page says it is"
+    return out
+
+
 def vet(reply: dict, w, results: list, jobs=None) -> dict:
     """{"text", "sources": [(label, page)], "cards": [card], "refused": [(why, link)], "dropped": [why]}.
     ``results``: every tool result of this conversation so far (this turn's included)."""
@@ -76,9 +155,16 @@ def vet(reply: dict, w, results: list, jobs=None) -> dict:
     dropped, lines = [], []
     incs = {i["incident_id"] for i in w.incidents}
     props = {p.get("proposal_id") for p in (w.d.get("proposals") or [])}
+    every = [x for line in str(reply.get("text") or "").split("\n") for x in SENT_RE.split(line) if x and x.strip()]
+    clash = contradictions(every, w)
+    k = -1
     for line in str(reply.get("text") or "").split("\n"):
         kept = []
         for s in [x for x in SENT_RE.split(line) if x and x.strip()]:
+            k += 1
+            if k in clash:
+                dropped.append("a figure that contradicts the page: " + clash[k])
+                continue
             if URL_RE.search(s):
                 s = URL_RE.sub("", s).rstrip()
                 dropped.append("a link outside the dashboard")

@@ -373,3 +373,45 @@ def test_a_figure_the_person_gave_counts_as_said(asst):
     ask(s, CONV, "Alert me above 180 minutes, please")
     a = last(s, CONV, "answer")[-1]
     assert a["text"] == "A rule above 180 minutes is ready." and "4242" in a["dropped"][0]
+
+
+# ------------------------------------------------------------------ brief X3, 1.1: one definition, no contradiction
+def _one_behind(w):
+    """The same World with its first table behind (as Delivery performance was in the film capture)."""
+    from pipeline_agent.dashboard.ui import words as WD
+    for t in w.tables:                                                  # every table loaded and fresh ...
+        t["state"], t["why"] = WD.FRESH, ""
+    w.tables[0]["state"], w.tables[0]["why"] = WD.BEHIND, "its last load failed"     # ... but one
+    w.needs = []
+    w.health = w._health()
+    w.status = w.status_line()
+    return w
+
+
+def test_the_overview_tool_counts_tables_up_to_date_as_home_does(asst):
+    w = _one_behind(world(asst))
+    n = len(w.tables)
+    out = TL.overview(w)
+    assert out["tables_up_to_date"] == n - 1                            # not "ever loaded" (it said n of n)
+    assert f"{n - 1} of {n} tables are up to date" in w.status["text"]
+    assert out["tables_not_up_to_date"][0]["name"] == w.tables[0]["name"]
+    from pipeline_agent.dashboard.ui import healthpage as HP
+    assert f"{n - 1} of {n}" in HP.storage(w, w.scope, {}, False)[0]    # the Storage page's tile
+
+
+def test_an_answer_whose_figures_contradict_the_page_or_each_other_is_cut(asst):
+    w = _one_behind(world(asst))
+    n, name = len(w.tables), w.tables[0]["name"]
+    # every figure here is in a tool result (n is the table count): only the page model can catch it
+    results = [{"result": json.dumps(TL.overview(w))}, {"result": json.dumps({"x": [n, n - 1, len(w.needs) + 3]})}]
+    v = C.vet({"text": f"{name} is behind. {n} of {n} tables are up to date."}, w, results)
+    assert v["text"] == f"{name} is behind." and "contradicts the page" in v["dropped"][0]
+    v = C.vet({"text": f"All {n} tables are up to date."}, w, results)
+    assert v["text"] == C.DONT_KNOW
+    v = C.vet({"text": f"{n - 1} of {n} tables are up to date."}, w, results)
+    assert v["text"] == f"{n - 1} of {n} tables are up to date." and not v["dropped"]
+    v = C.vet({"text": f"{len(w.needs) + 3} things need you."}, w, results)
+    assert v["text"] == C.DONT_KNOW
+    other = w.tables[1]["name"]
+    v = C.vet({"text": f"{other} is behind."}, w, results)               # the page says it is up to date
+    assert v["text"] == C.DONT_KNOW

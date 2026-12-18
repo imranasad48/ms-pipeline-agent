@@ -542,6 +542,12 @@ class World:
                         "checks": (sum(1 for c in checks if c.get("passed")), len(checks))})
         return out
 
+    def not_up_to_date(self) -> list:
+        """THE one definition of "up to date" (brief X3, 1.1): a ready-to-use table is up to date when
+        its state is fresh. Home's headline, the Storage vital, the Storage page and the assistant
+        all count from here; "loaded" (ever loaded at least once) is a different figure."""
+        return [t for t in self.tables if t["state"] != W.FRESH]
+
     def table(self, table: str) -> dict | None:
         return next((t for t in self.tables if t["table"] == table or t["pipeline_id"] == table), None)
 
@@ -644,8 +650,9 @@ class World:
         held = sum(len(v) for v in (self.holds or {}).values())
         meds = sorted(x["median_after_ready"] for x in self.ing.get("loads") or [] if x.get("median_after_ready") is not None)
         typical = meds[len(meds) // 2] if meds else None
-        not_fresh = [t for t in self.tables if t["state"] != W.FRESH]
+        not_fresh = self.not_up_to_date()
         storage = {"state": W.LOOK if not_fresh else W.GOOD, "loaded": len(loaded), "tables": len(self.tables),
+                   "up_to_date": len(self.tables) - len(not_fresh),
                    "held": held, "typical_s": typical, "why": [f"{t['name']} is {t['state']}" for t in not_fresh],
                    "rows": [{"name": t["name"], "table": t["table"], "loaded_at": t["loaded_at"], "state": t["state"],
                              "fraction": self._recency(t["loaded_at"], now), "value": W.ago(t["loaded_at"], now)}
@@ -781,9 +788,9 @@ class World:
         behind), bad (the system has stopped looking). Healthy only when nothing needs you AND every
         ready-to-use table is fresh (brief X1, F5: never "healthy" while something is open)."""
         tables = self.tables
-        bad = [t for t in tables if t["state"] != W.FRESH]
+        bad = self.not_up_to_date()
         n = len(self.needs)
-        fresh = (f"{len(tables) - len(bad)} of {len(tables)} tables are up to date." if tables else "")
+        fresh = (f"{self.health['storage']['up_to_date']} of {len(tables)} tables are up to date." if tables else "")
         if bad:
             fresh += " " + ", ".join(f"{t['name']} is {t['state'].lower()}" for t in bad[:3]) + (
                 f" and {len(bad) - 3} more are not up to date" if len(bad) > 3 else "") + "."
