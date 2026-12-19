@@ -134,14 +134,27 @@ def published(ws_root) -> list:
 def time_range(doc: dict, clock_day: dt.date) -> tuple:
     """(from, to) days: the span of the data the time charts show, never past the workspace clock's
     day; without a chart over time, the 30 days up to the workspace clock."""
-    spans = [c.get("checks", {}).get("span") for c in doc.get("charts") or []]
-    spans = [s for s in spans if s and s[0] and s[1]]
+    spans = []
+    for c in doc.get("charts") or []:
+        sp = (c.get("checks") or {}).get("span")
+        if sp and sp[0] and sp[1]:
+            spans.append((dt.date.fromisoformat(str(sp[0])[:10]),
+                          bucket_end(dt.date.fromisoformat(str(sp[1])[:10]), (c.get("group") or {}).get("grain") or "day")))
     if not spans:
         return clock_day - dt.timedelta(days=30), clock_day
-    first = min(dt.date.fromisoformat(str(s[0])[:10]) for s in spans)
-    last = max(dt.date.fromisoformat(str(s[1])[:10]) for s in spans)
-    last = min(last, clock_day)
+    first = min(a for a, _ in spans)
+    last = min(max(b for _, b in spans), clock_day)          # the whole last week or month, never past the clock
     return min(first, last), last
+
+
+def bucket_end(start: dt.date, grain: str) -> dt.date:
+    """The last day of the day, week or month that starts on ``start`` (a chart's last group)."""
+    if grain == "week":
+        return start + dt.timedelta(days=6)
+    if grain == "month":
+        nxt = (start.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+        return nxt - dt.timedelta(days=1)
+    return start
 
 
 def _panel_target(doc: dict, ch: dict, catalog: dict) -> dict:
@@ -213,8 +226,10 @@ def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:
     kind = {"number": "stat", "line": "timeseries", "bars": "barchart", "table": "table"}[ch["kind"]]
     p = {"id": pid, "type": kind, "title": ch["title"], "description": f"{ch['sentence']} {_reads(ch, catalog)}",
          "gridPos": pos, "datasource": {"type": PLUGIN, "uid": DATASOURCE_UID}, "targets": [_panel_target(doc, ch, catalog)],
-         "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": COBALT}, "decimals": 2 if
-                                      (ch.get("measure") or {}).get("kind") in ("avg", "share") else None,
+         "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": COBALT},
+                                      # counts are whole; a sum, average or share keeps two decimals, as the app shows them
+                                      "decimals": 0 if (ch.get("measure") or {}).get("kind") in ("count", "count_distinct")
+                                      else 2 if (ch.get("measure") or {}).get("kind") in ("sum", "avg", "share") else None,
                                       "unit": "percent" if (ch.get("measure") or {}).get("kind") == "share" else "none"},
                          "overrides": []}}
     if kind == "stat":

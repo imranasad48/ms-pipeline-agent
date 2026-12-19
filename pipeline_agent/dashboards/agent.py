@@ -160,7 +160,7 @@ def check_request(text: str) -> str:
 def draft(root, request: str, who: str, replaces: str | None = None, origin: str = "page", ctx=None) -> dict:
     """Run the agent, check its charts, save the draft. Returns the draft (with "dropped")."""
     root = Path(root)
-    started = time.monotonic()
+    started = time.time()                       # wall clock: the Mac may sleep during a run
     at = dt.datetime.now().isoformat(timespec="seconds")
     base = D.load(root, replaces) if replaces else None
     if replaces and (base is None or base.get("status") != "live"):
@@ -199,7 +199,7 @@ def draft(root, request: str, who: str, replaces: str | None = None, origin: str
             msg = _revise_message(errors, checked["dropped"])
     finally:
         sess.close()
-    seconds = round(time.monotonic() - started, 1)
+    seconds = round(time.time() - started, 1)
     run = {**entry, "seconds": seconds, "tries": tries, "turns": turns, "tools_used": used, "proposed": proposed,
            "passed": len((checked or {}).get("charts") or []), "dropped": [
                {"title": d["chart"].get("title"), "reason": d["reason"]} for d in (checked or {}).get("dropped") or []],

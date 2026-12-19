@@ -102,6 +102,14 @@ def test_the_renderer_orders_panels_uses_cobalt_says_what_each_reads_and_takes_t
     t = out["panels"][1]["targets"][0]
     assert t["url"] == "/reporting/dashboards/trips-abc123/charts/c2" and t["datasource"]["uid"] == GF.DATASOURCE_UID
     assert "sql" not in json.dumps(out).lower().replace("mysql", "")
+    weekly = dict(DAY, id="c5", group={"by": "time", "column": "started_at", "grain": "week"},
+                  checks={"span": ["2026-09-07", "2026-09-28"]})
+    assert GF.time_range({"charts": [weekly]}, clock) == (dt.date(2026, 9, 7), dt.date(2026, 10, 4))   # the whole last week
+    monthly = dict(weekly, group={"by": "time", "column": "started_at", "grain": "month"},
+                   checks={"span": ["2026-08-01", "2026-09-01"]})
+    assert GF.time_range({"charts": [monthly]}, clock)[1] == dt.date(2026, 9, 30)
+    assert GF.time_range({"charts": [dict(monthly, checks={"span": ["2026-10-01", "2026-11-01"]})]}, clock)[1] == clock
+    assert out["panels"][0]["fieldConfig"]["defaults"]["decimals"] == 2                  # a sum of euros: 1,882.78
     none = GF.render({**doc, "charts": [dict(FARE, checks={})]}, cat, "http://x", clock)
     assert none["time"]["to"].startswith("2026-11-11") and none["time"]["from"].startswith("2026-10-12")
 

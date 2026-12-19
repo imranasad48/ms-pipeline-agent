@@ -32,8 +32,11 @@ def grafana_rows(base: str, gdash: dict, panel: dict) -> list:
     frames = out["results"]["A"].get("frames") or []
     if not frames:
         return []
+    fields = frames[0]["schema"]["fields"]
     vals = frames[0]["data"]["values"]
-    return [list(x) for x in zip(*vals)]
+    # the group (time or text) first, then the number: as the chart's rows are (Grafana orders fields its own way)
+    order = sorted(range(len(fields)), key=lambda i: fields[i].get("type") == "number")
+    return [list(x) for x in zip(*[vals[i] for i in order])]
 
 
 def independent(db: Path, ch: dict, rng: tuple | None, links: list) -> list:
@@ -77,7 +80,7 @@ def independent(db: Path, ch: dict, rng: tuple | None, links: list) -> list:
     if g["by"] == "time":
         t = pd.to_datetime(f[g["column"]], errors="coerce", utc=True).dt.tz_convert(None)
         day = t.dt.normalize()
-        key = {"day": day, "week": day - pd.to_timedelta(day.dt.weekday, unit="D"),
+        key = {"day": day, "week": day - pd.to_timedelta(day.dt.day_of_week, unit="D"),
                "month": day.dt.to_period("M").dt.to_timestamp()}[g["grain"]].dt.strftime("%Y-%m-%d")
         if rng:
             ds = day.dt.strftime("%Y-%m-%d")
