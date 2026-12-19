@@ -86,8 +86,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
 
     def _reporting_context():
-        """(workspace root, live ready storage, chart catalog). The catalog is worked out again when the
-        pages' records change (a load, a build), at most every few seconds."""
+        """(workspace root, live ready storage, chart catalog). The catalog is worked out again when a
+        table is loaded or built again (dashboards/catalog.py for_world)."""
         from .. import workspace as W
         from ..dashboards import catalog as DC
         from ..runtime.storage import workspace as SW
@@ -95,6 +95,17 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
         ws = service.ws if service is not None else W.load(paths.root)
         live, catalog = DC.for_world(M.world(paths), lambda: SW.live(ws))
         return Path(ws.root), live, catalog
+
+    def _warm():
+        """The catalog worked out once the service is up, so the first look at the ask page or the
+        first Grafana panel does not wait for it (on BigQuery: calls per table)."""
+        try:
+            _reporting_context()
+        except Exception:                                            # noqa: BLE001  (the page works it out itself)
+            pass
+    if service is not None:
+        import threading
+        threading.Thread(target=_warm, name="dashboards-catalog", daemon=True).start()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "DatautonomicDashboard"
