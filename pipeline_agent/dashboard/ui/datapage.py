@@ -24,6 +24,17 @@ COLUMNS_SHOWN = 10
 
 
 # ------------------------------------------------------------------ small parts
+def used_by(w: M.World, table: str) -> str:
+    """Which dashboards read this table (brief X3): known from their definitions, live or waiting."""
+    from ...dashboards import definition as DD
+    ds = DD.using(w.root, table) if w.root is not None else []
+    if not ds:
+        return "No dashboard reads it yet."
+    links = ", ".join(f'<a href="/dashboards/{quote(d["id"])}">{e(d.get("title") or d["id"])}</a>'
+                      + ("" if d.get("status") == "live" else " (a draft)") for d in ds)
+    return f"Read by {'the dashboard' if len(ds) == 1 else 'the dashboards'} {links}."
+
+
 def tone_of(state: str) -> str:
     return {"good": "ok", "warn": "warn", "quiet": "mut"}[W.tone(state)]
 
@@ -318,9 +329,9 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
     names = [w.source_name(x["source_id"]) for x in steps]
     built = ("Built from " + (", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]) + ". "
              if names else "")
-    runs_line = built + runs_line + " Used by dashboards: not known. No dashboard tool is connected yet."
     overview = K.section("Overview", f'<div style="border-top:1px solid var(--line)"><div class="bd">{flow}'
-                         f'<p class="muted" style="margin-top:14px">{e(runs_line)}</p></div></div>', open_=True)
+                         f'<p class="muted" style="margin-top:14px">{e(built + runs_line)} {used_by(w, t["table"])}</p>'
+                         '</div></div>', open_=True)
 
     def check_cell(col):
         return _check_cell(by_col.get(col, []), result, said)

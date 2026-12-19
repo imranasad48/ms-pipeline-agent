@@ -180,6 +180,16 @@ def errors(doc: dict, catalog: dict) -> list:
 
 
 # ------------------------------------------------------------------ the store in the workspace
+def tables_read(doc: dict) -> set:
+    """The tables a dashboard's charts read: each chart's table and the tables it joins."""
+    return {t for c in doc.get("charts") or [] for t in [c.get("table"), *(c.get("joins") or [])] if t}
+
+
+def using(root, table: str) -> list:
+    """The dashboards, live or waiting as drafts, whose charts read ``table`` (newest first)."""
+    return [d for d in all_(root) if d.get("status") in ("live", "draft") and table in tables_read(d)]
+
+
 def folder(root) -> Path:
     return Path(root) / "dashboards"
 

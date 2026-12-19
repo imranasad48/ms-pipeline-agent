@@ -148,9 +148,9 @@ def test_each_page_renders_with_the_workspaces_own_data(system):
     assert "Rides" in get(s, "/data?tab=sources")[1] and "Trips" in get(s, "/data")[1]
     table = get(s, "/data/trips")[1]
     assert f"{t['rows']:,}" in table and "Built from" in table and "Rides" in table
-    assert "No dashboard tool is connected yet" in table                # not known: said, never made up
+    assert "No dashboard reads it yet." in table                       # brief X3: known from the definitions
     assert "Not measured yet" in get(s, "/health")[1]                    # Querying: not known, said so
-    assert "No dashboard tool is connected yet" in get(s, "/settings?s=visualization")[1]
+    assert "How dashboards are made" in get(s, "/settings?s=visualization")[1]   # brief X3, 3.6: made real
     assert "Inviting people is not available yet" in get(s, "/settings?s=people")[1]
     assert "What the system can never do" in get(s, "/governance?tab=guarantees")[1]
     code, csv_ = get(s, "/governance/record.csv")
