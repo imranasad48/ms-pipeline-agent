@@ -254,3 +254,20 @@ def test_the_assistant_lists_dashboards_and_prepares_a_request_but_never_accepts
             AA.check(w, never, {})
     with pytest.raises(AA.Refused):
         AA.check(w, "make_dashboard", {"request": "x"})
+
+
+def test_the_catalog_is_worked_out_once_until_the_records_change(system, monkeypatch):
+    """Brief X3, stage 5 (D): on BigQuery the ask page took 24 s, working out every table's columns
+    at each look. The ask page and the reporting endpoint share one catalog per state of the records."""
+    from pipeline_agent.dashboards import catalog as DC
+    s, built = system, []
+    real = DC.build
+    monkeypatch.setattr(DC, "build", lambda w, live: built.append(1) or real(w, live))
+    HD.clear_cache()
+    for _ in range(3):
+        assert get(s, "/dashboards/ask")[0] == 200
+    assert len(built) == 1
+    HD.clear_cache()
+    (s.ws.root / "contracts" / "trips.yaml").touch()          # the records changed: a contract rewritten
+    get(s, "/dashboards/ask")
+    assert len(built) == 2

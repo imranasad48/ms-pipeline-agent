@@ -171,7 +171,7 @@ def render_ask(w: M.World, eng: bool, query: dict, flash: str = "", err: bool = 
                        K.Ctx.of(w, "/dashboards/ask", runtime), crumb=[("Dashboards", "/dashboards")])
     filled = (query.get("q") or [""])[0][:600]
     try:
-        sugg = AG.suggestions(DC.build(w, SW.live(w.ws)))
+        sugg = AG.suggestions(DC.for_world(w, lambda: SW.live(w.ws))[1])    # kept until the records change
     except Exception:                                                  # noqa: BLE001
         sugg = []
     busy = AG.drafting(w.root)

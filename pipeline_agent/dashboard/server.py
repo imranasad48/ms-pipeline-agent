@@ -84,7 +84,6 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
     _setup_box: dict = {}
 
-    _ctx: dict = {}
 
     def _reporting_context():
         """(workspace root, live ready storage, chart catalog). The catalog is worked out again when the
@@ -94,11 +93,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
         from ..runtime.storage import workspace as SW
         from .ui import model as M
         ws = service.ws if service is not None else W.load(paths.root)
-        w = M.world(paths)
-        if _ctx.get("world") is not w:
-            live = SW.live(ws)
-            _ctx.update(world=w, live=live, catalog=DC.build(w, live))
-        return Path(ws.root), _ctx["live"], _ctx["catalog"]
+        live, catalog = DC.for_world(M.world(paths), lambda: SW.live(ws))
+        return Path(ws.root), live, catalog
 
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "DatautonomicDashboard"

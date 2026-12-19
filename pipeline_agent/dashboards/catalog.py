@@ -14,6 +14,7 @@ A column's kind:
 from __future__ import annotations
 
 import re
+import threading
 
 NUMBER_TYPES = ("int64", "float64", "integer", "int", "real", "float", "numeric", "bignumeric", "double", "decimal")
 TIME_TYPES = ("date", "datetime", "timestamp", "time")
@@ -45,6 +46,24 @@ def _declared_times(contract: dict) -> set:
             if str(p.get("kind") or "") in ("date", "datetime", "timestamp") and p.get("column"):
                 out.add(str(p["column"]))
     return out
+
+
+_KEPT: dict = {}
+_LOCK = threading.Lock()
+
+
+def for_world(w, live_of) -> tuple:
+    """(live storage, catalog) for the pages' World ``w``, worked out once per state of the records it
+    was gathered from: when they change (a load, a build) the catalog is worked out again. On
+    BigQuery a catalog takes a call per table; the ask page and the reporting endpoint share it."""
+    # a World is gathered again as the clock moves on too: what it was gathered from (the times of
+    # its files) is what says the records changed
+    key = (str(getattr(w, "root", "")), getattr(w, "_inputs", None) or id(w))
+    with _LOCK:
+        if _KEPT.get("key") != key:
+            live = live_of()
+            _KEPT.update(key=key, live=live, catalog=build(w, live))
+        return _KEPT["live"], _KEPT["catalog"]
 
 
 def build(w, live) -> dict:
