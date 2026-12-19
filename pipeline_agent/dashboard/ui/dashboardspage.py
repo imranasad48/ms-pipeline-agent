@@ -61,7 +61,7 @@ def waiting(root) -> list:
 def low_row(doc: dict) -> str:
     """A waiting draft on Home's "Needs you" card: low priority."""
     return (f'<div class="need low" data-low="{e(doc["id"])}"><span class="bar"></span><div class="grow">'
-            f'<div class="ttl" style="font-weight:600">A dashboard is ready for you to look at</div>'
+            f'<div class="ttl" style="font-weight:600">A dashboard is ready for you to review</div>'
             f'<div class="muted" style="font-size:13.5px">{e(doc.get("title") or "")}: '
             f'{W.count(len(doc.get("charts") or []), "chart")}. Nothing appears in Grafana until you accept it.</div></div>'
             f'<div class="acts">{K.status("Low priority", "mut")}'

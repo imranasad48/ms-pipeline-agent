@@ -98,7 +98,7 @@ def test_after_the_build_a_dashboard_is_drafted_from_the_answer_and_home_says_so
     b = s.doc()["build"]
     assert b["dashboard"]["status"] == "ready" and b["dashboard"]["id"] == d["id"]
     home = s.get("/")
-    assert f'data-low="{d["id"]}"' in home and "A dashboard is ready for you to look at" in plain(home)
+    assert f'data-low="{d["id"]}"' in home and "A dashboard is ready for you to review" in plain(home)
     assert any("drafting a dashboard from what you said you want to see" in m["text"] for m in s.doc()["messages"])
 
 

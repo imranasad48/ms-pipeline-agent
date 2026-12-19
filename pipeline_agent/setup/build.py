@@ -237,7 +237,7 @@ def draft_dashboard(setup) -> str:
                                               "status": "failed" if why else "drafting", "why": why}))
     S.record(setup.ws.root, "Build", "Asked for a dashboard from what you want to see" if not why else
              "Could not ask for a dashboard", see["request"] if not why else why, setup.decided(), "applied")
-    return ("I am drafting a dashboard from what you said you want to see; Home tells you when it is ready to look at."
+    return ("I am drafting a dashboard from what you said you want to see; Home tells you when it is ready for you to review."
             if not why else "")
 
 
