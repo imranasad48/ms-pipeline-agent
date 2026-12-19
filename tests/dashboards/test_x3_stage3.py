@@ -267,7 +267,18 @@ def test_the_catalog_is_worked_out_once_until_the_records_change(system, monkeyp
     for _ in range(3):
         assert get(s, "/dashboards/ask")[0] == 200
     assert len(built) == 1
-    HD.clear_cache()
-    (s.ws.root / "contracts" / "trips.yaml").touch()          # the records changed: a contract rewritten
+    (s.ws.root / "state" / "x.json").write_text("{}")          # other records change (a detection pass):
+    HD.clear_cache()                                           # the tables did not, nor the catalog
     get(s, "/dashboards/ask")
+    assert len(built) == 1
+
+    class World:                                               # the parts of a World the key reads
+        def __init__(self, loaded):
+            self.root, self.contracts = s.ws.root, {"trips": {"version": 1}}
+            self.tables = [{"table": "trips", "loaded_at": loaded, "version": 1, "rows": 10}]
+    monkeypatch.setattr(DC, "build", lambda w, live: built.append(1) or {"tables": {}, "links": []})
+    DC.for_world(World("09:00"), lambda: None)
+    DC.for_world(World("09:00"), lambda: None)                 # gathered again, the same tables: kept
     assert len(built) == 2
+    DC.for_world(World("10:00"), lambda: None)                 # the table loaded again: worked out again
+    assert len(built) == 3

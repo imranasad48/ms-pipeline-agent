@@ -53,12 +53,13 @@ _LOCK = threading.Lock()
 
 
 def for_world(w, live_of) -> tuple:
-    """(live storage, catalog) for the pages' World ``w``, worked out once per state of the records it
-    was gathered from: when they change (a load, a build) the catalog is worked out again. On
-    BigQuery a catalog takes a call per table; the ask page and the reporting endpoint share it."""
-    # a World is gathered again as the clock moves on too: what it was gathered from (the times of
-    # its files) is what says the records changed
-    key = (str(getattr(w, "root", "")), getattr(w, "_inputs", None) or id(w))
+    """(live storage, catalog) for the pages' World ``w``, worked out once per state of the tables:
+    their columns change only when a table is built or loaded again, or its contract changes. The
+    ask page and the reporting endpoint share it. On BigQuery it takes calls per table."""
+    key = (str(getattr(w, "root", "")),
+           tuple((t["table"], str(t.get("loaded_at") or ""), str(t.get("version") or ""), t.get("rows"))
+                 for t in w.tables),
+           tuple(sorted((pid, str((c or {}).get("version") or "")) for pid, c in (w.contracts or {}).items())))
     with _LOCK:
         if _KEPT.get("key") != key:
             live = live_of()
@@ -70,26 +71,37 @@ def build(w, live) -> dict:
     """The catalog from the pages' World (names, row counts, contracts, the map's links) and the live
     ready storage (each table's columns and types, a few values)."""
     from ..dashboard.ui import relmap as RM
-    tables = {}
-    for t in w.tables:
-        tid = t["table"]
+    from concurrent.futures import ThreadPoolExecutor
+
+    def facts(tid):
+        """(info, head) of one table; each a call to the storage (BigQuery: free metadata calls)."""
         try:
             info = live.info(tid) or {}
         except Exception:                                            # noqa: BLE001
             info = {}
-        cols = info.get("columns") or []
-        if not cols:
-            continue
-        samples = {}
-        if any(str(ty).upper() == "TEXT" or str(ty).lower() == "string" for _, ty in cols):
+        head = None
+        if any(str(ty).upper() == "TEXT" or str(ty).lower() == "string" for _, ty in info.get("columns") or []):
             try:
                 head = live.head(tid, 20)                            # the read copy (no warehouse query)
             except Exception:                                        # noqa: BLE001
                 head = None
-            if head:
-                hc, hr = head[0], head[1]
-                for i, c in enumerate(hc):
-                    samples[c] = [r[i] for r in hr]
+        return info, head
+
+    ids = [t["table"] for t in w.tables]
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(ids)))) as pool:   # one call at a time took 30 s
+        got = dict(zip(ids, pool.map(facts, ids)))
+    tables = {}
+    for t in w.tables:
+        tid = t["table"]
+        info, head = got[tid]
+        cols = info.get("columns") or []
+        if not cols:
+            continue
+        samples = {}
+        if head:
+            hc, hr = head[0], head[1]
+            for i, c in enumerate(hc):
+                samples[c] = [r[i] for r in hr]
         times = _declared_times(w.contracts.get(t["pipeline_id"]) or {})
         out = {}
         for c, ty in cols:
