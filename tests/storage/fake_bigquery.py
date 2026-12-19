@@ -215,6 +215,11 @@ class FakeApi:
             if ds != self.dataset_id:
                 raise JobFailed(f"Access Denied: dataset {ds}")
         tables = {n for _, _, n in names}
+        # BigQuery's reserved keywords cannot name a column or table unquoted: SQLite takes them, so the
+        # stand-in refuses them as BigQuery does (a check named its count "groups", brief X3 stage 5)
+        for word in re.findall(r"\bAS\s+([A-Za-z_]\w*)", sql):
+            if word.upper() in BQ_RESERVED:
+                raise JobFailed(f"Syntax error: Unexpected keyword {word.upper()}")
         scanned = self.p.scan_bytes if getattr(self.p, "scan_bytes", None) is not None else \
             sum(len(repr(r)) for n in tables for r in (self._live(n) or {"rows": []})["rows"])
         self.p.jobs.append(("select-dry" if dry_run else "select", self.dataset_id, ",".join(sorted(tables)),
@@ -255,3 +260,12 @@ class FakeApi:
         if self.p.billing:
             return True, ""
         return False, "this project has no billing: BigQuery refused a statement that needs it"
+
+
+# BigQuery GoogleSQL reserved keywords (Lexical structure and syntax: Reserved keywords)
+BQ_RESERVED = frozenset("""ALL AND ANY ARRAY AS ASC ASSERT_ROWS_MODIFIED AT BETWEEN BY CASE CAST COLLATE CONTAINS CREATE
+CROSS CUBE CURRENT DEFAULT DEFINE DESC DISTINCT ELSE END ENUM ESCAPE EXCEPT EXCLUDE EXISTS EXTRACT FALSE FETCH FOLLOWING
+FOR FROM FULL GROUP GROUPING GROUPS HASH HAVING IF IGNORE IN INNER INTERSECT INTERVAL INTO IS JOIN LATERAL LEFT LIKE
+LIMIT LOOKUP MERGE NATURAL NEW NO NOT NULL NULLS OF ON OR ORDER OUTER OVER PARTITION PRECEDING PROTO QUALIFY RANGE
+RECURSIVE RESPECT RIGHT ROLLUP ROWS SELECT SET SOME STRUCT TABLESAMPLE THEN TO TREAT TRUE UNBOUNDED UNION UNNEST USING
+WHEN WHERE WINDOW WITH WITHIN""".split())

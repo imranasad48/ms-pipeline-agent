@@ -225,7 +225,7 @@ def test_a_check_that_fails_on_the_real_rows_drops_the_chart(live, monkeypatch):
 
     def wrong(sql, params, tables, **k):
         out = real(sql, params, tables, **k)
-        if "COUNT(*) AS groups" in sql:
+        if "COUNT(*) AS n_groups" in sql:
             out["rows"] = [[out["rows"][0][0], (out["rows"][0][1] or 0) + 1, *out["rows"][0][2:]]]
         return out
     monkeypatch.setattr(live, "select", wrong)

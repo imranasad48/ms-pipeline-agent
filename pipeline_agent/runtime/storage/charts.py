@@ -235,7 +235,7 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
                f"LIMIT {int(limit)}")
         # every group (no top N), reduced to one row: how many, their sum, smallest, largest, and the
         # sum of each group's value times its rows with the sum of those rows (a weighted average)
-        grouped_all = (f"SELECT COUNT(*) AS groups, SUM(value) AS sum_v, MIN(value) AS min_v, MAX(value) AS max_v, "
+        grouped_all = (f"SELECT COUNT(*) AS n_groups, SUM(value) AS sum_v, MIN(value) AS min_v, MAX(value) AS max_v, "
                        f"SUM(value * n) AS sum_vn, SUM(n) AS sum_n FROM (SELECT {label} AS grp, {value} AS value, "
                        f"{n} AS n FROM {frm}{where} GROUP BY 1) AS g")
     else:
