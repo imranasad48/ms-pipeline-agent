@@ -265,7 +265,10 @@ def record_tab(w: M.World, query: dict, eng: bool) -> str:
 
 
 def guarantees_tab(w: M.World, query: dict, eng: bool) -> str:
-    never = "".join(K.row(a, b + (f" Enforced in: {c}." if eng else ""), lead=K.icon("governance", "ok-ic")) for a, b, c in NEVER)
+    # the engineer view: where the code enforces each one, shown when its row is opened (detail on open)
+    never = "".join(K.openrow(a, b, "", f'<p class="faint" style="font-size:13px">Enforced in: {e(c)}.</p>',
+                              lead=K.icon("governance", "ok-ic")) if eng else K.row(a, b, lead=K.icon("governance", "ok-ic"))
+                    for a, b, c in NEVER)
     g = rules(w)
     owner = (w.ws.cfg.get("user") if w.ws is not None else None) or "The person at this computer"
     who = K.card("Who can approve", '<div class="bd">' + K.kv([(str(owner), "Owner")])
