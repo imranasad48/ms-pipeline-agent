@@ -85,22 +85,27 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
     _setup_box: dict = {}
 
 
-    def _reporting_context():
+    def _reporting_context(own_gathering: bool = False):
         """(workspace root, live ready storage, chart catalog). The catalog is worked out again when a
-        table is loaded or built again (dashboards/catalog.py for_world)."""
+        table is loaded or built again (dashboards/catalog.py for_world). ``own_gathering``: read the
+        records into a World of its own instead of the pages' shared one, which is reused for a few
+        seconds whatever changes (model.KEEP_S) and must not be filled by anyone but a reader."""
         from .. import workspace as W
         from ..dashboards import catalog as DC
         from ..runtime.storage import workspace as SW
         from .ui import model as M
         ws = service.ws if service is not None else W.load(paths.root)
-        live, catalog = DC.for_world(M.world(paths), lambda: SW.live(ws))
+        w = M.World(paths) if own_gathering else M.world(paths)
+        live, catalog = DC.for_world(w, lambda: SW.live(ws))
         return Path(ws.root), live, catalog
 
     def _warm():
         """The catalog worked out once the service is up, so the first look at the ask page or the
-        first Grafana panel does not wait for it (on BigQuery: calls per table)."""
+        first Grafana panel does not wait for it (on BigQuery: calls per table). Its gathering stays
+        its own: put in the pages' shared one, a page read just after a load showed the records from
+        before it."""
         try:
-            _reporting_context()
+            _reporting_context(own_gathering=True)
         except Exception:                                            # noqa: BLE001  (the page works it out itself)
             pass
     if service is not None:
