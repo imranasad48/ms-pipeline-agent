@@ -230,7 +230,7 @@ def start_draft(root, request: str, who: str, replaces: str | None = None, origi
         f = drafting_file(root)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"request": request, "who": who, "replaces": replaces or "", "pid": os.getpid(),
-                                 "started_at": dt.datetime.now().isoformat(timespec="seconds")}))
+                                 "origin": origin, "started_at": dt.datetime.now().isoformat(timespec="seconds")}))
 
     def go():
         result = None

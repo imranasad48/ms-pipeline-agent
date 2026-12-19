@@ -218,6 +218,29 @@ def _set(setup, fn) -> None:
         fn(doc["build"])
 
 
+def draft_dashboard(setup) -> str:
+    """Brief X3, stage 4: once the tables are built and loaded, the dashboard agent drafts a dashboard
+    from what the person said they want to see (nothing when they skipped). Returns what to tell them."""
+    from ..dashboards import agent as DA
+    doc = setup.doc()
+    see = (doc.get("decisions") or {}).get("see") or {}
+    if see.get("skip", True) or not see.get("request") or (doc.get("build") or {}).get("dashboard"):
+        return ""
+    who = setup.decided().get("decided_by") or ""
+
+    def done(result):
+        _set(setup, lambda b: b.update(dashboard={**(b.get("dashboard") or {}), "finished_at": S.now(),
+                                                  "id": (result or {}).get("id") or "",
+                                                  "status": "ready" if result else "failed"}))
+    why = DA.start_draft(setup.ws.root, see["request"], who, origin="setup", on_done=done)
+    _set(setup, lambda b: b.update(dashboard={"request": see["request"], "started_at": S.now(),
+                                              "status": "failed" if why else "drafting", "why": why}))
+    S.record(setup.ws.root, "Build", "Asked for a dashboard from what you want to see" if not why else
+             "Could not ask for a dashboard", see["request"] if not why else why, setup.decided(), "applied")
+    return ("I am drafting a dashboard from what you said you want to see; Home tells you when it is ready to look at."
+            if not why else "")
+
+
 def run(setup) -> None:
     """Build every table that waits, then save the names and set the decisions. Runs in a thread of
     the service; everything it knows is in the session, so a restart goes on where it was."""
@@ -323,8 +346,10 @@ def run(setup) -> None:
         status = "done" if built and not failed else "partial" if built else "failed"
         _set(setup, lambda b: b.update(status=status, finished_at=S.now()))
         n = len(built)
+        drafting = draft_dashboard(setup) if built else ""
         setup.session.say("system", (f"Done. {n} table{'s are' if n != 1 else ' is'} built and loaded. " if n else "")
                           + (f"{len(failed)} could not be built; each says why and what you can do. " if failed else "")
+                          + (drafting + " " if drafting else "")
                           + ("Open Home to see your data." if n else ""))
     except Exception as ex:                               # noqa: BLE001  (never leave the page waiting)
         _set(setup, lambda b: b.update(status="failed", finished_at=S.now(),

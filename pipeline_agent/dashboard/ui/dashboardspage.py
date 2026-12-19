@@ -68,6 +68,30 @@ def low_row(doc: dict) -> str:
             f'<a class="btn sm ghost" href="/dashboards/{quote(doc["id"])}">Review it</a></div></div>')
 
 
+def drafting_row(w: M.World) -> str:
+    """A dashboard being drafted, on Home (not waiting for the person)."""
+    busy = AG.drafting(w.root)
+    if not busy:
+        return ""
+    first = busy.get("origin") == "setup"
+    return (f'<div class="need working" data-drafting><span class="bar"></span><div class="grow">'
+            f'<div class="ttl" style="font-weight:600">{"Your first dashboard is being drafted" if first else "A dashboard is being drafted"}</div>'
+            f'<div class="muted" style="font-size:13.5px">From what {"you said you want to see" if first else "was asked"}: '
+            f'“{e(busy.get("request") or "")}”. It is shown to you here when it is ready; nothing appears in Grafana '
+            f'until you accept it.</div></div><div class="acts">{K.status("Being drafted", "mut")}'
+            f'<a class="btn sm ghost" href="/dashboards">Dashboards</a></div></div>')
+
+
+def skipped_in_setup(root) -> bool:
+    """Did the person choose "Skip for now" for what they want to see, in the setup conversation?"""
+    try:
+        from ...setup import session as SS
+        said = [h for h in SS.history(root) if h.get("what") == "What you want to see from this data"]
+    except Exception:                                                  # noqa: BLE001
+        return False
+    return bool(said) and said[0].get("value") == "Skipped for now"          # newest first
+
+
 # ------------------------------------------------------------------ the list
 def render(w: M.World, eng: bool, flash: str = "", err: bool = False, runtime=None) -> str:
     docs = D.all_(w.root)
@@ -110,7 +134,10 @@ def render(w: M.World, eng: bool, flash: str = "", err: bool = False, runtime=No
                            'arrives. You say in your own words what you want to see; the system picks the charts from '
                            'your tables, checks every number, and shows you a draft. Nothing is shown in Grafana until '
                            'you accept it.</p>'
-                           f'<p>{ask}</p></div>', hid="dashboards")
+                           + ("<p>When you set up this workspace you chose to skip this. Ask for a dashboard whenever "
+                              "you like: say what you want to see, and the system drafts it for you.</p>"
+                              if skipped_in_setup(w.root) else "")
+                           + f'<p>{ask}</p></div>', hid="dashboards")
     else:
         body_list = K.card("Dashboards", f'<div class="rows">{"".join(rows)}</div>', right=ask, hid="dashboards")
     where = K.card("Where you see them", '<div class="bd prose">'

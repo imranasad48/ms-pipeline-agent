@@ -12,6 +12,8 @@
                                                          the person leaves switched on
     told          how to be told                         workspace.yaml alerts.enabled and
                                                          alerts.digest_time (notify_settings.py)
+    see           what the person wants to see from the  a dashboard request (brief X3): drafted by the
+                  data (or "Skip for now")               dashboard agent once the tables are loaded
 
 Each option of a card is one value of that setting; an option the design shows that the system
 cannot do is not offered, and the card says so in one plain line (``NOT_YET``). The default of each
@@ -51,7 +53,76 @@ def defaults() -> dict:
     from .. import digest as D
     return {"late": {"choice": "1h", "per_source": {}},
             "twice": T.default_for(TWICE_KINDS[0]), "new_column": T.default_for(NEW_COLUMN_KIND),
-            "alerts": {}, "told": {"at_once": True, "summary": True, "summary_time": D.DEFAULT_TIME}}
+            "alerts": {}, "told": {"at_once": True, "summary": True, "summary_time": D.DEFAULT_TIME},
+            "see": {"skip": True, "questions": [], "text": "", "request": ""}}
+
+
+# ------------------------------------------------------------------ what to see (brief X3, stage 4)
+DATE_WORDS = ("date", "day", "time", "when", "week", "month", "started", "ended", "arrived", "at")
+AMOUNT_WORDS = ("cost", "price", "amount", "euro", "eur", "dollar", "total", "minutes", "hours", "fare", "revenue",
+                "quantity", "value", "weight", "distance", "duration", "count of", "number of")
+KIND_WORDS = ("type", "kind", "category", "station", "region", "city", "problem", "status", "product", "supplier",
+              "customer", "warehouse", "model", "reason", "channel", "carrier", "store")
+
+
+def _has(text: str, words) -> bool:
+    t = f" {str(text or '').lower()} "
+    return any(f" {w}" in t or f"{w} " in t for w in words)
+
+
+def see_suggestions(doc: dict, n: int = 6) -> list:
+    """3 to 6 questions a person might ask, written from what was found in the files: the proposed
+    tables (or, before they are worked out, the sources as understood), their columns' names and
+    meanings. Fixed rules, no AI: the words are the names the person confirmed."""
+    things = []
+    for t in (doc.get("plan") or {}).get("tables") or []:
+        if t.get("kept", True):
+            things.append((t["name"], [(c["name"], c.get("meaning") or "") for c in t.get("columns") or []]))
+    if not things:
+        for s in (doc.get("sources") or {}).values():
+            u = s.get("understanding") or {}
+            if u.get("name"):
+                things.append((u["name"], [(c.get("name") or k, c.get("meaning") or "") for k, c in (u.get("columns") or {}).items()]))
+    out = []
+    for name, cols in things:
+        what = name.lower()
+        dates = [c for c, m in cols if _has(c, DATE_WORDS) or _has(m, ("the day", "the date", "the time", "when"))]
+        amounts = [c for c, m in cols if _has(c, AMOUNT_WORDS) or _has(m, AMOUNT_WORDS)]
+        kinds = [c for c, m in cols if _has(c, KIND_WORDS)]
+        if dates:
+            out.append(f"How many {what} are there each week?")
+        if amounts:
+            out.append(f"What is the total {amounts[0].lower()} of {what}" + (", month by month?" if dates else "?"))
+        if kinds:
+            out.append(f"Which {kinds[0].lower()} has the most {what}?")
+    for name, _ in things:                                   # at least three
+        if len(out) >= 3:
+            break
+        out.append(f"How many {name.lower()} are there?")
+    seen, uniq = set(), []
+    for q in out:
+        if q not in seen:
+            seen.add(q)
+            uniq.append(q)
+    return uniq[:n]
+
+
+def clean_see(given: dict) -> tuple[dict, list]:
+    """What the person wants to see, checked: ticked questions and their own words, or "Skip for now"."""
+    from ..dashboards import agent as DA
+    g = given.get("see") or {}
+    if not g.get("shown") or g.get("skip"):
+        return {"skip": True, "questions": [], "text": "", "request": ""}, []
+    picked = [" ".join(str(q).split())[:200] for q in g.get("questions") or [] if str(q).strip()][:6]
+    text = " ".join(str(g.get("text") or "").split())
+    request = " ".join(picked + ([text] if text else []))
+    if not request:
+        return {"skip": True, "questions": [], "text": "", "request": ""}, [
+            "Say what you want to see from this data, or choose Skip for now."]
+    why = DA.check_request(request)
+    if why:
+        return {"skip": True, "questions": [], "text": "", "request": ""}, [f"What you want to see: {why}"]
+    return {"skip": False, "questions": picked, "text": text, "request": request}, []
 
 
 def clean(given: dict, sources: dict, alerts: list) -> tuple[dict, list]:
@@ -92,6 +163,8 @@ def clean(given: dict, sources: dict, alerts: list) -> tuple[dict, list]:
         d["told"]["summary_time"] = d["told"]["summary_time"] if t == "off" else t
     except NS.SettingError as ex:
         bad.append(str(ex))
+    d["see"], why = clean_see(given)
+    bad += why
     return d, bad
 
 
@@ -110,6 +183,9 @@ def in_words(d: dict, sources: dict, alerts: list) -> list:
     t = d["told"]
     lines.append("Reach me: " + ("by email at once when something needs me" if t["at_once"] else "no email at once")
                  + (f", and one summary every morning at {t['summary_time']}." if t["summary"] else ", and no morning summary."))
+    see = d.get("see") or {"skip": True}
+    lines.append(f"What I want to see: {see['request']} (a dashboard is drafted for me once the tables are loaded)."
+                 if not see.get("skip") else "What I want to see: skipped for now (I can ask under Dashboards later).")
     return lines
 
 

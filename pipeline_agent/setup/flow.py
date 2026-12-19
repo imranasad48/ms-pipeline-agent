@@ -436,6 +436,7 @@ class Setup:
         if bad:
             raise Refused(" ".join(bad))
         self.note("Decide", "Decided", D.in_words(d, names, (doc.get("plan") or {}).get("alerts") or []), "confirmation")
+        self.note("Decide", "What you want to see from this data", d["see"]["request"] or "Skipped for now")
         with self.session.change() as x:
             x["decisions"] = d
             x["confirmed"]["decide"] = S.now()

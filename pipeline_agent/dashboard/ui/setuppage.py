@@ -295,7 +295,25 @@ def _decisions(doc: dict, eng: bool) -> str:
                 + _check("told_summary", "One summary every morning", told["summary"])
                 + f'</div><div class="fields"><label>The summary is sent at<input type="time" name="summary_time" form="dec" value="{e(told["summary_time"])}"></label></div>'
                 + f'<p class="sm-note">{e(D.NOT_YET["told"])}</p>', size="small")
-    return c1 + c2 + c3 + c4 + c5
+    see = d.get("see") or D.defaults()["see"]
+    sugg = D.see_suggestions(doc)
+    shown = doc.get("decisions") is not None and "see" in (doc.get("decisions") or {})
+    skip = bool(see.get("skip")) and shown and not see.get("request")
+    picks = "".join(f'<label class="opt"><input type="checkbox" name="see_q" value="{e(q)}"'
+                    f'{" checked" if q in (see.get("questions") or []) else ""} form="dec"><span>{e(q)}</span></label>' for q in sugg)
+    c6 = U.card("What do you want to see from this data?",
+                '<input type="hidden" name="see_shown" value="1" form="dec">'
+                + (f'<div class="opts" id="see-suggested">{picks}</div>' if picks else "")
+                + '<div class="fields"><label for="see-text">In your own words (optional)</label>'
+                f'<textarea class="ta" id="see-text" name="see_text" rows="2" maxlength="600" form="dec" '
+                f'placeholder="e.g. how busy each station is, week by week">{e(see.get("text") or "")}</textarea></div>'
+                + '<div class="opts">' + _check("see_skip", "Skip for now", skip, "You can ask for a dashboard under Dashboards whenever you like.")
+                + "</div>"
+                + '<p class="sm-note">Once your tables are loaded, I draft a dashboard from this and show it to you first. '
+                  "Nothing is shown in Grafana until you accept it.</p>",
+                lead="The questions are written from what I found in your files. Tick any, add your own, or skip.",
+                size="small", hid="setup-see")
+    return c1 + c2 + c3 + c4 + c5 + c6
 
 
 def _will_build(doc: dict, eng: bool, busy: bool) -> str:
@@ -384,7 +402,9 @@ def given(form: dict, doc: dict) -> dict:
     return {"late": {"choice": f("late", "1h"), "per_source": {k: f(f"late_{i}", "1") for i, k in enumerate(dated)}},
             "twice": f("twice"), "new_column": f("new_column"),
             "alerts": {a["rule"]["id"]: bool(f(f'alert_{a["rule"]["id"]}')) for a in alerts},
-            "told": {"at_once": bool(f("told_at_once")), "summary": bool(f("told_summary")), "summary_time": f("summary_time")}}
+            "told": {"at_once": bool(f("told_at_once")), "summary": bool(f("told_summary")), "summary_time": f("summary_time")},
+            "see": {"shown": bool(f("see_shown")), "skip": bool(f("see_skip")), "text": f("see_text"),
+                    "questions": [q for q in form.get("see_q") or [] if q.strip()]}}
 
 
 # ------------------------------------------------------------------ step 5: the build
