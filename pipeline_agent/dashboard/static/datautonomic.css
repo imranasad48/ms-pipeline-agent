@@ -261,7 +261,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
   .steps .ln{width:14px;margin:0 6px} .savebar{flex-wrap:wrap}
   .t.stack thead{display:none} .t.stack tr{display:block;padding:10px 14px;border-bottom:1px solid var(--line)} .t.stack tr:last-child{border-bottom:0}
   .t.stack td{display:grid;grid-template-columns:104px minmax(0,1fr);gap:0 12px;padding:4px 0!important;border:0;text-align:left!important;background:transparent!important}
-  .t.stack td::before{content:attr(data-l);color:var(--ink-3);font-size:12.5px;grid-column:1;grid-row:1 / span 4} .t.stack td>*{grid-column:2;min-width:0;overflow-wrap:anywhere;justify-self:start}
+  .t.stack td::before{content:attr(data-l);color:var(--ink-3);font-size:12.5px;grid-column:1;grid-row:1 / span 4} .t.stack td>*{grid-column:2;min-width:0;overflow-wrap:break-word;justify-self:start}
   .t.stack td:first-child{display:block;font-weight:600} .t.stack td:first-child::before{content:none}
   .t.stack td.full{display:block;padding:0!important} .t.stack td.full::before{content:none} .t.stack tr:has(td.full){padding:0}
   .hm{--labw:92px;--cw:3px;gap:2px} .hm .x{font-size:0} .hm .x:nth-child(31n+2),.hm .x:last-child{font-size:10px}
@@ -291,7 +291,7 @@ details.opn[open]>summary .chev{transform:rotate(90deg)}
 details.sect>summary.hd{cursor:pointer;border-bottom:0} details.sect[open]>summary.hd{border-bottom:1px solid var(--line)}
 details.sect>summary.hd .chev{transition:transform .15s;color:var(--ink-3)} details.sect[open]>summary.hd .chev{transform:rotate(90deg)}
 .row>.chev{color:var(--ink-3);flex:none}
-.t td>span{display:block;min-width:0;overflow-wrap:anywhere}
+.t td>span{display:block;min-width:0;overflow-wrap:break-word}
 .t td>span.st,.t td .st,.gridt .gc .st{overflow-wrap:normal;word-break:normal}  /* a status word wraps between words only ("Confirme / d", X3 1.6) */
 .t td.nw>span,.t td.nw .st{white-space:nowrap}
 .t a.rowlink{color:inherit;font-weight:580}
@@ -313,7 +313,7 @@ pre.code .add{color:var(--ok)} pre.code .del{color:var(--bad)} pre.code .hunk{co
 .tw{max-width:100%}
 @media (max-width:900px){
   .askbox{width:calc(100vw - 40px)}
-  .t td>span{overflow-wrap:anywhere}
+  .t td>span{overflow-wrap:break-word}
   .sel select{max-width:150px}
   details.ask{display:block} details.ask>summary{width:100%}
 }
@@ -333,7 +333,7 @@ pre.code .add{color:var(--ok)} pre.code .del{color:var(--bad)} pre.code .hunk{co
 .tech .tile .n{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:-.02em}.tech .tile .l{color:var(--ink-3);font-size:12px}
 .tech .wrap{max-width:100%;overflow-x:auto}
 .tech table:not(.t){border-collapse:collapse;width:100%;font-size:13px}
-.tech table:not(.t) th,.tech table:not(.t) td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.tech table:not(.t) th,.tech table:not(.t) td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
 .tech table:not(.t) th{color:var(--ink-3);font-weight:560;font-size:12px;white-space:nowrap}
 .tech table:not(.t) tr:last-child td{border-bottom:0}
 .tech .num{text-align:right;font-variant-numeric:tabular-nums}.tech .nowrap{white-space:nowrap}
@@ -493,7 +493,7 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
   div.wrap>table td{display:grid;grid-template-columns:104px minmax(0,1fr);gap:0 12px;padding:3px 0;border:0;text-align:left;white-space:normal}
   div.wrap>table td::before{content:attr(data-l);color:var(--ink-3);font-size:12.5px}
   div.wrap>table td[data-l=""]{display:block} div.wrap>table td[data-l=""]::before{content:none}
-  div.wrap>table td>*{min-width:0;overflow-wrap:anywhere}
+  div.wrap>table td>*{min-width:0;overflow-wrap:break-word}
   .top .pill.replay{white-space:normal;line-height:1.25;text-align:left;height:auto;padding-top:4px;padding-bottom:4px}
 }
 /* the arrival grid that always fits its card (brief X2): cells shrink, labels of the axis overlap nothing */
@@ -549,7 +549,7 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
 .erd.map.all path{opacity:.6}
 .listline.bt{display:flex} .listline .sp{flex:1}
 /* a table that must fit its card whatever its columns hold (Preview rows): fixed columns, words wrap */
-@media (min-width:701px){.fitt table.t{table-layout:fixed;width:100%} .fitt th,.fitt td{white-space:normal;overflow-wrap:anywhere}}
+@media (min-width:701px){.fitt table.t{table-layout:fixed;width:100%} .fitt th,.fitt td{white-space:normal;overflow-wrap:break-word}}
 /* D14: a header that sorts the list (by the server) */
 .t th.sort.link::after{content:none} .t th.sort.link a{color:inherit;text-decoration:none;display:inline-flex;gap:5px;align-items:center}
 .t th.sort.link a::after{content:"↕";opacity:.45} .t th.sort.link.asc a::after{content:"↑";opacity:1} .t th.sort.link.desc a::after{content:"↓";opacity:1}
@@ -560,7 +560,7 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
 .gridt>.gh{display:grid;grid-template-columns:var(--gcols);gap:14px;padding:9px 18px;font-size:12px;font-weight:600;color:var(--ink-3);
   text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--line);background:var(--surface-2)}
 .gridt summary.gr{display:grid;grid-template-columns:var(--gcols);gap:14px;align-items:center}
-.gridt .gc{min-width:0;overflow-wrap:anywhere} .gridt .gc .ttl{font-weight:580} .gridt .gc .code{font-family:var(--mono);font-size:12px;color:var(--ink-3)}
+.gridt .gc{min-width:0;overflow-wrap:break-word} .gridt .gc .ttl{font-weight:580} .gridt .gc .code{font-family:var(--mono);font-size:12px;color:var(--ink-3)}
 .gridt .gc .sub{font-size:12px;color:var(--ink-3)}
 .gridt>details:first-of-type>summary.row{border-top:0}
 .gridt .more{padding-left:18px}
