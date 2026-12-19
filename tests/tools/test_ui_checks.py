@@ -85,7 +85,7 @@ FINE = """<div class="app"><aside class="side"></aside><div class="main"><main c
 <div class="bd"><table><tr><td style="white-space:nowrap">Confirmed</td><td>Owner</td></tr></table>
 <p>A long sentence that wraps onto the next line between words, as text does, in a narrow box of words.</p>
 <div class="rows"><div class="row"><div class="grow"><div class="ttl">A fix</div><div class="sub">p-1 · ready since 09:12</div></div></div></div>
-<table><tr><td>Rows</td><td>—</td></tr></table>
+<table><tr><td>Rows</td><td>—</td></tr><tr><td>Loaded at</td><td>timestamp</td></tr></table>
 <p class="muted">Prompt:</p><blockquote>Load the batches, one row per batch.</blockquote>
 </div></section></main></div></div>"""
 

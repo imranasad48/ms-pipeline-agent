@@ -171,7 +171,9 @@ LAYOUT_JS = r"""(width) => {
     const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
     if (!txt || txt.length > 400 || el.querySelector('input, select, textarea, button')) continue;
     const nx = el.nextElementSibling;
-    if (/:\s*$/.test(txt) && nx && visible(nx) && (nx.innerText || '').trim()) continue;
+    // a label with its value in the next block or cell is whole: "Owner:" then the name; a column named
+    // "Loaded at" in one cell and its value in the next
+    if ((/:\s*$/.test(txt) || el.matches('td, th')) && nx && visible(nx) && (nx.innerText || '').trim()) continue;
     if (ends.test(txt)) out.dangling.push({el: where(el), text: txt.slice(-60)});
   }
   out.off_screen = out.off_screen.slice(0, 10);

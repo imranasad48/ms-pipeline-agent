@@ -535,6 +535,9 @@ def main() -> int:
                 return route.continue_()
             ctx.route("**/*", guard)
             pg = ctx.new_page()
+            # a question the page asks before it acts ("Remove …? It leaves Grafana") is answered yes, as the
+            # person pressing it would; the guard above still decides what may be sent
+            pg.on("dialog", lambda d: d.accept())
             pg.goto(run.base + "/", wait_until="load")
             home_ws = pg.inner_text(".ws .nm") if pg.locator(".ws .nm").count() else ""
             if a.write:
