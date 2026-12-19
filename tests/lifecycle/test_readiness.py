@@ -573,3 +573,43 @@ def test_the_same_content_delivered_again_at_another_time_is_evaluated_again(sys
     os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 60 * 10**9))            # same bytes, arrived a minute later
     assert evaluated() >= 1
     assert evaluated() == 0
+
+
+def test_files_of_a_source_whose_contract_appears_later_are_dated_by_their_own_time(system):
+    """Brief X3, stage 5 (B): a table built during setup gets its contract after the watcher started.
+    Its files have been there all along; they are not "still changing" because the watcher first
+    looked at them just now. Seen fresh, they would make the first test-area load read nothing."""
+    s = system
+    s.ws.cfg["detection"] = {"settle_seconds": 10}
+    fleet = s.ws.contracts / "fleet.yaml"
+    held = fleet.read_text()
+    fleet.unlink()
+    clock = [time.time()]
+    w = R.Watcher(s.ws, quiet_s=0, max_wait_s=100, now=lambda: clock[0])
+    w.poll()                                                    # takes stock without the fleet sources
+    pings = [rel for rel in w.seen if "pings" in rel]
+    assert pings == []
+    old = clock[0] - 3600                                       # delivered an hour ago, not touched since
+    for p in s.world.root.rglob("*.jsonl"):
+        os.utime(p, (old, old))
+    clock[0] += 2
+    fleet.write_text(held)                                      # the contract appears (setup built it)
+    w.poll()
+    pings = [rel for rel in w.seen if rel.endswith(".jsonl")]
+    assert pings
+    seen = R.load_seen(s.ws.state) or {}
+    for rel in pings:
+        assert w.seen[rel]["changed_at"] == pytest.approx(old) and not w.seen[rel].get("unsettled_since")
+        assert rel not in w.arriving
+        assert seen.get(rel, {}).get("changed_at", old) == pytest.approx(old)   # what a load reads: settled
+    spec = specs_of(s)["telemetry"]
+    g = R.Gate.for_workspace(s.ws, clock_now=WAITING)
+    g.wall = clock[0]
+    assert all(g.assess(spec, rel).settled for rel in pings)
+    # a file that really changes after that is still seen changing
+    p = s.world.root / pings[0]
+    p.write_bytes(p.read_bytes() + b"\n")
+    os.utime(p, (clock[0], clock[0]))
+    clock[0] += 1
+    w.poll()
+    assert pings[0] in w.arriving and w.seen[pings[0]]["changed_at"] == pytest.approx(clock[0] - 1, abs=1.5)

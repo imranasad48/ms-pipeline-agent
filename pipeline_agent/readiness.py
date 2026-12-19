@@ -367,6 +367,8 @@ class Watcher:
         self.arriving: dict = {}          # rel -> (source_id, Readiness), as of the last poll
         self.removed: set = set()         # files that disappeared and wait in `pending` for the next batch
         self.batch_removed: set = set()   # those of the batch last released
+        self.watched: set = set()         # the sources looked at before: a source new to the watcher (its
+                                          # contract just written) gets a first look of its own
 
     def _load_specs(self) -> dict:
         from .detection import config as C
@@ -392,6 +394,11 @@ class Watcher:
         present, arriving, became = set(), {}, []
         files = []
         for sid, spec in specs.items():
+            # files met for the first time because their source is new to the watcher were not just
+            # delivered: like everything at the first poll they are dated by their own time ("long ago"
+            # when that is unknown or ahead of now), else a load started at once reads them as still
+            # being written. They are still new to detection (dirty), so they are looked at.
+            stock = first or sid not in self.watched
             for rel, per in source_files(spec, self.ws.data_root, self.ws.restricted_files):
                 if rel in present:
                     continue
@@ -406,8 +413,8 @@ class Watcher:
                 if old is None:
                     own = st.st_mtime if st.st_mtime <= now + 1 else 0.0
                     obs = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "value": value, "sha": None,
-                           "changed_at": own if first else now, "state": None, "dirty": not first,
-                           "unsettled_since": None if first else now}
+                           "changed_at": own if stock else now, "state": None, "dirty": not first,
+                           "unsettled_since": None if stock else now}
                 else:
                     obs = old
                     changed = (value != old["value"]) if value is not None else (
@@ -427,6 +434,7 @@ class Watcher:
                             obs["unsettled_since"] = when
                 self.seen[rel] = obs
                 files.append((sid, spec, rel, per))
+        self.watched = set(specs)
         for rel in set(self.seen) - present:
             self.seen.pop(rel)
             self.pending.pop(rel, None)
