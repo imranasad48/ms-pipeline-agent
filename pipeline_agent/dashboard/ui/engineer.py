@@ -670,7 +670,7 @@ def dashboards_tab(w: M.World) -> str:
                      + K.rows(rows, "No chart."))
     runs = [r for r in DD.read_record(w.root, 200) if r.get("kind") in ("agent_run", "draft_failed")]
     run_rows = [[K.when(r.get("at"), w.now), r.get("by") or "", (r.get("request") or "")[:120],
-                 f"{r.get('seconds', '')} s" if r.get("seconds") is not None else "",
+                 f"{r.get('seconds', '')}\u00a0s" if r.get("seconds") is not None else "",
                  f"{r.get('passed', '')}/{r.get('proposed', '')}" if r.get("proposed") is not None else "",
                  str(r.get("tries", "")), r.get("error") or r.get("why") or "ok"] for r in runs]
     parts.append('<h3 class="sm-h" style="margin:16px 16px 4px">The dashboard agent\'s runs</h3>'

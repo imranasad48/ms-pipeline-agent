@@ -187,8 +187,8 @@ def render_ask(w: M.World, eng: bool, query: dict, flash: str = "", err: bool = 
     sug = ""
     if sugg and not base:
         sug = ('<div class="sugg" id="suggested"><div class="faint" style="font-size:13px;margin-bottom:6px">'
-               'Questions drawn from your tables:</div><div style="display:flex;flex-wrap:wrap;gap:6px">'
-               + "".join(f'<a class="chip btnlike" href="/dashboards/ask?q={quote(s)}">{e(s)}</a>' for s in sugg)
+               'Questions drawn from your tables:</div><div class="qs">'
+               + "".join(f'<a href="/dashboards/ask?q={quote(s)}">{e(s)}</a>' for s in sugg)
                + "</div></div>")
     intro = ("Say in your own words what you want to see. The system picks charts from your tables, checks every "
              "number, and shows you a draft in a few minutes. Nothing appears in Grafana until you accept it.")

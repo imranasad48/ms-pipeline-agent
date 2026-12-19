@@ -90,6 +90,20 @@ FINE = """<div class="app"><aside class="side"></aside><div class="main"><main c
 </div></section></main></div></div>"""
 
 
+HOLLOW = """<div class="app"><aside class="side"></aside><div class="main"><main class="page"><section class="card">
+<div class="rows"><div class="row" style="flex-direction:column;align-items:flex-start;height:260px"><div class="grow" style="flex:1 1 0">
+<div class="ttl">Rides</div><div class="sub">7 charts</div></div><div class="end"><span class="chip">Live</span></div></div>
+<div class="row dash"><div class="grow"><div class="ttl">Rides</div>
+<div class="sub">7 charts</div></div><div class="end"><span class="chip">Live</span></div></div></div></section></main></div></div>"""
+
+
+def test_a_row_with_an_empty_band_inside_it_is_found(chrome):
+    """Brief X3, stage 5: a stacked dashboard row whose text part grew, leaving an empty band above its actions
+    (at 390 px `.row .grow{flex:1 1 220px}` made it 220 px tall); the row as the page draws it now has none."""
+    r = _check(chrome, HOLLOW, 390)
+    assert len(r["hollow"]) == 1 and r["hollow"][0]["gap"] > 100 and r["hollow"][0]["text"].startswith("Rides")
+
+
 def test_a_word_broken_in_the_middle_and_a_label_without_its_value_are_found(chrome):
     """Brief X3, 1.6: "Confirme / d" in the decision record, "ready since" with no time."""
     from ui_checks import faults

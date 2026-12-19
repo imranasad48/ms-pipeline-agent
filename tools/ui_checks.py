@@ -12,6 +12,7 @@ tools/ui_proof.py and tools/ui_clickthrough.py.
     blank         a control with no words and no icon
     unstyled      a button drawn in the browser's own grey (no part of the design system styles it)
     uneven        rows of one list of the same make whose heights differ widely (a row that broke)
+    hollow        a row with a tall empty band between two of its own lines (a part that grew empty)
     broken_words  a word broken in the middle onto two lines ("Confirme / d"; brief X3, 1.6)
     dangling      a label that ends without its value ("ready since", "Owner:" with nothing after)
 
@@ -22,7 +23,7 @@ from __future__ import annotations
 LAYOUT_JS = r"""(width) => {
   const vw = document.documentElement.clientWidth;
   const out = {sideways: Math.max(0, document.documentElement.scrollWidth - vw), cut: [], wide_tables: [], wide_boxes: [],
-               wrapped: [], stacked: [], overlap: [], blank: [], unstyled: [], uneven: [], off_screen: [],
+               wrapped: [], stacked: [], overlap: [], blank: [], unstyled: [], uneven: [], hollow: [], off_screen: [],
                broken_words: [], dangling: []};
   const probe = document.createElement('button'); document.body.appendChild(probe);
   const ua = getComputedStyle(probe); const uaBg = ua.backgroundColor, uaBorder = ua.borderTopStyle + ua.borderTopColor; probe.remove();
@@ -114,6 +115,24 @@ LAYOUT_JS = r"""(width) => {
       }
     }
   }
+  // a row with a tall empty band between two of its own lines: the vertical extents of its words and
+  // drawn things, merged; a gap between two of them far taller than a row's own spacing
+  for (const r of document.querySelectorAll('main .row')) {
+    if (!visible(r) || closedAway(r)) continue;
+    const spans = [];
+    const tw = document.createTreeWalker(r, NodeFilter.SHOW_TEXT);
+    for (let t = tw.nextNode(); t; t = tw.nextNode()) {
+      if (!t.textContent.trim() || !visible(t.parentElement)) continue;
+      const rg = document.createRange(); rg.selectNodeContents(t);
+      for (const q of rg.getClientRects()) if (q.width > 1 && q.height > 4) spans.push([q.top, q.bottom]) }
+    for (const el of r.querySelectorAll('svg, img, canvas, input, textarea, select, button, .btn, .chip, .dot'))
+      if (visible(el)) { const q = el.getBoundingClientRect(); if (q.height > 2) spans.push([q.top, q.bottom]) }
+    spans.sort((a, b) => a[0] - b[0]);
+    let end = null, worst = 0;
+    for (const [t, b] of spans) { if (end !== null && t - end > worst) worst = t - end; end = end === null ? b : Math.max(end, b) }
+    const fs = parseFloat(getComputedStyle(r).fontSize) || 14;
+    if (worst > Math.max(48, fs * 3.5)) out.hollow.push({el: where(r), text: (r.innerText || '').trim().slice(0, 60), gap: Math.round(worst)});
+  }
   // rows of one list, of the same make, of very different heights
   for (const list of document.querySelectorAll('main .rows')) {
     if (!visible(list) || closedAway(list)) continue;
@@ -156,12 +175,12 @@ LAYOUT_JS = r"""(width) => {
     if (ends.test(txt)) out.dangling.push({el: where(el), text: txt.slice(-60)});
   }
   out.off_screen = out.off_screen.slice(0, 10);
-  for (const k of ['overlap', 'wrapped', 'stacked', 'blank', 'unstyled', 'uneven', 'cut', 'wide_boxes', 'broken_words', 'dangling']) out[k] = out[k].slice(0, 12);
+  for (const k of ['overlap', 'wrapped', 'stacked', 'blank', 'unstyled', 'uneven', 'hollow', 'cut', 'wide_boxes', 'broken_words', 'dangling']) out[k] = out[k].slice(0, 12);
   return out;
 }"""
 
 FAULT_KINDS = ("cut", "wide_tables", "wide_boxes", "wrapped", "stacked", "overlap", "blank", "unstyled", "uneven",
-               "broken_words", "dangling")
+               "hollow", "broken_words", "dangling")
 
 
 def faults(res: dict) -> list:
