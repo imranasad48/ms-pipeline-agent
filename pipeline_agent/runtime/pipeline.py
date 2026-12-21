@@ -126,6 +126,14 @@ class Pipeline:
         loc = C.for_run(C.resolve(locations), run_id)
         raw = self.contract(loc)
         table = raw["destination"]["table"]
+        if (M.run_status(loc.warehouse, self.id, run_id) or "") == "succeeded":
+            # brief X4, 5.2: Airflow runs a task a second time after the run already succeeded (it lost
+            # the task's heartbeat, e.g. while the computer slept). The run is done: its work folder is
+            # gone and its plan used, and doing it again would fail and mark a good load failed.
+            # Nothing is read or written; the task ends successfully.
+            log(f"[{phase}] nothing new: run {run_id} of {self.id} already finished successfully; "
+                "nothing is read or written again")
+            return {"nothing_new": True, "already_succeeded": run_id}
         if phase == "extract":
             from .storage import owner
             owner.look_before_load(M.storage(loc.warehouse), table, log=log)   # before this run is in flight

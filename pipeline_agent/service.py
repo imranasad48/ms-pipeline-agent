@@ -673,11 +673,24 @@ class Service:
         from . import clock as CK
         ck = CK.load(self.ws.root)                        # what was due is judged on the workspace clock
         from .runtime import settle as SE
+        stopped = []
         try:                                              # a run whose task was killed: Airflow's answer closes it
-            SE.close_unfinished(self.ws.warehouse, self.airflow, log=self.log)
+            stopped = SE.close_unfinished(self.ws.warehouse, self.airflow, log=self.log)
         except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
             self.log(f"airflow-poller: could not close unfinished runs: {type(ex).__name__}: {ex}")
-        for m in load_manifests(self.ws.contracts, cfg):
+        manifests = load_manifests(self.ws.contracts, cfg)
+        for m in manifests:                               # ... and one Airflow ran that left no record at all
+            try:
+                gone = SE.unrecorded(self.ws.warehouse, m.pipeline_id, dags.get(m.pipeline_id))
+                if gone:
+                    SE.record_unrecorded(self.ws.warehouse, gone, m.dest_table)
+                    self.log(f"airflow-poller: {m.pipeline_id} {gone['run_id']}: {gone['error']}")
+                    stopped.append(gone)
+            except Exception as ex:                       # noqa: BLE001  (asked again at the next poll)
+                self.log(f"airflow-poller: could not compare {m.pipeline_id}'s runs: {type(ex).__name__}: {ex}")
+        for r in stopped:                                 # brief X4, 5.1: such a load is started again, in Airflow
+            self.start_again(r, dags)
+        for m in manifests:
             if (self.jobs.active() or {}).get("pipeline_id") == m.pipeline_id:
                 continue                                  # being generated or replaced: its job judges that run
             if not isinstance(dags.get(m.pipeline_id), dict):
@@ -708,6 +721,47 @@ class Service:
             self.life.apply_run_health(m.pipeline_id, found,
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}"))
         self.deliver_alerts()
+
+    def start_again(self, r: dict, dags: dict) -> str | None:
+        """A load Airflow calls finished, of which this system holds no complete record (its task was
+        stopped part-way, or before it wrote anything): it is started again THROUGH AIRFLOW, once, and
+        the closed run says so (Activity shows it). Not when a later run of the pipeline has started
+        (that one reads the same files), while it is held, being generated, paused, or another run is
+        queued or running. Returns the new run's id, or None with the reason logged."""
+        from .runtime import holds as H
+        from .runtime import settle as SE
+        pid, rid = r["pipeline_id"], r["run_id"]
+        why = ""
+        if SE.newer_run(self.ws.warehouse, pid, rid):
+            why = "a later run has started"
+        elif H.read(self.life.holds_path).get(pid):
+            why = "its loads are held"
+        elif (self.jobs.active() or {}).get("pipeline_id") == pid:
+            why = "it is being generated or replaced"
+        elif (dags.get(pid) or {}).get("paused"):
+            why = "it is paused in Airflow"
+        elif any(x.get("state") in ("queued", "running")
+                 for x in getattr(self.airflow, "active_runs", lambda _p: [])(pid)):
+            why = "another run of it is queued or running"
+        if why:
+            self.log(f"airflow-poller: {pid} {rid} is not started again: {why}")
+            return None
+        now = time.time()
+        new = "rerun__" + dt.datetime.fromtimestamp(now).strftime("%Y%m%dT%H%M%S") + f"_{int(now * 1000) % 1000:03d}"
+        try:
+            self.airflow.trigger(pid, new)
+        except Exception as ex:                           # noqa: BLE001  (its schedule is the safety net)
+            self.log(f"airflow-poller: could not start {pid} again: {type(ex).__name__}: {ex}")
+            return None
+        SE.started_again(self.ws.warehouse, r, new)
+        rec = {"pipeline_id": pid, "sources": [], "run_id": new, "requested_at": now, "accepted_at": time.time(),
+               "via": getattr(self.airflow, "last_trigger_via", None), "skipped": None, "files": {},
+               "again_for": rid}
+        with self._trig_lock:
+            self.loads = (self.loads + [rec])[-100:]
+        self._save_loads()
+        self.log(f"loads: {pid} run {new} requested: the load {rid} was stopped part-way and is started again")
+        return new
 
     def _refresh_due(self, m, ck):
         """When pipeline ``m``'s table was really due a refresh (detection/refresh_due.py): its

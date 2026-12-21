@@ -80,6 +80,56 @@ def close_unfinished(db, af, log=print, now=None) -> list:
     return closed
 
 
+STOPPED_WORDS = "never finished its record"          # in the error of a run closed by close_unfinished
+NO_RECORD_WORDS = "this system holds no record of it"
+
+
+def unrecorded(db, pid: str, dag: dict, now: dt.datetime | None = None) -> dict | None:
+    """The latest Airflow run of ``pid`` when Airflow calls it finished and the run record holds no
+    row for it at all (the task was stopped before it could write its first line), older than
+    GRACE_S; else None. A test run ("~" in its id) is never asked about."""
+    run = (dag or {}).get("latest_run") or {}
+    rid = str(run.get("run_id") or "")
+    if not rid or "~" in rid or run.get("state") not in FINISHED:
+        return None
+    end = run.get("end") or run.get("start")
+    try:
+        t = dt.datetime.fromisoformat(str(end).replace("Z", "+00:00"))
+        t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+        if ((now or dt.datetime.now(dt.timezone.utc)) - t).total_seconds() < GRACE_S:
+            return None
+    except (TypeError, ValueError):
+        return None
+    if _q(db, "SELECT 1 FROM _pa_runs WHERE pipeline_id=? AND run_id=?", (pid, rid)):
+        return None
+    if not M.storage(db).exists():
+        return None
+    return {"pipeline_id": pid, "run_id": rid, "airflow_state": run.get("state"), "phase": "",
+            "error": f"Airflow reports run {rid} {run.get('state')}, but {NO_RECORD_WORDS}: the load was stopped "
+                     "before it wrote its first line"}
+
+
+def record_unrecorded(db, r: dict, table: str) -> None:
+    """Write the run Airflow ran and the record lacks, closed as failed with why (so it is on record)."""
+    M.start_run(db, r["pipeline_id"], r["run_id"], contract_version=None, origin="airflow", table=table)
+    M.update_run(db, r["pipeline_id"], r["run_id"], status="failed", finished_at=M.utc_now(), error=r["error"])
+
+
+def started_again(db, r: dict, new_run: str) -> None:
+    """Say in the closed run's record that the load was started again through Airflow, and as which run."""
+    rows = _q(db, "SELECT error FROM _pa_runs WHERE pipeline_id=? AND run_id=?", (r["pipeline_id"], r["run_id"]))
+    was = str((rows[0] if rows else {}).get("error") or r.get("error") or "")
+    M.update_run(db, r["pipeline_id"], r["run_id"],
+                 error=(was + f" The system started the load again through Airflow as run {new_run}.")[:2000])
+
+
+def newer_run(db, pid: str, run_id: str) -> bool:
+    """Has a run of ``pid`` started after ``run_id`` (it reads what that one would have)?"""
+    rows = _q(db, "SELECT run_id FROM _pa_runs WHERE pipeline_id=? AND origin='airflow' AND run_id NOT LIKE '%~%' "
+                  "ORDER BY started_at DESC, rowid DESC LIMIT 1", (pid,))
+    return bool(rows) and rows[0]["run_id"] != run_id
+
+
 def _release_claims(db, run_id: str) -> None:
     try:
         from ..dbt import cleaned as CL

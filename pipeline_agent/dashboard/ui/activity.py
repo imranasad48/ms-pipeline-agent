@@ -3,6 +3,8 @@ hidden: what waits for a person, what the system handled, the loads, what happen
 business, and every decision a person made."""
 from __future__ import annotations
 
+import re
+
 import datetime as dt
 from html import escape as e
 from urllib.parse import quote
@@ -93,7 +95,18 @@ def load_entries(w: M.World) -> list:
         if t is None:
             continue
         name = w.table_name(w.pipeline_table(r["pipeline_id"]))
-        if r.get("status") == "failed":
+        err = str(r.get("error") or "")
+        if r.get("status") == "failed" and ("never finished its record" in err or "holds no record of it" in err):
+            # brief X4, 5.1: Airflow said the load ended, but it was stopped part-way (or before it began
+            # its record): said plainly, with whether it was started again
+            again = re.search(r"started the load again through Airflow as run (\S+?)\.?$", err)
+            out.append({"at": t, "tag": "Load stopped", "title": f"A load of {name} was stopped part-way",
+                        "quiet": False,
+                        "text": "It was stopped before it could finish its record (for example it was killed, or ran out "
+                                "of memory). "
+                                + ("The system noticed and started the load again, so the table is brought up to date."
+                                   if again else "A later load reads the same files.")})
+        elif r.get("status") == "failed":
             out.append({"at": t, "tag": "Load failed", "title": f"A run of {name} failed", "quiet": False,
                         "text": "The table keeps what the run before left." + (f" {W.scrub(str(r['error']))[:200]}" if r.get("error") else "")})
         elif r.get("status") != "succeeded":
