@@ -134,3 +134,12 @@ def test_a_bigquery_workspace_leaves_its_datasets_and_its_key_with_how_to_remove
     assert "It leaves:" in said and "BigQuery datasets: pa_bq_one_live, pa_bq_one_test in project p1" in said
     assert "bq rm -r -f --dataset p1:<dataset>" in said
     assert "security delete-generic-password -s pipeline-agent-bigquery -a p1" in said
+
+
+def test_the_commands_it_leaves_to_run_by_hand_can_be_pasted_for_a_name_with_spaces(tmp_path, monkeypatch, docker):
+    """Seen when the Polish trial was removed: "-a Polish trial:smtp" would not paste as one argument."""
+    import shlex
+    _ws(tmp_path, "Polish trial")
+    left = RM.plan("Polish trial", delete_files=False)["left"]
+    how = next(x[2] for x in left if x[0] == "Keychain entry (email password)")
+    assert shlex.split(how)[-2:] == ["-a", "Polish trial:smtp"]

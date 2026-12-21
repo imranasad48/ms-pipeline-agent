@@ -15,6 +15,7 @@ The real workspace, supply_chain, is refused unless a second, separate flag is g
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -126,10 +127,10 @@ def plan(name: str, delete_files: bool = False, protected_ok: bool = False) -> d
         left.append(("BigQuery datasets", f"{', '.join(sets) or 'its datasets'} in project {proj}",
                      f"bq rm -r -f --dataset {proj}:<dataset> (or the Google Cloud console)"))
         left.append(("Keychain entry (BigQuery key)", f"service pipeline-agent-bigquery, account {proj}",
-                     f"security delete-generic-password -s pipeline-agent-bigquery -a {proj}  (only if no other "
+                     f"security delete-generic-password -s pipeline-agent-bigquery -a {shlex.quote(proj)}  (only if no other "
                      "workspace uses that project)"))
     left.append(("Keychain entry (email password)", f"service pipeline-agent, account {ws.name}:smtp, if one was set",
-                 f"security delete-generic-password -s pipeline-agent -a {ws.name}:smtp"))
+                 f"security delete-generic-password -s pipeline-agent -a {shlex.quote(ws.name + ':smtp')}"))   # pasted as it is
     if not delete_files:
         left.append(("Files", f"the folder {root} and the data root {data_root}", "pa workspaces remove … --delete-files"))
     return {"name": ws.name, "root": str(root), "project": project, "containers": [n for n, _ in parts["containers"]],
