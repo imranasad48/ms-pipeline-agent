@@ -286,6 +286,11 @@ def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:
                  "properties": [{"id": "custom.minWidth", "value": 220}, {"id": "custom.align", "value": "left"}]},
                 {"matcher": {"id": "byName", "options": m_head},
                  "properties": [{"id": "custom.width", "value": 200}, {"id": "custom.align", "value": "right"}]}]
+            # brief X4, 1.5: the name column first. The columns are declared in that order, but Infinity's
+            # backend parser does not keep it (seen in Grafana 12.4.3: Count before Dock); Grafana's own
+            # "organize" step puts them in order
+            p["transformations"] = [{"id": "organize", "options": {"indexByName": {g_head: 0, m_head: 1},
+                                                                   "excludeByName": {}, "renameByName": {}}}]
         p["options"] = {"showHeader": True, "cellHeight": "sm"}
     p["fieldConfig"]["defaults"] = {k: v for k, v in p["fieldConfig"]["defaults"].items() if v is not None}
     return p

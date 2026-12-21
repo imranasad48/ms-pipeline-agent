@@ -118,6 +118,12 @@ class Pipeline:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    # A task Airflow runs again after this pipeline's run succeeded ends with "nothing new" (brief X4, 5.2).
+    # Not for a landing (runtime/landing.py): it runs inside a pipeline's task under the same run id, with
+    # its own record in the raw layer, and a landing run again (the pipeline's task retried after a later
+    # step failed) lands again, finding nothing new to load, as it always has
+    SUCCEEDED_RUN_ENDS_QUIETLY = True
+
     # ------------------------------------------------------------ phases
     def run_phase(self, phase: str, run_id: str, locations: C.RunLocations | None = None,
                   origin: str = "airflow", log=print):
@@ -126,7 +132,7 @@ class Pipeline:
         loc = C.for_run(C.resolve(locations), run_id)
         raw = self.contract(loc)
         table = raw["destination"]["table"]
-        if (M.run_status(loc.warehouse, self.id, run_id) or "") == "succeeded":
+        if self.SUCCEEDED_RUN_ENDS_QUIETLY and (M.run_status(loc.warehouse, self.id, run_id) or "") == "succeeded":
             # brief X4, 5.2: Airflow runs a task a second time after the run already succeeded (it lost
             # the task's heartbeat, e.g. while the computer slept). The run is done: its work folder is
             # gone and its plan used, and doing it again would fail and mark a good load failed.

@@ -44,6 +44,8 @@ class Landing(Pipeline):
     """The landing of one source. ``request``: a reload a person asked for of the pipeline this
     landing runs for ({"id", "periods"}), passed on as the landing's own."""
 
+    SUCCEEDED_RUN_ENDS_QUIETLY = False      # see Pipeline: a landing in a retried task lands again
+
     def __init__(self, source: dict, request: dict | None = None):
         super().__init__(str(source["id"]))
         self.source = dict(source)

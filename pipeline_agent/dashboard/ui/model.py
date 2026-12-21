@@ -113,13 +113,17 @@ def _incidents_key(f: Path):
             rows = c.execute("SELECT incident_id, status, occurrence, needs_human, backlog, confirmed, "
                              "coalesce(resolution, ''), coalesce(proposal_id, ''), coalesce(group_id, ''), "
                              "severity, reason FROM incidents ORDER BY incident_id").fetchall()
+            # a failed load's recorded reason, which a later poll may add to the same finding (X4, 4.2).
+            # Only of failed loads: other run-health findings rewrite their evidence every minute
+            said = c.execute("SELECT incident_id, observed_json FROM incidents WHERE check_id = "
+                             "'run_health.airflow_run_failed' ORDER BY incident_id").fetchall()
             more = []
             for t in ("events", "feed_acks", "groups", "jobs", "business_alerts", "alert_intents", "digest_items"):
                 try:
                     more.append(c.execute(f"SELECT count(*), max(rowid) FROM {t}").fetchone())
                 except sqlite3.Error:
                     more.append(None)
-        return hash((tuple(rows), tuple(more)))
+        return hash((tuple(rows), tuple(said), tuple(more)))
     except sqlite3.Error:
         return _stat(f)
 
@@ -289,6 +293,9 @@ class World:
         self._names()
         self.needs = self._needs()
         self.working = self._working()
+        for n in self.needs:                               # the cause's address, from the one finding_state (4.1)
+            if n.get("related"):
+                n["related"] = self.related_sentence(n["incident"])[1]
         self.sources = self._sources()
         self.tables = self._tables()
         self.cleaned = self._cleaned()
@@ -392,7 +399,9 @@ class World:
         if not m:
             return None
         src, col = m.group(1), m.group(2)
-        for other in self.open:
+        # the failed table's own finding first: the same source can be read by other tables, each with its own
+        mine = str(inc.get("pipeline_id") or "")
+        for other in sorted(self.open, key=lambda o: str(o.get("pipeline_id") or "") != mine):
             if other.get("incident_id") == inc.get("incident_id") or str(other.get("source_id") or "") != src:
                 continue
             named = P.column_of(str(other.get("check_id") or ""))
@@ -412,7 +421,9 @@ class World:
         if rel is None:
             return "", ""
         col = P.column_label(rel, P.column_of(str(rel.get("check_id") or "")), self.names)
-        st = self.finding_state(rel)
+        # while Home's lists are being made (``_needs`` asks this) there is no finding_state yet: the evidence
+        # page; __init__ sets the address again from finding_state once both lists exist
+        st = self.finding_state(rel) if hasattr(self, "working") else {}
         addr = f"/review/{st['review']}" if st.get("review") else f"/evidence/{rel['incident_id']}"
         return (f"It stopped because of the finding “{P.name(rel['check_id'])}” in {self.where(rel)}: {col}; "
                 "it closes when that is settled."), addr
@@ -425,8 +436,11 @@ class World:
         iid = inc.get("incident_id")
         need = next((n for n in self.needs if (n.get("incident") or {}).get("incident_id") == iid), None)
         prop = (need or {}).get("proposal") or {}
-        review = str(prop.get("proposal_id") or inc.get("proposal_id") or "") if (need or str(inc.get("status")) in
-                                                                                 ("proposal_ready", "applied", "verifying")) else ""
+        # a review exists for a fix or a rule that waits for approval, or one approved and being verified; an
+        # escalated proposal has none (its address said "This change is no longer waiting", found in X4, 7c)
+        review = str(prop.get("proposal_id") or inc.get("proposal_id") or "") if (
+            (need or {}).get("kind") in ("fix", "set_aside_proposal")
+            or str(inc.get("status")) in ("proposal_ready", "applied", "verifying")) else ""
         if need is not None:
             if need.get("kind") in ("fix", "set_aside_proposal"):
                 return {"word": "a fix is ready for your approval" if need["kind"] == "fix" else

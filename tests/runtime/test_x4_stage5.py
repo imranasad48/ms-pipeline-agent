@@ -96,3 +96,53 @@ def test_a_stopped_load_is_not_started_again_when_a_later_run_has_started(system
     start(db, "trips", "later", 3, status="succeeded")
     assert s.svc.start_again({"pipeline_id": "trips", "run_id": "killed", "error": "x"}, {}) is None
     assert not [c for c in s.af.calls if c[0] == "trigger" and str(c[2]).startswith("rerun__")]
+
+
+def test_a_dbt_pipeline_s_extract_retried_after_its_landing_succeeded_fails_for_its_own_reason(tmp_path):
+    """Found in the Polish trial: the extract task of a dbt pipeline lands its source (a landing, with
+    its own record in the raw layer under the same run id), then refuses a file without a declared
+    column. Airflow retries the task: the landing had succeeded, and the quiet end of 5.2 must not apply
+    to it (it ended without an extract, and the retry failed with "no extract for run …", hiding the
+    missing column). The landing lands again; the retry fails for the run's own reason."""
+    import sys
+
+    from pipeline_agent.runtime.dag import pipeline_object
+    from tests.bikeshare.world import D
+    from tests.dbt.rig import DbtRig
+    rig = DbtRig(tmp_path, days=3)
+    assert rig.run()["ok"]
+    p = rig.path("rides", D(1))
+    p.write_text(p.read_text().replace("fare_eur", "fare", 1))
+    res = rig.run()
+    rid = f"r{rig.n:03d}"
+    assert "has no column 'fare_eur'" in res["errors"]["step:extract"]
+    sys.path.insert(0, str(rig.pipes))
+    try:
+        for m in [m for m in sys.modules if m.split(".")[0] == "trips"]:
+            del sys.modules[m]
+        said = []
+        try:
+            pipeline_object("trips").run_phase("extract", rid, rig.loc, origin="airflow", log=said.append)
+            raise AssertionError("the retry passed")
+        except Exception as e:                                    # noqa: BLE001
+            assert "has no column 'fare_eur'" in str(e), e       # the run's own reason, again
+        assert not any("nothing new" in s for s in said)
+        run = M.run_of(rig.loc.warehouse, "trips", rid)
+        assert run["status"] == "failed" and "has no column 'fare_eur'" in run["error"]
+    finally:
+        sys.path.remove(str(rig.pipes))
+
+
+def test_a_run_stopped_between_two_steps_names_the_step_that_never_began(tmp_path):
+    """X4, 7d: a run ended in Airflow after its validate step finished and before its load began: the
+    record is still at validate (it moves to a step when that step starts). It said "the validate step
+    never finished its record: the task ended as 'success'"; it names the load step instead."""
+    db = tmp_path / "wh.db"
+    start(db, "p", "between", 10, phase="validate")
+    af = FakeAirflow({("p", "between"): {"state": "failed", "tasks": [
+        {"task_id": "extract", "state": "success"}, {"task_id": "transform", "state": "success"},
+        {"task_id": "validate", "state": "success"}, {"task_id": "load", "state": "failed"}]}})
+    SE.close_unfinished(db, af, log=lambda *_: None)
+    err = M.run_of(db, "p", "between")["error"]
+    assert "the validate step finished, and the load step ended as 'failed' before it began" in err
+    assert SE.STOPPED_WORDS in err and "validate step never finished" not in err

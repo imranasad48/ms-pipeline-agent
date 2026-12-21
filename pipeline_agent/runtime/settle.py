@@ -71,8 +71,17 @@ def close_unfinished(db, af, log=print, now=None) -> list:
         tasks = {t.get("task_id"): t.get("state") for t in info.get("tasks") or []}
         task = str(r.get("phase") or "")
         how = tasks.get(task) or state
-        why = (f"Airflow reports this run {state}, but the {task or 'running'} step never finished its record: "
-               f"the task ended as '{how}' without saying why (it was stopped, killed or ran out of memory)")
+        from .pipeline import PHASES
+        later = PHASES[PHASES.index(task) + 1] if task in PHASES[:-1] else ""
+        if how == "success" and later:
+            # the step on record finished; the run was stopped before the next one began (the record moves
+            # to a step when it starts): found in X4, 7d, where this said the finished step "never finished"
+            why = (f"Airflow reports this run {state}, but it never finished its record: the {task} step finished, "
+                   f"and the {later} step ended as '{tasks.get(later) or 'not run'}' before it began (it was "
+                   "stopped, killed or ran out of memory)")
+        else:
+            why = (f"Airflow reports this run {state}, but the {task or 'running'} step never finished its record: "
+                   f"the task ended as '{how}' without saying why (it was stopped, killed or ran out of memory)")
         M.update_run(db, r["pipeline_id"], r["run_id"], status="failed", finished_at=M.utc_now(), error=why)
         _release_claims(db, r["run_id"])
         log(f"airflow-poller: {r['pipeline_id']} {r['run_id']}: {why}")

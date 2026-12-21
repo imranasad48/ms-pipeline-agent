@@ -189,3 +189,90 @@ def test_a_failed_load_keeps_its_recorded_reason_when_the_record_cannot_be_read_
     assert said and "could not be read" in said[0] and "database is locked" in said[0]
     service = (ROOT / "pipeline_agent/service.py").read_text()
     assert "words = words or self.life.recorded_text(" in service             # the poller keeps it
+
+
+def test_home_reads_a_failed_load_s_recorded_reason_and_links_the_finding_it_names(system):
+    """Found in the Polish trial (X4, 7c): Home read the findings through data.load_incidents, whose
+    columns did not include what a finding saw (observed_json) or expected: a failed load whose reason
+    was on record was said to have "stopped before it could record why", and the link to the open
+    finding it names (4.2) never appeared. This goes through the store and the page."""
+    import sqlite3
+    s = system
+    db = Paths.from_workspace(s.ws).incidents
+    now = "2026-12-21T12:00:00"
+    with sqlite3.connect(db) as c:
+        for inc in (dict(RENAME, source_id="rides", check_id="schema.renamed:fare_eur->fare", pipeline_id="trips",
+                         expected_json=json.dumps({"column_contract": {"column": "fare_eur"}})),
+                    dict(FAILED, pipeline_id="trips", observed_json=json.dumps(
+                        {"text": "The load of trips failed while reading the sources: SourceError: rides: "
+                                 "ledger/rides_1.csv has no column 'fare_eur' (columns: a, fare) Nothing was loaded: "
+                                 "the table is as its last good load left it."}))):
+            c.execute("INSERT INTO incidents (incident_id, pipeline_id, source_id, check_id, check_family, severity, "
+                      "period, status, needs_human, detected_at, updated_at, expected_json, observed_json) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (inc["incident_id"], inc["pipeline_id"], inc["source_id"], inc["check_id"],
+                       inc["check_id"].split(".")[0], "critical", "2026-12-20", "escalated", 1, now, now,
+                       inc.get("expected_json") or "{}", inc.get("observed_json") or "{}"))
+    from pipeline_agent.dashboard import health_data as HD
+    HD.clear_cache()
+    code, page = get(s, "/")
+    assert code == 200, visible(page)[:600]
+    home = visible(page)
+    assert "stopped before it could record why" not in home
+    assert "does not have a column the pipeline expects" in home
+    assert "See what caused it" in home
+    assert re.search(r'href="/evidence/inc_rename"[^>]*data-related|data-related[^>]*href="/evidence/inc_rename"', page)
+
+
+def test_an_escalated_finding_has_no_review_address_and_its_cause_link_goes_to_its_evidence():
+    """X4, 7c: an escalated proposal has no review page; the link to it said "This change is no longer
+    waiting". Only a fix or a rule that waits for approval (or one being verified) has a review."""
+    w = _world([dict(RENAME, proposal_id="p-escalated"), FAILED])
+    w.needs = [{"kind": "stuck", "incident": dict(RENAME, proposal_id="p-escalated"), "proposal": None}]
+    w.working = []
+    assert w.finding_state(dict(RENAME, proposal_id="p-escalated"))["review"] == ""
+    assert w.related_sentence(FAILED)[1] == "/evidence/inc_rename"
+    w.needs = [{"kind": "fix", "incident": RENAME, "proposal": {"proposal_id": "p-ready"}}]
+    assert w.finding_state(RENAME)["review"] == "p-ready"
+    assert w.related_sentence(FAILED)[1] == "/review/p-ready"
+
+
+def test_the_healing_events_of_a_finding_are_said_in_plain_words():
+    from pipeline_agent.dashboard.ui.review import _event
+    assert _event({"reason": "heal job j-20261221-231644-da2977 queued"}) == "The system began working on a fix."
+    assert _event({"reason": "heal job j-1 (attempt 1 of 2)"}) == "The system is working on a fix (try 1 of 2)."
+    said = _event({"reason": "the healing agent escalated: a human must decide (p-6d94235a-20261221231729)"})
+    assert said == "The system could not make a fix it is allowed to stage: a person must decide."
+    for raw, words in (("a fix is staged for approval (p-1)", "A fix was ready for your approval."),
+                       ("proposal p-468d7945-20261222000141 approved and installed", "The fix was approved and installed."),
+                       ("verify job j-20261222-000301-aa11bb", "The system began checking the approved fix with a new load."),
+                       ("fix verified: Airflow run verify__p-1__1 succeeded (nothing new to build); live now holds it",
+                        "The fix was verified: the table loaded with it, and what was seen is no longer found."),
+                       ("found when the source was first evaluated (backlog)",
+                        "Found when the system first looked at this source: it was already in the data.")):
+        assert _event({"reason": raw}) == words, raw
+
+
+def test_the_failed_table_s_own_finding_is_linked_before_another_table_s():
+    other = dict(RENAME, incident_id="inc_other", pipeline_id="another_table")
+    assert _world([other, RENAME, FAILED]).related_finding(FAILED)["incident_id"] == "inc_rename"
+    assert _world([other, FAILED]).related_finding(FAILED)["incident_id"] == "inc_other"
+
+
+def test_a_button_pressed_on_the_evidence_page_says_what_it_did_there(system):
+    """X4, 7e: the evidence page's own buttons bring the person back to it; it showed no message."""
+    import sqlite3
+    import urllib.parse
+    from tests.dashboard.test_ui import post
+    s = system
+    now = "2026-12-21T12:00:00"
+    with sqlite3.connect(Paths.from_workspace(s.ws).incidents) as c:
+        c.execute("INSERT INTO incidents (incident_id, pipeline_id, source_id, check_id, check_family, severity, "
+                  "period, status, needs_human, detected_at, updated_at) VALUES "
+                  "('inc_gone', 'trips', 'rides', 'freshness.missing_file', 'freshness', 'critical', '2026-12-20', "
+                  "'escalated', 1, ?, ?)", (now, now))
+    code, to, msg, err, headers = post(s, "/incident-action", action="close", incident_id="inc_gone", note="checked",
+                                       back="/evidence/inc_gone")
+    assert code == 303 and to == "/evidence/inc_gone" and not err and "Closed with your note" in msg
+    page = visible(get(s, headers["Location"])[1])
+    assert "Closed with your note" in page

@@ -551,9 +551,11 @@ def cmd_setup(a) -> int:
                 pg.locator("#see-suggested label.opt", has_text=q).first.locator("input").evaluate(
                     "el => { el.checked = true; el.dispatchEvent(new Event('change', {bubbles: true})) }")
             if a.see:
-                pg.fill("#see-text", a.see)
-            # an answer given means "Skip for now" is unticked, as a person does (the page shows it ticked by default)
-            pg.locator("input[name=see_skip]").evaluate("el => { el.checked = false; el.dispatchEvent(new Event('change', {bubbles: true})) }")
+                pg.locator("#see-text").press_sequentially(a.see, delay=15)   # typed, key by key, as a person does
+            # brief X4, 3.1: "Skip for now" is not ticked by default and is left untouched; an answer and Skip
+            # exclude each other on the page. It must be unticked here, or the run stops.
+            if pg.locator("input[name=see_skip]").evaluate("el => el.checked"):
+                raise SystemExit("refused: 'Skip for now' is ticked beside an answer; it is left untouched (brief X4)")
             if a.pre_shot:
                 f.scroll_to("#setup-see")
                 f.shoot(a.folder, a.pre_shot, a.note or a.pre_shot, {

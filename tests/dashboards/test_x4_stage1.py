@@ -90,6 +90,9 @@ def test_grafana_layout_numbers_in_even_rows_of_up_to_four_charts_two_to_a_row_t
     by = {o["matcher"]["options"]: {x["id"]: x["value"] for x in o["properties"]} for o in t["fieldConfig"]["overrides"]}
     assert by["Average minutes"]["custom.align"] == "right" and by["Dock from"]["custom.minWidth"] >= 200
     assert [c["selector"] for c in t["targets"][0]["columns"]] == ["group", "value"]          # the name first
+    # ... and kept first on the page: Infinity's backend parser does not keep the declared order (X4, stage 7)
+    assert t["transformations"] == [{"id": "organize", "options": {"indexByName": {"Dock from": 0, "Average minutes": 1},
+                                                                   "excludeByName": {}, "renameByName": {}}}]
     many = GF.render({"id": "t", "title": "T", "sentence": "S.", "charts": [dict(DOCK, checks={"rows": 40})]}, CAT, "x",
                      dt.date(2026, 11, 11))
     few = GF.render({"id": "t", "title": "T", "sentence": "S.", "charts": [dict(DOCK, checks={"rows": 5})]}, CAT, "x",

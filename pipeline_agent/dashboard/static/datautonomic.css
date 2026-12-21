@@ -52,7 +52,7 @@ svg.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .brand .mark{width:28px;height:28px;border-radius:8px;flex:none}
 .word{font-family:"Inter Display","Inter",var(--sans);font-weight:600;font-size:17px;letter-spacing:-.025em;color:var(--ink)}
 .word b{font-weight:700;color:var(--accent)}
-.ws{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r);
+.ws{display:flex;align-items:center;gap:8px;width:100%;padding:8px;border:1px solid var(--line);border-radius:var(--r);
   background:var(--surface-2);cursor:pointer;text-align:left}
 .ws:hover{border-color:var(--line-2)}
 .ws .av{width:26px;height:26px;border-radius:7px;background:var(--ink);color:var(--surface);display:grid;place-items:center;font-weight:650;font-size:11px;flex:none}

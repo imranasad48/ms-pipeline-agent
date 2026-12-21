@@ -158,7 +158,30 @@ EVENT_WORDS = ((r"^raised$", "Found."),
                                                                        "automatically: it is recorded for you."),
                (r"^the condition is gone: ", "It went away: "),
                (r"^reopened: the condition returned$", "It came back."),
-               (r"^policy: ", "Your rules: "))
+               (r"^policy: this check is not healed automatically \(triage could not show that nothing needs to "
+                r"change\)$", "Your rules say this kind of problem is not fixed automatically, and the system could "
+                               "not show that nothing needs to change: it is recorded for you."),
+               (r"^policy: ", "Your rules: "),
+               # the healing job's own records (the job id is scrubbed to "the job"): X4, 7c
+               (r"^heal job (?:the job|\S+) queued$", "The system began working on a fix."),
+               (r"^heal job (?:the job|\S+) \(attempt (\d+) of (\d+)\)$", r"The system is working on a fix (try \1 of \2)."),
+               (r"^the healing agent escalated: a human must decide.*$",
+                "The system could not make a fix it is allowed to stage: a person must decide."),
+               (r"^heal job (?:the job|\S+) queued with the person's instruction.*$",
+                "The system began working on a fix, with your instruction."),
+               (r"^triage job (?:the job|\S+) queued \(no agent: policy\)$",
+                "The system checked whether anything needs to change (your rules: without the agent)."),
+               (r"^found when the source was first evaluated \(backlog\)$",
+                "Found when the system first looked at this source: it was already in the data."),
+               (r'^the load of (\S+) is held until this incident resolves or a person chooses "load anyway"$',
+                r"The load of \1 is held until this is settled or you choose “Load anyway”."),
+               (r"^a fix is staged for approval.*$", "A fix was ready for your approval."),
+               (r"^proposal (?:the proposal|\S+) approved and installed$", "The fix was approved and installed."),
+               (r"^proposal (?:the proposal|\S+) rejected.*$", "The fix was rejected."),
+               (r"^verify job (?:the job|\S+)$", "The system began checking the approved fix with a new load."),
+               (r"^fix verified: .*$", "The fix was verified: the table loaded with it, and what was seen is no "
+                                       "longer found."),
+               (r"^verification failed: .*$", "The approved fix did not pass its check on the next load."))
 
 
 def _event(x: dict) -> str:
@@ -170,7 +193,7 @@ def _event(x: dict) -> str:
     return text
 
 
-def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
+def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_error: bool = False) -> str | None:
     from ..data import SEEN_AT
     rows = read_only(w.paths.incidents, f"SELECT *, {SEEN_AT} AS seen_at FROM incidents WHERE incident_id=?", (iid,))
     if not rows:
@@ -250,5 +273,8 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
                   + (f'<div class="acts">{acts}</div>' if acts else ""))
     body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}. {seen_line(inc, w.now)}") + summary + todo + tri + evidence + history
             + engineer)
-    return U.page("Evidence", "activity", body, eng, f"/evidence/{quote(iid)}", now=w.now,
+    # its own buttons (close with a note, load anyway, ...) bring the person back here: what happened is said
+    # here (X4, 7e: the click-through found no message after such a press)
+    return U.page("Evidence", "activity", body, eng, f"/evidence/{quote(iid)}", flash=flash, flash_error=flash_error,
+                  now=w.now,
                   crumb=[("Incidents", "/incidents")] if eng else [("Activity", "/activity")])

@@ -130,7 +130,10 @@ def load_incidents(db: Path) -> pd.DataFrame:
 
 INCIDENT_COLUMNS = ("incident_id", "detected_at", "period", "pipeline_id", "source_id", "check_id", "check_family",
                     "severity", "status", "occurrence", "needs_human", "backlog", "reason", "proposal_id",
-                    "resolution", "updated_at", "seen_at")
+                    "resolution", "updated_at", "expected_json", "observed_json", "seen_at")
+# expected_json, observed_json: what a check expected and saw, recorded with the finding. The pages read
+# them (a failed load's recorded reason, the finding it names: brief X4, 4.2); without them Home said a
+# failed load "stopped before it could record why" although its reason was on record (found in X4, 7c)
 # brief X3, 1.2: when the finding was seen THIS time: the start of its current occurrence (the first
 # event of that occurrence in its trail). ``detected_at`` stays the first time it was ever seen.
 SEEN_AT = ("COALESCE((SELECT MIN(e.at) FROM events e WHERE e.incident_id = incidents.incident_id "

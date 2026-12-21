@@ -160,7 +160,7 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
         return page(review.render_review(world(), unquote(p[len("/review/"):]), eng, generating), "There is no such change to review.")
     if p.startswith("/evidence/"):
         from . import review
-        return page(review.render_evidence(world(), unquote(p[len("/evidence/"):]), eng), "Nothing is recorded under this address.")
+        return page(review.render_evidence(world(), unquote(p[len("/evidence/"):]), eng, flash, err), "Nothing is recorded under this address.")
     return None
 
 
