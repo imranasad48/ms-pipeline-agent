@@ -96,7 +96,8 @@ EVERYDAY = (("home", "Home", "/"), ("data", "Data", "/data"), ("health", "Health
             ("settings", "Settings", "/settings"))
 ENGINEER = (("overview", "Overview", "/overview"), ("pipelines", "Pipelines", "/pipelines"),
             ("incidents", "Incidents", "/incidents"), ("proposals", "Proposals", "/proposals"),
-            ("health", "Health", "/health"), ("rules", "Rules", "/rules"), ("system", "System", "/system"))
+            ("health", "Health", "/health"), ("dashboards", "Dashboards", "/dashboards"), ("rules", "Rules", "/rules"),
+            ("system", "System", "/system"))
 
 
 def engineer_on(cookie_header: str | None) -> bool:

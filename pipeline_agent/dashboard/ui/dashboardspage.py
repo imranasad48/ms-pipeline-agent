@@ -95,11 +95,26 @@ def skipped_in_setup(root) -> bool:
         said = [h for h in SS.history(root) if h.get("what") == "What you want to see from this data"]
     except Exception:                                                  # noqa: BLE001
         return False
-    return bool(said) and said[0].get("value") == "Skipped for now"          # newest first
+    return bool(said) and str(said[0].get("value") or "").startswith("Skipped for now")     # newest first
 
 
 # ------------------------------------------------------------------ the list
-def render(w: M.World, eng: bool, flash: str = "", err: bool = False, runtime=None) -> str:
+def render(w: M.World, eng: bool, flash: str = "", err: bool = False, runtime=None, query: dict | None = None) -> str:
+    query = query or {}
+    tab = (query.get("tab") or ["list"])[0] if eng else "list"
+    if eng and tab == "service":
+        from . import engineer as E
+        g = GF.state_cached(w.ws)
+        body = (K.head("Dashboards", "Grafana, its data source and what each chart runs.")
+                + f'<section class="card">{_eng_tabs("service")}'
+                + K.kv([("Grafana", K.Raw(f'<a href="{e(g["url"])}" target="_blank" rel="noopener">{e(g["url"])}</a> · '
+                                          + ("answering" if g["up"] else "not answering"))),
+                        ("Data source", f"{GF.PLUGIN} {GF.PLUGIN_VERSION} · uid {GF.DATASOURCE_UID} · reads "
+                                        f"http://host.docker.internal:{w.ws.dashboard_port}/reporting/…"),
+                        ("Folder", GF.FOLDER)]).replace('<dl class="kv">', '<dl class="kv" style="padding:12px 16px">', 1)
+                + E.dashboards_tab(w) + "</section>")
+        return K.shell("Dashboards", "dashboards", body, eng, K.Ctx.of(w, "/dashboards?tab=service", runtime), flash=flash,
+                       flash_error=err)
     docs = D.all_(w.root)
     names = _names(w)
     busy = AG.drafting(w.root)
@@ -160,9 +175,14 @@ def render(w: M.World, eng: bool, flash: str = "", err: bool = False, runtime=No
     if last and last.get("kind") == "draft_failed" and not busy:
         failed = K.note(f"The last request (“{last.get('request')}”) did not give a dashboard: {last.get('why')}", "warn")
     body = (K.head("Dashboards", "Pages of charts about your data, in Grafana. You ask; the system drafts; you decide.")
-            + failed + body_list + where)
+            + (_eng_tabs("list") if eng else "") + failed + body_list + where)
     return K.shell("Dashboards", "dashboards", body, eng, K.Ctx.of(w, "/dashboards", runtime), flash=flash,
                    flash_error=err, refresh=bool(busy))
+
+
+def _eng_tabs(on: str) -> str:
+    """The engineer view's two tabs of Dashboards: the list (the same as the everyday one) and Service."""
+    return K.tabs([("Dashboards", "/dashboards", on == "list", "", ""), ("Service", "/dashboards?tab=service", on == "service", "", "")])
 
 
 # ------------------------------------------------------------------ ask

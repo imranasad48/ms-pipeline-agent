@@ -97,6 +97,8 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
     p = path.rstrip("/") or "/"
     if p == "/index.html":
         p = "/"
+    if p == "/system" and (query.get("tab") or [""])[0] == "dashboards":     # brief X4: moved to Dashboards › Service
+        return 303, "/dashboards?tab=service", "redirect"
     if p in REDIRECTS:
         from urllib.parse import urlencode
         rest = {k: v for k, v in query.items() if k not in ("tab",)}
@@ -145,7 +147,7 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
         return 200, settingspage.render(world(), eng, flash, err, runtime, query), html
     if p == "/dashboards":                              # brief X3, stage 3
         from . import dashboardspage as DP
-        return 200, DP.render(world(), eng, flash, err, runtime), html
+        return 200, DP.render(world(), eng, flash, err, runtime, query), html
     if p == "/dashboards/ask":
         from . import dashboardspage as DP
         return 200, DP.render_ask(world(), eng, query, flash, err, runtime), html

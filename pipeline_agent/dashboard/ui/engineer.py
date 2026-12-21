@@ -587,7 +587,7 @@ def rules(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=None
 # ------------------------------------------------------------------ System (D10, D21: jobs; F8: evaluation)
 def system(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=None) -> str:
     tab = _q(query, "tab", "jobs")
-    tab = tab if tab in ("jobs", "service", "evaluation", "storage", "dashboards") else "jobs"
+    tab = tab if tab in ("jobs", "service", "evaluation", "storage") else "jobs"
     all_jobs = _all_jobs(w, jobs)
     ev_root = (w.d.get("evaluation_root"))
     from ...evaluation import latest as L
@@ -603,8 +603,7 @@ def system(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=Non
     ev_day = at.strftime("%-d %b") if at else ""
     tabs = K.tabs([("Jobs", "/system", tab == "jobs", len(all_jobs), ""), ("Service", "/system?tab=service", tab == "service", "", ""),
                    ("Evaluation", "/system?tab=evaluation", tab == "evaluation", ev_day, ""),
-                   ("Storage", "/system?tab=storage", tab == "storage", "", ""),
-                   ("Dashboards", "/system?tab=dashboards", tab == "dashboards", "", "")])
+                   ("Storage", "/system?tab=storage", tab == "storage", "", "")])
     if tab == "jobs":
         inner = _jobs(w, all_jobs, query)
         if _q(query, "part") == "job-list":
@@ -625,8 +624,6 @@ def system(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=Non
             card = ""
         inner = f'<div class="bd tech">{card}</div>' if card else K.empty("No evaluation result is on disk yet.",
                                                                            "Run pa evaluation to make one.")
-    elif tab == "dashboards":
-        inner = dashboards_tab(w)
     else:
         from . import settingspage as SP
         inner = f'<div class="bd vstack">{SP.storage_section(w, True)}</div>'
@@ -636,7 +633,8 @@ def system(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=Non
 
 
 def dashboards_tab(w: M.World) -> str:
-    """Brief X3: every chart definition, its compiled query, its check results, the cache, the bytes
+    """Dashboards › Service in the engineer view (brief X4; System › Dashboards in X3): Grafana's state,
+    the data source, the link; every chart definition, its compiled query, its check results, the cache, the bytes
     scanned on BigQuery, and the dashboard agent's runs."""
     from ...dashboards import definition as DD
     from ...dashboards import grafana as GF

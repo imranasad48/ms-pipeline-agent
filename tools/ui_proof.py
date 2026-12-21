@@ -57,7 +57,9 @@ FIXED = [
     ("e-rules-audit-trail", "/rules?tab=audit&s=trail", True, ""),
     # brief X3: dashboards
     ("dashboards", "/dashboards", False, ""), ("dashboards-ask", "/dashboards/ask", False, ""),
-    ("e-system-dashboards", "/system?tab=dashboards", True, ""),
+    # brief X4: Dashboards in the engineer view (System › Dashboards moved to its Service tab)
+    ("e-dashboards", "/dashboards", True, ""), ("e-dashboards-service", "/dashboards?tab=service", True, ""),
+    ("e-dashboards-ask", "/dashboards/ask", True, ""),
 ]
 
 CHECK_JS = r"""() => {
@@ -102,14 +104,18 @@ def detail_pages(base: str) -> list:
             ("e-pipeline-detail", "/pipelines", r'href="(/pipeline/[^"?]+)"', True, ""),
             ("e-evidence", "/incidents?tab=resolved", r'href="(/evidence/[^"?]+)"', True, ""),
             ("e-review", "/proposals?tab=history", r'href="(/review/[^"?]+)"', True, ""),
-            ("dashboard-detail", "/dashboards", r'href="(/dashboards/(?!ask)[a-z0-9-]+)"', False, "")]
+            ("dashboard-detail", "/dashboards", r'href="(/dashboards/(?!ask)[a-z0-9-]+)"', False, ""),
+            # brief X4: a draft's Change box, and a dashboard in the engineer view
+            ("dashboard-change", "/dashboards", r'href="(/dashboards/(?!ask)[a-z0-9-]+)">Review<', False, ""),
+            ("e-dashboard-detail", "/dashboards", r'href="(/dashboards/(?!ask)[a-z0-9-]+)"', True, "")]
     for name, src, rx, eng, ref in pick:
         try:
             m = re.search(rx, get(src, eng))
         except Exception:                                                    # noqa: BLE001
             m = None
         if m:
-            out.append((name, m.group(1).replace("&amp;", "&"), eng, ref))
+            path = m.group(1).replace("&amp;", "&")
+            out.append((name, path + ("?change=1" if name == "dashboard-change" else ""), eng, ref))
     return out
 
 

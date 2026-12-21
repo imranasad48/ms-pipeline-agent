@@ -195,3 +195,38 @@ def test_the_assistant_s_change_action_opens_the_same_change_box_for_a_draft(sys
     assert card["link"].startswith(f"/dashboards/{d['id']}?change=1") and "show+it+per+week" in card["link"]
     code, page = get(s, card["link"].split("#")[0])
     assert "What should be different?" in page and "show it per week" in page
+
+
+# ------------------------------------------------------------------ stage 2: Dashboards in the engineer view
+def test_the_engineer_menu_has_dashboards_between_health_and_rules():
+    from pipeline_agent.dashboard.ui import kit as K
+    assert [lb for _, lb, _ in K.ENGINEER] == ["Overview", "Pipelines", "Incidents", "Proposals", "Health", "Dashboards",
+                                               "Rules", "System"]
+
+
+def test_the_engineer_dashboards_page_is_the_same_list_dark_with_the_detail_open_and_a_service_tab(system, agent):
+    from tests.dashboard.test_ui import ENG
+    s = system
+    agent(s, [{"title": "Trips", "sentence": "How the trips go.", "charts": [FARE, DAY]}])
+    AG.start_draft(s.ws.root, "How are the trips going?", "Ada")
+    _wait(s)
+    d = _draft(s)
+    get(s, f"/reporting/dashboards/{d['id']}/charts/c1")
+    code, lst = get(s, "/dashboards", ENG)
+    assert code == 200 and 'data-mode="dark"' in lst and f'href="/dashboards/{d["id"]}"' in lst and "Ask for a dashboard" in lst
+    assert 'aria-current=page>' in lst and re.search(r'class="on" aria-current=page>.*?Dashboards', lst)
+    code, one = get(s, f"/dashboards/{d['id']}", ENG)
+    assert 'data-mode="dark"' in one and one.count('<details class="eng-q" open>') == 2
+    for word in ("SELECT", "Rows returned", "Bytes from the dry run", "Cache", "rows kept since",
+                 f"/reporting/dashboards/{d['id']}/charts/c1", "Grafana uid", 'id="dash-eng"', "agent run",
+                 "How are the trips going?", "data-readonly"):
+        assert word in one or word in visible(one), word
+    assert sum(one.count(f"<span>{said}</span>") for _, said in CK.CHECKS) >= 2 * len(CK.CHECKS)
+    for act in (">Accept<", ">Change<", ">Discard<"):
+        assert act in one
+    code, svc = get(s, "/dashboards?tab=service", ENG)
+    assert code == 200 and GF.IMAGE_DIGEST in svc and GF.DATASOURCE_UID in svc and "localhost:3000" in svc
+    code, old = get(s, "/system?tab=dashboards", ENG)                    # the old address redirects there
+    assert code == 200 and GF.IMAGE_DIGEST in old and 'href="/system?tab=dashboards"' not in old
+    code, sysp = get(s, "/system", ENG)
+    assert "tab=dashboards" not in sysp

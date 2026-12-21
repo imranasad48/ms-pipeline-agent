@@ -58,10 +58,11 @@ START = {False: ["/", "/data", "/data?tab=sources", "/health", "/health/ingestio
                  "/dashboards", "/dashboards/ask"],
          True: ["/overview", "/pipelines", "/incidents", "/incidents?tab=resolved", "/incidents?tab=handled",
                 "/proposals", "/proposals?tab=history", "/health", "/rules", "/rules?tab=business", "/rules?tab=audit",
-                "/system", "/system?tab=service", "/system?tab=evaluation", "/system?tab=storage", "/system?tab=dashboards",
-                "/new"]}
+                "/system", "/system?tab=service", "/system?tab=evaluation", "/system?tab=storage", "/dashboards",
+                "/dashboards?tab=service", "/dashboards/ask", "/new"]}
 NEVER_POST = re.compile(r"^/(switch|workspaces/add|generate|setup|jobs/.*/cancel|engineer-view|pipeline/[^/]+/replace"
-                        r"|assistant/|dashboards/ask)")   # a question or a dashboard request starts a real agent run
+                        r"|assistant/|dashboards/ask|dashboards/[^/]+/change)")   # a question, a dashboard request
+                                                                  # or a change of one starts a real agent run
 # brief X3: on a real workspace (BigQuery: read-only) a dashboard is never accepted, discarded or removed;
 # the read-only run sends no form at all, and --write refuses such a workspace
 BAD_TEXT = ("could not be rendered", "Traceback", "Internal Server Error")
