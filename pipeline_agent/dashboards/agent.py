@@ -110,12 +110,14 @@ class Session:
             self.proc.kill()
 
 
-def _first_message(request: str, replaces: dict | None) -> str:
+def _first_message(request: str, replaces: dict | None, revises: dict | None = None) -> str:
     out = f"The person asks, in their own words:\n<request>\n{request}\n</request>\n"
-    if replaces:
-        spec = {k: replaces.get(k) for k in ("title", "sentence")}
-        spec["charts"] = [{k: v for k, v in c.items() if k != "checks"} for c in replaces.get("charts") or []]
-        out += ("\nThey want to CHANGE this dashboard, which is live now. Hand back the whole dashboard as it "
+    base = revises or replaces
+    if base:
+        spec = {k: base.get(k) for k in ("title", "sentence")}
+        spec["charts"] = [{k: v for k, v in c.items() if k != "checks"} for c in base.get("charts") or []]
+        what = ("a DRAFT they have not accepted yet" if revises else "a dashboard which is live now")
+        out += (f"\nThey want to CHANGE this dashboard, {what}. Hand back the whole dashboard as it "
                 f"should be after the change:\n{json.dumps(spec, ensure_ascii=False)}\n")
     return out
 
@@ -157,17 +159,27 @@ def check_request(text: str) -> str:
     return ""
 
 
-def draft(root, request: str, who: str, replaces: str | None = None, origin: str = "page", ctx=None) -> dict:
-    """Run the agent, check its charts, save the draft. Returns the draft (with "dropped")."""
+def draft(root, request: str, who: str, replaces: str | None = None, origin: str = "page", ctx=None,
+          revises: str | None = None) -> dict:
+    """Run the agent, check its charts, save the draft. Returns the draft (with "dropped").
+    ``revises``: the id of a DRAFT to change in place (same id, the next version); ``replaces``: the id
+    of a LIVE dashboard the new draft would change when accepted."""
     root = Path(root)
     started = time.time()                       # wall clock: the Mac may sleep during a run
     at = dt.datetime.now().isoformat(timespec="seconds")
     base = D.load(root, replaces) if replaces else None
     if replaces and (base is None or base.get("status") != "live"):
         raise DraftError("Only a live dashboard can be changed.")
+    prev = D.load(root, revises) if revises else None
+    if revises and (prev is None or prev.get("status") != "draft"):
+        raise DraftError("There is no draft with this address to change.")
+    if prev is not None:
+        replaces, base = prev.get("replaces") or None, None
     ctx = ctx or context(root)
     entry = {"kind": "agent_run", "request": request, "by": who, "origin": origin, "replaces": replaces or "",
              "started_at": at}
+    if revises:
+        entry["revises"] = revises
     if not ctx.catalog["tables"]:
         D.record(root, {**entry, "error": "no table is loaded yet", "seconds": 0})
         raise DraftError("No table is loaded yet, so there is nothing to show.")
@@ -175,7 +187,7 @@ def draft(root, request: str, who: str, replaces: str | None = None, origin: str
     tries, doc, checked, errors, err, turns, used = 0, None, None, [], "", 0, []
     proposed = 0
     try:
-        msg = _first_message(request, base)
+        msg = _first_message(request, base, prev)
         while tries < MAX_TRIES:
             tries += 1
             got = sess.ask(msg)
@@ -209,17 +221,24 @@ def draft(root, request: str, who: str, replaces: str | None = None, origin: str
         D.record(root, {**run, "error": err or "no chart passed its checks"})
         raise DraftError(("The dashboard could not be drafted: " + err) if err else
                          "No chart passed its checks, so there is nothing to show. Try asking in other words.")
-    did = D.new_id(checked.get("title") or "dashboard")
+    did = prev["id"] if prev is not None else D.new_id(checked.get("title") or "dashboard")
     out = {"id": did, "title": str(checked.get("title") or "Dashboard")[:120], "sentence": str(checked.get("sentence") or "")[:300],
            "charts": checked["charts"], "dropped": checked["dropped"], "status": "draft", "request": request,
            "made_by": who, "made_at": at, "origin": origin, "replaces": replaces or "", "seconds": seconds,
-           "tries": tries}
+           "tries": tries, "version": 1}
+    if prev is not None:                         # the same draft, its next version: what was first asked stays
+        n = int(prev.get("version") or 1) + 1
+        out.update(request=prev.get("request") or request, made_by=prev.get("made_by") or who,
+                   made_at=prev.get("made_at") or at, origin=prev.get("origin") or origin, version=n,
+                   revised_at=at, revised_by=who,
+                   revisions=list(prev.get("revisions") or []) + [{"version": n, "request": request, "by": who, "at": at}])
     D.save(root, out)
     D.record(root, {**run, "dashboard": did})
     return out
 
 
-def start_draft(root, request: str, who: str, replaces: str | None = None, origin: str = "page", on_done=None) -> str:
+def start_draft(root, request: str, who: str, replaces: str | None = None, origin: str = "page", on_done=None,
+                revises: str | None = None) -> str:
     """Start ``draft`` in the background (one at a time). "" when started, else why not."""
     why = check_request(request)
     if why:
@@ -230,14 +249,17 @@ def start_draft(root, request: str, who: str, replaces: str | None = None, origi
         f = drafting_file(root)
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"request": request, "who": who, "replaces": replaces or "", "pid": os.getpid(),
-                                 "origin": origin, "started_at": dt.datetime.now().isoformat(timespec="seconds")}))
+                                 "revises": revises or "", "origin": origin,
+                                 "started_at": dt.datetime.now().isoformat(timespec="seconds")}))
 
     def go():
         result = None
         try:
-            result = draft(root, request, who, replaces=replaces, origin=origin)
+            result = draft(root, request, who, replaces=replaces, origin=origin, revises=revises)
         except Exception as ex:                                        # noqa: BLE001
             last = {"kind": "draft_failed", "request": request, "by": who, "why": str(ex)[:400]}
+            if revises:
+                last["dashboard"] = revises
             D.record(root, last)
         finally:
             try:
@@ -248,6 +270,33 @@ def start_draft(root, request: str, who: str, replaces: str | None = None, origi
                 on_done(result)
     threading.Thread(target=go, daemon=True, name="dashboard-draft").start()
     return ""
+
+
+def revising(root, did: str) -> dict | None:
+    """The change being made to draft ``did`` now ({request, who, started_at}), or None."""
+    d = drafting(root)
+    return d if d and d.get("revises") == did else None
+
+
+def request_change(root, did: str, request: str, who: str, on_done=None) -> str:
+    """A person asks for a dashboard to be different (the page's Change, and the assistant's "Make or
+    change a dashboard"): ONE function for both. A draft is revised in place (the same draft, its next
+    version, every chart through the checks again); a live dashboard gets a draft of the change, and
+    stays as it is until that is accepted. The request goes in the decision record under the person's
+    name. Returns "" when started, else why not."""
+    doc = D.load(root, did)
+    if doc is None or doc.get("status") not in D.STATES:
+        return "There is no dashboard with this address."
+    why = check_request(request)
+    if why:
+        return why
+    draft_ = doc.get("status") == "draft"
+    why = start_draft(root, request, who, replaces=None if draft_ else did, origin="change", on_done=on_done,
+                      revises=did if draft_ else None)
+    if not why:
+        D.record(root, {"kind": "change_asked", "dashboard": did, "title": doc.get("title"), "request": request,
+                        "by": who, "of": "draft" if draft_ else "live", "version": int(doc.get("version") or 1)})
+    return why
 
 
 # ------------------------------------------------------------------ a person's decisions
@@ -267,6 +316,8 @@ def accept(root, did: str, who: str, ctx=None) -> dict:
     doc = D.load(root, did)
     if doc is None or doc.get("status") != "draft":
         raise DraftError("There is no draft with this address.")
+    if revising(root, did):
+        raise DraftError("This draft is being changed now. Accept it when the new version is shown.")
     at = dt.datetime.now().isoformat(timespec="seconds")
     target = doc.get("replaces") or ""
     if target:
@@ -293,6 +344,8 @@ def discard(root, did: str, who: str) -> None:
     doc = D.load(root, did)
     if doc is None or doc.get("status") != "draft":
         raise DraftError("There is no draft with this address.")
+    if revising(root, did):
+        raise DraftError("This draft is being changed now. Discard it when the new version is shown.")
     D.remove(root, did)
     D.record(root, {"kind": "discarded", "dashboard": did, "title": doc.get("title"), "by": who})
 

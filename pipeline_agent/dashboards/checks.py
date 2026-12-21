@@ -22,7 +22,9 @@ import time
 
 from ..runtime.storage import ScanTooLarge
 from ..runtime.storage.charts import ROW_LIMIT, ChartError, compile_chart
+from ..dashboard.ui.words import count as _count
 from . import definition as D
+from .fmt import number as _n
 
 MAX_SCAN_BYTES = 100 * 1000 * 1000                 # 100 MB a chart may scan on BigQuery
 TOLERANCE = 1e-6
@@ -58,30 +60,35 @@ def reconcile(chart: dict, total_row: list, base_row: list, groups: list | None)
     ``base_row``: [table rows, filled]; ``groups``: [groups, sum, smallest, largest, sum of value x
     rows, sum of rows] over every group (no top N), or None for a chart that is not grouped."""
     kind = (chart.get("measure") or {}).get("kind")
+
+    def f(v):
+        return _n(v, kind) if v is not None else "no value"
     total = _num(total_row[0])
     rows = _num(base_row[0])
     if kind in ("count", "count_distinct") and total is not None and rows is not None and total > rows + TOLERANCE:
-        return False, f"it counts {total:,.0f}, more than the {rows:,.0f} rows of the table"
+        return False, f"it counts {f(total)}, more than the {_count(int(rows), 'row')} of the table"
     if kind == "share" and total is not None and not -TOLERANCE <= total <= 100 + TOLERANCE:
-        return False, f"its share is {total}, not between 0 and 100"
+        return False, f"its share is {f(total)}, not between 0% and 100%"
     if groups is None:
-        return True, "a single figure: " + (f"{total:,.6g}" if total is not None else "no value")
+        return True, "a single figure: " + f(total)
     n_groups, s, lo, hi, svn, sn = (_num(x) for x in groups)
     if kind == "share" and ((lo is not None and lo < -TOLERANCE) or (hi is not None and hi > 100 + TOLERANCE)):
         return False, "a group's share is not between 0 and 100"
     if kind in ("count", "sum"):
         ok = _close(s or 0.0, total or 0.0)
-        return ok, f"the {int(n_groups or 0)} groups add up to {(s or 0):,.6g}; the total is {(total or 0):,.6g}"
+        n = int(n_groups or 0)
+        lead = "the one group adds" if n == 1 else f"the {n:,} groups add"
+        return ok, f"{lead} up to {f(s or 0)}; the total is {f(total or 0)}"
     if kind in ("min", "max"):
         pick = lo if kind == "min" else hi
-        return _close(pick, total), (f"the {'smallest' if kind == 'min' else 'largest'} group is {pick}; "
-                                     f"the total is {total}")
+        return _close(pick, total), (f"the {'smallest' if kind == 'min' else 'largest'} group is {f(pick)}; "
+                                     f"the total is {f(total)}")
     if kind in ("avg", "share"):
         got = (svn / sn) if sn else None
-        return _close(got, total), f"the groups weighted by their rows give {got}; the total is {total}"
+        return _close(got, total), f"the groups weighted by their rows give {f(got)}; the total is {f(total)}"
     if kind == "count_distinct":
         ok = total is not None and (hi or 0) <= total + TOLERANCE and total <= (s or 0) + TOLERANCE
-        return ok, f"the largest group has {(hi or 0):,.0f}, the groups together {(s or 0):,.0f}; the total is {total}"
+        return ok, f"the largest group has {f(hi or 0)}, the groups together {f(s or 0)}; the total is {f(total)}"
     return True, ""
 
 
@@ -131,7 +138,7 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
          "a local file: nothing is billed")
     rows = main["rows"]
     if not done("runs", 1 <= len(rows) and not main.get("cut_off"),
-                f"{len(rows)} rows" if rows and not main.get("cut_off") else
+                _count(len(rows), "row") if rows and not main.get("cut_off") else
                 "it returned no row" if not rows else f"it returned more than {ROW_LIMIT} rows"):
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
@@ -144,7 +151,7 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
         done("filled", False, f"its checks could not run: {type(ex).__name__}: {str(ex)[:200]}")
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
-    if not done("filled", (_num(base[1]) or 0) > 0, f"{int(_num(base[1]) or 0):,} values to measure"):
+    if not done("filled", (_num(base[1]) or 0) > 0, _count(int(_num(base[1]) or 0), "value") + " to measure"):
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
     ok, detail = reconcile(chart, total, base, groups)

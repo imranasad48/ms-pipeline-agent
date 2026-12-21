@@ -300,7 +300,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._notify_post(form)
             if self.path == "/settings/people":
                 return self._people_post(form)
-            if self.path == "/dashboards/ask" or re.fullmatch(r"/dashboards/[a-z0-9-]{1,60}/(accept|discard|remove)", self.path):
+            if self.path == "/dashboards/ask" or re.fullmatch(r"/dashboards/[a-z0-9-]{1,60}/(accept|discard|remove|change)", self.path):
                 return self._dashboards_post(form)
             if self.path.startswith("/setup/"):
                 return self._setup_post(form)
@@ -621,7 +621,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._json(400, {"error": str(ex)})
             try:
                 root, live, catalog = _reporting_context()
-                out = DS.chart_rows(root, live, catalog, m.group(1), m.group(2), rng, log_db=paths.query_log_db)
+                from .. import workspace as W_
+                tz = (service.ws if service is not None else W_.load(paths.root)).timezone
+                out = DS.chart_rows(root, live, catalog, m.group(1), m.group(2), rng, log_db=paths.query_log_db, tz=tz)
             except DS.NotServed as ex:
                 return self._json(404, {"error": str(ex)})
             except Exception as ex:                                  # noqa: BLE001
@@ -640,13 +642,21 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             if self.path == "/dashboards/ask":
                 q = " ".join((self._form.get("q") or [""])[0].split())
                 change = (self._form.get("change") or [""])[0].strip() or None
-                why = DA.start_draft(root, q, who, replaces=change, origin="page")
+                why = (DA.request_change(root, change, q, who) if change else
+                       DA.start_draft(root, q, who, origin="page"))
                 if why:
                     back = "/dashboards/ask" + (f"?change={urllib.parse.quote(change)}" if change else "")
                     return self._redirect(why, True, to=back)
                 return self._redirect("Your dashboard is being drafted. It appears here in a few minutes; "
                                       "nothing is shown in Grafana until you accept it.", to="/dashboards")
             did, action = self.path.split("/")[2], self.path.split("/")[3]
+            if action == "change":                      # the draft page's (or a live dashboard's) Change box
+                q = " ".join((self._form.get("q") or [""])[0].split())
+                why = DA.request_change(root, did, q, who)
+                if why:
+                    return self._redirect(why, True, to=f"/dashboards/{did}?change=1#change")
+                return self._redirect("Your change is being made. The version you see stays until the new one is "
+                                      "ready; nothing is shown in Grafana until you accept it.", to=f"/dashboards/{did}")
             try:
                 if action == "accept":
                     doc = DA.accept(root, did, who)

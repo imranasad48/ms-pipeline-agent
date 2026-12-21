@@ -23,7 +23,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def grafana_rows(base: str, gdash: dict, panel: dict) -> list:
-    t0, t1 = gdash["time"]["from"], gdash["time"]["to"]
+    import datetime as dt
+
+    def ms(x):                                 # an instant with its zone, as Grafana's API takes it
+        return str(int(dt.datetime.fromisoformat(x.replace("Z", "+00:00")).timestamp() * 1000))
+    t0, t1 = ms(gdash["time"]["from"]), ms(gdash["time"]["to"])
     body = {"queries": [dict(panel["targets"][0], datasource=panel["datasource"], refId="A")], "from": t0, "to": t1}
     req = urllib.request.Request(base.rstrip("/") + "/api/ds/query", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
@@ -124,9 +128,9 @@ def main() -> int:
         got = grafana_rows(a.grafana, served, p)
         timeish = (ch.get("group") or {}).get("by") == "time"
         want = independent(db, ch, rng if timeish else None, links)
-        if timeish:                                                     # Grafana gives the time as epoch ms
-            import datetime as dt
-            got = [[dt.datetime.fromtimestamp(r[0] / 1000, dt.timezone.utc).strftime("%Y-%m-%d"), r[1]] for r in got]
+        if timeish:              # Grafana gives the time as epoch ms: its day in the WORKSPACE's time zone
+            from pipeline_agent.dashboards import fmt as F
+            got = [[F.stamp_day(r[0], ws.timezone), r[1]] for r in got]
         same = len(got) == len(want) and all(
             [str(x) for x in g[:-1]] == [str(x) for x in w[:-1]] and
             (g[-1] is None and w[-1] is None or abs(float(g[-1]) - float(w[-1])) <= 1e-6 * max(1.0, abs(float(w[-1]))))

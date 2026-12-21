@@ -151,7 +151,7 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
         return 200, DP.render_ask(world(), eng, query, flash, err, runtime), html
     if p.startswith("/dashboards/") and p.count("/") == 2:
         from . import dashboardspage as DP
-        return page(DP.render_one(world(), unquote(p[len("/dashboards/"):]), eng, flash, err, runtime),
+        return page(DP.render_one(world(), unquote(p[len("/dashboards/"):]), eng, flash, err, runtime, query),
                     "There is no dashboard with this address.")
     if p.startswith("/review/"):
         from . import review

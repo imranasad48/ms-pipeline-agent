@@ -74,6 +74,12 @@ def drafting_row(w: M.World) -> str:
     if not busy:
         return ""
     first = busy.get("origin") == "setup"
+    if busy.get("revises"):
+        return (f'<div class="need working" data-drafting><span class="bar"></span><div class="grow">'
+                f'<div class="ttl" style="font-weight:600">A dashboard draft is being changed</div>'
+                f'<div class="muted" style="font-size:13.5px">As asked: “{e(busy.get("request") or "")}”. The new version is '
+                f'shown on its page when it is ready.</div></div><div class="acts">{K.status("Being revised", "mut")}'
+                f'<a class="btn sm ghost" href="/dashboards/{quote(busy["revises"])}">Open it</a></div></div>')
     return (f'<div class="need working" data-drafting><span class="bar"></span><div class="grow">'
             f'<div class="ttl" style="font-weight:600">{"Your first dashboard is being drafted" if first else "A dashboard is being drafted"}</div>'
             f'<div class="muted" style="font-size:13.5px">From what {"you said you want to see" if first else "was asked"}: '
@@ -100,7 +106,7 @@ def render(w: M.World, eng: bool, flash: str = "", err: bool = False, runtime=No
     g = GF.state_cached(w.ws)
     rows = []
     if busy:
-        rows.append(f'<div class="row dash busy" data-drafting><div class="grow"><div class="ttl">Being drafted</div>'
+        rows.append(f'<div class="row dash busy" data-drafting><div class="grow"><div class="ttl">{"Being revised" if busy.get("revises") else "Being drafted"}</div>'
                     f'<div class="sub">“{e(busy.get("request") or "")}” · asked {e(K.when(busy.get("started_at"), w.now))} by '
                     f'{e(_who(busy.get("who")))}. This takes a few minutes; this page shows it when it is ready.</div></div>'
                     f'<div class="end">{K.status("Working", "acc")}</div></div>')
@@ -203,61 +209,161 @@ def render_ask(w: M.World, eng: bool, query: dict, flash: str = "", err: bool = 
 
 
 # ------------------------------------------------------------------ one dashboard
-def _chart_card(w: M.World, ch: dict, names: dict, eng: bool) -> str:
+# what each check means when a chart fails it, in plain words (the engineer's detail goes in the fold)
+FAILED_WORDS = {
+    "valid": "it asks for a table or column that is not there, or uses one in a way that does not fit",
+    "scan": "it would read too much data",
+    "runs": f"its question did not give between 1 and {CK.ROW_LIMIT} rows",
+    "filled": "the column it measures is empty",
+    "reconciles": "its numbers did not add up",
+}
+
+
+def _failed_check(ch: dict) -> str:
+    """The id of the first check a chart failed ("" when not recorded)."""
+    for r in (ch.get("checks") or {}).get("results") or []:
+        if not r.get("passed"):
+            return r.get("id") or ""
+    return ""
+
+
+def checks_card(doc: dict) -> str:
+    """The five checks, ONCE for the whole dashboard: each with how many charts passed it, and the
+    charts that were left out with the check they failed."""
+    kept = [c for c in doc.get("charts") or []]
+    dropped = [d for d in doc.get("dropped") or [] if isinstance(d, dict)]
+    lines = []
+    for cid, said in CK.CHECKS:
+        put = passed = 0
+        for ch in kept + [d.get("chart") or {} for d in dropped]:
+            res = {r.get("id"): r for r in (ch.get("checks") or {}).get("results") or []}
+            if cid in res:
+                put += 1
+                passed += 1 if res[cid].get("passed") else 0
+            elif ch in kept:                            # an older draft without its results: it passed them all
+                put += 1
+                passed += 1
+        ok = put == passed
+        lines.append(f'<li class="{"ok" if ok else "bad"}" data-check="{cid}">{K.icon("ok" if ok else "x")}<span>{e(said)}</span> '
+                     f'<span class="faint">· {passed:,} of {W.count(put, "chart")} passed</span></li>')
+    out = f'<ul class="ticks">{"".join(lines)}</ul>'
+    if dropped:
+        left = []
+        for d in dropped:
+            ch = d.get("chart") or {}
+            fc = _failed_check(ch)
+            why = FAILED_WORDS.get(fc) or "it did not pass one of the checks"
+            said = dict(CK.CHECKS).get(fc, "")
+            left.append(f'<div class="row"><div class="grow"><div class="ttl">{e(ch.get("title") or "A chart")}</div>'
+                        f'<div class="sub">Left out: {e(why)}.</div>'
+                        f'<details class="eng-q"><summary>For engineers</summary><p class="faint" style="font-size:13px">'
+                        + (f"Failed: {e(said)}. " if said else "") + f'{e(str(d.get("reason") or ""))}</p></details></div>'
+                        f'<div class="end">{K.status("Did not pass", "mut")}</div></div>')
+        out += ('<p class="faint" style="font-size:13px;margin-top:10px">Left out of this dashboard:</p>'
+                f'<div class="rows" id="dropped">{"".join(left)}</div>')
+    return (f'<section class="card chartdef checks-all" id="checks"><div class="hd"><h2>Checks</h2><span class="sp"></span>'
+            f'{K.chip(W.count(len(kept), "chart") + " shown")}</div><div class="bd vstack" style="gap:10px">'
+            f'<p class="faint" style="font-size:13px">Every chart is put to the same {len(CK.CHECKS)} fixed checks before you '
+            'see it. A chart that fails one is left out, never drawn.</p>' + out + "</div></section>")
+
+
+def _chart_card(w: M.World, doc: dict, ch: dict, names: dict, eng: bool, catalog: dict | None = None) -> str:
+    from ...dashboards import fmt as F
     ck = ch.get("checks") or {}
     m = ch.get("measure") or {}
     reads = [names.get(t) or t for t in [ch.get("table"), *(ch.get("joins") or [])]]
+    results = ck.get("results") or []
+    n_ok = sum(1 for r in results if r.get("passed")) if results else len(CK.CHECKS)
     ticks = "".join(f'<li class="{"ok" if r["passed"] else "bad"}">{K.icon("ok" if r["passed"] else "x")}'
                     f'<span>{e(r["said"])}</span>' + (f' <span class="faint">({e(r["detail"])})</span>' if r.get("detail") else "")
-                    + "</li>" for r in ck.get("results") or [])
+                    + "</li>" for r in results)
     cols = ck.get("columns") or []
-    labels = {"group": "Group", "value": "Value"}
-    rows = [[_cell(v) for v in r] for r in (ck.get("first_rows") or [])]
-    first = K.table([labels.get(c, c) for c in cols], rows, "No rows.") if rows else K.empty("No rows.")
-    more = f'<p class="faint" style="font-size:13px">The first {len(rows)} of {ck.get("rows")} rows.</p>' if \
-        (ck.get("rows") or 0) > len(rows) else ""
-    sql = ('<details class="eng-q"><summary>For engineers: the query</summary>'
-           f'<pre class="code">{e(ck.get("sql") or "")}</pre>'
-           + (f'<p class="faint" style="font-size:13px">Values: {e(", ".join(f"{n} = {v!r}" for n, v in ck.get("params") or []))}</p>'
-              if ck.get("params") else "")
-           + (f'<p class="faint" style="font-size:13px">Scanned {ck.get("bytes_scanned", 0) / 1e6:,.2f} MB.</p>'
-              if ck.get("bytes_scanned") else "")
-           + "</details>")
+    g_head, m_head = F.headings(ch, catalog or _catalog_of(w))
+    labels = {"group": g_head or "Group", "value": m_head}
+    rows = [[F.number(v, m.get("kind")) if c == "value" else _cell(v) for c, v in zip(cols, r)]
+            for r in (ck.get("first_rows") or [])]
+    right = tuple(i for i, c in enumerate(cols) if c == "value")
+    first = K.table([labels.get(c, c) for c in cols], rows, "No rows.", right=right) if rows else K.empty("No rows.")
+    total_rows = int(ck.get("rows") or 0)
+    more = f'<p class="faint" style="font-size:13px">The first {len(rows):,} of {W.count(total_rows, "row")}.</p>' if \
+        total_rows > len(rows) else ""
+    eng_rows = ""
+    if eng:
+        from ...dashboards import serve as DS
+        cached = next((c for c in DS.cache_state(w.root) if c["dashboard"] == doc.get("id") and c["chart"] == ch.get("id")), None)
+        eng_rows = K.kv([("Rows returned", f"{total_rows:,}"),
+                         ("Bytes from the dry run", f"{int(ck.get('bytes_scanned') or 0):,}" if ck.get("bytes_scanned") else
+                          "0 (a local file: nothing is billed)"),
+                         ("Cache", (f"rows kept since {K.when(cached['at'], w.now)} ({W.count(cached['rows'], 'row')}), until "
+                                    "the next load of its tables") if cached else "nothing kept yet"),
+                         ("Reporting endpoint", f"/reporting/dashboards/{doc.get('id')}/charts/{ch.get('id')}"),
+                         ("Grafana uid", str(doc.get("id") or "")[:40] + (f" · panel “{ch.get('title')}”" if doc.get("status") == "live"
+                                                                          else " (not in Grafana until accepted)"))])
+    fold = (f'<details class="eng-q"{" open" if eng else ""}><summary>For engineers: the query and its checks</summary>'
+            f'<ul class="ticks" style="margin-top:8px">{ticks}</ul>'
+            f'<pre class="code" data-readonly>{e(ck.get("sql") or "")}</pre>'
+            + (f'<p class="faint" style="font-size:13px">Values: {e(", ".join(f"{n} = {v!r}" for n, v in ck.get("params") or []))}</p>'
+               if ck.get("params") else "")
+            + eng_rows + "</details>")
+    tag = K.chip(f"Passed {n_ok} of {len(CK.CHECKS)}", "ok" if n_ok == len(CK.CHECKS) else "warn")
     return (f'<section class="card chartdef" data-chart="{e(ch.get("id") or "")}"><div class="hd"><h2>{e(ch.get("title") or "")}</h2>'
-            f'<span class="sp"></span>{K.chip(KIND_WORDS.get(ch.get("kind"), ""))}</div><div class="bd vstack" style="gap:10px">'
+            f'<span class="sp"></span>{K.chip(KIND_WORDS.get(ch.get("kind"), ""))}{tag}</div><div class="bd vstack" style="gap:10px">'
             f'<p>{e(ch.get("sentence") or "")}</p>'
             f'<p class="faint" style="font-size:13px">Shows {e(MEASURE_WORDS.get(m.get("kind"), ""))} · reads {e(", ".join(reads))}</p>'
-            f'<ul class="ticks">{ticks}</ul>{first}{more}{sql}</div></section>')
+            f'{first}{more}{fold}</div></section>')
+
+
+def _catalog_of(w: M.World) -> dict:
+    """The friendly names of tables and columns (for headings), from the pages' own records."""
+    try:
+        from ...dashboards import catalog as DC
+        from ...runtime.storage import workspace as SW
+        return DC.for_world(w, lambda: SW.live(w.ws))[1]
+    except Exception:                                                  # noqa: BLE001
+        return {"tables": {}}
 
 
 def _cell(v) -> str:
-    if isinstance(v, float):
-        return f"{v:,.2f}"
-    if isinstance(v, int):
-        return f"{v:,}"
+    from ...dashboards import fmt as F
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return F.number(v)
     return "" if v is None else str(v)
 
 
-def render_one(w: M.World, did: str, eng: bool, flash: str = "", err: bool = False, runtime=None) -> str | None:
+def _last_failed_change(w: M.World, doc: dict) -> dict | None:
+    """The newest change asked of this dashboard that gave no new version (shown until the next one)."""
+    since = str(doc.get("revised_at") or doc.get("made_at") or "")
+    for r in D.read_record(w.root, 100):
+        if r.get("dashboard") == doc.get("id") and r.get("kind") in ("draft_failed", "change_asked"):
+            if r.get("kind") == "draft_failed" and str(r.get("at") or "") >= since:
+                return r
+            return None
+    return None
+
+
+def render_one(w: M.World, did: str, eng: bool, flash: str = "", err: bool = False, runtime=None,
+               query: dict | None = None) -> str | None:
     try:
         doc = D.load(w.root, did)
     except D.DefinitionError:
         doc = None
     if doc is None or doc.get("status") not in D.STATES:
         return None
+    query = query or {}
     names = _names(w)
     live = doc.get("status") == "live"
-    charts = "".join(_chart_card(w, c, names, eng) for c in doc.get("charts") or [])
-    dropped = doc.get("dropped") or []
-    drop = ""
-    if dropped:
-        drop = K.card("Left out", K.rows([K.row(d["chart"].get("title") or "A chart", "Why: " + str(d.get("reason") or ""),
-                                                K.status("Did not pass", "mut")) for d in dropped]),
-                      right=K.chip(W.count(len(dropped), "chart")), hid="dropped")
+    cat = _catalog_of(w)
+    charts = "".join(_chart_card(w, doc, c, names, eng, cat) for c in doc.get("charts") or [])
     base = D.load(w.root, doc["replaces"]) if doc.get("replaces") else None
+    busy = AG.revising(w.root, did) if not live else None
+    other = AG.drafting(w.root)
+    asking = (query.get("change") or [""])[0] == "1" and not busy
+    off = " disabled" if busy else ""
+    change_btn = (f'<a class="btn ghost" href="/dashboards/{quote(did)}?change=1#change">Change</a>' if not busy else
+                  '<button class="btn ghost" type="button" disabled>Change</button>')
     if live:
         acts = (f'<a class="btn primary" href="{e(grafana_link(w, did))}" target="_blank" rel="noopener">Open in Grafana</a>'
-                f'<a class="btn ghost" href="/dashboards/ask?change={quote(did)}">Change</a>'
+                f'<a class="btn ghost" href="/dashboards/ask?change={quote(did)}">Change</a>' +
                 f'<form method="post" action="/dashboards/{quote(did)}/remove" class="inl"><button class="btn ghost" '
                 f'type="submit" data-confirm="Remove {e(doc.get("title") or "")}? It leaves Grafana; copies you saved there '
                 f'yourself stay.">Remove</button></form>')
@@ -265,19 +371,76 @@ def render_one(w: M.World, did: str, eng: bool, flash: str = "", err: bool = Fal
                  f"{_who(doc.get('changed_by') or doc.get('accepted_by'))}.")
     else:
         acts = (f'<form method="post" action="/dashboards/{quote(did)}/accept" class="inl"><button class="btn primary" '
-                f'type="submit">Accept</button></form>'
+                f'type="submit"{off}>Accept</button></form>' + change_btn +
                 f'<form method="post" action="/dashboards/{quote(did)}/discard" class="inl"><button class="btn ghost" '
-                f'type="submit" data-confirm="Discard this draft?">Discard</button></form>')
+                f'type="submit" data-confirm="Discard this draft?"{off}>Discard</button></form>')
         intro = (f"Drafted {K.when(doc.get('made_at'), w.now)} from what {_who(doc.get('made_by'))} asked: "
                  f"“{doc.get('request') or ''}”. " + (f"It changes “{base.get('title')}”: the live dashboard stays as it is until "
                                                          "you accept. " if base else "")
                  + "Nothing appears in Grafana until you accept it.")
-    summary = K.card("", f'<div class="bd vstack" style="gap:10px"><p>{e(doc.get("sentence") or "")}</p>'
+    version = ""
+    revs = doc.get("revisions") or []
+    if int(doc.get("version") or 1) > 1 and revs:
+        last = revs[-1]
+        version = (f'<p data-version="{int(doc["version"])}"><b>Version {int(doc["version"])}</b> · changed because: '
+                   f'“{e(last.get("request") or "")}” ({e(_who(last.get("by")))}, {e(K.when(last.get("at"), w.now))})</p>')
+    notes = ""
+    if busy:
+        notes += (f'<div class="note" data-revising>Being revised: “{e(busy.get("request") or "")}”, asked '
+                  f'{e(K.when(busy.get("started_at"), w.now))} by {e(_who(busy.get("who")))}. The version below stays as it '
+                  'is until the new one is ready; every chart goes through the checks again.</div>')
+    failed = _last_failed_change(w, doc) if not busy else None
+    if failed:
+        notes += K.note(f"The change you asked for (“{failed.get('request') or ''}”) did not give a new version: "
+                        f"{W.scrub(failed.get('why') or '')} The version below is unchanged.", "warn")
+    box = ""
+    if asking:
+        busy_other = other and other.get("revises") != did
+        box = K.card("What should be different?",
+                     f'<form method="post" action="/dashboards/{quote(did)}/change" class="vstack" style="gap:12px;max-width:720px">'
+                     f'<textarea class="ta" id="dash-change" name="q" rows="3" maxlength="600" required '
+                     f'aria-label="What should be different?" placeholder="e.g. show it per month, and add the average order value">'
+                     f'{e((query.get("q") or [""])[0][:600])}</textarea>'
+                     + (K.note("Another dashboard is being drafted now. You can send this when it is ready.") if busy_other else "")
+                     + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" type="submit"'
+                     + (" disabled" if busy_other else "") + '>Send</button>'
+                     f'<a class="btn ghost" href="/dashboards/{quote(did)}">Cancel</a></div>'
+                     + ('<p class="faint" style="font-size:13px">The same draft is changed: you see the new version here, '
+                        'and its charts go through every check again.</p>' if not live else
+                        '<p class="faint" style="font-size:13px">The change is drafted and shown to you; the live '
+                        'dashboard stays as it is until you accept it.</p>')
+                     + "</form>", pad=True, hid="change")
+    summary = K.card("", f'<div class="bd vstack" style="gap:10px"><p>{e(doc.get("sentence") or "")}</p>{version}'
                      f'<p class="faint" style="font-size:13px">{e(intro)}</p>'
-                     f'<p class="faint" style="font-size:13px">Every chart below passed {len(CK.CHECKS)} fixed checks. '
-                     "The charts are drawn in Grafana; here you see what each one shows and its first rows.</p>"
+                     "<p class=\"faint\" style=\"font-size:13px\">The charts are drawn in Grafana; here you see what each "
+                     "one shows and its first rows.</p>"
                      f'<div class="acts" style="display:flex;gap:8px;flex-wrap:wrap">{acts}</div></div>', hid="decide")
-    body = (K.head(doc.get("title") or "Dashboard", "", state_chip(doc)) + summary
-            + f'<div class="vstack" style="gap:16px" id="charts">{charts}</div>' + drop)
+    chip = K.status("Being revised", "acc") if busy else state_chip(doc)
+    eng_rec = engineer_record(w, doc) if eng else ""
+    body = (K.head(doc.get("title") or "Dashboard", "", chip) + notes + box + summary + checks_card(doc)
+            + f'<div class="vstack" style="gap:16px" id="charts">{charts}</div>' + eng_rec)
     return K.shell(doc.get("title") or "Dashboard", "dashboards", body, eng, K.Ctx.of(w, f"/dashboards/{quote(did)}", runtime),
-                   crumb=[("Dashboards", "/dashboards")], flash=flash, flash_error=err)
+                   crumb=[("Dashboards", "/dashboards")], flash=flash, flash_error=err, refresh=bool(busy))
+
+
+def engineer_record(w: M.World, doc: dict) -> str:
+    """The dashboard agent's record for this dashboard (the engineer view)."""
+    mine = [r for r in D.read_record(w.root, 400)
+            if r.get("dashboard") == doc.get("id") or r.get("revises") == doc.get("id")]
+    if not mine:
+        return ""
+    rows = []
+    for r in mine[:30]:
+        what = {"agent_run": "agent run", "change_asked": "change asked", "draft_failed": "draft failed"}.get(
+            r.get("kind"), str(r.get("kind") or "").replace("_", " "))
+        bits = []
+        if r.get("kind") == "agent_run":
+            bits = [f"{r.get('seconds')} s", W.count(int(r.get("tries") or 0), "try", "tries"),
+                    W.count(int(r.get("turns") or 0), "turn"), f"{r.get('proposed', 0)} proposed, {r.get('passed', 0)} passed",
+                    f"{int(r.get('bytes_scanned') or 0):,} bytes"]
+        if r.get("request"):
+            bits.append(f"“{r.get('request')}”")
+        if r.get("why") or r.get("error"):
+            bits.append(str(r.get("why") or r.get("error")))
+        rows.append([K.when(r.get("at"), w.now), what, _who(r.get("by")), " · ".join(bits)])
+    return K.card("The dashboard agent's record", K.table(["When", "What", "Who", "Detail"], rows), hid="dash-eng")

@@ -52,7 +52,7 @@ ACTIONS YOU MAY PREPARE (the person confirms each; nothing happens until they do
 - close_rule_alerts {rule_id, note}
 - run_pipeline {pipeline_id}
 - make_dashboard {request: what the person wants to see, in their words; dashboard_id: only to change a
-  live dashboard, from `dashboards`}: it opens the request filled in; the person sends it and accepts the draft
+  dashboard, live or a draft, from `dashboards`}: it opens the request filled in; the person sends it and accepts the draft
 
 To explain a proposed change, call `review` with its id: it gives what its review page says (what was
 seen, what would change, how it was tested, the comparison with the table in use). It is read only.

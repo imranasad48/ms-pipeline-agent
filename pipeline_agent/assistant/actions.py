@@ -91,17 +91,19 @@ def check(w, kind: str, args: dict, jobs=None) -> dict:
         change = _s(args, "dashboard_id", 60)
         q = [("q", request)]
         what = [("You ask", request)]
-        if change:
+        link = ""
+        if change:                       # a change goes to the dashboard's own Change box (agent.request_change)
             doc = DD.load(w.root, change)
-            if doc is None or doc.get("status") != "live":
-                raise Refused(f"There is no live dashboard {change}.")
-            q.append(("change", change))
-            what.append(("Changes", doc.get("title") or change))
+            if doc is None or doc.get("status") not in ("live", "draft"):
+                raise Refused(f"There is no dashboard {change}.")
+            what.append(("Changes", (doc.get("title") or change) + (" (a draft)" if doc.get("status") == "draft" else "")))
+            link = (f"/dashboards/{change}?{urlencode([('change', '1')] + q)}#change" if doc.get("status") == "draft"
+                    else f"/dashboards/ask?{urlencode(q + [('change', change)])}")
         return {"kind": kind, "args": {"request": request, "dashboard_id": change},
                 "title": "Change a dashboard" if change else "Make a dashboard",
                 "what": what + [("What happens", "The request opens, filled in. You send it; the draft is shown to you, "
                                                  "and nothing appears in Grafana until you accept it")],
-                "confirm": "Open the request", "link": f"/dashboards/ask?{urlencode(q)}",
+                "confirm": "Open the request", "link": link or f"/dashboards/ask?{urlencode(q)}",
                 "done": "Opened for you · you send it, and you accept the draft"}
     if kind in ("close_incident", "send_back"):
         from ..dashboard.ui.acts import owned_of

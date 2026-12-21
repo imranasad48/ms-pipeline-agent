@@ -13,8 +13,9 @@ cannot be saved over from Grafana (allowUiUpdates: false): a person who wants th
 "Save as", and the copy lives in Grafana's own store, which this system never writes. A system
 dashboard is written again only when a person accepts a change in the app.
 
-``render(doc, ...)`` turns an accepted definition into Grafana's JSON, deterministically: single
-numbers in a top row, then lines over time, then bars, then tables; the app's cobalt; each panel's
+``render(doc, ...)`` turns an accepted definition into Grafana's JSON, deterministically (``layout``):
+single numbers in rows of up to four equal panels, then lines and bars two to a row (one alone takes
+the whole width), then tables at the whole width; numbers written by fmt.py's rules; the app's cobalt; each panel's
 description is the chart's sentence and the tables it reads; a link back to the app; the default
 time range from the WORKSPACE clock and the data's own dates (never the computer's clock).
 """
@@ -158,12 +159,14 @@ def bucket_end(start: dt.date, grain: str) -> dt.date:
 
 
 def _panel_target(doc: dict, ch: dict, catalog: dict) -> dict:
+    from . import fmt as F
     g = ch.get("group") or {}
     timeish = g.get("by") == "time"
+    g_head, m_head = F.headings(ch, catalog)
     cols = []
     if g:
-        cols.append({"selector": "group", "text": _group_label(ch, catalog), "type": "timestamp" if timeish else "string"})
-    cols.append({"selector": "value", "text": ch.get("title") or "value", "type": "number"})
+        cols.append({"selector": "at" if timeish else "group", "text": g_head, "type": "timestamp" if timeish else "string"})
+    cols.append({"selector": "value", "text": m_head if g else (ch.get("title") or m_head), "type": "number"})
     params = []
     if timeish:
         params = [{"key": "from", "value": "${__from:date:YYYY-MM-DD}"}, {"key": "to", "value": "${__to:date:YYYY-MM-DD}"}]
@@ -175,11 +178,8 @@ def _panel_target(doc: dict, ch: dict, catalog: dict) -> dict:
 
 
 def _group_label(ch: dict, catalog: dict) -> str:
-    col = (ch.get("group") or {}).get("column") or ""
-    t = ch.get("table")
-    if "." in col:
-        t, col = col.split(".", 1)
-    return (((catalog.get("tables") or {}).get(t) or {}).get("columns") or {}).get(col, {}).get("name") or col
+    from . import fmt as F
+    return F.group_heading(ch, catalog)
 
 
 def _reads(ch: dict, catalog: dict) -> str:
@@ -187,34 +187,64 @@ def _reads(ch: dict, catalog: dict) -> str:
     return "Reads: " + ", ".join(names) + "."
 
 
-def render(doc: dict, catalog: dict, app_url: str, clock_day: dt.date, timezone: str = "utc") -> dict:
-    """Grafana's JSON for an accepted dashboard (the same input always gives the same output)."""
-    charts = sorted(doc.get("charts") or [], key=lambda c: (ORDER.index(c["kind"]) if c.get("kind") in ORDER else 9))
-    panels, y, pid = [], 0, 1
+NUMBERS_PER_ROW = 4
+NUMBER_H, CHART_H = 4, 9
+BAR_LABELS_HALF, BAR_LABELS_FULL = 12, 24          # more bars than this: value labels would overlap, so off
+
+
+def number_rows(n: int) -> list:
+    """How many single numbers go on each row: at most four, the rows as even as they can be
+    (5 -> 3 + 2, 6 -> 3 + 3, 7 -> 4 + 3), so no row is half empty."""
+    if n <= 0:
+        return []
+    k = -(-n // NUMBERS_PER_ROW)
+    base, extra = divmod(n, k)
+    return [base + (1 if i < extra else 0) for i in range(k)]
+
+
+def table_height(rows: int) -> int:
+    return max(6, min(14, 3 + int(rows or 0)))
+
+
+def layout(charts: list) -> list:
+    """[(chart, gridPos)] by rule: single numbers first, in rows of up to four equal panels; then lines
+    and bars two to a row (one left alone takes the whole width); then tables, each the whole width."""
+    charts = sorted(charts, key=lambda c: (ORDER.index(c["kind"]) if c.get("kind") in ORDER else 9))
+    out, y = [], 0
     numbers = [c for c in charts if c["kind"] == "number"]
-    rest = [c for c in charts if c["kind"] != "number"]
-    if numbers:
-        w = max(4, 24 // min(len(numbers), 6))
-        for i, ch in enumerate(numbers):
-            x = (i % (24 // w)) * w
-            if i and x == 0:
-                y += 4
-            panels.append(_panel(doc, ch, catalog, pid, {"x": x, "y": y, "w": w, "h": 4}))
-            pid += 1
-        y += 4
-    for i, ch in enumerate(rest):
-        wide = ch["kind"] == "table" or len(rest) == 1
-        pos = {"x": 0 if wide or i % 2 == 0 else 12, "y": y, "w": 24 if wide else 12, "h": 9}
-        panels.append(_panel(doc, ch, catalog, pid, pos))
-        pid += 1
-        if wide or pos["x"] == 12 or i == len(rest) - 1 or rest[i + 1]["kind"] == "table":
-            y += 9
+    i = 0
+    for size in number_rows(len(numbers)):
+        w = 24 // size
+        for j in range(size):
+            out.append((numbers[i], {"x": j * w, "y": y, "w": w, "h": NUMBER_H}))
+            i += 1
+        y += NUMBER_H
+    pairs = [c for c in charts if c["kind"] in ("line", "bars")]
+    for k in range(0, len(pairs), 2):
+        two = pairs[k:k + 2]
+        for j, ch in enumerate(two):
+            out.append((ch, {"x": 12 * j, "y": y, "w": 12 if len(two) == 2 else 24, "h": CHART_H}))
+        y += CHART_H
+    for ch in [c for c in charts if c["kind"] not in ("number", "line", "bars")]:
+        h = table_height((ch.get("checks") or {}).get("rows") or 0)
+        out.append((ch, {"x": 0, "y": y, "w": 24, "h": h}))
+        y += h
+    return out
+
+
+def render(doc: dict, catalog: dict, app_url: str, clock_day: dt.date, timezone: str = "utc") -> dict:
+    """Grafana's JSON for an accepted dashboard (the same input always gives the same output). Its
+    times are the workspace's: the dashboard is shown in the workspace's time zone, and its range runs
+    from midnight to midnight there (fmt.day_stamp), never in the browser's zone."""
+    from . import fmt as F
+    tz = timezone or "UTC"
+    panels = [_panel(doc, ch, catalog, i + 1, pos) for i, (ch, pos) in enumerate(layout(doc.get("charts") or []))]
     t0, t1 = time_range(doc, clock_day)
     return {
         "uid": doc["id"][:40], "title": doc["title"], "description": doc.get("sentence") or "",
         "tags": ["datautonomic"], "editable": True, "graphTooltip": 1, "schemaVersion": 39, "version": 1,
-        "timezone": timezone or "utc", "refresh": "",
-        "time": {"from": f"{t0.isoformat()}T00:00:00.000Z", "to": f"{t1.isoformat()}T23:59:59.000Z"},
+        "timezone": tz, "refresh": "",
+        "time": {"from": F.day_stamp(t0, tz), "to": F.day_stamp(t1, tz, end=True)},
         "timepicker": {"hidden": False},
         "links": [{"title": "Open in datAutonomic", "type": "link", "icon": "external link", "targetBlank": False,
                    "url": f"{app_url.rstrip('/')}/dashboards/{doc['id']}", "tooltip": "This dashboard in datAutonomic"}],
@@ -223,28 +253,39 @@ def render(doc: dict, catalog: dict, app_url: str, clock_day: dt.date, timezone:
 
 
 def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:
+    from . import fmt as F
     kind = {"number": "stat", "line": "timeseries", "bars": "barchart", "table": "table"}[ch["kind"]]
+    measure = (ch.get("measure") or {}).get("kind")
+    g_head, m_head = F.headings(ch, catalog)
     p = {"id": pid, "type": kind, "title": ch["title"], "description": f"{ch['sentence']} {_reads(ch, catalog)}",
          "gridPos": pos, "datasource": {"type": PLUGIN, "uid": DATASOURCE_UID}, "targets": [_panel_target(doc, ch, catalog)],
-         "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": COBALT},
-                                      # counts are whole; a sum, average or share keeps two decimals, as the app shows them
-                                      "decimals": 0 if (ch.get("measure") or {}).get("kind") in ("count", "count_distinct")
-                                      else 2 if (ch.get("measure") or {}).get("kind") in ("sum", "avg", "share") else None,
-                                      "unit": "percent" if (ch.get("measure") or {}).get("kind") == "share" else "none"},
+         "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": COBALT}, **F.grafana_field(measure)},
                          "overrides": []}}
+    rows = int((ch.get("checks") or {}).get("rows") or 0)
     if kind == "stat":
         p["options"] = {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False}, "colorMode": "value",
                         "graphMode": "none", "textMode": "value", "justifyMode": "auto"}
     elif kind == "timeseries":
         p["fieldConfig"]["defaults"]["custom"] = {"drawStyle": "line", "lineWidth": 2, "fillOpacity": 8, "showPoints": "auto",
-                                                  "spanNulls": False}
+                                                  "spanNulls": False, "axisLabel": m_head}
         p["options"] = {"legend": {"showLegend": False, "displayMode": "list", "placement": "bottom"},
                         "tooltip": {"mode": "single"}}
     elif kind == "barchart":
-        p["options"] = {"xField": "group", "orientation": "auto", "showValue": "auto", "barWidth": 0.7,
+        room = BAR_LABELS_FULL if pos["w"] == 24 else BAR_LABELS_HALF
+        p["fieldConfig"]["defaults"]["custom"] = {"axisLabel": m_head}
+        p["options"] = {"xField": "group", "orientation": "auto", "showValue": "always" if rows <= room else "never",
+                        "text": {"valueSize": 12}, "barWidth": 0.7,
                         "legend": {"showLegend": False, "displayMode": "list", "placement": "bottom"},
-                        "tooltip": {"mode": "single"}, "xTickLabelRotation": -30, "xTickLabelSpacing": 0}
+                        "tooltip": {"mode": "single"}, "xTickLabelRotation": 0 if rows <= 6 else -30,
+                        "xTickLabelSpacing": 0}
     else:
+        p["fieldConfig"]["defaults"]["custom"] = {"align": "auto", "cellOptions": {"type": "auto"}}
+        if g_head:
+            p["fieldConfig"]["overrides"] = [
+                {"matcher": {"id": "byName", "options": g_head},
+                 "properties": [{"id": "custom.minWidth", "value": 220}, {"id": "custom.align", "value": "left"}]},
+                {"matcher": {"id": "byName", "options": m_head},
+                 "properties": [{"id": "custom.width", "value": 200}, {"id": "custom.align", "value": "right"}]}]
         p["options"] = {"showHeader": True, "cellHeight": "sm"}
     p["fieldConfig"]["defaults"] = {k: v for k, v in p["fieldConfig"]["defaults"].items() if v is not None}
     return p

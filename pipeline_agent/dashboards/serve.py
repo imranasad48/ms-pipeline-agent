@@ -70,13 +70,18 @@ def find(root, did: str, cid: str) -> tuple:
 
 
 def chart_rows(root, live, catalog: dict, did: str, cid: str, rng: tuple | None = None, log_db: Path | None = None,
-               label: str = "dashboards") -> dict:
-    """{"dashboard", "chart", "title", "kind", "columns", "rows", "data", "cached", "as_of", "checks"}."""
+               label: str = "dashboards", tz: str | None = None) -> dict:
+    """{"dashboard", "chart", "title", "kind", "columns", "rows", "data", "cached", "as_of", "checks"}.
+    ``rows`` are as the draft shows them; in ``data`` (what Grafana reads) a time group also carries
+    "at": its day as an instant at midnight in the workspace's time zone ``tz`` (fmt.week_stamp), which
+    Grafana reads, so that Grafana, showing the dashboard in that zone, labels it with the day the
+    draft shows."""
+    from . import fmt as F
     doc, ch = find(root, did, cid)
     spec = {k: v for k, v in ch.items() if k not in ("checks",)}
     tables = [ch.get("table")] + list(ch.get("joins") or [])
     idents = [_identity(live, t) for t in tables]
-    key = hashlib.sha256(json.dumps([spec, rng, idents], sort_keys=True, default=str).encode()).hexdigest()[:24]
+    key = hashlib.sha256(json.dumps([spec, rng, idents, tz or ""], sort_keys=True, default=str).encode()).hexdigest()[:24]
     cache = D.folder(root) / "cache" / f"{did}__{cid}.json"
     try:
         hit = json.loads(cache.read_text())
@@ -90,8 +95,12 @@ def chart_rows(root, live, catalog: dict, did: str, cid: str, rng: tuple | None 
     if not r["passed"]:
         raise RuntimeError(f"the chart did not pass its checks: {r['reason']}")
     cols = r["columns"]
+    data = [dict(zip(cols, row)) for row in r["rows"]]
+    if (ch.get("group") or {}).get("by") == "time" and "group" in cols:
+        for d in data:
+            d["at"] = F.week_stamp(d["group"], tz) if d.get("group") else None
     out = {"dashboard": did, "chart": cid, "title": ch.get("title"), "kind": ch.get("kind"), "columns": cols,
-           "rows": r["rows"], "data": [dict(zip(cols, row)) for row in r["rows"]], "cached": False,
+           "rows": r["rows"], "data": data, "cached": False, "timezone": tz or "UTC",
            "as_of": dt.datetime.now().isoformat(timespec="seconds"), "range": list(rng) if rng else None,
            "checks": [{"id": c["id"], "passed": c["passed"]} for c in r["checks"]],
            "bytes_scanned": r["bytes_scanned"]}
