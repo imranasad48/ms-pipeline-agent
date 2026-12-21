@@ -179,9 +179,10 @@ def _storage_card(doc: dict, ws, eng: bool, busy: bool, fixed: bool) -> str:
 
 
 def _viz_card() -> str:
-    return U.card("Visualization", '<div class="box"><div class="line"><b>Not now</b></div><div class="sm-note">Connecting a '
-                  "dashboard tool such as Power BI is not available yet. When it is, it will read the ready-to-use tables.</div></div>",
-                  lead="Where your dashboards are made. Optional.", size="small", hid="setup-viz")
+    return U.card("Visualization", '<div class="box"><div class="line"><b>Grafana, on this computer</b></div><div class="sm-note">'
+                  "Dashboards are drawn in Grafana, which comes with the system: there is nothing to connect. You can ask "
+                  "for a dashboard once your tables load, here at the end of setup or under Dashboards whenever you like."
+                  "</div></div>", lead="Where your dashboards are shown.", size="small", hid="setup-viz")
 
 
 def _understood_card(doc: dict, eng: bool, busy: bool) -> str:
@@ -241,12 +242,17 @@ def _radio(name: str, value: str, label: str, on: bool, small: str = "") -> str:
             f'<span>{e(label)}{f"<small>{small}</small>" if small else ""}</span></label>')
 
 
+def _here_tz() -> str:
+    from ... import workspace as WS
+    return WS.local_timezone()
+
+
 def _check(name: str, label: str, on: bool, small: str = "") -> str:
     return (f'<label class="opt"><input type="checkbox" name="{e(name)}" value="1"{" checked" if on else ""} form="dec">'
             f'<span>{e(label)}{f"<small>{small}</small>" if small else ""}</span></label>')
 
 
-def _decisions(doc: dict, eng: bool) -> str:
+def _decisions(doc: dict, eng: bool, tz: str | None = None) -> str:
     d = {**D.defaults(), **(doc.get("decisions") or {})}
     sources, plan = doc["sources"], doc.get("plan") or {}
     dated = {k: s for k, s in sources.items() if (s.get("facts") or {}).get("cadence") not in (None, "static")}
@@ -284,9 +290,15 @@ def _decisions(doc: dict, eng: bool) -> str:
         alerts += _check(f'alert_{r["id"]}', r["name"], bool(d["alerts"].get(r["id"], True)),
                          e(f'On {t["name"]}. {D.limit_basis(a, t, sources)}')
                          + (f' <code class="mono">{e(r["kind"])} on {e(r["table"])}</code>' if eng else ""))
+    looked = bool(plan.get("planned_at"))          # the plan proposes them: until it is in, nothing was looked for yet
     c4 = U.card("Real-world problems to tell you about",
                 (f'<div class="opts">{alerts}</div>' if alerts else
-                 '<p class="empty">I found none in this data that I can suggest with a clear limit.</p>')
+                 '<p class="empty">I found none in this data that I can suggest with a clear limit.</p>'
+                 if looked and plan.get("ok") else
+                 '<p class="empty">I could not work these out this time; they come with the tables I propose.</p>'
+                 if looked else
+                 '<p class="empty" data-looking>I am still looking for these in your data; they appear here in a minute '
+                 'or two, with the tables I propose.</p>')
                 + '<p class="sm-note">Each is switched on once its table is built. Adding your own from here is not available yet.</p>',
                 lead="These are correct data about something that went wrong in the business. I never change them.", size="small")
     told = d["told"]
@@ -294,11 +306,13 @@ def _decisions(doc: dict, eng: bool) -> str:
                 + _check("told_at_once", "Email at once when something needs you", told["at_once"])
                 + _check("told_summary", "One summary every morning", told["summary"])
                 + f'</div><div class="fields"><label>The summary is sent at<input type="time" name="summary_time" form="dec" value="{e(told["summary_time"])}"></label></div>'
+                + (f'<p class="sm-note" data-timezone="{e(tz)}">Times are in {e(tz)}, this workspace\'s time zone'
+                   + (" (this computer's)" if tz == _here_tz() else "") + '. You can change it in Settings › People.</p>'
+                   if tz else "")
                 + f'<p class="sm-note">{e(D.NOT_YET["told"])}</p>', size="small")
     see = d.get("see") or D.defaults()["see"]
     sugg = D.see_suggestions(doc)
-    shown = doc.get("decisions") is not None and "see" in (doc.get("decisions") or {})
-    skip = bool(see.get("skip")) and shown and not see.get("request")
+    skip = bool(see.get("skip")) and not see.get("request")     # only when chosen: the default is not to skip (X4)
     picks = "".join(f'<label class="opt"><input type="checkbox" name="see_q" value="{e(q)}"'
                     f'{" checked" if q in (see.get("questions") or []) else ""} form="dec"><span>{e(q)}</span></label>' for q in sugg)
     c6 = U.card("What do you want to see from this data?",
@@ -380,7 +394,7 @@ def _will_build(doc: dict, eng: bool, busy: bool) -> str:
     return U.card("What I will build", body, size="small", hid="setup-plan")
 
 
-def _screen_b(doc: dict, eng: bool, busy: bool) -> str:
+def _screen_b(doc: dict, eng: bool, busy: bool, tz: str | None = None) -> str:
     plan = doc.get("plan") or {}
     kept = [t for t in plan.get("tables") or [] if t.get("kept")]
     go = ""
@@ -389,7 +403,7 @@ def _screen_b(doc: dict, eng: bool, busy: bool) -> str:
               "what passes is then loaded for real, and your decisions are set.</div>"
               '<button class="big" type="submit" form="dec" formaction="/setup/build">Build my pipelines</button>')
     return ('<form id="dec" method="post" action="/setup/decide"><input type="hidden" name="decisions" value="1"></form>'
-            f'<div class="setup b"><div class="decide">{_decisions(doc, eng)}</div>'
+            f'<div class="setup b"><div class="decide">{_decisions(doc, eng, tz)}</div>'
             f'<div class="will">{_will_build(doc, eng, busy)}{go}</div></div>')
 
 
@@ -464,7 +478,7 @@ def render(doc: dict, ws, eng: bool, flash: str = "", err: bool = False, has_pip
     if step <= S.PREVIEW:
         return _shell("A few decisions only you can make",
                       "I chose a sensible answer for each. Change any of them now or later.",
-                      _screen_b(doc, eng, busy), doc, eng, flash, err, busy, has_pipelines)
+                      _screen_b(doc, eng, busy, getattr(ws, "timezone", None)), doc, eng, flash, err, busy, has_pipelines)
     return _shell("Building your pipelines", "Each table is built and checked in the test area first, then loaded.",
                   _screen_build(doc, eng), doc, eng, flash, err, building, has_pipelines)
 

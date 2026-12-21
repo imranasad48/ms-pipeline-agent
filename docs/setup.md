@@ -58,7 +58,11 @@ everywhere); the build asks the generation agent not to declare one.
 
 ## Not available yet (said on the page in one line each)
 
-Dashboard tools such as Power BI; warehouses other than BigQuery and this computer; other
+Dashboards are drawn in Grafana, which comes with the system (nothing to connect); a person asks for one
+once the tables load.
+
+
+Warehouses other than BigQuery and this computer; other
 databases, cloud folders and web services as sources; monthly and quarterly files; keeping one copy
 of a repeated record, or loading a new column, without asking; adding your own alert from the setup
 page; messages other than email.

@@ -140,7 +140,24 @@ def people_section(w: M.World, eng: bool) -> str:
                   + f'<div class="bd"><p class="muted" style="margin:0 0 8px">Decisions are recorded under this name. '
                     f'It starts as the full name this computer knows you by.</p>{form}</div>',
                   foot="Inviting people is not available yet: there is no sign-in. Whoever opens these "
-                       "pages on this computer decides under this name.")
+                       "pages on this computer decides under this name.") + timezone_card(w)
+
+
+def timezone_card(w: M.World) -> str:
+    """The workspace's time zone (brief X4, 3.5): every time shown is in it; it can be changed here."""
+    from zoneinfo import available_timezones
+    from ... import workspace as WS
+    tz = w.ws.timezone if w.ws is not None else "UTC"
+    here = WS.local_timezone()
+    zones = sorted(available_timezones() | {"UTC"})
+    opts = "".join(f'<option value="{e(z)}"{" selected" if z == tz else ""}>{e(z)}</option>' for z in zones)
+    form = ('<form method="post" action="/settings/timezone" class="flow" style="gap:8px;flex-wrap:wrap">'
+            f'<label class="sel"><span class="k">Time zone</span><select name="timezone" id="tz-select">{opts}</select></label>'
+            '<button class="btn sm" type="submit">Change the time zone</button></form>')
+    return K.card("Time zone", f'<div class="bd" data-timezone="{e(tz)}"><p class="muted" style="margin:0 0 8px">'
+                  f'Every time these pages show is in <b>{e(tz)}</b>. It is also how the times of your files are read. '
+                  + (f"This computer is in {e(here)}." if here != tz else "This is this computer's time zone too.")
+                  + f'</p>{form}</div>', hid="timezone")
 
 
 def viz_section(w: M.World, eng: bool) -> str:

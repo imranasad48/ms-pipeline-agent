@@ -300,6 +300,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._notify_post(form)
             if self.path == "/settings/people":
                 return self._people_post(form)
+            if self.path == "/settings/timezone":
+                return self._timezone_post(form)
             if self.path == "/dashboards/ask" or re.fullmatch(r"/dashboards/[a-z0-9-]{1,60}/(accept|discard|remove|change)", self.path):
                 return self._dashboards_post(form)
             if self.path.startswith("/setup/"):
@@ -483,7 +485,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     cur = WS.load(paths.root)
                     data = folder / "data"
                     data.mkdir(parents=True, exist_ok=True)
-                    ws = WS.init(folder, data, name=slug, timezone=cur.timezone, user=cur.user,
+                    ws = WS.init(folder, data, name=slug, timezone=None, user=cur.user,     # this computer's zone
                                  extra={"setup": {"pending": True}})
                 except (Exception, SystemExit) as ex:                 # noqa: BLE001
                     return refuse(f"The workspace was not made: {ex}")
@@ -672,6 +674,23 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._redirect(str(ex), True, to="/dashboards")
             except Exception as ex:                                   # noqa: BLE001
                 return self._redirect(f"Not done: {type(ex).__name__}: {str(ex)[:200]}", True, to="/dashboards")
+
+        def _timezone_post(self, form: dict):
+            """The workspace's time zone (Settings > People, brief X4, 3.5): checked, written to
+            workspace.yaml, logged, and used at once by this service for every time it shows."""
+            from .. import notify_settings as NS
+            tz = (form.get("timezone") or [""])[0]
+            to = "/settings?s=people"
+            try:
+                out = NS.change_timezone(paths.root or Path(paths.manifests).parent, tz,
+                                         decision_record("dashboard", settings.actor))
+            except (NS.SettingError, OSError, ValueError) as ex:
+                return self._redirect(f"Not saved: {ex}", True, to=to)
+            if service is not None:
+                service.ws.cfg["timezone"] = out["value"]
+                service.ws.apply_timezone()
+            return self._redirect(out["said"] + " Airflow's schedules follow it after the next restart (pa down, then "
+                                  "pa up). The change is logged.", to=to)
 
         def _people_post(self, form: dict):
             """The owner's name (Settings > People, brief X3, 1.5): validated, written to workspace.yaml,

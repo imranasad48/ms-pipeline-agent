@@ -245,4 +245,20 @@ function setup(box){
 }
 function all(){Array.prototype.forEach.call(document.querySelectorAll('[data-zoom]'),setup)}
 if(document.readyState!=='loading')all();else document.addEventListener('DOMContentLoaded',all);
+
+// the setup's "What do you want to see?" (brief X4, 3.1): an answer and "Skip for now" exclude each
+// other. Ticking a question or typing unticks Skip; ticking Skip greys the answers. The server decides
+// the same way without this: an answer always wins over a skip.
+(function(){
+  var box=document.getElementById('setup-see'); if(!box) return;
+  var skip=q('input[name="see_skip"]',box), text=q('#see-text',box), picks=qa('input[name="see_q"]',box);
+  if(!skip) return;
+  function grey(){var on=skip.checked;box.classList.toggle('skipping',on);
+    picks.forEach(function(x){x.disabled=on});if(text)text.disabled=on}
+  function answered(){if(skip.checked){skip.checked=false;grey()}}
+  picks.forEach(function(x){x.addEventListener('change',function(){if(x.checked)answered()})});
+  if(text)text.addEventListener('input',function(){if(text.value.trim())answered()});
+  skip.addEventListener('change',grey);
+  grey();
+})();
 })();

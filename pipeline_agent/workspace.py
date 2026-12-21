@@ -363,16 +363,22 @@ def init(path, data_root, name: str | None = None, timezone: str | None = None,
 
 
 def _local_timezone() -> str:
-    """IANA name of this machine's timezone (macOS/Linux /etc/localtime link), else UTC."""
-    if os.environ.get("TZ"):
-        return os.environ["TZ"]
+    """IANA name of THIS COMPUTER's timezone (the /etc/localtime link of macOS and Linux), else TZ,
+    else UTC. The link comes first: a running service sets TZ to its own workspace's zone
+    (apply_timezone), and a workspace added from it must not take that zone (brief X4, 3.5)."""
     try:
         target = os.path.realpath("/etc/localtime")
         if "zoneinfo/" in target:
             return target.split("zoneinfo/", 1)[1]
     except OSError:
         pass
+    if os.environ.get("TZ"):
+        return os.environ["TZ"]
     return "UTC"
+
+
+def local_timezone() -> str:
+    return _local_timezone()
 
 
 def full_name() -> str:

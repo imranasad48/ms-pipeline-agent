@@ -261,3 +261,42 @@ def change_owner(root, name: str, decided: dict) -> dict:
                             "setting": "user", "before": before, "after": v, "change": said},
                            ensure_ascii=False, default=str) + "\n")
     return {"key": "user", "value": v, "before": before, "said": said}
+
+
+def change_timezone(root, tz: str, decided: dict) -> dict:
+    """Set workspace.yaml ``timezone`` (brief X4, 3.5): an IANA zone name, checked; written in place
+    (that one line), read back, logged. Every time shown to a person is in this zone."""
+    from zoneinfo import ZoneInfo, available_timezones
+    v = str(tz or "").strip()
+    if v not in available_timezones() and v != "UTC":
+        raise SettingError(f"{v or 'nothing'} is not a time zone this computer knows (e.g. Asia/Karachi, Europe/Berlin)")
+    ZoneInfo(v)
+    f = Path(root) / FILE
+    text = f.read_text()
+    old = yaml.safe_load(text) or {}
+    before = old.get("timezone")
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    i = next((k for k, ln in enumerate(lines) if re.match(r"timezone:(\s|$)", ln)), None)
+    if i is None:
+        lines.append(f"timezone: {v}\n")
+    else:
+        note = re.search(r"\s+#.*$", lines[i].rstrip("\n"))
+        lines[i] = f"timezone: {v}{note.group(0) if note else ''}\n"
+    out = "".join(lines)
+    want = json.loads(json.dumps(old, default=str))
+    want["timezone"] = v
+    if json.loads(json.dumps(yaml.safe_load(out) or {}, default=str)) != want:
+        raise SettingError("workspace.yaml could not be changed safely; nothing was written")
+    from . import workspace as W
+    W.write_settings(root, out)
+    said = f"Times are now shown in {v}."
+    log = log_file(root)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a") as h:
+        h.write(json.dumps({"at": decided.get("decided_at") or dt.datetime.now().isoformat(timespec="seconds"),
+                            "by": decided.get("decided_by", "unknown"), "via": decided.get("decided_via", "unknown"),
+                            "setting": "timezone", "before": before, "after": v, "change": said},
+                           ensure_ascii=False, default=str) + "\n")
+    return {"key": "timezone", "value": v, "before": before, "said": said}

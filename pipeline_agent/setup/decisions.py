@@ -54,7 +54,7 @@ def defaults() -> dict:
     return {"late": {"choice": "1h", "per_source": {}},
             "twice": T.default_for(TWICE_KINDS[0]), "new_column": T.default_for(NEW_COLUMN_KIND),
             "alerts": {}, "told": {"at_once": True, "summary": True, "summary_time": D.DEFAULT_TIME},
-            "see": {"skip": True, "questions": [], "text": "", "request": ""}}
+            "see": {"skip": False, "questions": [], "text": "", "request": ""}}
 
 
 # ------------------------------------------------------------------ what to see (brief X3, stage 4)
@@ -83,46 +83,67 @@ def see_suggestions(doc: dict, n: int = 6) -> list:
             u = s.get("understanding") or {}
             if u.get("name"):
                 things.append((u["name"], [(c.get("name") or k, c.get("meaning") or "") for k, c in (u.get("columns") or {}).items()]))
+    from ..dashboards import questions as Q
     out = []
     for name, cols in things:
-        what = name.lower()
         dates = [c for c, m in cols if _has(c, DATE_WORDS) or _has(m, ("the day", "the date", "the time", "when"))]
         amounts = [c for c, m in cols if _has(c, AMOUNT_WORDS) or _has(m, AMOUNT_WORDS)]
         kinds = [c for c, m in cols if _has(c, KIND_WORDS)]
         if dates:
-            out.append(f"How many {what} are there each week?")
+            out.append(Q.per_week(name))
         if amounts:
-            out.append(f"What is the total {amounts[0].lower()} of {what}" + (", month by month?" if dates else "?"))
+            out.append(Q.total_of(amounts[0], name, bool(dates)))
         if kinds:
-            out.append(f"Which {kinds[0].lower()} has the most {what}?")
+            out.append(Q.most_often(kinds[0], name))
     for name, _ in things:                                   # at least three
         if len(out) >= 3:
             break
-        out.append(f"How many {name.lower()} are there?")
-    seen, uniq = set(), []
-    for q in out:
-        if q not in seen:
-            seen.add(q)
-            uniq.append(q)
-    return uniq[:n]
+        out.append(Q.how_many(name))
+    return Q.unique(out)[:n]
 
 
 def clean_see(given: dict) -> tuple[dict, list]:
-    """What the person wants to see, checked: ticked questions and their own words, or "Skip for now"."""
+    """What the person wants to see, checked (brief X4, 3.1): ticked questions and their own words, or
+    "Skip for now". An answer always wins over a skip flag (a page without its script may send both);
+    neither is a problem, said in one plain line. What the form sent is kept by ``see_sent``."""
     from ..dashboards import agent as DA
     g = given.get("see") or {}
-    if not g.get("shown") or g.get("skip"):
-        return {"skip": True, "questions": [], "text": "", "request": ""}, []
     picked = [" ".join(str(q).split())[:200] for q in g.get("questions") or [] if str(q).strip()][:6]
     text = " ".join(str(g.get("text") or "").split())
+    skipped = {"skip": True, "questions": [], "text": "", "request": ""}
+    if not g.get("shown"):                                  # a form without the question (an older page)
+        return skipped, []
     request = " ".join(picked + ([text] if text else []))
     if not request:
-        return {"skip": True, "questions": [], "text": "", "request": ""}, [
-            "Say what you want to see from this data, or choose Skip for now."]
+        if g.get("skip"):
+            return skipped, []
+        return defaults()["see"], ["Say what you want to see from this data, or choose Skip for now."]
     why = DA.check_request(request)
     if why:
-        return {"skip": True, "questions": [], "text": "", "request": ""}, [f"What you want to see: {why}"]
+        return defaults()["see"], [f"What you want to see: {why}"]
     return {"skip": False, "questions": picked, "text": text, "request": request}, []
+
+
+def see_sent(given: dict) -> dict:
+    """Exactly what the form sent for "What do you want to see?" (questions ticked, own words, Skip)."""
+    g = given.get("see") or {}
+    return {"questions": [" ".join(str(q).split())[:200] for q in g.get("questions") or [] if str(q).strip()][:6],
+            "text": " ".join(str(g.get("text") or "").split()), "skip": bool(g.get("skip"))}
+
+
+def see_in_words(sent: dict, see: dict) -> str:
+    """What the form sent, in words, for the setup record, and what was kept of it."""
+    parts = []
+    if sent.get("questions"):
+        parts.append("ticked " + "; ".join(f"“{q}”" for q in sent["questions"]))
+    if sent.get("text"):
+        parts.append(f"own words “{sent['text']}”")
+    if not parts:
+        parts.append("no question ticked and no words of your own")
+    parts.append("Skip for now " + ("ticked" if sent.get("skip") else "not ticked"))
+    kept = ("skipped for now" if see.get("skip") else
+            "your answer was kept" + (" (an answer always wins over Skip)" if sent.get("skip") else ""))
+    return "Sent: " + ", ".join(parts) + ". Kept: " + kept + "."
 
 
 def clean(given: dict, sources: dict, alerts: list) -> tuple[dict, list]:

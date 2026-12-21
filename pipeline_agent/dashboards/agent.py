@@ -381,6 +381,7 @@ def republish_all(root) -> int:
 def suggestions(catalog: dict, n: int = 5) -> list:
     """Questions a person might ask, written from this workspace's own tables (no AI): plain words
     from the tables' friendly names and their time and number columns."""
+    from . import questions as Q
     out = []
     tables = sorted(catalog.get("tables", {}).items(), key=lambda kv: -(kv[1].get("rows") or 0))
     for t, info in tables:
@@ -390,16 +391,11 @@ def suggestions(catalog: dict, n: int = 5) -> list:
         nums = [v["name"] for c, v in cols.items() if v["kind"] == "number"]
         texts = [v["name"] for c, v in cols.items() if v["kind"] == "text" and not c.endswith(("_id", "_ref", "id"))]
         if times:
-            out.append(f"How many {name.lower()} are there each week?")
+            out.append(Q.per_week(name))
         if nums:
-            out.append(f"What is the average {nums[0].lower()} in {name.lower()}, and how does it change over time?")
+            out.append(Q.average_of(nums[0], name))
         if texts:
-            out.append(f"Which {texts[0].lower()} has the most {name.lower()}?")
+            out.append(Q.most_often(texts[0], name))
         if len(out) >= n * 2:
             break
-    seen, uniq = set(), []
-    for q in out:
-        if q not in seen:
-            seen.add(q)
-            uniq.append(q)
-    return uniq[:n]
+    return Q.unique(out)[:n]

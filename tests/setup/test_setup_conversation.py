@@ -75,7 +75,8 @@ def test_a_workspace_with_no_pipelines_opens_on_the_setup_conversation(fresh):
     assert "Connect where it lives, describe it in your own words, and check that I understood it." in text
     # what can be read and on what schedules, said plainly; what the system lacks, said in one line
     assert "CSV" in text and "Excel" in text and "every hour, every day or every week" in text
-    assert "Power BI is not available yet" in text and "More warehouses will be added here." in text
+    assert "Dashboards are drawn in Grafana, which comes with the system" in text and "Power BI" not in html  # X4, 3.2
+    assert "More warehouses will be added here." in text
     assert "Other databases, cloud folders and web services are not available yet." in text
     # the six sources of the folder, by what they are; nothing understood yet, nothing to continue to
     assert "6 sources found" in text and "Excel workbooks" in text
