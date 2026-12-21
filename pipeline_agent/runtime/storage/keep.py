@@ -12,6 +12,8 @@ from the sources). The request and the return of the table are written to the st
 """
 from __future__ import annotations
 
+from ...dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 import time
@@ -86,7 +88,7 @@ def tick(ws, airflow=None, log=None, held=None, now: float | None = None) -> dic
             tables[table] = {"pipeline_id": pid, "rows": s.get("rows"), "days_left": left}
             if table in old:
                 was = old[table]
-                store.note(table, "rebuilt", f"the table is back with {s.get('rows') or 0:,} row(s), loaded again from "
+                store.note(table, "rebuilt", f"the table is back with {_count(s.get('rows') or 0, 'row')}, loaded again from "
                            f"the sources by pipeline {pid}" + (f" (run {was['run_id']})" if was.get("run_id") else ""))
                 log(f"storage: {table} is back ({s.get('rows')} rows)")
             continue

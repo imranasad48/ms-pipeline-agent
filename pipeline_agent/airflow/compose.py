@@ -20,6 +20,8 @@ different copy than detection; detection in the container could not find the war
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import json
 import re
 import shutil
@@ -286,7 +288,7 @@ def up(ws, log=print) -> bool:
             time.sleep(3)
         g = GF.state(ws)
         log(f"grafana: {'up' if g['up'] else 'NOT answering yet'}  {g['url']}  (no sign-in: anyone on this computer "
-            f"can open it)  {g['dashboards']} dashboard(s)")
+            f"can open it)  {_count(g['dashboards'], 'dashboard')}")
     return True
 
 

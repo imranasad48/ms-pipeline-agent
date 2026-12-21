@@ -41,6 +41,8 @@ differs from the same table in live.
 """
 from __future__ import annotations
 
+from ...dashboard.ui.words import count as _count, counted as _counted
+
 import re
 from pathlib import Path
 
@@ -392,7 +394,7 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
     if lv is None:
         return {"test_rows": len(t[1]), "live_rows": None, "columns_added": tcols, "columns_removed": [],
                 "added": len(t[1]), "removed": 0, "changed": 0, "same": 0, "identical": False,
-                "text": f"In the test area {table} has {len(t[1]):,} row(s) and {len(tcols)} column(s). "
+                "text": f"In the test area {table} has {_count(len(t[1]), 'row')} and {len(tcols)} column(s). "
                         "There is no such table in live yet: approving creates it."}
     lcols = [c for c in lv[0] if c not in ignore]
     added_cols = [c for c in tcols if c not in lcols]
@@ -412,7 +414,7 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
         changed = sum((tk & lk).values())
     added, removed = sum(only_t.values()) - changed, sum(only_l.values()) - changed
     identical = not (added or removed or changed or added_cols or removed_cols)
-    bits = [f"In the test area {table} has {len(t[1]):,} row(s); live has {len(lv[1]):,}."]
+    bits = [f"In the test area {table} has {_count(len(t[1]), 'row')}; live has {len(lv[1]):,}."]
     if identical:
         bits.append("The two hold exactly the same rows and columns.")
     else:
@@ -421,11 +423,11 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
         if removed_cols:
             bits.append(f"Column(s) only in live: {', '.join(removed_cols)}.")
         over = "Compared on the columns both have: " if (added_cols or removed_cols) else ""
-        parts = [f"{added:,} row(s) are in the test table and not in live", f"{removed:,} row(s) are in live and "
+        parts = [f"{_counted(added, 'row', 'is', 'are')} in the test table and not in live", f"{_counted(removed, 'row', 'is', 'are')} in live and "
                  "not in the test table"]
         if key:
-            parts.append(f"{changed:,} row(s) have the same {', '.join(key)} with other values")
-        bits.append(over + "; ".join(parts) + f"; {same:,} row(s) are the same.")
+            parts.append(f"{_counted(changed, 'row', 'has', 'have')} the same {', '.join(key)} with other values")
+        bits.append(over + "; ".join(parts) + f"; {_counted(same, 'row', 'is', 'are')} the same.")
         if not key:
             bits.append("No column names a row here, so a changed row counts as one removed and one added.")
     return {"test_rows": len(t[1]), "live_rows": len(lv[1]), "columns_added": added_cols,

@@ -81,7 +81,13 @@ def cadence(c) -> str:
 
 
 def count(n: int, one: str, many: str | None = None) -> str:
+    """THE way a count is said with its noun: "1 row", "3,758 rows" (brief X4, 4.5)."""
     return f"{n:,} {one if n == 1 else (many or one + 's')}"
+
+
+def counted(n: int, one: str, verb_one: str, verb_many: str, many: str | None = None) -> str:
+    """A count with its noun and a verb that agrees: "1 row is", "4 rows are"."""
+    return f"{count(n, one, many)} {verb_one if n == 1 else verb_many}"
 
 
 def parse_time(ts) -> dt.datetime | None:
@@ -107,10 +113,10 @@ def ago(ts, now: dt.datetime) -> str:
     if s < 90:
         return "a moment ago"
     if s < 3600 * 1.5:
-        return f"{round(s / 60):.0f} minutes ago"
+        return count(round(s / 60), "minute") + " ago"
     if s < 86400 * 1.5:
-        return f"{round(s / 3600):.0f} hours ago"
-    return f"{round(s / 86400):.0f} days ago"
+        return count(round(s / 3600), "hour") + " ago"
+    return count(round(s / 86400), "day") + " ago"
 
 
 def day_word(d: dt.date, today: dt.date) -> str:

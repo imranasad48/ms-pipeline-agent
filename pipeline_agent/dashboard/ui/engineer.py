@@ -754,7 +754,7 @@ PAGES = {"/overview": overview, "/pipelines": pipelines, "/incidents": incidents
 # ------------------------------------------------------------------ New pipeline (D21): three steps, one form
 def _src_sub(s: dict) -> str:
     if s["kind"] == "table":
-        return f'SQLite table · {s["columns"]} columns'
+        return f'SQLite table · {W.count(s["columns"], "column")}'
     rng = s.get("date_range") or []
     days = ""
     if rng:

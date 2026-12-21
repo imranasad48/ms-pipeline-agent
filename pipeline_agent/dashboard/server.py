@@ -33,6 +33,8 @@ ever waits for the airflow CLI.
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import http.server
 import json
 from pathlib import Path
@@ -593,8 +595,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     if service is not None:
                         service.business_tick(force=True)
                     return self._redirect(
-                        f"Saved rule “{out['rule']['name']}”. In the data loaded now it matches {out['rows']:,} row(s) "
-                        f"in {out['groups']:,} alert(s); those are listed as already in the data. Logged with your name.",
+                        f"Saved rule “{out['rule']['name']}”. In the data loaded now it matches {_count(out['rows'], 'row')} "
+                        f"in {_count(out['groups'], 'alert')}; those are listed as already in the data. Logged with your name.",
                         to="/business")
                 if self.path == "/business/remove":
                     B.remove_rule(root, f("id"), decided)
@@ -606,7 +608,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 if not ticked and not f("rule_id"):
                     return self._redirect("Tick at least one alert to close.", True, to="/business")
                 n = service.close_business_alerts(ticked, f("rule_id"), f("note"), "dashboard")
-                return self._redirect(f"{n} business alert(s) closed. Recorded with your name.", to="/business")
+                return self._redirect(f"{_count(n, 'business alert')} closed. Recorded with your name.", to="/business")
             except (B.RuleError, ValueError, SystemExit) as ex:
                 return self._redirect(f"Not saved: {ex}", True, to="/business")
 

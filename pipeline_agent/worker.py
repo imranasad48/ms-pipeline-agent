@@ -20,6 +20,8 @@ pipeline (its dedupe key), so an occurrence never gets a second proposal or aler
 """
 from __future__ import annotations
 
+from .dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 import os
@@ -311,7 +313,7 @@ class Worker:
         run = self._run_record(pid, run_id)
         if run and (run.get("status") != "succeeded" or run.get("checks_failed")):
             self._verify_failed(job, proposal, f"Airflow run {run_id} ended {run.get('status')} with "
-                                                  f"{run.get('checks_failed')} failing check(s)")
+                                                  f"{_count(int(run.get('checks_failed') or 0), 'failing check')}")
             return
         units = {(s, per) for s, per in p.get("units") or []}
         result = self.detect_fn(units)
@@ -330,7 +332,7 @@ class Worker:
                   f"{run['checks_total']} validation checks passed" if run else "the run succeeded")
         proven = self._proven(proposal, pid)
         self.life.verify_finished(job, True, f"Airflow run {run_id} succeeded ({checks}); "
-                                  f"{len(units)} source period(s) re-evaluated with nothing new"
+                                  f"{_count(len(units), 'source period')} re-evaluated with nothing new"
                                   + (f"; {proven}" if proven else ""))
 
     def _verify_failed(self, job: dict, proposal: str | None, why: str) -> None:

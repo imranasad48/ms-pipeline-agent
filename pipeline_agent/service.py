@@ -697,7 +697,12 @@ class Service:
             for f in found:                               # a failed load says why, from the run record
                 if f["check_id"] == "run_health.airflow_run_failed":
                     from .runtime import metadata as RM
-                    words = RM.failure_words(self.ws.warehouse, m.pipeline_id, f["observed"].get("run_id"))
+                    words = RM.failure_words(self.ws.warehouse, m.pipeline_id, f["observed"].get("run_id"),
+                                             log=lambda t: self.log("airflow-poller: " + t))
+                    # brief X4, 4.2: each poll replaces the finding's evidence; when the record cannot be read
+                    # this time, the reason recorded before for the SAME run is kept instead of being erased
+                    words = words or self.life.recorded_text(m.pipeline_id, f["source_id"], f["check_id"],
+                                                             f.get("fingerprint") or "")
                     if words:
                         f["observed"]["text"] = words
             self.life.apply_run_health(m.pipeline_id, found,

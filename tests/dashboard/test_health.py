@@ -108,10 +108,10 @@ def test_ingestion_shows_arrivals_schedule_volume_runs_and_what_is_missing_or_he
     s.detect()
     HD.clear_cache()
     html = _page(paths, "/health/ingestion")
-    assert re.search(r"1 of \d+ sources have a late, missing or incomplete file", html) and "c-critical" in html
+    assert re.search(r"1 of \d+ sources has a late, missing or incomplete file", html) and "c-critical" in html
     assert "Loads held now" in html and "freshness.missing_file" in html and ">H<" in html
     files = _page(paths, "/health/files", state="missing")
-    assert "1 file(s) missing" in files and s.rides().name in files
+    assert "1 file missing" in files and s.rides().name in files
     s.af.trigger("trips", "held")
     HD.clear_cache()
     assert ">held<" in _page(paths, "/health/runs", status="held")
@@ -193,7 +193,7 @@ def test_storage_shows_tables_schema_growth_quarantine_and_starts_recording_tabl
     html = _page(paths, "/health/storage")
     assert "impossible_minutes" in html and "/health/quarantine?pipeline=trips&amp;rule=impossible_minutes" in html
     behind = _page(paths, "/health/quarantine", pipeline="trips", rule="impossible_minutes")
-    assert "1 row(s) set aside" in behind and rows[0]["ride_ref"] in behind
+    assert "1 row set aside" in behind and rows[0]["ride_ref"] in behind
     st = HD.storage(paths, HD.scope_of(paths, {}))
     assert len(st["growth"]["trips"]) == 2 and len(st["states"]) == 2
 
@@ -215,7 +215,7 @@ def test_quality_shows_checks_incidents_healing_and_coverage(system):
     d = HD.quality(paths, HD.scope_of(paths, {}))
     assert d["checks"]["failed"] >= 1 and d["checks"]["rate"] < 100 and len(d["active"]) >= 1
     behind = _page(paths, "/health/checks", pipeline="trips", check="minutes_not_negative", failed="1")
-    assert "1 check result(s)" in behind and ">fail<" in behind
+    assert "1 check result" in behind and ">fail<" in behind
     listed = _page(paths, "/health/incidents", state="open", family=d["active"][0]["check_family"])
     assert d["active"][0]["incident_id"] in listed
     assert d["active"][0]["incident_id"] not in _page(paths, "/health/incidents", family="no_such_family")

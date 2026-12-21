@@ -15,6 +15,8 @@ the dashboard's palette.
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import math
 from html import escape as e
 
@@ -238,7 +240,7 @@ def sparkline(values: list, *, width: int = 110, height: int = 22, cls: str = "c
         pts = " ".join(f"{3 + (width - 6) * i / (len(vals) - 1):.1f},{fy(v):.1f}" for i, v in enumerate(vals))
         inner = (f'<polyline class="ln {e(cls)}" points="{pts}"/>'
                  f'<circle class="pt {e(cls)}" cx="{width - 3}" cy="{fy(vals[-1]):.1f}" r="2"/>')
-    tip = f"{len(vals)} point(s): {fmt_num(vals[0])} to {fmt_num(vals[-1])} (min {fmt_num(lo)}, max {fmt_num(hi)})"
+    tip = f"{_count(len(vals), 'point')}: {fmt_num(vals[0])} to {fmt_num(vals[-1])} (min {fmt_num(lo)}, max {fmt_num(hi)})"
     return (f'<svg class="spark" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
             f'aria-label="{e(tip)}"><title>{e(tip)}</title>{inner}</svg>')
 

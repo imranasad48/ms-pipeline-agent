@@ -32,6 +32,8 @@ line) and every change is logged with who made it (``names.log.jsonl`` beside th
 """
 from __future__ import annotations
 
+from .dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 import re
@@ -331,8 +333,8 @@ def save(contracts_dir, doc: dict, decided: dict, what: str = "") -> Names:
     n = counts(doc)
     rec = {"at": decided.get("decided_at") or dt.datetime.now().isoformat(timespec="seconds"),
            "by": decided.get("decided_by") or "", "via": decided.get("decided_via") or "",
-           "change": what or (f"names and meanings saved: {n['sources']} source(s), {n['tables']} table(s), "
-                              f"{n['columns']} column(s)"),
+           "change": what or (f"names and meanings saved: {_count(n['sources'], 'source')}, {_count(n['tables'], 'table')}, "
+                              f"{_count(n['columns'], 'column')}"),
            "changed": changed(before, doc)}
     with open(log_file(contracts_dir), "a") as fh:
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")

@@ -483,7 +483,7 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
 .pop .it-form{margin:0} .pop button.it{width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
 .ws-av{width:26px;height:26px;border-radius:7px;background:var(--ink);color:var(--surface);display:grid;place-items:center;font-weight:650;font-size:11px;flex:none}
 .ws-av.off{background:var(--surface-3);color:var(--ink-2)}
-.ws .sub{white-space:normal}                 /* F9: the workspace line wraps rather than being cut off */
+.ws .nm,.ws .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}   /* X4, 4.6: at most two lines (name, then storage); the whole of both is in the button's title */
 
 /* F9: the older technical tables (layout.table) become one card per row on a phone, like the kit's */
 @media (max-width:900px){

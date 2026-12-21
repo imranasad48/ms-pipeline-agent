@@ -44,7 +44,7 @@ def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | 
     period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
     return {"proposal": r, "incident": inc, "pipeline_id": pid, "table": table, "contain": contain, "pending": pending,
             "files": files, "redefined": red, "need": redefined_names(red), "records": rec,
-            "seen": P.seen(inc), "found_in": w.where(inc), "period": period, "seen_when": seen_line(inc, w.now),
+            "seen": P.seen(inc, w.names), "found_in": w.where(inc), "period": period, "seen_when": seen_line(inc, w.now),
             "purpose": C.purpose(inc, contain, pending, table), "changes": C.parts(files, table),
             "rewrites": C.rewritten(red, table, w.source_name, desc),
             "tested": C.tested(rec["validation"], rec["trial"], w.source_name, desc, rec["full_load_failed"]),
@@ -74,7 +74,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
         return "".join(f'<p{f" class={cls}" if cls else ""}>{e(x)}</p>' for x in lines)
 
     period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
-    seen = U.card("What was seen", f"<p>{e(P.seen(inc))}</p>"
+    seen = U.card("What was seen", f"<p>{e(P.seen(inc, w.names))}</p>"
                   + f'<p class="sm-note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ". "
                   + e(seen_line(inc, w.now)) + "</p>"
                   + U.for_engineers(f'<p>The agent\'s diagnosis, as written:</p><div class="md">{_md(r.get("diagnosis"))}</div>'
@@ -181,10 +181,13 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
     why, effect = P.handled(inc) if quiet and inc.get("status") == "resolved" else ("", "")
     fail = P.load_failure(inc, w.where(inc))
     period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
-    facts = [("What happened" if fail else "What was seen", fail["what"] if fail else P.seen(inc)),
+    facts = [("What happened" if fail else "What was seen", fail["what"] if fail else P.seen(inc, w.names)),
              ("Where", w.where(inc) + (f", {period}" if period else "")),
              ("Where it stands", "closed: a later load succeeded" if fail and inc.get("status") == "resolved"
-              and inc.get("resolution") == "condition_gone" else P.state(inc))]
+              and inc.get("resolution") == "condition_gone" else w.finding_state(inc)["word"])]
+    rel_said, rel_at = w.related_sentence(inc)
+    if fail and rel_said:                       # the reason is an open finding: said once, with a link (X4, 4.2)
+        facts.insert(1, ("Why", rel_said))
     if fail:
         facts.append(("What it means for the data", fail["means"]))
     if why:
@@ -206,9 +209,10 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
     recs = _triage(w.paths, iid)
     if recs:
         cmp_ = recs[0].get("comparison") or {}
-        tri = U.card("The check the system ran", f'<p>{e(W.scrub(recs[0].get("why") or ""))}</p>'
-                     + (f'<p class="sm-note">Loaded as delivered: {cmp_.get("rows_a")} rows. With what was seen taken out: '
-                        f'{cmp_.get("rows_b")} rows. The two tables are {"identical" if cmp_.get("equal") else "different"}.</p>'
+        tri = U.card("The check the system ran", f'<p>{e(P.triage_words(recs[0]))}</p>'
+                     + U.for_engineers(f'<p>{e(str(recs[0].get("why") or ""))}</p>', eng)
+                     + (f'<p class="sm-note">Loaded as delivered: {W.count(cmp_.get("rows_a") or 0, "row")}. With what was seen taken out: '
+                        f'{W.count(cmp_.get("rows_b") or 0, "row")}. The two tables are {"identical" if cmp_.get("equal") else "different"}.</p>'
                         if cmp_ else ""))
     ev = F.evidence(inc)
     # a real file has a name with an ending; the system's own markers for "a load" or "a table" are not files
@@ -237,7 +241,12 @@ def render_evidence(w: M.World, iid: str, eng: bool) -> str | None:
     own = re.sub(r'^<div class="acts">|</div>$', "", need_actions(need, back)) if need else ""
     own = re.sub(r'<a class="btn" href="/evidence/[^"]*">See the evidence</a>', "", own)
     acts = own + person_actions(w, inc, back, need)
-    todo = U.card("What happens next", f'<p>{e(P.goes_away(inc))}</p>'
+    if rel_at and rel_at not in acts:
+        acts = f'<a class="btn" href="{e(rel_at)}" data-related>See what caused it</a>' + acts
+    fs = w.finding_state(inc)                 # the one definition Home uses (brief X4, 4.1)
+    if fs["review"] and f'/review/{quote(fs["review"])}' not in acts:
+        acts = f'<a class="btn primary" href="/review/{quote(fs["review"])}">See the review</a>' + acts
+    todo = U.card("What happens next", f'<p>{e(fs["next"])}</p>'
                   + (f'<div class="acts">{acts}</div>' if acts else ""))
     body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}. {seen_line(inc, w.now)}") + summary + todo + tri + evidence + history
             + engineer)

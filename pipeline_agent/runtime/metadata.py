@@ -256,14 +256,17 @@ def quarantine_rows(db: Path, pid: str, limit: int | None = None) -> list:
     return st.read(q, timeout_s=10)
 
 
-def failure_words(db, pid: str, run_id: str | None) -> str:
+def failure_words(db, pid: str, run_id: str | None, log=None) -> str:
     """Why a run failed, for a person: where it stopped and which checks failed, from the run
-    record ('' when the record has no failed run of that id)."""
+    record ('' when the record has no failed run of that id, or cannot be read now: ``log`` is
+    then told why, brief X4, 4.2; the caller keeps what it recorded before)."""
     try:
         run = latest_run(db, pid)
         if run and run_id and run.get("run_id") != run_id:
             run = run_of(db, pid, run_id)                 # a failed run another run has followed already
-    except Exception:                                     # noqa: BLE001  (the record cannot be read: say nothing)
+    except Exception as ex:                               # noqa: BLE001  (the record cannot be read now)
+        if log:
+            log(f"run record of {pid} could not be read for run {run_id}: {type(ex).__name__}: {str(ex)[:200]}")
         return ""
     if not run or run.get("status") != "failed" or (run_id and run.get("run_id") != run_id):
         return ""

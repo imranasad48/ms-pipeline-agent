@@ -192,7 +192,8 @@ def ago(t: dt.datetime | None, now: dt.datetime | None = None) -> str:
     if s < 90:
         return "a moment ago"
     if s < 3600:
-        return f"{int(s // 60)} minutes ago"
+        from . import words as W_
+        return W_.count(int(s // 60), "minute") + " ago"
     if s < 86400:
         n = int(s // 3600)
         return f"{n} hour{'s' if n != 1 else ''} ago"
@@ -223,7 +224,7 @@ def _switcher(ctx: Ctx) -> str:
            '<div style="font-weight:550">Add workspace</div></a>'
            '<div class="faint" style="font-size:12px;padding:4px 10px 8px">One workspace runs at a time on this computer. '
            'Switching takes about a minute.</div></div>')
-    button = (f'<button class="ws" type="button" data-switch aria-haspopup="menu"><span class="av">{e(initials(ctx.name))}</span>'
+    button = (f'<button class="ws" type="button" data-switch aria-haspopup="menu" title="{e(ctx.name)}: {e(sub)}"><span class="av">{e(initials(ctx.name))}</span>'
               f'<span><div class="nm">{e(ctx.name)}</div><div class="sub">{e(sub)}</div></span>{icon("updown")}</button>')
     return button, pop
 

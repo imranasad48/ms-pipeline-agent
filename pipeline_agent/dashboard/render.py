@@ -8,6 +8,8 @@ content in place every 30 s -- never while a form field is focused or holds text
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import datetime as dt
 from html import escape as e
 
@@ -68,7 +70,7 @@ def redefined_card(red: dict) -> str:
                    f'<td><pre class="def">{e(str(bf))}</pre></td><td><pre class="def">{e(str(af))}</pre></td></tr>'
                    for n, ch, bf, af in rows)
     return ('<div class="redefined"><h3>This proposal changes check definitions</h3>'
-            f'<p><b>{len(rows)} definition(s) are different after this fix.</b> A check the fix redefined is '
+            f'<p><b>{_count(len(rows), 'definition')} are different after this fix.</b> A check the fix redefined is '
             'never counted as evidence that the fix works. Read each change: approving asks you to confirm '
             'each of them by name.</p>'
             '<table><thead><tr><th>check</th><th>before</th><th>after</th></tr></thead><tbody>'
@@ -110,7 +112,7 @@ def _ready_card(r: dict, live: bool, generating: dict | None = None) -> str:
                 '<code>dashboard</code> and the time.</p>'
                 f'<form method="post" action="/approve"><input type="hidden" name="proposal_id" value="{pid}">'
                 '<input type="hidden" name="confirm" value="apply">'
-                + ((f'<p class="warn"><b>Second confirmation.</b> This proposal redefines {len(need)} check(s). '
+                + ((f'<p class="warn"><b>Second confirmation.</b> This proposal redefines {_count(len(need), 'check')}. '
                     'Tick each one to confirm you have read its definition before and after:</p>'
                     + "".join(f'<label class="confirm-check"><input type="checkbox" name="confirm_check" '
                               f'value="{e(n)}" required> <code>{e(n)}</code></label>' for n in need)) if need else "")

@@ -5,6 +5,8 @@ the log stays pinned to the bottom unless the user has scrolled up. No browser d
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 import re
@@ -72,7 +74,7 @@ def _source_rows(catalog: list[dict], selected: set, links: Links) -> list[list]
                   f'{" data-covered=" + chr(34) + e(", ".join(s["covered_by"])) + chr(34) if s["covered_by"] else ""}'
                   f'{" checked" if s["key"] in selected else ""} aria-label="{e(s["key"])}">')
         if s["kind"] == "table":
-            what, size, rng = "SQLite table", f'{s["columns"]} columns', ""
+            what, size, rng = "SQLite table", _count(s["columns"], "column"), ""
         else:
             what = "files"
             size = f'{s["count"]:,} file' + ("s" if s["count"] != 1 else "")
@@ -188,8 +190,8 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
         c = job.get("conversion") or {}
         out.append(f'<section class="card notice"><b>Pipeline {e(job["pipeline_id"])} was rewritten as a dbt '
                    f'pipeline, and nothing has changed yet.</b> In the test area it built '
-                   f'{c.get("rows") or 0:,} row(s): exactly {e(str(c.get("compared_with") or "the existing table"))} '
-                   f'(the same columns, types and rows), and every one of the {c.get("checks") or 0} check(s) of the '
+                   f'{_count(c.get("rows") or 0, 'row')}: exactly {e(str(c.get("compared_with") or "the existing table"))} '
+                   f'(the same columns, types and rows), and every one of the {_count(c.get("checks") or 0, 'check')} of the '
                    f'Python pipeline ran and passed. The Python pipeline keeps loading until a person approves the '
                    f'switch: <code>pa pipelines convert {e(job["pipeline_id"])} --approve {e(job["job_id"])}</code>'
                    '</section>')
@@ -200,7 +202,7 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
                 else f'<b>DAG {e(job["pipeline_id"])} is enabled.</b> ')
         out.append(f'<section class="card notice">{what}'
                    f'Airflow run <code>{e(job.get("airflow_run_id") or "")}</code> succeeded and the table '
-                   f'<code>{tbl}</code> now has {job.get("rows_loaded") or 0:,} rows. '
+                   f'<code>{tbl}</code> now has {_count(job.get("rows_loaded") or 0, "row")}. '
                    f'<a href="{e(links.pipeline(job["pipeline_id"]) or "#")}">Open the pipeline page &rarr;</a><br>'
                    f'<span class="muted">The DAG is switched on and Airflow runs it on its schedule from now on '
                    f'({e(job.get("airflow_schedule") or "daily")}, catchup off). Detection was not run.</span></section>')

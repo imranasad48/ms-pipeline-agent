@@ -14,6 +14,8 @@ person's decision.
 """
 from __future__ import annotations
 
+from .dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 
@@ -98,7 +100,7 @@ def compose(sections: dict, dashboard: str, name: str, day: str) -> tuple[str, s
     """(subject, body) of a digest."""
     counts = {k: len(v["new"]) for k, v in sections.items()}
     subject = (f"[datAutonomic] Daily digest for {name}, {day}: {counts['waiting']} waiting for you, "
-               f"{counts['business']} business alert(s), {counts['handled'] + counts['set_aside']} handled automatically")
+               f"{_count(counts['business'], 'business alert')}, {counts['handled'] + counts['set_aside']} handled automatically")
     lines = [f"This is the daily digest of {name} for {day}. Each item is listed once; the links open the evidence.", ""]
     for key, title, lead in TITLES:
         sec = sections[key]

@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 from html import escape as e
@@ -131,7 +133,7 @@ def render_incident(paths: Paths, iid: str, pipelines: list, now=None, live: boo
         cmp_ = r.get("comparison") or {}
         tri = ('<section class="card"><h2>The check the system ran</h2>'
                f'<p>{e(str(r.get("why") or ""))}</p>'
-               + (f'<p class="muted">Table {e(str(cmp_.get("table", "")))}: {cmp_.get("rows_a")} row(s) loaded as '
+               + (f'<p class="muted">Table {e(str(cmp_.get("table", "")))}: {_count(cmp_.get("rows_a"), 'row')} loaded as '
                   f'delivered, {cmp_.get("rows_b")} with the deviation taken out; '
                   f'{"identical" if cmp_.get("equal") else "different"}.</p>' if cmp_ else "") + "</section>")
     evidence = ('<section class="card"><h2>Evidence</h2>'

@@ -182,7 +182,7 @@ def test_only_a_person_closes_a_business_alert_and_it_stays_closed(system):
     s.svc.business_tick(force=True)
     [a] = B.alerts(s.ws.incidents_db)
     assert (a["status"], a["present"]) == ("open", 0)
-    assert "1 business alert(s) closed" in _post(s, "/business/close", alert_id=a["alert_id"], note="customer refunded")
+    assert "1 business alert closed" in _post(s, "/business/close", alert_id=a["alert_id"], note="customer refunded")
     [a] = B.alerts(s.ws.incidents_db)
     assert (a["status"], a["note"], a["closed_via"]) == ("closed", "customer refunded", "dashboard") and a["closed_by"]
     s.svc.business_tick(force=True)
@@ -224,14 +224,14 @@ def test_the_business_page_shows_alerts_apart_from_incidents_and_takes_rules(sys
     said = _post(s, "/business/rule", id="returned_late", name="Bike returned after it was due", kind="later_than",
                  table="returns", column="returned_at", other_column="due_at", allowance="30m", per="ride_ref",
                  message="Ride {ride_ref} came back {worst} after it was due.", treatment="record")
-    assert "Saved rule" in said and "matches 1 row(s) in 1 alert(s)" in said
+    assert "Saved rule" in said and "matches 1 row in 1 alert" in said
     said = _post(s, "/business/rule", id="dock_over_limit", name="Too many rides from a dock", kind="limit",
                  table="dock_day", column="rides", direction="above", other_column="max_rides", other_table="dock_limits",
                  match="dock_from=dock_id", per="dock_from", date="ride_date", message="{dock_from}: {worst} rides")
     assert "Saved rule" in said
     said = _post(s, "/business/rule", id="service_overdue", name="Bike in use past its service date", kind="past_date",
                  table="bikes", column="service_due", when="in_use=1", per="bike_ref", message="Bike {bike_ref} overdue")
-    assert "matches 1 row(s)" in said
+    assert "matches 1 row" in said
     assert [r["id"] for r in B.load(s.ws.root)["rules"]] == ["returned_late", "dock_over_limit", "service_overdue"]
     assert all(h["via"] == "dashboard" for h in B.history(s.ws.root))
     page = route(paths, "/business", live=True)[1]
@@ -242,7 +242,7 @@ def test_the_business_page_shows_alerts_apart_from_incidents_and_takes_rules(sys
     assert "business alerts open" in home and "Business alerts" in home and "not data errors" in home
     incidents = route(paths, "/incidents", live=True)[1]
     assert "came back" not in incidents                           # never among the data incidents
-    assert "1 business alert(s) closed" in _post(s, "/business/close", rule_id="service_overdue")
+    assert "1 business alert closed" in _post(s, "/business/close", rule_id="service_overdue")
     assert B.counts(s.ws.incidents_db) == {"open": 1, "closed": 1}
     assert "Rule removed" in _post(s, "/business/remove", id="dock_over_limit")
 

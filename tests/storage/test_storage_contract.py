@@ -293,7 +293,7 @@ def test_a_test_table_is_compared_with_live_in_plain_words(make_storage):
     d = SW.compare(trial, live, "t", ignore=(LTC,), key=["id"])
     assert (d["added"], d["removed"], d["changed"], d["same"]) == (2, 1, 1, 3)
     assert d["columns_added"] == ["extra"] and d["columns_removed"] == ["note"] and not d["identical"]
-    assert "6 row(s); live has 5" in d["text"] and "extra" in d["text"] and "note" in d["text"]
+    assert "6 rows; live has 5" in d["text"] and "extra" in d["text"] and "note" in d["text"]
     trial.replace_table("t", frame(5, stamp="2026-09-01T00:00:00+00:00"), load_time_column=LTC)
     again = SW.compare(trial, live, "t", ignore=(LTC,), key=["id"])
     assert again["identical"] and "exactly the same" in again["text"]

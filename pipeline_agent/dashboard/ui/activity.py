@@ -108,7 +108,7 @@ def load_entries(w: M.World) -> list:
             what = (f"{W.count(files, 'new file')} loaded" if files else "Loaded again in full")
             out.append({"at": t, "tag": "Loaded", "title": f"{name} was loaded",
                         "quiet": False,
-                        "text": " · ".join(x for x in (what, f"{r['rows_written']:,} rows after the load"
+                        "text": " · ".join(x for x in (what, f"{W.count(r['rows_written'], 'row')} after the load"
                                                if r.get("rows_written") is not None else "",
                                                "every check passed" if not bad else f"{W.count(bad, 'check')} failed") if x)})
     once = {}

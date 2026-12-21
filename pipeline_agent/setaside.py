@@ -12,6 +12,8 @@ Read-only against the warehouse. What a person decided is kept in the state stor
 """
 from __future__ import annotations
 
+from .dashboard.ui.words import count as _count
+
 import json
 from pathlib import Path
 
@@ -150,11 +152,11 @@ def watch(life, warehouse, contracts_dir, workspace_root) -> int:
         n += bool(life.notify(
             f"q:{pid}:{rid}:{h['run_id']}", 1, None,
             "a rule set rows aside for the first time" if first else
-            f"one load set aside {int(h['rows']):,} rows by one rule, which reaches your limit of {threshold:,}",
-            f"A load of {pid} kept {int(h['rows']):,} row(s) out of the table: {means(rule)}. They are kept, with the "
+            f"one load set aside {_count(int(h['rows']), 'row')} by one rule, which reaches your limit of {threshold:,}",
+            f"A load of {pid} kept {_count(int(h['rows']), 'row')} out of the table: {means(rule)}. They are kept, with the "
             "reason, and nothing else was changed.",
             title="Rows were set aside", where=f"{pid}, {h.get('source_id') or ''}".rstrip(", "),
-            seen=f"{int(h['rows']):,} row(s) of {h.get('source_id') or 'a source'} matched the rule “{rid}”.",
+            seen=f"{_count(int(h['rows']), 'row')} of {h.get('source_id') or 'a source'} matched the rule “{rid}”.",
             effect=f"The table of {pid} was loaded without these rows.",
             can="Look at the rows, then say whether they are bad (they stay out) or real (they are loaded).",
             pipeline_id=pid, link=f"/quarantine/{pid}"))

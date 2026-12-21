@@ -20,6 +20,8 @@ reloaded or auto-refreshed does not repeat them.
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 import os
@@ -279,7 +281,7 @@ def schedule_text(spec) -> str:
     if spec.available_after_hours is not None:
         text += f", due {spec.available_after_hours:g} h after the period starts"
     if spec.cadence == "irregular" and spec.max_silence_days:
-        text += f", at most {spec.max_silence_days} days of silence"
+        text += f", at most {_count(spec.max_silence_days, 'day')} of silence"
     return text
 
 
@@ -661,7 +663,7 @@ def schema_history(paths: Paths, model: Model, st: dict, scope: Scope) -> list:
         before = prev.get(s["table_name"])
         if before is None:
             events.append({"pipeline_id": s["pipeline_id"], "at": s["recorded_at"], "kind": "table schema",
-                           "what": f"{s['table_name']}: {len(cols)} columns recorded (first recording)"})
+                           "what": f"{s['table_name']}: {_count(len(cols), 'column')} recorded (first recording)"})
         elif before != cols:
             b, c = dict(before), dict(cols)
             added = [k for k in c if k not in b]

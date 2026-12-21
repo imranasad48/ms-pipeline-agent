@@ -24,6 +24,8 @@ again; the page says what happened. Nothing in either workspace's data is change
 """
 from __future__ import annotations
 
+from .dashboard.ui.words import count as _count, counted as _counted
+
 import datetime as dt
 import http.server
 import json
@@ -232,7 +234,7 @@ def _stop(root: str, doc: dict | None = None, wait_s: float = 600) -> str:
         if not busy_:
             break
         if time.monotonic() > end:
-            return f"{len(busy_)} load(s) still running after {wait_s / 60:g} minutes ({', '.join(busy_)}); nothing was stopped"
+            return f"{_counted(len(busy_), 'load', 'is', 'are')} still running after {_count(round(wait_s / 60), 'minute')} ({', '.join(busy_)}); nothing was stopped"
         if doc is not None:
             _step(doc, "stop", "run", label=f"Waiting for {len(busy_)} running load(s) to finish: {', '.join(busy_)}")
         time.sleep(5)

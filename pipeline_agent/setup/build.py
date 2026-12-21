@@ -18,6 +18,8 @@ fails does not stop the others. Nothing here writes a pipeline file, a contract 
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import re
 import time
 from pathlib import Path
@@ -311,7 +313,7 @@ def run(setup) -> None:
             if job.get("status") == "succeeded":
                 rows = job.get("rows_loaded")
                 _set(setup, lambda b: b["tables"][tid].update(status="done", rows=rows, finished_at=S.now(),
-                                                              said=f"Built and loaded: {rows:,} rows." if rows is not None
+                                                              said=f"Built and loaded: {_count(rows, 'row')}." if rows is not None
                                                               else "Built and loaded."))
                 built = [k for k, t in setup.doc()["build"]["tables"].items() if t["status"] == "done"]
                 res = apply_names(setup, built)           # names as tables appear: Home reads them at once

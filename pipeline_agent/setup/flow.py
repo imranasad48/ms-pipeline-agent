@@ -321,7 +321,7 @@ class Setup:
                                "your description again.")
             return ""
         n = len(checked)
-        self.session.say("system", reply or (f"Thank you. I read all {n} sources. On the right is what I understood. "
+        self.session.say("system", reply or (f"Thank you. I read {'the source' if n == 1 else f'all {n} sources'}. On the right is what I understood. "
                                              "Correct anything that is wrong." if not correction else
                                              "I changed it. Check the line on the right."))
         return ""

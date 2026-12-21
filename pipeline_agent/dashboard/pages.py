@@ -6,6 +6,8 @@ Nothing here writes state or reads the evaluation's ground-truth manifest.
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import datetime as dt
 import urllib.parse
 from html import escape as e
@@ -130,7 +132,7 @@ def run_card(run: dict | None) -> str:
           f'<dt>rows built</dt><dd>{fmt_int(run.get("rows_built"))}</dd>'
           f'<dt>rows written</dt><dd>{fmt_int(run.get("rows_written"))}</dd>'
           f'<dt>rows set aside</dt><dd>{fmt_int(sum(o["rows"] or 0 for o in run.get("quarantine") or []))} '
-          f'by {len(run.get("quarantine") or [])} quarantine rule(s)</dd>'
+          f'by {_count(len(run.get("quarantine") or []), 'quarantine rule')}</dd>'
           f'<dt>checks</dt><dd>{fmt_int(run.get("checks_total"))} recorded, '
           f'{fmt_int(run.get("checks_failed"))} failed</dd>'
           + (f'<dt>error</dt><dd class="warn">{e(run["error"])}</dd>' if run.get("error") else "")
@@ -205,9 +207,9 @@ def triage_card(records: list[dict]) -> str:
     rows = []
     for r in records:
         cmp_ = r.get("comparison") or {}
-        proof = (f'{fmt_int(cmp_.get("rows_a"))} = {fmt_int(cmp_.get("rows_b"))} rows of '
+        proof = (f'{fmt_int(cmp_.get("rows_a"))} = {_count(cmp_.get("rows_b") or 0, "row")} of '
                  f'{cmp_.get("table", "")}, identical' if cmp_.get("equal") else
-                 (f'{fmt_int(cmp_.get("only_in_a"))} row(s) differ' if cmp_ else ""))
+                 (_count(cmp_.get("only_in_a") or 0, "row") + (" differs" if cmp_.get("only_in_a") == 1 else " differ") if cmp_ else ""))
         rows.append([r.get("period", ""), code(r.get("incident_id", "")), r.get("pipeline_id", ""),
                      Raw("<br>".join(e(f.get("check_id", "")) for f in r.get("findings") or [])),
                      tag("no change needed", "ok") if r.get("outcome") == "no_change" else tag("not triaged", "muted"),

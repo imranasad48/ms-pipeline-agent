@@ -12,6 +12,8 @@ the network (what the last check and the last loads recorded).
 """
 from __future__ import annotations
 
+from ...dashboard.ui.words import count as _count, counted as _counted
+
 import datetime as dt
 import json
 import time
@@ -212,7 +214,7 @@ def _check_bigquery(ws, bq: dict, say, limits: list) -> tuple:
             left = (info["expires_ms"] - store.api.now_ms()) / DAY_MS if info and info.get("expires_ms") else None
             limits.append(
                 f"Tables expire: a new table is removed after {expiry_days:g} days"
-                + (f" (a table made just now has {left:.0f} days)" if left else "")
+                + (f" (a table made just now has {_count(round(left), 'day')})" if left else "")
                 + ("; a longer life is refused" if not longer else "; a longer life can be set")
                 + ("; each load moves a table's expiry out to the full period again"
                    if renew else "; the expiry cannot be moved, so a table lasts that long from when it was first made")
@@ -308,7 +310,7 @@ def layers(ws) -> list:
 def layers_text(rows: list) -> list:
     out = []
     for r in rows:
-        state = (f"{r['tables']} table(s) loaded" if r["used"] and r["tables"] is not None else
+        state = (f"{_count(r['tables'], 'table')} loaded" if r["used"] and r["tables"] is not None else
                  "in use" if r["used"] else "nothing loaded yet" if r["layer"] == SW.READY else
                  "not used yet (made when a dbt pipeline first loads it)")
         out.append(f"{r['layer']:<8}{r['holds']}; {state}")
@@ -470,9 +472,9 @@ def usage_text(doc: dict) -> list:
                 k[f] += u[f]
     ld, ls, q = tot.get("load job", {}), tot.get("rows listed", {}), tot.get("query", {})
     held = sum((doc.get("held") or {}).values()) or sum(t.get("bytes") or 0 for t in doc.get("tables") or [])
-    return [f"In {month}: {ld.get('n', 0):,} load job(s) wrote {ld.get('rows', 0):,} row(s) "
+    return [f"In {month}: {_count(ld.get('n', 0), 'load job')} wrote {_count(ld.get('rows', 0), 'row')} "
             f"({ld.get('bytes', 0) / 1e6:.1f} MB sent, compressed); load jobs are free and are not counted as queries.",
-            f"{ls.get('n', 0):,} table(s) were read back through the row-listing API ({ls.get('rows', 0):,} row(s)); "
+            f"{_counted(ls.get('n', 0), 'table', 'was', 'were')} read back through the row-listing API ({_count(ls.get('rows', 0), 'row')}); "
             "that API is free and is not counted as a query.",
             *(queries_text(doc["queries"]) if doc.get("queries") else [
                 f"Queries: {q.get('n', 0):,}, reading {q.get('bytes', 0):,} bytes of the "
@@ -507,7 +509,7 @@ def text(doc: dict) -> list:
     soon = [t for t in doc["tables"] if t.get("days_left") is not None]
     if soon:
         first = min(soon, key=lambda t: t["days_left"])
-        out.append(f"  expiry      {len(soon)} table(s) expire; the first is {first['table']} in {first['days_left']:.0f} day(s)")
+        out.append(f"  expiry      {_counted(len(soon), 'table', 'expires', 'expire')}; the first is {first['table']} in {_count(round(first['days_left']), 'day')}")
     for t, m in sorted((doc["keep"].get("missing") or {}).items()):
         out.append("  MISSING     " + missing_text(t, m))
     lc = doc["last_check"]
@@ -564,15 +566,15 @@ def command(ws, action: str, backend: str | None = None, project: str | None = N
         cfg = SW.config(ws)["bigquery"]
         print(f"recorded in workspace.yaml: BigQuery project {project}, location {location}")
         if moved:
-            print(f"  what this machine kept about project {old} ({moved['set_aside']} file(s): the run record, what "
+            print(f"  what this machine kept about project {old} ({_count(moved['set_aside'], 'file')}: the run record, what "
                   f"each table should hold, the read copies) is set aside in {ws.warehouse_dir / SW.SHELF / old}; "
                   f"nothing in project {old} itself was touched.")
             if moved["new"]:
                 tables = SW.await_first_loads(ws)
-                print(f"  project {project} starts with no table: {len(tables)} table(s) await their first load there, "
+                print(f"  project {project} starts with no table: {_counted(len(tables), 'table', 'awaits its', 'await their')} first load there, "
                       "by each pipeline's next run, from the sources. Until then they are \"not loaded yet\", not missing.")
             else:
-                print(f"  what was set aside for project {project} earlier is back ({moved['brought_back']} file(s)).")
+                print(f"  what was set aside for project {project} earlier is back ({_count(moved['brought_back'], 'file')}).")
         print(f"  live area   dataset {cfg['live_dataset']}")
         print(f"  test area   dataset {cfg['test_dataset']}")
         print("No key is written there. " + ("The key for this project is in the Keychain." if CR.key_summary(project)
@@ -625,7 +627,7 @@ def command(ws, action: str, backend: str | None = None, project: str | None = N
         print("\n".join("  " + ln for ln in text(describe(ws))[1:4]))
         live = SW.live(ws)
         have = [t for t in (live.tables() if live.exists() else []) if not t.startswith("_pa_")]
-        print(f"  the live area holds {len(have)} table(s) now. Each pipeline's next run loads what is missing from the "
+        print(f"  the live area holds {_count(len(have), 'table')} now. Each pipeline's next run loads what is missing from the "
               "sources, through the normal path. The other storage is left as it was: switching back loses nothing.")
         print("Start the system with `pa up`.")
         return 0

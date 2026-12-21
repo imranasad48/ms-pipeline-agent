@@ -12,6 +12,8 @@ contracts/checktypes.py; ``custom`` checks are functions the pipeline registers 
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 import re
@@ -91,13 +93,13 @@ def run_check(check: dict, table: pd.DataFrame, ctx) -> CheckResult:
         lo, hi = p.get("min", 1), p.get("max")
         problems = []
         if n < lo:
-            problems.append(f"{n} rows, expected at least {lo}")
+            problems.append(f"{_count(n, 'row')}, expected at least {lo}")
         if hi is not None and n > hi:
-            problems.append(f"{n} rows, expected at most {hi}")
+            problems.append(f"{_count(n, 'row')}, expected at most {hi}")
         if p.get("equals_rows_of"):
             want = ctx.rows_read(p["equals_rows_of"])
             if n != want:
-                problems.append(f"{n} rows, but {p['equals_rows_of']} has {want} rows")
+                problems.append(f"{_count(n, 'row')}, but {p['equals_rows_of']} has {_count(want, 'row')}")
         if p.get("equals_distinct_of"):
             eq = p["equals_distinct_of"]
             frame = ctx.sources.read_as_transform(eq["source"])
@@ -108,7 +110,7 @@ def run_check(check: dict, table: pd.DataFrame, ctx) -> CheckResult:
                 keys = frame[eq["columns"]].dropna()
                 want = len(keys.drop_duplicates())
                 if n != want:
-                    problems.append(f"{n} rows, but {eq['source']} has {want} distinct "
+                    problems.append(f"{_count(n, 'row')}, but {eq['source']} has {want} distinct "
                                     f"{', '.join(eq['columns'])}")
         return CheckResult(check["id"], typ, not problems, n, 0 if not problems else n, [],
                            "; ".join(problems), str(check.get("description") or ""))
@@ -119,7 +121,7 @@ def run_check(check: dict, table: pd.DataFrame, ctx) -> CheckResult:
             return _fail(check, table, f"column(s) {gone} not in the table")
         if typ == "unique":
             bad = table[table.duplicated(subset=cols, keep=False)]
-            return _result(check, table, bad, f"{len(bad)} rows share a value of ({', '.join(cols)})")
+            return _result(check, table, bad, f"{_count(len(bad), 'row')} share a value of ({', '.join(cols)})")
         mask = pd.Series(False, index=table.index)
         for c in cols:
             mask |= _blank(table[c])

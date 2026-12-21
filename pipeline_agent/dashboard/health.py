@@ -14,6 +14,8 @@ what the platform did use the wall clock. Each chart says which.
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count, counted as _counted
+
 import contextvars
 import datetime as dt
 import json
@@ -195,7 +197,7 @@ def _grid(d: dict, links: Links, scope: HD.Scope) -> str:
                      "href": links.health("ingestion", **scope.params(source=s["source_id"]))})
     note = ""
     if len(span) < (last - first).days + 1:
-        note = f'<p class="chart-note">The most recent {len(span)} days are shown; narrow the range to see earlier ones.</p>'
+        note = f'<p class="chart-note">The most recent {_count(len(span), "day")} are shown; narrow the range to see earlier ones.</p>'
     legend = CH.legend([(STATE_CLASS[k], k) for k in HD.ARRIVAL_ORDER if k != HD.NOT_DUE]) + (
         '<p class="chart-note">One cell is one day of one source and takes the colour of its worst file, so an hourly '
         'source stays one row: hover for the counts, click for the files. A source delivered weekly has a cell on the '
@@ -364,7 +366,7 @@ def render_ingestion(paths: Paths, scope: HD.Scope, links: Links, now=None) -> s
     elif not n:
         statement, cls = "No source is declared by a contract yet: nothing is expected to arrive.", "muted"
     elif d["bad"]:
-        statement = (f"{len(d['bad'])} of {n} sources have a late, missing or incomplete file in {_range_text(scope)}.")
+        statement = (f"{len(d['bad'])} of {n} sources " + ('has' if len(d['bad']) == 1 else 'have') + f" a late, missing or incomplete file in {_range_text(scope)}.")
         cls = "critical" if t[HD.MISSING] else "warn"
     else:
         who = f"All {n} sources delivered" if n != 1 else "The source delivered"
@@ -431,7 +433,7 @@ def _storage_card(paths: Paths) -> str:
     soon = [t for t in d["tables"] if t.get("days_left") is not None]
     if soon:
         first = min(soon, key=lambda t: t["days_left"])
-        kv.append(("expiry", f"{len(soon)} table(s) expire; the first is {first['table']} in {first['days_left']:.0f} day(s)"))
+        kv.append(("expiry", f"{_counted(len(soon), 'table', 'expires', 'expire')}; the first is {first['table']} in {_count(round(first['days_left']), 'day')}"))
     lc = d["last_check"]
     kv.append(("last check", f"{lc['at']}: {'everything a load depends on worked' if lc['ok'] else 'something failed'}"
                if lc else "never (run pa storage test)"))
@@ -451,7 +453,7 @@ def _storage_card(paths: Paths) -> str:
             f"<li><b>missing</b>: {e(CN.missing_text(t, m))}</li>" for t, m in sorted(keep["missing"].items())) + "</ul>")
     if soon:
         rows = [[code(t["table"]), fmt_int(t.get("rows") or 0),
-                 Raw(f'<b>{t["days_left"]:.0f} day(s)</b> (soon)') if t["days_left"] < 7 else f'{t["days_left"]:.0f} day(s)']
+                 Raw(f'<b>{_count(round(t["days_left"]), "day")}</b> (soon)') if t["days_left"] < 7 else _count(round(t["days_left"]), "day")]
                 for t in sorted(soon, key=lambda t: t["days_left"])]
         out += ("<details><summary>Time left before each table expires</summary>"
                 + table(["table", "rows", "expires in"], rows, num={1})
@@ -482,11 +484,11 @@ def _warehouse_checks(ws) -> str:
     rows = [[code(t), x.get("state", ""), x.get("tier", ""), fmt_ts(x.get("at")), fmt_ts(x.get("full_at")) if x.get("full_at")
              else "not yet"] for t, x in sorted(doc["tables"].items())]
     return ("<h3>Warehouse checks</h3>"
-            f'<p class="sub">Every {conf["every_minutes"]:g} minute(s) each table is looked at without reading its rows '
+            f'<p class="sub">Every {_count(conf["every_minutes"], "minute") if conf["every_minutes"] != 1 else "minute"} each table is looked at without reading its rows '
             "(that it is there, its columns, its row count, when it last changed and whether a load of this system "
-            f'did it); every {conf["full_every_hours"]:g} hour(s), and at once when something looks wrong, every row is '
+            f'did it); every {_count(conf["full_every_hours"], "hour") if conf["full_every_hours"] != 1 else "hour"}, and at once when something looks wrong, every row is '
             f"read back and compared with what the loads wrote. Last pass {fmt_ts(doc.get('at'))}: "
-            f"{doc.get('calls', 0)} call(s) to the warehouse, {doc.get('seconds', 0):.1f} s, no query.</p>"
+            f"{_count(doc.get('calls', 0), 'call')} to the warehouse, {doc.get('seconds', 0):.1f} s, no query.</p>"
             + table(["table", "what was seen", "how", "when", "last read in full"], rows))
 
 
@@ -530,7 +532,7 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
     if cloud is not None:
         free = None
     if cloud is not None and tables:
-        statement = (f"{len(tables)} destination tables hold {fmt_int(total_rows)} rows; the live area holds "
+        statement = (f"{_counted(len(tables), 'destination table', 'holds', 'hold')} {_count(total_rows, 'row')}; the live area holds "
                      f"{fmt_bytes(cloud['held'])} in BigQuery ({cloud['where']}).")
         cls = "ok"
     elif not st["exists"]:
@@ -539,7 +541,7 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
         statement, cls = "The warehouse is being loaded right now and could not be read; reload in a moment.", "warn"
     else:
         low = free is not None and st["bytes"] and free < 2 * st["bytes"]
-        statement = (f"{len(tables)} destination tables hold {fmt_int(total_rows)} rows in a warehouse of "
+        statement = (f"{_counted(len(tables), 'destination table', 'holds', 'hold')} {_count(total_rows, 'row')} in a warehouse of "
                      f"{fmt_bytes(st['bytes'])}" + (f"; {fmt_bytes(free)} are free on its volume" if free is not None else "")
                      + (", which is less than twice the warehouse (a full refresh builds the new table beside the old one)."
                         if low else "."))
@@ -591,7 +593,7 @@ def render_storage(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
                'the whole table and an incremental load replaces only the periods that changed; either way the line '
                'follows the size of the source history.</p>')
     schema = "".join(
-        f'<details><summary><code>{e(t["table"])}</code> <span class="muted">{len(t["columns"])} columns</span></summary>'
+        f'<details><summary><code>{e(t["table"])}</code> <span class="muted">{_count(len(t["columns"]), "column")}</span></summary>'
         + table(["column", "type"], [[c, typ or Raw('<span class="muted">none declared</span>')] for c, typ in t["columns"]])
         + "</details>" for t in tables) or '<p class="empty">No destination table to describe.</p>'
     hist = table(["pipeline", "when", "kind", "what"],
@@ -647,7 +649,7 @@ def render_quality(paths: Paths, scope: HD.Scope, links: Links, now=None) -> str
     if not d["incidents"] and rate is None:
         statement, cls = "Nothing has been checked yet: no pipeline run and no detection pass is recorded.", "muted"
     else:
-        parts = [f"{len(active)} incidents are open" + (f", {crit} of them critical" if crit else "")
+        parts = [("1 incident is open" if len(active) == 1 else f"{len(active)} incidents are open") + (f", {crit} of them critical" if crit else "")
                  if active else "No incident is open"]
         parts.append(f"{rate:.1f}% of {fmt_int(ck['total'])} validation checks passed in {_range_text(scope)}"
                      if rate is not None else f"no validation check ran in {_range_text(scope)}")
@@ -789,7 +791,7 @@ def _cell(text: str) -> str:
 def result_html(res: Q.Result) -> str:
     if res is None:
         return ""
-    line = (f'<p class="chart-note">{fmt_int(len(res.rows))} row(s) in {res.duration_ms:,.0f} ms'
+    line = (f'<p class="chart-note">{_count(len(res.rows), "row")} in {res.duration_ms:,.0f} ms'
             + (f' &middot; read {", ".join(f"<code>{e(t)}</code>" for t in res.tables)}' if res.tables else "") + "</p>")
     if not res.ok:
         cls = "warn" if res.status == Q.CUT_TIME else "err"
@@ -815,7 +817,7 @@ def render_querying(paths: Paths, scope: HD.Scope, links: Links, now=None, sql: 
     if not exists:
         statement, cls = "There is no warehouse to query yet: no pipeline has loaded a table.", "muted"
     else:
-        statement = (f"{len(own)} tables can be queried read-only. "
+        statement = (f"{_count(len(own), 'table')} can be queried read-only. "
                      + (f"{t['queries']} queries were run from this page in {_range_text(scope)}: {t['refused']} refused, "
                         f"{t['cut_off']} cut off, {t['failed']} failed." if t["queries"] else
                         f"No query has been run from this page in {_range_text(scope)}."))
@@ -841,7 +843,7 @@ def render_querying(paths: Paths, scope: HD.Scope, links: Links, now=None, sql: 
         x = next(x for x in tables if x["table"] == table_name)
         sample = Q.run(paths.warehouse, f"SELECT * FROM {HD.quote_ident(table_name)} LIMIT 20", row_limit=20)
         detail = _card(f"Table {table_name}", (
-            f'<p>{fmt_int(x["rows"])} rows, {len(x["columns"])} columns. '
+            f'<p>{_count(x["rows"] or 0, "row")}, {_count(len(x["columns"]), "column")}. '
             + (f'<a href="{e(links.health("querying", sql=f"SELECT * FROM {HD.quote_ident(table_name)} LIMIT 100") or "")}">'
                'Put a query for it in the box</a>.' if links.live else "") + "</p>"
             '<details><summary>Columns and types</summary>'
@@ -920,7 +922,7 @@ def render_files(paths: Paths, scope: HD.Scope, links: Links, q: dict, now=None)
                 + (Raw(" " + tag("held", "warn")) if sl["held"] else "")]))
     rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
     what = " ".join(x for x in (state, f"on {day}" if day else "", f"of {scope.source}" if scope.source else "") if x)
-    body = (f'<p>{fmt_int(len(rows))} file(s) {e(what)} expected in {e(_range_text(scope))}'
+    body = (f'<p>{_count(len(rows), "file")} {e(what)} expected in {e(_range_text(scope))}'
             + (", first 1,000 shown" if len(rows) > 1000 else "") + ".</p>"
             + table(["source", "period", "file", "state", "due", "arrived", "bytes", "rows", "open incidents"],
                     [r[2] for r in rows[:1000]], num={6, 7}, empty="No expected file matches."))
@@ -936,7 +938,7 @@ def render_runs(paths: Paths, scope: HD.Scope, links: Links, q: dict, now=None) 
              f"{(x['checks_total'] or 0) - (x['checks_failed'] or 0)}/{x['checks_total']}" if x["checks_total"] is not None else "",
              Raw(f'<code>{e(x["run_id"])}</code>' + (f'<br><span class="muted">{e(str(x["error"])[:300])}</span>' if x["error"] else ""))]
             for x in r["rows"]]
-    body = (f'<p>{fmt_int(r["total"])} run(s)' + (f' with state {e(q["status"])}' if q.get("status") else "")
+    body = (f'<p>{_count(int(r["total"] or 0), "run")}' + (f' with state {e(q["status"])}' if q.get("status") else "")
             + f' in {e(_range_text(scope))}' + (f", newest {len(rows)} shown" if r["total"] > len(rows) else "") + ".</p>"
             + table(["pipeline", "state", "started", "duration", "origin", "contract", "rows read", "rows written",
                      "checks passed", "run"], rows, num={6, 7}, empty="No run matches."))
@@ -968,7 +970,7 @@ def render_incident_rows(paths: Paths, scope: HD.Scope, links: Links, q: dict, n
         rows.append(i)
     rows.sort(key=lambda i: str(i["detected_at"]), reverse=True)
     what = ", ".join(f"{k}: {v}" for k, v in q.items() if v and k in ("state", "severity", "family", "outcome", "day", "age", "when"))
-    body = (f'<p>{fmt_int(len(rows))} incident(s)' + (f" ({e(what)})" if what else "")
+    body = (f'<p>{_count(len(rows), "incident")}' + (f" ({e(what)})" if what else "")
             + (", newest 500 shown" if len(rows) > 500 else "") + ".</p>"
             + table(["source period", "severity", "state", "how it ended", "pipeline", "source", "check", "detected", "resolved", "id"],
                     [[i["period"], Raw(f'<span class="{status_class(i["severity"])}">{e(i["severity"])}</span>'), tag(i["status"]),
@@ -984,7 +986,7 @@ def render_check_rows(paths: Paths, scope: HD.Scope, links: Links, q: dict, now=
     rows = HD.check_rows(paths, scope.pipeline, q.get("check", ""), bool(q.get("failed")))
     since = scope.wall_from_utc()
     rows = [r for r in rows if not since or str(r["started_at"]) >= since]
-    body = (f"<p>{fmt_int(len(rows))} check result(s), newest first" + (", failed only" if q.get("failed") else "")
+    body = (f"<p>{_count(len(rows), 'check result')}, newest first" + (", failed only" if q.get("failed") else "")
             + (f', check <code>{e(q["check"])}</code>' if q.get("check") else "") + " (at most 300).</p>"
             + table(["pipeline", "run started", "check", "type", "result", "rows checked", "failing rows", "message"],
                     [[a(links.pipeline(r["pipeline_id"]), r["pipeline_id"]), fmt_utc(r["started_at"]), code(r["check_id"]),
@@ -1005,7 +1007,7 @@ def render_quarantine_rows(paths: Paths, scope: HD.Scope, links: Links, q: dict,
         except (TypeError, ValueError):
             pass
         return Raw(f"<code>{e(str(text)[:400])}</code>")
-    body = (f"<p>{fmt_int(len(rows))} row(s) set aside for <b>{e(scope.pipeline or 'no pipeline chosen')}</b>"
+    body = (f"<p>{_count(len(rows), 'row')} set aside for <b>{e(scope.pipeline or 'no pipeline chosen')}</b>"
             + (f', rule <code>{e(q["rule"])}</code>' if q.get("rule") else "") + " (at most 200 shown). "
             "They are kept with their original values and are not in the table.</p>"
             + table(["rule", "reason", "file", "period", "row", "original values", "set aside"],

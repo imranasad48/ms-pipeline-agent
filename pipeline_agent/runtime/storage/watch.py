@@ -33,6 +33,8 @@ load writes the record its table is compared with.
 """
 from __future__ import annotations
 
+from ...dashboard.ui.words import count as _count, counted as _counted
+
 import collections
 import json
 import time
@@ -286,7 +288,7 @@ def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict 
     """Finding dicts (lifecycle.apply_warehouse) from what the two tiers saw."""
     out = []
     src = source_of(table)
-    last = f"its last load (at {expect.get('loaded_at') or 'an unknown time'}) left {expect['rows']:,} row(s)"
+    last = f"its last load (at {expect.get('loaded_at') or 'an unknown time'}) left {_count(expect['rows'], 'row')}"
 
     def add(kind, expected, observed, fingerprint):
         out.append({"source_id": src, "check_id": kind, "family": FAMILY, "severity": "warn",
@@ -326,15 +328,15 @@ def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict 
         changed = min(n_miss, n_extra) if deep["rows"] == expect["rows"] else 0
         parts = []
         if n_miss:
-            parts.append(f"{n_miss:,} row(s) the loads wrote are not there (by period: {_plain_periods(deep['missing'])})")
+            parts.append(f"{_count(n_miss, 'row')} the loads wrote are not there (by period: {_plain_periods(deep['missing'])})")
         if n_extra:
-            parts.append(f"{n_extra:,} row(s) are there that no load wrote")
+            parts.append(f"{_counted(n_extra, 'row', 'is', 'are')} there that no load wrote")
         if changed:
-            parts.append(f"the row count is the same, so {changed:,} row(s) hold other values than the load wrote")
+            parts.append(f"the row count is the same, so {_counted(changed, 'row', 'holds', 'hold')} other values than the load wrote")
         add(CONTENT, {"rows": expect["rows"], "fingerprint": expect["fingerprint"]},
             {"rows": deep["rows"], "fingerprint": deep["fingerprint"], "missing": deep["missing"],
              "missing_rows": n_miss, "extra_rows": n_extra, "changed_rows": changed, "sample": deep["sample"],
-             "tier": "full", "text": f"{table} holds {deep['rows']:,} row(s); its loads wrote {expect['rows']:,}. "
+             "tier": "full", "text": f"{table} holds {_count(deep['rows'], 'row')}; its loads wrote {expect['rows']:,}. "
                                      + "; ".join(parts) + "."},
             f"content:{deep['fingerprint']}")
     if deep and deep.get("copy") and not deep["copy"]["same"]:
@@ -342,8 +344,9 @@ def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict 
         add(COPY, {"rows": deep["rows"]},
             {"copy_rows": c["rows"], "only_copy": c["only_copy"], "only_warehouse": c["only_warehouse"], "tier": "full",
              "text": f"The read copy of {table} on this machine is not the table in the warehouse: "
-                     f"{c['only_copy'] if c['only_copy'] is not None else 'some'} row(s) are only in the copy and "
-                     f"{c['only_warehouse'] if c['only_warehouse'] is not None else 'some'} only in the warehouse. "
+                     + (f"{_counted(c['only_copy'], 'row', 'is', 'are')} only in the copy and " if c['only_copy'] is not None
+                        else "some rows are only in the copy and ")
+                     + f"{c['only_warehouse'] if c['only_warehouse'] is not None else 'some'} only in the warehouse. "
                      "Pages and checks that read the copy saw rows the warehouse does not hold."},
             f"copy:{deep['fingerprint']}:{c['rows']}")
     return out

@@ -18,6 +18,7 @@ from .. import governance as GV
 from ..data import load_history, provenance
 from . import governancepage as GP
 from . import kit as K
+from . import words as W
 from . import model as M
 
 BASE = "/rules?tab=audit"
@@ -38,7 +39,7 @@ def contracts_part(w: M.World, query: dict) -> str:
         dest = (c.get("destination") or {}).get("table") or "-"
         detail = f'<div class="tech">{GV._contract_html(c, True)}</div>'
         rows.append(K.openrow(c["pipeline_id"], f"version {c.get('version')} · writes {dest} · "
-                              f"{len(c.get('checks') or [])} checks · {len(c.get('sources') or [])} sources",
+                              f"{W.count(len(c.get('checks') or []), 'check')} · {W.count(len(c.get('sources') or []), 'source')}",
                               K.btn("Pipeline", f"/pipeline/{quote(c['pipeline_id'])}", sm=True, ghost=True), detail,
                               attrs="open" if one == c["pipeline_id"] else ""))
     filt = (f'<form class="filters" method="get" action="/rules">{K.hidden({"tab": "audit", "s": "contracts"})}'

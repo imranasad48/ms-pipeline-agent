@@ -34,13 +34,17 @@ LAYOUT_JS = r"""(width) => {
     return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && !el.closest('[hidden]') }
   function closedAway(el){ return !!el.closest('details:not([open]) > :not(summary)') }
   function inScroller(el){ for (let p = el.parentElement; p; p = p.parentElement){ const o = getComputedStyle(p).overflowX; if (o === 'auto' || o === 'scroll') return true } return false }
+  // text shortened ON PURPOSE with an ellipsis whose whole is in a title on it or its control (brief X4,
+  // 4.6: the workspace button) is not cut off: the person sees all of it on hover and in its menu
+  function fullElsewhere(el, text){ const t = el.closest('[title]'); return !!t && (t.getAttribute('title') || '').includes(text) }
   const scope = document.querySelectorAll('main *, .side *, .top *, .asst *');
   for (const el of scope) {
     if (!visible(el) || closedAway(el)) continue;
     const cs = getComputedStyle(el);
     const text = (el.innerText || '').trim();
     if (text && (cs.textOverflow === 'ellipsis' || cs.overflowX === 'hidden' || cs.overflow === 'hidden')
-        && el.scrollWidth > el.clientWidth + 1 && !['svg','canvas','i','textarea'].includes(el.tagName.toLowerCase())) {
+        && el.scrollWidth > el.clientWidth + 1 && !['svg','canvas','i','textarea'].includes(el.tagName.toLowerCase())
+        && !(cs.textOverflow === 'ellipsis' && fullElsewhere(el, text))) {
       const k = where(el) + text.slice(0, 40); if (!seen.has(k)) { seen.add(k); out.cut.push({el: where(el), text: text.slice(0, 80), over: el.scrollWidth - el.clientWidth}) }
     }
     if (el.tagName === 'TABLE' && el.parentElement && el.scrollWidth > el.parentElement.clientWidth + 1)

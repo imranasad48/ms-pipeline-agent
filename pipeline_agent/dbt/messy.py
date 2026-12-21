@@ -24,6 +24,8 @@ variant is skipped for the file and the result says so.
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import copy
 import csv
 import datetime as dt
@@ -444,7 +446,7 @@ class Outcome:
 
     def text(self, who: str) -> str:
         if self.loaded:
-            return f"{who} loads {self.rows:,} row(s)"
+            return f"{who} loads {_count(self.rows, 'row')}"
         return f"{who} refuses the files (at {self.stopped_at}: {self.why[:300]})"
 
 

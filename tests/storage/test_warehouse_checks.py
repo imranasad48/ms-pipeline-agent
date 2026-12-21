@@ -167,7 +167,7 @@ def test_a_findings_text_says_what_a_person_needs(make_storage):
     change(make_storage, st, rows_fn=lambda r: r[:3] + r[5:])
     f = next(f for f in examine(st)[2] if f["check_id"] == W.CONTENT)
     text = f["observed"]["text"]
-    assert "holds 6 row(s); its loads wrote 8" in text and "p2: 2" in text
+    assert "holds 6 rows; its loads wrote 8" in text and "p2: 2" in text
     assert f["source_id"] == "table.t" and f["family"] == "warehouse"
 
 

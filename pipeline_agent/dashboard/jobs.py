@@ -27,6 +27,8 @@ read, set or required. Restricted files are never listed, and log lines mentioni
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _say_count
+
 import datetime as dt
 import getpass
 import hashlib
@@ -994,7 +996,7 @@ class JobManager:
         if table and ltc and ltc not in _columns(self.cfg.warehouse, table):
             warnings.append(f"Table '{table}' has no {ltc} column, so detection cannot check load freshness.")
         self._update(job_id, rows_loaded=rows)
-        self._log(job_id, f"Airflow run {job['airflow_run_id']} succeeded: {rows} rows in '{table}'. "
+        self._log(job_id, f"Airflow run {job['airflow_run_id']} succeeded: {_say_count(rows or 0, 'row')} in '{table}'. "
                           f"DAG '{pid}' is enabled and runs on its schedule ({res['schedule']}).")
         return "succeeded", "", warnings
 
@@ -1032,7 +1034,7 @@ class JobManager:
                 rows = _count(self.cfg.warehouse, table)
                 _drop(self.cfg.warehouse, table)
                 _drop(self.cfg.warehouse, f"{table}__pa_build")
-                self._log(job_id, f"dropped table '{table}' ({rows} rows)")
+                self._log(job_id, f"dropped table '{table}' ({_say_count(rows or 0, 'row')})")
             from ..dbt import workspace as DW                       # what only this pipeline's sources filled
             DW.drop_unused(self.cfg.manifests, _storage(self.cfg.warehouse), log=lambda t: self._log(job_id, t))
             status = "succeeded"

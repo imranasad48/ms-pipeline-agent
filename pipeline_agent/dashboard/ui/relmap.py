@@ -23,6 +23,7 @@ from urllib.parse import quote
 import yaml
 
 from . import kit as K
+from . import words as W
 from . import model as M
 
 W_ = 1000                     # the drawing's own width; it is scaled to the card
@@ -266,5 +267,5 @@ def card(w: M.World, eng: bool, query: dict) -> str:
             + f'<div class="mapwide">{zoomable(svg(w, L, query, kind, ident))}</div>'
             + f'<div class="mapnarrow">{as_list(w, L, query, kind, ident)}</div></div>')
     n_pairs = len({(x["from"]["table"], x["to"]["table"]) for x in L["points"]})
-    sub = f"{len(w.tables)} tables · {n_pairs} points-to links, each from a check"
+    sub = f"{W.count(len(w.tables), 'table')} · {W.count(n_pairs, 'points-to link')}, each from a check"
     return K.section("How tables relate", body, sub=sub, hid="relate", open_=bool(pick))

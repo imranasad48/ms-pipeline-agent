@@ -264,7 +264,7 @@ def test_another_project_starts_empty_and_what_was_kept_about_the_first_is_set_a
     assert pa(ws, "storage", "use", "local", capsys=capsys)[0] == 0
     code, out = pa(ws, "storage", "connect", "bigquery", "--project", other, "--location", "EU", capsys=capsys)
     assert code == 0 and f"about project {PROJECT}" in out and "is set aside in" in out, out
-    assert "1 table(s) await their first load" in out and "not missing" in out
+    assert "1 table awaits its first load" in out and "not missing" in out
     shelf = first.warehouse_dir / "projects" / PROJECT
     assert sorted(p.name for p in shelf.iterdir()) == sorted(kept + ["storage_keep.json", "storage_test.json"])
     assert not (first.state / "storage_keep.json").exists()

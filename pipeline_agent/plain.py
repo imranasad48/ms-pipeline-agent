@@ -103,6 +103,21 @@ def column_word(inc: dict, col: str, names=None) -> str:
     return names.column("source", sid, col) or names.column_anywhere(col, sources=[sid] if sid in names.sources else ()) or col
 
 
+def column_label(inc: dict, col: str, names=None) -> str:
+    """ONE rule for naming a column (brief X4, 4.4), used on Home, the evidence and review pages, in
+    emails and by the assistant: the friendly name once, with the real name beside it ("“Vehicle”
+    (vehicle_id)"); the real name alone when there is no other. A rename "<old>-><new>" is shown with
+    both real names: "“Vehicle” (vehicle_id → vehicleId)"."""
+    col = str(col or "")
+    if "->" in col:
+        old, new = col.split("->", 1)
+        friendly = column_word(inc, old, names)
+        real = f"{old} → {new}"
+        return f"“{friendly}” ({real})" if friendly and friendly != old else real
+    friendly = column_word(inc, col, names)
+    return f"“{friendly}” ({col})" if friendly and friendly != col else col
+
+
 def seen(inc: dict, names=None) -> str:
     """What was seen, in one or two sentences. ``names``: the workspace's friendly names; a column
     is then called by its name instead of its id."""
@@ -115,20 +130,19 @@ def seen(inc: dict, names=None) -> str:
     if k == "run_health.airflow_run_failed" and obs.get("text"):
         return str(obs["text"])                       # the run record says where the load stopped and why
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
-    if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": said as words
-        old, new = col.split("->", 1)
-        col = f"“{column_word(inc, old, names)}” now arrives as “{new}”"
+    if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": both real names (X4, 4.4)
+        col = column_label(inc, col, names)
     elif k.startswith("referential.") and "->" in col and names:   # "<column>-><source>.<its column>": said as words
         child, parent = col.split("->", 1)
         src = parent.rsplit(".", 1)[0]
         col = f"{column_word(inc, child, names)}, looked up in {names.name('source', src) or src.replace('_', ' ')}"
     else:
-        col = column_word(inc, col, names)
+        col = column_label(inc, col, names) if col and "->" not in col else col   # "a->b.c" points to, not a rename
     text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")
     text = text.replace("{col}", col or "a column")
     n = next((obs[x] for x in ("failing_rows", "rows_affected", "count", "affected_rows", "n_bad", "bad_rows")
               if isinstance(obs.get(x), int)), None)
-    return text + (f" {n:,} row(s) are affected." if n else "")
+    return text + ((" 1 row is affected." if n == 1 else f" {n:,} rows are affected.") if n else "")
 
 
 # Why a load failed, from what the warehouse or the step said, in the order they are tried. Each:
@@ -337,3 +351,29 @@ def goes_away(inc: dict) -> str:
         return lead + "the table is again exactly what its loads wrote (for example after a rebuild from its sources)."
     return lead + ("the next check no longer finds this in the data, for example because the source delivers this "
                    "period's file again, corrected.")
+
+
+# The triage's own reasons (healing/triage.py), in plain words for the everyday pages (brief X4, 4.3).
+# The recorded text goes in the "For engineers" fold; a reason with no wording here falls back to one
+# plain sentence.
+TRIAGE_WORDS = (
+    ("no counterfactual read exists", "The system cannot rebuild the data as it would have been without what was "
+                                      "seen, so it does not judge the effect that way; it works on a fix instead."),
+    ("the unpatched pipeline does not pass", "The table cannot be built from this data as it is: what was seen "
+                                             "reaches your table."),
+    ("the counterfactual run does not pass", "Built without what was seen, the table does not pass its checks "
+                                             "either, so the effect could not be judged this way."),
+    ("the destination differs", "Without what was seen the table would be different: what was seen reaches your table."),
+    ("the findings select no rows", "No rows match what was seen, so there is nothing to set aside."),
+    ("the rows set aside are not exactly", "The rule would not set aside exactly the rows that were seen, so it was "
+                                           "not used."),
+)
+TRIAGE_FALLBACK = "The system checked how far this reaches; the details are for engineers."
+
+
+def triage_words(rec: dict) -> str:
+    """One plain sentence for a triage record."""
+    if (rec or {}).get("outcome") == "no_change":
+        return "Your table is exactly the same with and without what was seen: it does not reach your table."
+    why = str((rec or {}).get("why") or "")
+    return next((said for start, said in TRIAGE_WORDS if why.startswith(start)), TRIAGE_FALLBACK)

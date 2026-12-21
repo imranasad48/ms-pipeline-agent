@@ -115,7 +115,7 @@ def test_a_person_sees_the_tables_of_each_layer_and_what_queries_cost(system):
     said = "\n".join(CN.text(CN.describe(s.ws)))
     for layer in ("raw", "cleaned", "ready"):
         assert f"layer       {layer}" in said
-    assert "not used yet" not in said and "2 table(s) loaded" in said
+    assert "not used yet" not in said and "2 tables loaded" in said
     if s.backend != "bigquery":
         return
     doc = CN.describe(s.ws)                                         # the storage figure counts every layer of live

@@ -8,6 +8,8 @@ Never through the assistant (``NEVER``): approving or rejecting a healing propos
 For those the card is a link to the page, and nothing runs."""
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import re
 from urllib.parse import quote, urlencode
 
@@ -161,7 +163,7 @@ def check(w, kind: str, args: dict, jobs=None) -> dict:
         return {"kind": kind, "args": {"rule": rule}, "title": "Add a business rule",
                 "what": [("Name", str(rule.get("name"))), ("Alert when", B.describe(got["rule"])),
                          ("How you are told", B.TREATMENT_LABEL.get(rule.get("treatment") or "record", "")),
-                         ("In the data now", f"{got.get('rows', 0):,} rows in {got.get('groups', 0):,} alerts")],
+                         ("In the data now", f"{_count(got.get('rows', 0), 'row')} in {_count(got.get('groups', 0), 'alert')}")],
                 "confirm": "Add the rule", "link": "/rules?tab=business",
                 "done": "Added by you through the assistant · in the decision record"}
     if kind == "change_treatment":
@@ -191,7 +193,7 @@ def check(w, kind: str, args: dict, jobs=None) -> dict:
         return {"kind": kind, "args": {"rule_id": rid, "note": note}, "title": "Close a rule's open alerts",
                 "what": [("Rule", rules[rid]["name"]), ("Open alerts", f"{n:,}"), ("Note", note or "none"),
                          ("Changes", "Nothing in the data")],
-                "confirm": f"Close {n:,} alerts", "link": f"/rules?tab=business&s=alerts&rule={quote(rid)}",
+                "confirm": f"Close {_count(n, 'alert')}", "link": f"/rules?tab=business&s=alerts&rule={quote(rid)}",
                 "done": "Closed by you through the assistant · in the decision record"}
     # run_pipeline
     pid = _s(args, "pipeline_id", 48)
@@ -226,7 +228,7 @@ def run(card: dict, service=None, jobs=None, root=None, warehouse=None, actor: s
         return f"{n} marked as seen."
     if kind == "close_rule_alerts":
         n = service.close_business_alerts([], a["rule_id"], a["note"], "assistant")
-        return f"{n} alerts closed; nothing in the data was changed."
+        return f"{_count(n, 'alert')} closed; nothing in the data was changed."
     decided = decision_record("assistant", actor or "unknown")
     if kind == "add_business_rule":
         from .. import business as B
@@ -234,7 +236,7 @@ def run(card: dict, service=None, jobs=None, root=None, warehouse=None, actor: s
         out = B.add_rule(root, a["rule"], warehouse, CK.load(root).now(), decided)
         if service is not None:
             service.business_tick(force=True)
-        return f"Rule added; in the data now it matches {out['rows']:,} rows in {out['groups']:,} alerts."
+        return f"Rule added; in the data now it matches {_count(out['rows'], 'row')} in {_count(out['groups'], 'alert')}."
     if kind == "change_treatment":
         from .. import treatment as T
         from pathlib import Path

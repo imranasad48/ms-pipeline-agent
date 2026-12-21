@@ -207,10 +207,11 @@ def test_a_finding_is_told_with_the_columns_friendly_name():
     words = N.Names(WORDS)
     inc = {"check_id": "value_range.out_of_bounds:fare_eur", "source_id": "rides", "period": "2027-04-26",
            "observed_json": "{}"}
-    assert "fare_eur" in P.seen(inc) and "fare_eur" not in P.seen(inc, words) and "Fare" in P.seen(inc, words)
+    # brief X4, 4.4: the friendly name once, with the real name beside it
+    assert "fare_eur" in P.seen(inc) and "“Fare” (fare_eur)" in P.seen(inc, words) and P.seen(inc, words).count("Fare") == 1
     assert P.where(inc) == "rides, 2027-04-26" and P.where(inc, words) == "Ride ledger, 2027-04-26"
     renamed = {**inc, "check_id": "schema.renamed:ride_ref->rideRef"}
-    assert "“Ride number” now arrives as “rideRef”" in P.seen(renamed, words)
+    assert "“Ride number” (ride_ref → rideRef)" in P.seen(renamed, words)          # both real names (X4, 4.4)
 
 
 def test_a_sentence_written_with_ids_is_said_with_the_names():

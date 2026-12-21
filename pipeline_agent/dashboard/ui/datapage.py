@@ -277,7 +277,7 @@ def columns_section(w: M.World, kind: str, ident: str, cols: list, eng: bool, ch
     shown = rows if (show_all or q) else rows[:COLUMNS_SHOWN]
     heads = ["Column", "What it holds", "Kind of value"] + (["Checks at the last load"] if check_cell else [])
     table = K.table(heads, shown, "No column matches." if q else "The columns are shown once the table has been loaded.")
-    more = (f'<div class="loadmore"><a class="btn ghost sm" href="{e(K.url(base, query, call="1"))}#columns">Show all {total} columns</a></div>'
+    more = (f'<div class="loadmore"><a class="btn ghost sm" href="{e(K.url(base, query, call="1"))}#columns">Show all {W.count(total, "column")}</a></div>'
             if len(shown) < total else "")
     search = (f'<div class="bd" style="padding-bottom:0"><form class="filters" method="get" action="{e(base)}#columns">'
               f'{K.search("cq", (query.get("cq") or [""])[0], "Find a column")}</form></div>')
@@ -418,7 +418,7 @@ def preview_section(w: M.World, t: dict, eng: bool, base: str, query: dict | Non
                    if at + PREVIEW_COLS < len(cols) else "")
             nav = (f'<div class="listline bt"><span>Columns {at + 1}–{at + len(part)} of {len(cols)}</span>'
                    f'<span class="sp"></span>{prev}{nxt}</div>')
-    sub = (f"The first {PREVIEW_ROWS} rows as stored, read without running a query" if got and got[1] else "")
+    sub = (f"The first {W.count(PREVIEW_ROWS, 'row')} as stored, read without running a query" if got and got[1] else "")
     return K.section("Preview rows", f'<div style="border-top:1px solid var(--line)">{nav}{inner}</div>', sub=sub,
                      open_=True, hid="preview", right=K.btn("Hide", base, ghost=True, sm=True))
 
@@ -453,7 +453,7 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
     cleaned = ""
     if cl and eng:
         cleaned = (f'<p class="muted" id="cleaned" style="margin-top:14px">Its cleaned table: '
-                   + ("not loaded yet" if cl["rows"] is None else f"{cl['rows']:,} rows")
+                   + ("not loaded yet" if cl["rows"] is None else W.count(cl['rows'], 'row'))
                    + f', last built {e(W.ago(cl["loaded_at"], w.now))}, {e(cl["state"])}.'
                    + (f' {W.count(cl["set_aside"], "row")} set aside by a rule you approved; they are kept, not deleted.'
                       if cl["set_aside"] else "") + "</p>")

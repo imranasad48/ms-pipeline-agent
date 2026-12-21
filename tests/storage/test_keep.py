@@ -2,6 +2,8 @@
 plainly, loaded again from the sources by its pipeline's normal run, and that is recorded."""
 from __future__ import annotations
 
+import re
+
 import sys
 
 import pytest
@@ -85,7 +87,7 @@ def test_the_storage_page_shows_time_left_what_was_used_and_the_log(on_bigquery)
     keep.tick(s.ws, s.af)
     html = health._storage_card(Paths.from_workspace(s.ws))
     assert "Tables that are missing" in html and "trips is not in the warehouse since" in html
-    assert "What the system has used" in html and "load job(s) wrote" in html and "Queries: 0, reading 0 bytes" in html
+    assert "What the system has used" in html and re.search(r"\d+ load jobs? wrote", html) and "Queries: 0, reading 0 bytes" in html
     assert "Storage log" in html and "rebuild waiting" in html
     use = {u["kind"]: u for u in s.ws.storage.usage()}
     assert use["load job"]["n"] == 1 and use["load job"]["rows"] > 0

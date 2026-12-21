@@ -77,7 +77,7 @@ def test_the_first_time_and_passing_the_threshold_are_told_once_and_every_run_is
     s.work()
     assert len(_mails(s)) == 1                                   # the first time this rule set rows aside
     body = next(b for b in _bodies(s) if "Rows were set aside" in b)
-    assert "a rule set rows aside for the first time" in body and "3 row(s)" in body and "/quarantine/trips" in body
+    assert "a rule set rows aside for the first time" in body and "3 rows" in body and "/quarantine/trips" in body
     assert "rows whose value of fare_eur is outside the allowed range" in body
     [x] = [x for x in F.entries(s.ws.incidents_db, s.ws.warehouse) if x["type"] == "quarantine"]
     assert x["rules"] == {RULE: 3} and x["link"] == "/quarantine/trips" and "3 by the rule" in x["seen"]

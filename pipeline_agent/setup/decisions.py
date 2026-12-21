@@ -25,6 +25,8 @@ what it did in plain words.
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 from pathlib import Path
 
 import yaml
@@ -328,7 +330,7 @@ def apply(ws, d: dict, decided: dict, source_ids: dict, sources: dict, alerts: l
             continue
         try:
             got = B.add_rule(ws.root, rule, ws.warehouse, as_of or dt.datetime.now(), decided)
-            done("alerts", f"“{rule['name']}” is switched on. In the data loaded now it matches {got['rows']:,} row(s).")
+            done("alerts", f"“{rule['name']}” is switched on. In the data loaded now it matches {_count(got['rows'], 'row')}.")
         except (B.RuleError, ValueError, OSError) as ex:
             done("alerts", f"“{rule['name']}” could not be switched on: {ex}", False)
     return out

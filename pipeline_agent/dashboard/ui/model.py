@@ -378,6 +378,72 @@ class World:
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
         return out
 
+    def related_finding(self, inc: dict) -> dict | None:
+        """For a failed load: the OPEN finding whose source and column its recorded reason names (brief
+        X4, 4.2), or None. Only recorded fields are matched: the load's own words "<source>: <file> has
+        no column '<column>'" against a finding of the same source whose check names that column (the
+        column the contract expects, or the old name of a rename). Presentation only: nothing here
+        changes what a finding is, or how many there are."""
+        import re as _re
+        if P.kind_of(str(inc.get("check_id") or "")) != "run_health.airflow_run_failed":
+            return None
+        text = str(P._obs(inc).get("text") or "")
+        m = _re.search(r"(?:^|[\s:])([\w.\-]+): \S+ has no column '([^']+)'", text)
+        if not m:
+            return None
+        src, col = m.group(1), m.group(2)
+        for other in self.open:
+            if other.get("incident_id") == inc.get("incident_id") or str(other.get("source_id") or "") != src:
+                continue
+            named = P.column_of(str(other.get("check_id") or ""))
+            expected = {}
+            try:
+                expected = json.loads(other.get("expected_json") or "{}") or {}
+            except ValueError:
+                pass
+            cols = {named.split("->", 1)[0], str((expected.get("column_contract") or {}).get("column") or "")}
+            if col in cols:
+                return other
+        return None
+
+    def related_sentence(self, inc: dict) -> tuple:
+        """(sentence, address) for a failed load whose reason is an open finding, else ("", "")."""
+        rel = self.related_finding(inc)
+        if rel is None:
+            return "", ""
+        col = P.column_label(rel, P.column_of(str(rel.get("check_id") or "")), self.names)
+        st = self.finding_state(rel)
+        addr = f"/review/{st['review']}" if st.get("review") else f"/evidence/{rel['incident_id']}"
+        return (f"It stopped because of the finding “{P.name(rel['check_id'])}” in {self.where(rel)}: {col}; "
+                "it closes when that is settled."), addr
+
+    def finding_state(self, inc: dict) -> dict:
+        """Where one finding stands, ONE definition for Home, the evidence page, the review and the
+        assistant (brief X4, 4.1): {"word", "next", "review"}. It reads the same lists Home shows: a
+        finding that waits for the person (``needs``), one the system is working on (``working``), or
+        the finding's own record (closed, or one that closes by itself)."""
+        iid = inc.get("incident_id")
+        need = next((n for n in self.needs if (n.get("incident") or {}).get("incident_id") == iid), None)
+        prop = (need or {}).get("proposal") or {}
+        review = str(prop.get("proposal_id") or inc.get("proposal_id") or "") if (need or str(inc.get("status")) in
+                                                                                 ("proposal_ready", "applied", "verifying")) else ""
+        if need is not None:
+            if need.get("kind") in ("fix", "set_aside_proposal"):
+                return {"word": "a fix is ready for your approval" if need["kind"] == "fix" else
+                        "a rule to set rows aside is ready for your approval",
+                        "next": "It waits for you: open the review, then approve or reject the change. Nothing is changed "
+                                "until you approve it.", "review": review, "need": need}
+            return {"word": "waiting for you", "next": P.goes_away(inc), "review": review, "need": need}
+        if any((x.get("incident") or {}).get("incident_id") == iid for x in self.working):
+            st = str(inc.get("status") or "")
+            word = ("approved fix being verified" if st in ("applied", "verifying") else "being worked on")
+            nxt = ("The approved fix is being checked against the next load." if st in ("applied", "verifying") else
+                   "The system is working on a fix. When it has one that passes every check in the test area, you "
+                   "are asked to approve it; nothing is changed until then. If the cause goes away first (for example "
+                   "the source sends the file again, corrected), it closes by itself.")
+            return {"word": word, "next": nxt, "review": review, "need": None}
+        return {"word": P.state(inc), "next": P.goes_away(inc), "review": review, "need": None}
+
     def _needs(self) -> list:
         """Everything that waits for a person's decision, newest first. Each item:
         {key, kind, title, text, at, pipeline_id, source_id, incident (the record), proposal (the
@@ -417,7 +483,7 @@ class World:
                 str(inc.get("status")) in ("escalated", "heal_failed")
             if not waits:
                 continue
-            col = P.column_word(inc, P.column_of(inc["check_id"]), self.names)
+            col = P.column_label(inc, P.column_of(inc["check_id"]), self.names)
             kind = choices[0][1] if choices else ("hold" if hold else "stuck")
             title = {"column": f"A new column appeared in {self.where(inc)}",
                      "set_aside": f"Rows were set aside in {self.where(inc)}",
@@ -428,13 +494,16 @@ class World:
                     }.get(kind, self.said(inc))
             if hold is not None:
                 text += f" {self.table_name(self.pipeline_table(hold[0]))} is on hold: it keeps what it had until you decide."
+            rel_said, rel_at = self.related_sentence(inc)
+            if rel_said:                                   # a failed load caused by an open finding: said once
+                text += " " + rel_said
             elif kind == "stuck" and str(inc.get("check_id") or "").startswith("run_health."):
                 # F3: what happens next, in plain words (run-health findings close when the condition is gone)
                 text += (" The system could not settle this by itself. It closes by itself once the table loads "
                          "again as its schedule says; the evidence shows the last load and why it did not refresh.")
             elif kind == "stuck":
                 text += " The system could not settle this by itself; the evidence shows what was found."
-            out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text,
+            out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text, "related": rel_at,
                         "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": None,
                         "choices": choices, "hold": hold[1] if hold else None})
@@ -853,6 +922,23 @@ class World:
                     "text": fresh.strip() + (f" The system is working on {W.count(busy, 'finding')}; nothing is needed "
                                              "from you yet." if busy else "")}
         all_ = "The one table is" if len(tables) == 1 else f"All {len(tables)} tables are"
+        # brief X4, 4.7: Home lists what is low priority (a dashboard draft) and what the system is working
+        # on below this line; the line stays green and says so, and never "nothing needs you" above them
+        try:
+            from . import dashboardspage as DP
+            low = len(DP.waiting(self.root))
+        except Exception:                              # the line never fails because of the dashboards
+            low = 0
+        busy = len(getattr(self, "working", []) or [])
+        if low or busy:
+            said = []
+            if low:
+                said.append(("1 low-priority item waits" if low == 1 else f"{low} low-priority items wait")
+                            + " for you when you have time")
+            if busy:
+                said.append(f"the system is working on {W.count(busy, 'finding')}")
+            return {"healthy": True, "tone": "ok", "title": "Your data is healthy", "low": low, "bad": [],
+                    "text": f"{all_} up to date. Nothing is urgent: " + " and ".join(said) + "."}
         return {"healthy": True, "tone": "ok", "title": "Your data is healthy",
                 "text": f"{all_} up to date and nothing needs you.", "bad": []}
 

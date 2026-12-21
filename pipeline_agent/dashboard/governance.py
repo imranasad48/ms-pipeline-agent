@@ -6,6 +6,8 @@ policy is read from the life cycle's own code (pipeline_agent/lifecycle.py), and
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 import datetime as dt
 import json
 from html import escape as e
@@ -176,7 +178,7 @@ def provenance_html(rec: dict | None, links: Links) -> str:
                 'in <code>agent/generation_history.jsonl</code>).</p>')
     job = (f' &middot; job <a href="/jobs/{e(rec["job_id"])}"><code>{e(rec["job_id"])}</code></a>'
            if links.live and rec.get("job_id") else "")
-    rows = "" if rec.get("rows_loaded") is None else f' &middot; {rec["rows_loaded"]:,} rows loaded at creation'
+    rows = "" if rec.get("rows_loaded") is None else f' &middot; {_count(rec["rows_loaded"], "row")} loaded at creation'
     return (f'<p>Created by <b>{e(str(rec.get("actor", "?")))}</b> via {e(str(rec.get("channel", "?")))} on '
             f'<span class="nowrap">{e(fmt_ts(rec.get("finished_at") or rec.get("started_at") or ""))}</span>'
             f' from sources {", ".join(f"<code>{e(str(x))}</code>" for x in rec.get("sources") or [])}{rows}{job}.</p>'

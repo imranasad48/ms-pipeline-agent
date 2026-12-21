@@ -7,6 +7,8 @@ periods (a static source has one period by nature, so one suffices).
 """
 from __future__ import annotations
 
+from ..dashboard.ui.words import count as _count
+
 from .readers import CONTENT_FORMATS
 
 ACTIVE, WARMING, NA = "active", "warming up", "not applicable"
@@ -84,7 +86,7 @@ def source_status(cfg: dict, spec, manifests=None) -> dict:
     v, why = learned_value(cfg, spec, "row_count")
     out["volume"] = (ACTIVE, f"rows per file learned [{v['min']}, {v['max']}]") if v else (WARMING, why)
     v, why = learned_value(cfg, spec, "null_rates")
-    out["nulls"] = (ACTIVE, f"baselines for {len(v['rates'])} columns") if v else (WARMING, why)
+    out["nulls"] = (ACTIVE, f"baselines for {_count(len(v['rates']), 'column')}") if v else (WARMING, why)
     out["duplicates"] = (ACTIVE, "unique keys " + ", ".join("+".join(k) for k in spec.unique_keys)
                          if spec.unique_keys else "no declared key: fully identical rows")
     if not spec.dated:
@@ -137,7 +139,7 @@ def source_status(cfg: dict, spec, manifests=None) -> dict:
             parts.append((NA, f"{col}: still growing ({e.get('new_in_last_third')} values first seen "
                               "in the last third of the history)"))
         else:
-            parts.append((ACTIVE, f"{col}: {len(e['values'])} values"))
+            parts.append((ACTIVE, f"{col}: {_count(len(e['values']), 'value')}"))
     out["closed_sets"] = _mix(parts) if parts else (NA, "no closed value set declared")
     if spec.series:
         v, why = learned_value(cfg, spec, "series")

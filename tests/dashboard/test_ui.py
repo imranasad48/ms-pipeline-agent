@@ -512,7 +512,8 @@ def test_the_review_page_says_what_the_fix_changes_how_it_was_tested_and_how_it_
     p = _ready(s)
     review = get(s, f"/review/{p['proposal_id']}")[1]
     text = visible(review)
-    assert "A column appears under another name: “fare_eur” now arrives as “fare”." in text
+    assert "A column appears under another name: fare_eur → fare." in text or \
+        "A column appears under another name: “Fare” (fare_eur → fare)." in text          # X4, 4.4
     assert "Trips reads the column now delivered as “fare” as the column it knows as “fare_eur”." in text
     assert "the steps that build Trips" in text and "what Trips expects of its sources, and the checks it must pass" in text
     assert "The fix also changes 1 rule that the data is checked against." in text

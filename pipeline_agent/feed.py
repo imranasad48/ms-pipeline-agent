@@ -14,6 +14,8 @@ Read-only: pages and the digest call `entries`; acknowledging is the state store
 """
 from __future__ import annotations
 
+from .dashboard.ui.words import count as _count
+
 import json
 from pathlib import Path
 
@@ -82,11 +84,11 @@ def _run_entry(r: dict, acks: dict) -> dict:
     per_rule = ", ".join(f"{n:,} by the rule “{rule}”" for rule, n in sorted(r["rules"].items()))
     return {"key": key, "type": "quarantine", "kind": "rows set aside", "at": r["at"], "pipeline_id": r["pipeline_id"],
             "source_id": "", "period": "", "title": "Rows were set aside",
-            "seen": f"A load of {r['pipeline_id']} met {r['rows']:,} row(s) that a rule of its contract keeps out of "
+            "seen": f"A load of {r['pipeline_id']} met {_count(r['rows'], 'row')} that a rule of its contract keeps out of "
                     f"the table: {per_rule}.",
             "why": "The rule was approved earlier (or your treatment policy asks for it), so the rows were set "
                    "aside without asking again.",
-            "effect": f"The table was loaded without these {r['rows']:,} row(s); they are kept, with the reason, "
+            "effect": f"The table was loaded without {'this row' if r['rows'] == 1 else 'these ' + _count(r['rows'], 'row')}; they are kept, with the reason, "
                       "and can be looked at.",
             "incident_id": "", "check_id": "", "rules": r["rules"], "run_id": r["run_id"],
             "link": f"/quarantine/{r['pipeline_id']}", "acknowledged": acks.get(key), "can_treat": False}
@@ -107,7 +109,7 @@ def unacknowledged(items: list) -> list:
 
 def summary_line(items: list) -> str:
     n = len(unacknowledged(items))
-    return (f"{n} thing(s) were handled automatically and nobody has looked at them yet." if n else
+    return (("1 thing was" if n == 1 else f"{n:,} things were") + " handled automatically and nobody has looked at " + ("it" if n == 1 else "them") + " yet." if n else
             "Everything that was handled automatically has been looked at.")
 
 

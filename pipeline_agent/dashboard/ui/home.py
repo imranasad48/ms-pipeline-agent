@@ -28,6 +28,8 @@ def need_actions(n: dict, back: str) -> str:
     out = []
     if n.get("proposal"):
         out.append(f'<a class="btn primary" href="/review/{quote(n["proposal"]["proposal_id"])}">Review the fix</a>')
+    if n.get("related"):                                # the open finding this failed load comes from (X4, 4.2)
+        out.append(f'<a class="btn" href="{e(n["related"])}" data-related>See what caused it</a>')
     col = e(P.column_of(inc.get("check_id") or ""))
     for action, case in n.get("choices") or []:
         f = {"incident_id": iid, "action": action}
@@ -226,7 +228,7 @@ def hero(w: M.World, runtime: dict | None) -> str:
         every = det.get("interval_minutes")
         if every and st["tone"] != "bad":
             left = (last + dt.timedelta(minutes=float(every)) - w.now).total_seconds()
-            when += "<br>" + ("Next check in a moment" if left < 90 else f"Next check in {int(left // 60)} minutes")
+            when += "<br>" + ("Next check in a moment" if left < 90 else "Next check in " + W.count(int(left // 60), "minute"))
     return (f'<section class="hero {st["tone"]}" id="top"><div class="in"><span class="badge">{K.icon({"ok": "ok", "warn": "warn", "bad": "stop"}[st["tone"]])}</span>'
             f'<div><h1>{e(st["title"])}</h1><p>{e(st["text"])}</p></div><div class="when">{when}</div></div>'
             f"{vitals(w)}</section>")

@@ -67,6 +67,8 @@ clock, starts a heal.
 """
 from __future__ import annotations
 
+from .dashboard.ui.words import count as _count
+
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -402,6 +404,20 @@ class Lifecycle:
                             f"{decided.get('decided_via', 'unknown')})")
         self.publish_holds()
         return self.store.incident(incident_id)
+
+    def recorded_text(self, pipeline_id: str, source_id: str, check_id: str, fingerprint: str) -> str:
+        """The "text" an open finding already records for the same evidence (the same run), or ''."""
+        for i in self.store.incidents("pipeline_id=? AND source_id=? AND check_id=? AND status<>?",
+                                      (pipeline_id, source_id, check_id, S.RESOLVED)):
+            if fingerprint and i.get("fingerprint") != fingerprint:
+                continue
+            try:
+                text = (json.loads(i.get("observed_json") or "{}") or {}).get("text")
+            except ValueError:
+                text = None
+            if text:
+                return str(text)
+        return ""
 
     def apply_run_health(self, pipeline_id: str, findings: list, sources=()) -> PassSummary:
         """Run-health findings of one pipeline (the service's Airflow poller): a failed Airflow run,
@@ -846,7 +862,7 @@ class Lifecycle:
                 return True
             for inc in self._targets(job, (S.HEALING, S.HEAL_QUEUED)):
                 self.store.transition(inc["incident_id"], S.HEAL_FAILED,
-                                      f"the heal crashed {job['attempts']} time(s): {error}"[:300], needs_human=1)
+                                      f"the heal crashed {_count(job['attempts'], 'time')}: {error}"[:300], needs_human=1)
             self.store.finish_job(job["job_id"], S.FAILED, {"verdict": "FAILED"}, error)
             self._group_outcome(job["payload"]["group_id"], job["payload"]["occurrence"])
             return False
