@@ -171,13 +171,29 @@ def cmd_workspaces(a) -> int:
         WL.add(ws.root, ws.name)
         print(f"added {ws.name}: {ws.root}")
         return 0
-    if a.action == "remove":
+    if a.action == "remove":                       # brief X4, stage 6 (pipeline_agent/remove.py)
+        from . import remove as RM
         if not a.path:
-            print("pa workspaces remove <folder>")
+            print("pa workspaces remove <name> [--delete-files]")
             return 2
-        ok = WL.remove(str(a.path))
-        print("taken off the list (its folder is untouched)" if ok else "not on the list")
-        return 0 if ok else 1
+        try:
+            plan = RM.plan(str(a.path), delete_files=a.delete_files,
+                           protected_ok=getattr(a, "yes_even_supply_chain", False))
+        except RM.RemoveRefused as ex:
+            print(f"refused: {ex}")
+            return 1
+        print(RM.describe(plan))
+        print()
+        try:
+            typed = input(f"Type the workspace's name ({plan['name']}) to remove it: ")
+        except EOFError:
+            typed = ""
+        if typed.strip() != plan["name"]:
+            print("not removed: the name typed is not the workspace's name")
+            return 1
+        out = RM.carry_out(plan)
+        print("done" if not out["failed"] else "done, except what is listed above as NOT removed")
+        return 0 if not out["failed"] else 1
     items = WL.listed()
     print(f"list: {WL.list_file()}")
     if not items:
@@ -1204,7 +1220,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("down", help="stop the service and Airflow").set_defaults(fn=cmd_down)
     p = sub.add_parser("workspaces", help="the workspaces on this computer: list / add / remove (the workspace menu)")
     p.add_argument("action", choices=["list", "add", "remove"], nargs="?", default="list")
-    p.add_argument("path", nargs="?", type=Path, help="add / remove: the workspace folder")
+    p.add_argument("path", nargs="?", help="add: the workspace folder; remove: its name (or folder)")
+    p.add_argument("--delete-files", action="store_true",
+                   help="remove: also delete the workspace folder and its data root")
+    p.add_argument("--yes-even-supply-chain", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_workspaces)
     sub.add_parser("status", help="each part, the job queue, the clock").set_defaults(fn=cmd_status)
     p = sub.add_parser("clock", help="the time schedule checks judge against (wall clock, or a replay time)")

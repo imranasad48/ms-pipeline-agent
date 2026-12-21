@@ -19,6 +19,9 @@ pa up --detach               # the same in the background (state/service.pid, lo
                              # service starts first, so a load Airflow runs at once finds it answering
 pa workspaces list           # the workspaces the dashboard's menu offers (~/.datautonomic/workspaces.json);
                              # the menu switches between them (docs/dashboard.md)
+pa workspaces remove <name>  # a stopped workspace: its menu entry, Docker containers and volumes (asks
+                             # for the name); --delete-files also its folder and data root; says what
+                             # it leaves (BigQuery datasets, Keychain entries) and how to remove them
 pa pipelines enable --all    # unpause + first run of every pipeline, with row counts
 pa status                    # each part, the job queue, the last detection pass, every DAG, the clock
 pa down                      # stops the service and Airflow (docker compose stop; nothing is removed)

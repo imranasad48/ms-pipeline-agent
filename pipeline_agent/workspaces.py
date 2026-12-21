@@ -4,8 +4,9 @@ It lives outside every workspace, in ~/.datautonomic/workspaces.json ($DATAUTONO
 moves it; the tests do), because it must outlive any one of them and be found by the
 switcher while no service runs. `pa init` adds the new workspace; `pa up` adds the one it
 starts (so a workspace made before the list existed joins it the first time it runs);
-`pa workspaces list | add | remove` show and change it. Removing one only takes it off the
-list: nothing in its folder is touched.
+`pa workspaces list | add | remove` show and change it. `remove` (pipeline_agent/remove.py) also
+removes the workspace's Docker containers and volumes, and with --delete-files its folder and data
+root; `remove()` here only takes an entry off the list.
 
 Only one workspace runs at a time on this computer (8 GB); its state is read from its own
 service record, never by asking a network address.
