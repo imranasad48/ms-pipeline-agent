@@ -68,6 +68,14 @@ def close_unfinished(db, af, log=print, now=None) -> list:
         state = info.get("state")
         if state not in FINISHED:
             continue
+        # read the record again now that Airflow has answered: a busy Airflow answers seconds late, and a
+        # run that finished its record meanwhile is not stopped (found in X4 bringing supply_chain back,
+        # where a finished record was closed as stopped and its load started again)
+        now_rec = _q(db, "SELECT status, phase FROM _pa_runs WHERE pipeline_id=? AND run_id=?",
+                     (r["pipeline_id"], r["run_id"]))
+        if not now_rec or now_rec[0]["status"] != "running":
+            continue
+        r = {**r, "phase": now_rec[0]["phase"]}
         tasks = {t.get("task_id"): t.get("state") for t in info.get("tasks") or []}
         task = str(r.get("phase") or "")
         how = tasks.get(task) or state
@@ -82,7 +90,10 @@ def close_unfinished(db, af, log=print, now=None) -> list:
         else:
             why = (f"Airflow reports this run {state}, but the {task or 'running'} step never finished its record: "
                    f"the task ended as '{how}' without saying why (it was stopped, killed or ran out of memory)")
-        M.update_run(db, r["pipeline_id"], r["run_id"], status="failed", finished_at=M.utc_now(), error=why)
+        M._exec(db, [["UPDATE _pa_runs SET status='failed', finished_at=?, error=? WHERE pipeline_id=? "
+                      "AND run_id=? AND status='running'", [M.utc_now(), why, r["pipeline_id"], r["run_id"]]]])
+        if ((M.run_of(db, r["pipeline_id"], r["run_id"]) or {}).get("error") or "") != why:
+            continue                                              # it finished its record in between
         _release_claims(db, r["run_id"])
         log(f"airflow-poller: {r['pipeline_id']} {r['run_id']}: {why}")
         closed.append({**r, "airflow_state": state, "error": why})

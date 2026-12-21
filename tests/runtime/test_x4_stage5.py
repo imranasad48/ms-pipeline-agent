@@ -146,3 +146,39 @@ def test_a_run_stopped_between_two_steps_names_the_step_that_never_began(tmp_pat
     err = M.run_of(db, "p", "between")["error"]
     assert "the validate step finished, and the load step ended as 'failed' before it began" in err
     assert SE.STOPPED_WORDS in err and "validate step never finished" not in err
+
+
+# ------------------------------------------------------------------ 5.1, found bringing supply_chain back (X4, end)
+def test_a_run_that_finishes_its_record_while_airflow_is_asked_is_left_as_it_finished(tmp_path):
+    """The poller reads the record ("running", at validate), then asks Airflow; a busy Airflow answers
+    seconds later, after the load finished and wrote "succeeded". The finished record stays as it is:
+    it is not closed as stopped, and no load is started again for it."""
+    db = tmp_path / "wh.db"
+    start(db, "p", "busy", 10, phase="validate")
+
+    class SlowAirflow(FakeAirflow):
+        def run(self, dag_id, run_id):
+            M.update_run(db, dag_id, run_id, phase="load")                       # the load step begins
+            M.update_run(db, dag_id, run_id, status="succeeded", phase="done", finished_at=M.utc_now())
+            return super().run(dag_id, run_id)
+
+    af = SlowAirflow({("p", "busy"): {"state": "success", "tasks": [{"task_id": "validate", "state": "success"},
+                                                                     {"task_id": "load", "state": "success"}]}})
+    assert SE.close_unfinished(db, af, log=lambda *_: None) == []
+    run = M.run_of(db, "p", "busy")
+    assert run["status"] == "succeeded" and run["phase"] == "done" and not run["error"]
+
+
+def test_a_run_that_fails_for_its_own_reason_while_airflow_is_asked_keeps_that_reason(tmp_path):
+    db = tmp_path / "wh.db"
+    start(db, "p", "own", 10, phase="validate")
+
+    class SlowAirflow(FakeAirflow):
+        def run(self, dag_id, run_id):
+            M.update_run(db, dag_id, run_id, status="failed", finished_at=M.utc_now(),
+                         error="ValidationFailed: 1 of 3 check(s) failed: x")
+            return super().run(dag_id, run_id)
+
+    af = SlowAirflow({("p", "own"): {"state": "failed", "tasks": [{"task_id": "validate", "state": "failed"}]}})
+    assert SE.close_unfinished(db, af, log=lambda *_: None) == []
+    assert M.run_of(db, "p", "own")["error"] == "ValidationFailed: 1 of 3 check(s) failed: x"
