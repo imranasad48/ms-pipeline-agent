@@ -1,8 +1,11 @@
 """Compare every chart of a live dashboard as GRAFANA shows it with an INDEPENDENT computation
 (brief X3, stage 5): the panel's data is asked of Grafana itself (its /api/ds/query, the same query its
 panel sends, through the Infinity source and the workspace's reporting endpoint); the independent
-number is worked out with pandas from the live ready tables of a LOCAL workspace, read-only, without
-the chart compiler.
+number is worked out with pandas from the live ready tables, read-only, without the chart compiler, through
+the storage's own reader: a LOCAL workspace's file, or (brief X4) a BigQuery workspace's read copy, fetched
+with the row-listing API when BigQuery's record of the table differs (no query, nothing billed). On
+BigQuery it also prints what BigQuery billed while it ran (Grafana's panel queries), from BigQuery's own
+list of jobs.
 
     ../.venv/bin/python tools/dashboard_compare.py <workspace> <dashboard id> [--grafana http://localhost:3000]
 
@@ -12,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
 import urllib.request
 from pathlib import Path
@@ -43,16 +45,21 @@ def grafana_rows(base: str, gdash: dict, panel: dict) -> list:
     return [list(x) for x in zip(*[vals[i] for i in order])]
 
 
-def independent(db: Path, ch: dict, rng: tuple | None, links: list) -> list:
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
-        f = pd.read_sql_query(f'SELECT * FROM "{ch["table"]}"', con)
-        for j in ch.get("joins") or []:
-            ln = next(x for x in links if x["from"] == ch["table"] and x["to"] == j)
-            ref = pd.read_sql_query(f'SELECT * FROM "{j}"', con).add_prefix(f"{j}.")
-            f = f.merge(ref, left_on=ln["column"], right_on=f"{j}.{ln['to_column']}", how="left")
-    finally:
-        con.close()
+def table_reader(live):
+    """A function: table name -> its whole frame, read-only, through the storage's own reader: a
+    LOCAL workspace's file; on BigQuery the read copy beside the run record, checked against BigQuery's
+    record of the table first and fetched again with the row-listing API when they differ (no query)."""
+    def read(t):
+        return live.read(lambda con: pd.read_sql_query(f'SELECT * FROM "{t}"', con), tables=(t,), timeout_s=120)
+    return read
+
+
+def independent(read, ch: dict, rng: tuple | None, links: list) -> list:
+    f = read(ch["table"])
+    for j in ch.get("joins") or []:
+        ln = next(x for x in links if x["from"] == ch["table"] and x["to"] == j)
+        ref = read(j).add_prefix(f"{j}.")
+        f = f.merge(ref, left_on=ln["column"], right_on=f"{j}.{ln['to_column']}", how="left")
     for flt in ch.get("filters") or []:
         col, op, v = flt["column"], flt["op"], flt.get("value")
         x = f[col]
@@ -111,7 +118,10 @@ def main() -> int:
     with urllib.request.urlopen(a.grafana.rstrip("/") + f"/api/dashboards/uid/{gdash['uid']}", timeout=30) as r:
         served = json.loads(r.read().decode())["dashboard"]                # what Grafana itself holds
     from pipeline_agent.runtime.storage import workspace as SW
-    db = SW.live(ws).path                                              # the live ready layer (a LOCAL workspace)
+    import datetime as dt
+    live = SW.live(ws)                                                 # the live ready layer, read-only
+    read = table_reader(live)
+    began = dt.datetime.now(dt.timezone.utc)
     links = []
     if any(c.get("joins") for c in doc["charts"]):
         from pipeline_agent.dashboard.data import Paths
@@ -127,7 +137,7 @@ def main() -> int:
         p = by_title[ch["title"]]
         got = grafana_rows(a.grafana, served, p)
         timeish = (ch.get("group") or {}).get("by") == "time"
-        want = independent(db, ch, rng if timeish else None, links)
+        want = independent(read, ch, rng if timeish else None, links)
         if timeish:              # Grafana gives the time as epoch ms: its day in the WORKSPACE's time zone
             from pipeline_agent.dashboards import fmt as F
             got = [[F.stamp_day(r[0], ws.timezone), r[1]] for r in got]
@@ -139,8 +149,14 @@ def main() -> int:
                         "independent_rows": len(want), "same": same, "grafana_first": got[:3], "independent_first": want[:3]})
         print(f"{ch['id']:<4} {ch['title'][:40]:<40} {ch['kind']:<7} grafana {len(got):>4} rows  independent {len(want):>4} rows  "
               f"{'SAME' if same else 'DIFFERENT'}  e.g. {got[:1]} vs {want[:1]}")
+    use = live.query_use(began) if hasattr(live, "query_use") else None
+    if use is not None:                  # BigQuery's own count of the queries run while this compared
+        print(f"BigQuery while comparing: {use['queries']} quer{'y' if use['queries'] == 1 else 'ies'}, "
+              f"{use['bytes_billed']} bytes billed, {use['bytes_processed']} bytes processed (the independent "
+              "side read its tables with the row-listing API: no query)")
     out = D.folder(ws.root) / f"compare_{a.dashboard}.json"
-    out.write_text(json.dumps({"dashboard": a.dashboard, "range": rng, "charts": results}, indent=1, default=str))
+    out.write_text(json.dumps({"dashboard": a.dashboard, "range": rng, "charts": results, "bigquery_use": use},
+                              indent=1, default=str))
     print(f"written: {out}")
     return 0 if all(r["same"] for r in results) else 1
 
