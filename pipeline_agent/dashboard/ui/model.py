@@ -362,6 +362,9 @@ class World:
         sid = str(inc.get("source_id") or "")
         if sid.startswith(("airflow.", "warehouse.")) or not sid:
             return self.table_name(self.pipeline_table(str(inc.get("pipeline_id") or "")))
+        if sid.startswith("table."):                       # a table the warehouse checks watch (storage/watch.py)
+            from ... import names as N
+            return N.watched(self.names, sid)
         return self.source_name(sid)
 
     # ------------------------------------------------------------------ what waits for a person

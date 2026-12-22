@@ -366,6 +366,12 @@ def _plain_periods(missing: dict) -> str:
     return text + (f" and {len(items) - 8} more period(s)" if len(items) > 8 else "")
 
 
+def _columns_differ(expect: dict, look: dict) -> dict:
+    want, now = dict(map(tuple, expect["columns"])), dict(map(tuple, look.get("columns") or []))
+    return {"added": [c for c in now if c not in want], "removed": [c for c in want if c not in now],
+            "retyped": [f"{c} ({want[c]} -> {now[c]})" for c in want if c in now and now[c] != want[c]]}
+
+
 def differs(expect: dict, look: dict, deep: dict | None) -> list:
     """What of the table is not as its last load wrote it: of "rows", "columns", "types" (each only when
     seen to differ); [] when nothing but the time of the last change differs."""
@@ -400,11 +406,7 @@ def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict 
             f"missing:{expect['identity']}")
         return out
     if "columns" in look["suspicious"]:
-        want = {c: t for c, t in expect["columns"]}
-        now = {c: t for c, t in look["columns"]}
-        added = [c for c in now if c not in want]
-        removed = [c for c in want if c not in now]
-        retyped = [f"{c} ({want[c]} -> {now[c]})" for c in want if c in now and now[c] != want[c]]
+        added, removed, retyped = _columns_differ(expect, look).values()
         moved = not (added or removed or retyped)
         bits = ([f"added: {', '.join(added)}"] if added else []) + ([f"removed: {', '.join(removed)}"] if removed
                                                                      else []) + (
@@ -420,6 +422,7 @@ def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict 
             {"identity": look["identity"], "rows": look.get("rows"), "tier": "cheap",
              "differs": differs(expect, look, deep), "compared": bool(deep), "modified_ms": look.get("modified_ms"),
              "loaded_rows": expect["rows"], "made_by": change,
+             **{k: v for k, v in _columns_differ(expect, look).items() if v},
              "text": f"{table} was changed in the warehouse and no load of this system did it; {last}."
                      + (" Its rows are still exactly the rows the loads wrote." if same else "")},
             f"outside:{look['identity']}")

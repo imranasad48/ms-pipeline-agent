@@ -126,7 +126,11 @@ def seen(inc: dict, names=None) -> str:
     if k == "person.report":
         return f"{obs.get('reported_by') or 'A person'} reported: “{obs.get('report', '')}”"
     if k.startswith("warehouse.") and obs.get("text"):
-        return str(obs["text"])                       # the check says it, with the table, the periods and the rows
+        from .names import watched                    # the check says it, with the table, the periods and the rows
+        key = str(inc.get("source_id") or "").removeprefix("table.")
+        if k == OUTSIDE:
+            return f"{watched(names, key)} was changed in the warehouse, and no load of this system did it."
+        return str(obs["text"]).replace(key, watched(names, key)) if key else str(obs["text"])
     if k == "run_health.airflow_run_failed" and obs.get("text"):
         return str(obs["text"])                       # the run record says where the load stopped and why
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
@@ -245,6 +249,63 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
             "means": unchanged + " The next load tries again.", "checks": [], "raw": raw}
 
 
+OUTSIDE = "warehouse.changed_outside_load"
+
+
+def outside_facts(inc: dict, when=str) -> list:
+    """[(question, answer)] of a table changed outside a load (brief X5, stage 3): what differs, when the
+    warehouse says it was changed, when the last load ended, what made the change. ``when`` puts a time in
+    words. A finding recorded before these were kept answers what its record can."""
+    import datetime as dt
+    obs = _obs(inc)
+    try:
+        want = json.loads(inc.get("expected_json") or "{}") or {}
+    except ValueError:
+        want = {}
+    differs, bits = obs.get("differs"), []
+    n = lambda x: f"{int(x):,} row{'' if int(x) == 1 else 's'}"  # noqa: E731
+    if differs is None:
+        what = ("Nothing but the time of the last change: the rows are exactly the rows the loads wrote."
+                if "exactly the rows" in str(obs.get("text")) else
+                "This older record says only that the table was changed, not what differs.")
+    else:
+        if "columns" in differs:
+            named = [f"{w}: {', '.join(obs[k])}" for k, w in (("added", "added"), ("removed", "removed")) if obs.get(k)]
+            bits.append("its columns (" + ("; ".join(named) or "in another order") + ")")
+        if "types" in differs:
+            bits.append("the type of " + (", ".join(obs.get("retyped") or []) or "some columns"))
+        if "rows" in differs:
+            now, then = obs.get("rows"), obs.get("loaded_rows")
+            bits.append(f"its rows (it holds {n(now)}, the last load left {n(then)})" if None not in (now, then) and now != then
+                        else "its rows (as many as before, with other values)")
+        said_ = "; ".join(bits)
+        what = (said_[:1].upper() + said_[1:] + "." if bits else
+                "Nothing but the time of the last change: rows, columns and types are as the last load wrote them."
+                if obs.get("compared") else "The time of the last change. Its rows were not compared.")
+    ms = obs.get("modified_ms")
+    if ms is None:                                        # the identity a warehouse gives: [rows, modified, created]
+        try:
+            ident = json.loads(obs.get("identity") or "null")
+            ms = ident[1] if isinstance(ident, list) and len(ident) == 3 and ident[1] > 10 ** 11 else None
+        except (ValueError, TypeError):
+            pass
+    changed = (when(dt.datetime.fromtimestamp(ms / 1000).isoformat(timespec="seconds")) if ms else
+               "Not known: this storage does not keep when a table was last changed.")
+    by, loaded = obs.get("made_by"), want.get("loaded_at")
+    if by is None:
+        who = "Not known: " + ("this older record does not say." if differs is None else "the warehouse could not tell.")
+    elif not by:
+        who = "The warehouse lists no job for it, so it was no load and no query that finished."
+    elif by.get("write_id"):
+        who = "A load of this system."
+    elif by.get("own_account"):
+        who = f"A {by.get('kind') or 'job'} run with this system's own account, but not one of its recorded loads."
+    else:
+        who = f"Something else than this system: a {by.get('kind') or 'job'} run from another account."
+    return [("What differs", what), ("When the warehouse says it was changed", changed),
+            ("When the last load ended", when(loaded) if loaded else "Not known."), ("What made the change", who)]
+
+
 def said(inc: dict, table: str | None = None, names=None) -> str:
     """What was seen, for the everyday pages: ``seen``, except that a failed load is told by what
     happened, never by the warehouse's own error text (that is for engineers)."""
@@ -255,6 +316,9 @@ def said(inc: dict, table: str | None = None, names=None) -> str:
 def where(inc: dict, names=None) -> str:
     per = inc.get("period") or "-"
     sid = str(inc.get("source_id", ""))
+    if sid.startswith("table."):
+        from .names import watched
+        return watched(names, sid)
     return ((names.name("source", sid) if names else "") or sid) + (f", {per}" if per != "-" else "")
 
 

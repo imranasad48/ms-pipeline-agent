@@ -219,7 +219,7 @@ class FakeApi:
             if (j["dataset"], j["table"]) == (self.dataset_id, name) and \
                     j["created_ms"] <= modified_ms <= j["ended_ms"]:
                 return {"job_id": j["job_id"], "kind": j["kind"], "user": j["user"], "ended_ms": j["ended_ms"],
-                        "write_id": j["labels"].get("pa_write")}
+                        "write_id": j["labels"].get("pa_write"), "own_account": j["user"] == "system@example.org"}
         return {}
 
     # -- a dashboard chart's SELECT (storage/charts.py, BigQuery dialect), run on a copy in SQLite

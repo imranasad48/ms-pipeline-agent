@@ -211,6 +211,8 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     rel_said, rel_at = w.related_sentence(inc)
     if fail and rel_said:                       # the reason is an open finding: said once, with a link (X4, 4.2)
         facts.insert(1, ("Why", rel_said))
+    if P.kind_of(inc["check_id"]) == P.OUTSIDE:   # what differs, when, since which load, by what (X5, stage 3)
+        facts[1:1] = P.outside_facts(inc, lambda t: W.when(t, w.now))
     if fail:
         facts.append(("What it means for the data", fail["means"]))
     if why:
@@ -241,7 +243,14 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     # a real file has a name with an ending; the system's own markers for "a load" or "a table" are not files
     real = [Path(str(f)).name for f in (ev.get("affected_files") or []) if ":" not in str(f) and "." in Path(str(f)).name]
     files = ", ".join(e(f) for f in real)
-    evidence = U.card("The files", f'<p>{files}</p>') if real else ""
+    if str(inc.get("source_id") or "").startswith("table."):     # the subject is a table, not a file
+        layer = str(inc["source_id"]).split(".")[1]
+        kept = {"raw": "It keeps the rows as the source delivered them; the cleaned table is made from it.",
+                "cleaned": "It keeps the source's rows with their types put right; the ready-to-use tables are made from it."}
+        evidence = U.card("The table", f"<p><b>{e(w.where(inc))}</b></p><p class=\"sm-note\">"
+                          f"{e(kept.get(layer, 'A ready-to-use table.'))}</p>")
+    else:
+        evidence = U.card("The files", f"<p>{files}</p>") if real else ""
     compared = ('<p>What the check compared, as it recorded it.</p>'
                 f'<details><summary>What was expected</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("expected"))))}</pre></details>'
                 f'<details open><summary>What was found</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("observed"))))}</pre></details>')
@@ -253,6 +262,11 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
            f'<code>{e(inc["check_id"])}</code>, status <code>{e(str(inc.get("status")))}</code>'
            + (f', proposal <a href="/review/{quote(inc["proposal_id"])}"><code>{e(inc["proposal_id"])}</code></a>'
               if inc.get("proposal_id") else "") + ".</p>")
+    by = (ev.get("observed") or {}).get("made_by") if isinstance(ev.get("observed"), dict) else None
+    if str(inc.get("source_id") or "").startswith("table."):
+        ids += f"<p>Table <code>{e(str(inc['source_id']).removeprefix('table.'))}</code>" + (
+            f", last changed by job <code>{e(str(by.get('job_id')))}</code> of <code>{e(str(by.get('user')))}</code>"
+            if by else "") + ".</p>"
     raw = (f'<p>The error as the load recorded it:</p><pre class="diff">{e(fail["raw"])}</pre>' if fail and fail["raw"] else "")
     # one block for engineers, at the end (brief X2): ids, the error as recorded, what the check compared
     engineer = U.for_engineers(ids + raw + compared, eng)

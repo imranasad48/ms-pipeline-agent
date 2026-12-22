@@ -118,6 +118,21 @@ class Names:
         return found.pop() if len(found) == 1 else ""
 
 
+LAYER_WORDS = {"raw": "as delivered", "cleaned": "cleaned"}
+
+
+def watched(names, key: str) -> str:
+    """What a table the warehouse checks watch is called (their name of it: a ready-to-use table's own,
+    ``raw.<source>`` and ``cleaned.<source>`` for the tables kept of a source): the friendly name, and
+    for a table of a source which one it is: "Shipment events (as delivered)"."""
+    from .dashboard.ui import words as W
+    key = str(key or "").removeprefix("table.")
+    layer, _, rest = key.partition(".")
+    if rest and layer in LAYER_WORDS:
+        return f"{W.name(rest, names.name('source', rest) if names else '')} ({LAYER_WORDS[layer]})"
+    return W.name(key, names.name("table", key) if names else "")
+
+
 def reword(names, text: str, kind: str | None = None, ident: str | None = None) -> str:
     """A sentence written with ids (a check's description, a finding's detail), said with the
     workspace's names: an id that can only be an id (it has an underscore) and that names a column

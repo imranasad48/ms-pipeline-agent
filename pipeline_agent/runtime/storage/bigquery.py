@@ -339,7 +339,9 @@ class GoogleApi:
             if j.created.timestamp() * 1000 - CHANGE_SLACK_MS <= modified_ms <= ended + CHANGE_SLACK_MS:
                 if best is None or abs(ended - modified_ms) < abs(best["ended_ms"] - modified_ms):
                     best = {"job_id": j.job_id, "kind": j.job_type, "user": j.user_email, "ended_ms": ended,
-                            "write_id": (j.labels or {}).get(WRITE_LABEL)}
+                            "write_id": (j.labels or {}).get(WRITE_LABEL),
+                            "own_account": bool(j.user_email) and j.user_email == getattr(
+                                getattr(self.client, "_credentials", None), "service_account_email", None)}
         return best or {}
 
     def rows(self, name: str):
