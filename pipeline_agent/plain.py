@@ -7,6 +7,7 @@ One table of the kinds of finding (the part of a check id before the colon), use
 from __future__ import annotations
 
 import json
+import re
 
 # kind -> (short name, what was seen; {col} is the part of the check id after the colon)
 KINDS = {
@@ -128,9 +129,11 @@ def seen(inc: dict, names=None) -> str:
     if k.startswith("warehouse.") and obs.get("text"):
         from .names import watched                    # the check says it, with the table, the periods and the rows
         key = str(inc.get("source_id") or "").removeprefix("table.")
+        if names is None or not key:                  # an email, a log: as the check wrote it
+            return str(obs["text"])
         if k == OUTSIDE:
             return f"{watched(names, key)} was changed in the warehouse, and no load of this system did it."
-        return str(obs["text"]).replace(key, watched(names, key)) if key else str(obs["text"])
+        return re.sub(rf"(?<![\w.]){re.escape(key)}(?![\w])", lambda _: watched(names, key), str(obs["text"]))
     if k == "run_health.airflow_run_failed" and obs.get("text"):
         return str(obs["text"])                       # the run record says where the load stopped and why
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."

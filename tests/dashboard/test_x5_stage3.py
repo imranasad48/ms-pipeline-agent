@@ -31,6 +31,8 @@ def test_a_watched_table_goes_by_its_friendly_name():
     assert P.where(finding("table.raw.erp_products")) == "Erp products (as delivered)"
     assert P.seen(finding(), NAMES).startswith("Shipment events (as delivered) was changed")
     other = {**finding(text="raw.tpl_shipment_events_json holds 5 rows; its loads wrote 6."), "check_id": "warehouse.content_differs"}
+    short = {**finding("table.t", text="t holds 6 rows; its loads wrote 8."), "check_id": "warehouse.content_differs"}
+    assert P.seen(short, NAMES) == "T holds 6 rows; its loads wrote 8." and P.seen(short) == "t holds 6 rows; its loads wrote 8."
     assert P.seen(other, NAMES) == "Shipment events (as delivered) holds 5 rows; its loads wrote 6."
 
 
