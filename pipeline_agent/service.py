@@ -424,7 +424,7 @@ class Service:
             "parts": {"dashboard": f"http://localhost:{self.port}", "internal_api": "/internal (token)",
                       "worker": {"agent_jobs": self.worker.agent_jobs, "running": dict(self.worker.running)},
                       "alerts": self.alerts_note,
-                      "airflow_poller": {k: self.poller[k] for k in ("last_ok_at", "error")}},
+                      "airflow_poller": {k: self.poller.get(k) for k in ("last_ok_at", "error", "down")}},
             "queue": {"counts": s.queue_summary(), "open": waiting},
             "clock": self.clock().to_doc(),
             "arrivals_deciding": self.arrivals_deciding,
@@ -644,6 +644,32 @@ class Service:
         except OSError:
             pass
 
+    # ------------------------------------------------------------------ which part is down
+    def look_at_parts(self, airflow_ok: bool) -> None:
+        """What of the stack is down, for Home (brief X5): the containers are asked only when the
+        scheduler or the dashboards' server does not answer. ``poller["down"]``: {part: since when}, with
+        "docker" alone when Docker itself does not run."""
+        from .airflow import compose
+        from .dashboards import grafana as GF
+        if not compose.compose_file(self.ws).exists():
+            self.poller["down"] = {}
+            return
+        try:
+            g = GF.state_cached(self.ws)
+            if airflow_ok and (g["up"] or not g["enabled"]):
+                now = []
+            elif not compose.docker_ready():
+                now = ["docker"]
+            else:
+                now = [s for s, c in compose.looks(self.ws).items() if c["trouble"]]
+        except Exception as ex:                           # noqa: BLE001  (a poll never fails on this)
+            self.log(f"airflow-poller: could not look at the containers: {type(ex).__name__}: {ex}")
+            return
+        was, at = self.poller.get("down") or {}, dt.datetime.now().isoformat(timespec="seconds")
+        self.poller["down"] = {s: was.get(s) or at for s in now}
+        if set(was) != set(now):
+            self.log("airflow-poller: " + (f"not running: {', '.join(now)}" if now else "every container runs again"))
+
     # ------------------------------------------------------------------ Airflow poller
     def poll_airflow(self) -> None:
         """One poll: refresh the DAG status, write the run-state snapshot, turn run-health findings
@@ -654,6 +680,7 @@ class Service:
         from .detection.manifest import load_manifests
         from .detection.watch import context_for
         ok, msg = self.airflow.is_available()
+        self.look_at_parts(ok)
         if not ok:
             self.poller.update(error=msg)
             return
@@ -1062,12 +1089,24 @@ def last_restart(ws, within_h: float = 24) -> dict | None:
     return doc
 
 
+def _born_after(pid: int, when: float) -> bool:
+    """Did this process start after ``when``? Then it is not the one a record written at ``when`` names:
+    the computer restarted and another program has the number now."""
+    import subprocess
+    try:
+        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                           env={**os.environ, "LC_ALL": "C"})
+        return time.mktime(time.strptime(p.stdout.strip(), "%a %b %d %H:%M:%S %Y")) > when + 5
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
+        return False                                      # cannot tell: the record is believed
+
+
 def service_state(ws) -> dict | None:
     """The running service recorded in <ws>/state/service.json, if its process is alive."""
     try:
         info = json.loads(ws.service_file.read_text())
         os.kill(int(info["pid"]), 0)
-        return info
+        return None if _born_after(int(info["pid"]), ws.service_file.stat().st_mtime) else info
     except (OSError, ValueError, KeyError, TypeError):
         return None
 

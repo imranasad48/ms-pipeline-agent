@@ -86,59 +86,34 @@ SYSTEM_DAG = "detection_watch"
 def cmd_up(a) -> int:
     from . import internal_api
     from .airflow import compose
-    from .service import run_service, service_state, wait_for_service
+    from .service import run_service, service_state
     ws = _ws(a)
     if getattr(a, "service_only", False):          # the detached child (Airflow starts after it answers)
         return run_service(ws, a.port, log=_stamped)
     print(f"workspace {ws.name}: {ws.root}")
     from . import workspaces as WL
     WL.add(ws.root, ws.name)                       # a workspace made before the list existed joins it
-    running = service_state(ws)
-    if running:
-        why = service_unanswered(ws)
-        if not why:
-            print(f"the service is already running (pid {running['pid']}, http://localhost:{running['port']})")
-            return 1
-        print(f"the service's process (pid {running['pid']}) is alive but does not answer: {why}")
-        if not (getattr(a, "restart", False) or _ask("Stop it and start it again? [y/N] ")):
-            print("nothing was changed (pa up --restart stops it and starts it again)")
-            return 1
-        if not stop_service(ws, running):
-            print(f"pid {running['pid']} did not stop; nothing else was started")
-            return 1
-        print(f"service: the old process (pid {running['pid']}) is stopped")
+    from . import bringup
+    if a.detach or service_state(ws):              # one command, any starting state (brief X5)
+        return bringup.bring_up(ws, a.port, getattr(a, "restart", False), say=print, ask=lambda q: _ask(q))
+    from .setup import flow as setup_flow
+    pending = setup_flow.pending(ws)
+    if not pending and not compose.docker_ready():
+        print(bringup.NO_DOCKER)
+        return 1
     ws.ensure_dirs()
     internal_api.ensure(ws, a.port)                # the container mounts it: it must exist before Airflow starts
-    from .setup import flow as setup_flow
-    if setup_flow.pending(ws):                     # no data yet: the scheduler starts when the first tables are built
+    if pending:                                    # no data yet: the scheduler starts when the first tables are built
         print(f"setup: this workspace has no data yet. Open http://localhost:{a.port or ws.dashboard_port}/ and tell it "
               "about your data; Airflow is started when you confirm what to build.")
-    elif not a.detach:                             # in the foreground the service holds the terminal: Airflow first
-        if not compose.up(ws):
-            print("Airflow did not start; the service was not started.")
+    else:                                          # in the foreground the service holds the terminal: Airflow first
+        if not bringup.containers(ws)[0]:
+            print("The service was not started.")
             return 1
         _enable_system_dag(ws)
         dags = _pipeline_ids(ws)
         print(f"pipelines: {len(dags)} in {ws.pipelines}  (enable with: pa pipelines enable --all)")
-    if not a.detach:
-        return run_service(ws, a.port)
-    # in the background the service starts first: a load Airflow runs as soon as it is up (a run it
-    # catches up on) writes through the service, and fails when nothing answers (brief X1, Stage 6)
-    proc, st = start_service_detached(ws, a.port)
-    if st is None:
-        print(f"the service did not come up; see {ws.service_log}. Airflow was not started.")
-        return 1
-    print(f"service: running in the background  pid {proc.pid}  http://localhost:{st['port']}")
-    print(f"         pid file {ws.service_file}   log {ws.service_log}")
-    if not setup_flow.pending(ws):
-        if not compose.up(ws):
-            print("Airflow did not start; the service keeps running (`pa down` stops it, `pa up --detach` tries again).")
-            return 1
-        _enable_system_dag(ws)
-        dags = _pipeline_ids(ws)
-        print(f"pipelines: {len(dags)} in {ws.pipelines}  (enable with: pa pipelines enable --all)")
-    print("`pa status` shows each part; `pa down` stops everything")
-    return 0
+    return run_service(ws, a.port)
 
 
 def start_service_detached(ws, port: int | None = None, timeout: float = 90):
@@ -259,9 +234,9 @@ def _stamped(*parts) -> None:
         print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {ln}" if ln.strip() else ln, flush=True)
 
 
-def _enable_system_dag(ws, wait_s: float = 120) -> None:
+def _enable_system_dag(ws, wait_s: float = 120) -> bool:
     """The detection DAG must be scheduled: unpause it (a DAG paused by hand in an earlier session
-    would otherwise silently stop detection)."""
+    would otherwise silently stop detection). Whether Airflow knows it."""
     from .dashboard import airflow as afl
     af = afl.AirflowCLI.for_workspace(ws)
     end = time.monotonic() + wait_s
@@ -272,12 +247,12 @@ def _enable_system_dag(ws, wait_s: float = 120) -> None:
                 if info.get("paused"):
                     af.schedule_detection()
                 print(f"detection: DAG {SYSTEM_DAG} is scheduled every {ws.detection.get('interval_minutes', 15):g} min")
-                return
+                return True
         except afl.AirflowError as ex:
             last = str(ex)
         if time.monotonic() > end:
             print(f"detection: DAG {SYSTEM_DAG} is not known to Airflow yet; it is unpaused when created")
-            return
+            return False
         time.sleep(5)
 
 
@@ -313,7 +288,7 @@ def poller_stale(last_ok_at, now=None, limit_s: float = 600) -> str:
     if age <= limit_s:
         return ""
     return (f"  STALE: no poll for {age / 3600:.1f} h; a failed load raises no incident until it polls again "
-            "(restart the service: pa down, then pa up)")
+            "(run pa up: it finds what is down and repairs it)")
 
 
 def cmd_status(a) -> int:
@@ -339,6 +314,9 @@ def cmd_status(a) -> int:
     if g["enabled"]:
         print(f"grafana     {'up' if g['up'] else 'down'}  {g['url']}  {g['image']}  {g['plugin']}  "
               f"dashboards {g['dashboards']}  (no sign-in: anyone on this computer can open it)")
+    down = [c for c in ctr if c["service"] != "airflow-init" and (c["state"] != "running" or c["health"] == "unhealthy")]
+    if service_state(ws) and (down or state != "healthy"):
+        print("              run pa up: it starts or repairs what is down and says what it did")
     svc = service_state(ws)
     st = None
     if svc:
@@ -1209,7 +1187,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--restricted", action="append", metavar="GLOB",
                    help="file-name pattern no component may read (repeatable), e.g. 'answer_key.*'")
     p.set_defaults(fn=cmd_init)
-    p = sub.add_parser("up", help="start Airflow and the service (foreground; --detach for the background)")
+    p = sub.add_parser("up", help="bring every part to working order: start what is not running, repair "
+                                     "what is down (foreground; --detach for the background)")
     p.add_argument("--port", type=int)
     p.add_argument("--detach", "-d", action="store_true",
                    help="run the service in the background (pid file state/service.json, log logs/service.log)")

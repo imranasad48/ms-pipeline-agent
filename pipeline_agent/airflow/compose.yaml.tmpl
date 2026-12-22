@@ -89,6 +89,7 @@ services:
       test: ["CMD", "pg_isready", "-U", "airflow"]
       interval: 5s
       retries: 5
+    restart: unless-stopped                 # as every other part: it comes back when Docker restarts
 
   airflow-init:
     <<: *airflow-common

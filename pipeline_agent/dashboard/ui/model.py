@@ -881,17 +881,34 @@ class World:
         last = W.parse_time(det.get("last_pass_at"))
         every = float(det.get("interval_minutes") or 5)
         if last is not None and (self.now - last).total_seconds() > max(3 * every, STALE_MINUTES) * 60:
-            return (f"The system has not checked for new files since {W.when(last, self.now).lower()}: its checking "
-                    "job is not running.")
+            return (f"The system has not checked for new files since {W.when(last, self.now).lower()}: "
+                    + (self.part_down(runtime) or "its checking job is not running. " + REPAIR))
         err = str(((runtime.get("parts") or {}).get("airflow_poller") or {}).get("error") or "")
         if err and err != "not polled yet":
-            return "The system cannot reach the scheduler that runs its loads right now."
+            why = self.part_down(runtime)
+            return "The system cannot reach the scheduler that runs its loads right now" + (f": {why}" if why else
+                                                                                           f". {REPAIR}")
         for part, at in sorted((runtime.get("beats") or {}).items()):
             t = W.parse_time(at)
             if t is not None and self.now - t > dt.timedelta(minutes=PART_STALE_MINUTES):
                 return (f"Part of the system ({PARTS.get(part, part)}) has not finished its work since "
-                        f"{W.when(t, self.now).lower()}.")
+                        f"{W.when(t, self.now).lower()}. {REPAIR}")
         return ""
+
+    def part_down(self, runtime: dict | None) -> str:
+        """Which part of the stack is not running and the one thing to do, as the end of a sentence ("" when
+        the service found none, or found it only a moment ago: a part that restarts is not down)."""
+        down = ((((runtime or {}).get("parts") or {}).get("airflow_poller") or {}).get("down")) or {}
+        down = [p for p, at in down.items() if (t := W.parse_time(at)) is not None
+                and (self.now - t).total_seconds() >= PART_DOWN_MINUTES * 60]
+        if not down:
+            return ""
+        if "docker" in down:
+            return "Docker is not running. Open Docker Desktop, then run pa up."
+        from ...airflow.compose import PART_NAMES
+        names = [PART_NAMES.get(p, p) for p in down]
+        return (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]) + (
+            " is" if len(names) == 1 else " are") + f" not running. {REPAIR}"
 
     def restarted_note(self, runtime: dict | None) -> str:
         """One sentence when the service stopped answering and started again by itself in the last
@@ -907,6 +924,9 @@ class World:
         """{"healthy", "title", "text", "bad"}: see the top of this file for the rule."""
         out = self._status_line(runtime)
         note = self.restarted_note(runtime)
+        if not self.not_watching(runtime):                # a part that is down while the checking goes on
+            part = self.part_down(runtime)
+            note = " ".join(x for x in (part[:1].upper() + part[1:], note) if x)
         return {**out, "text": f"{out['text']} {note}"} if note else out
 
     def _status_line(self, runtime: dict | None = None) -> dict:
@@ -968,6 +988,8 @@ RULE = ("Healthy means nothing needs you and every ready-to-use table is fresh: 
         "system itself has stopped looking (no check for new files for three of its intervals, at least "
         f"{20} minutes, or the scheduler cannot be reached), the line says so and is never “healthy”.")
 STALE_MINUTES = 20
+REPAIR = "Run pa up: it starts what is down."       # the one thing to do, wherever checking has stopped
+PART_DOWN_MINUTES = 2
 PART_STALE_MINUTES = 60           # a background part that has not finished a round for this long has stalled
 PARTS = {"airflow-poller": "watching the scheduler", "file-watcher": "watching for new files",
          "alerts": "sending alerts", "storage-keeper": "looking after the storage",

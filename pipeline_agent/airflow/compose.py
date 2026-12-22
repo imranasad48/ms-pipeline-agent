@@ -258,34 +258,148 @@ def initialised_marker(ws) -> Path:
     return ws.airflow_dir / ".initialised"
 
 
-def up(ws, log=print) -> bool:
-    """Generate the files, init the metadata DB once, start Airflow, wait until healthy."""
+# ------------------------------------------------------------------ what is down, and bringing it back
+PART_NAMES = {"postgres": "the scheduler's database (Postgres)", "airflow-webserver": "the scheduler's web server",
+              "airflow-scheduler": "the scheduler (Airflow)", "grafana": "the dashboards' server (Grafana)"}
+BROKEN = ("restarting", "dead", "paused", "removing")       # starting such a container again is not enough
+
+
+def looks(ws) -> dict:
+    """{service: {"state", "health", "id", "trouble"}} for every container of the stack; ``trouble`` is ""
+    for one that runs and is not unhealthy, else what is wrong, in words."""
+    have = {c["service"]: c for c in ps(ws)}
+    out = {}
+    for s in services(ws):
+        c = have.get(s) or {}
+        state, h = c.get("state") or "", c.get("health") or ""
+        trouble = ("not created yet" if not state else "stopped" if state in ("exited", "created") else
+                   "starting over and over" if state == "restarting" else state if state != "running" else
+                   "unhealthy" if h == "unhealthy" else "")
+        out[s] = {"state": state, "health": h, "id": c.get("id") or "", "trouble": trouble}
+    return out
+
+
+def last_words(ws, service: str) -> str:
+    """The last line a container wrote: the reason a person is given when it cannot be brought up."""
+    try:
+        p = run(ws, "logs", "--no-log-prefix", "--tail", "5", service, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    lines = [ln.strip() for ln in ((p.stdout or "") + "\n" + (p.stderr or "")).splitlines() if ln.strip()]
+    return lines[-1][:300] if lines else ""
+
+
+def _tail(p) -> str:
+    lines = [ln for ln in (p.stderr or p.stdout or "").splitlines() if ln.strip()]
+    return lines[-1].strip()[:300] if lines else f"docker compose exited {p.returncode}"
+
+
+def repair(ws, log=print, wait_s: float = 300) -> list:
+    """Look at every container of the stack, start or repair what is down, and wait until each works:
+    [{"part", "found", "did", "ok", "why"}]. A container that starts over and over, or is unhealthy, is
+    made anew (its data is in its volume). The database comes first: the others need it."""
+    before = looks(ws)
+    failed = {}                                            # service -> what docker said
+
+    def go(names: list, anew: bool = False, wait: bool = False) -> bool:
+        args = ["up", "-d"] + (["--force-recreate", "--no-deps"] if anew else []) + (
+            ["--wait", "--wait-timeout", "120"] if wait else [])
+        try:
+            p = run(ws, *args, *names, timeout=900)
+        except subprocess.TimeoutExpired:
+            failed.update({n: "docker compose did not finish within 15 minutes" for n in names})
+            return False
+        if p.returncode != 0:
+            failed.update({n: _tail(p) for n in names})
+            return False
+        for n in names:
+            failed.pop(n, None)
+        return True
+
+    def broken(s: str, now: dict) -> bool:
+        return now[s]["state"] in BROKEN or now[s]["trouble"] == "unhealthy"
+    anew = [s for s in before if broken(s, before)]
+    done = {}
+    if go(["postgres"], anew="postgres" in anew, wait=True) or go(["postgres"], anew=True, wait=True):
+        rest = [s for s in anew if s != "postgres"]
+        if rest:
+            go(rest, anew=True)
+        go(services(ws))
+    touched = any(before[s]["trouble"] for s in before)
+    airflow = ["airflow-webserver", "airflow-scheduler"]
+    if not failed and not wait_healthy(ws, timeout=wait_s if touched else 60, log=log):
+        log("airflow: it does not report healthy; its two containers are made anew once ...")
+        done.update({s: "made it anew" for s in airflow})
+        go(airflow, anew=True)
+        wait_healthy(ws, timeout=wait_s, log=log)
+    works = healthy(ws)
+    if not failed and "grafana" in before:
+        end = time.monotonic() + (240 if before["grafana"]["trouble"] else 60)
+        while time.monotonic() < end and not GF.state(ws)["up"]:
+            time.sleep(3)
+    end = time.monotonic() + 60                            # a health check that has not had its first turn yet
+    now = looks(ws)
+    while time.monotonic() < end and any(c["health"] == "starting" for c in now.values()):
+        time.sleep(3)
+        now = looks(ws)
+    out = []
+    for s, was in before.items():
+        c = now[s]
+        said = failed.get(s) if c["trouble"] else ""       # docker's own words, for what is still down
+        why = said or c["trouble"]
+        if not why and s in airflow and not works:
+            h = health(ws)
+            part = {"airflow-webserver": "metadatabase", "airflow-scheduler": "scheduler"}[s]
+            if h is None:
+                why = "Airflow does not answer" if s == "airflow-webserver" else ""
+            elif (h.get(part) or {}).get("status") != "healthy":
+                why = f"Airflow reports its {part} is not healthy"
+        if not why and s == "grafana" and not GF.state(ws)["up"]:
+            why = "it runs but does not answer"
+        if why and not said:
+            line = last_words(ws, s)
+            why += f" (its last line: {line})" if line else ""
+        did = done.get(s) or ("" if was["id"] == c["id"] and not was["trouble"] else
+                              "started it" if was["trouble"] in ("stopped", "not created yet") else
+                              "made it anew" if was["trouble"] else "made it anew: its settings had changed")
+        out.append({"part": s, "found": was["trouble"] or "running", "did": did, "ok": not why, "why": why})
+    return out
+
+
+def prepare(ws, log=print) -> str:
+    """Everything before the containers: the files, the image, the metadata database of a first start.
+    "" or why it could not be done."""
     f = write(ws)
     log(f"airflow: compose file {f} (project {project_name(ws)})")
-    if not ensure_docker(log):
-        return False
     if not ensure_image(ws, log):
-        return False
+        return "the scheduler's image could not be built"
     if not initialised_marker(ws).exists():
         log("airflow: first start: migrating the metadata database and creating the admin user ...")
         p = run(ws, "run", "--rm", "airflow-init", timeout=900)
         if p.returncode != 0:
             log("airflow: init failed:\n" + "\n".join((p.stderr or p.stdout).splitlines()[-15:]))
-            return False
+            return "the scheduler's database could not be set up: " + _tail(p)
         initialised_marker(ws).write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
-    p = run(ws, "up", "-d", *services(ws), timeout=900)
-    if p.returncode != 0:
-        log("airflow: docker compose up failed:\n" + "\n".join((p.stderr or p.stdout).splitlines()[-15:]))
+    return ""
+
+
+def up(ws, log=print) -> bool:
+    """Generate the files, init the metadata DB once, start what is down, wait until healthy."""
+    if not ensure_docker(log):
+        write(ws)
         return False
-    if not wait_healthy(ws, log=log):
-        log(f"airflow: not healthy after waiting; see `docker compose -f {f} logs`")
+    if prepare(ws, log):
+        return False
+    parts = repair(ws, log)
+    for p in parts:
+        if not p["ok"]:
+            log(f"airflow: {PART_NAMES[p['part']]} is not working: {p['why']}")
+    if not all(p["ok"] for p in parts if p["part"] != "grafana"):
+        log(f"airflow: not healthy after waiting; see `docker compose -f {compose_file(ws)} logs`")
         return False
     log(f"airflow: healthy  http://localhost:{int(ws.airflow.get('webserver_port', 8080))}"
         f"  (login {ws.airflow.get('admin_user', 'admin')}/{ws.airflow.get('admin_password', 'admin')})")
     if ws.grafana.get("enabled", True):
-        end = time.monotonic() + 180
-        while time.monotonic() < end and not GF.state(ws)["up"]:
-            time.sleep(3)
         g = GF.state(ws)
         log(f"grafana: {'up' if g['up'] else 'NOT answering yet'}  {g['url']}  (no sign-in: anyone on this computer "
             f"can open it)  {_count(g['dashboards'], 'dashboard')}")
@@ -305,7 +419,7 @@ def stop(ws, log=print) -> bool:
 
 
 def ps(ws) -> list:
-    """[{Service, State, Health}] of this workspace's containers ([] if none / docker down)."""
+    """[{Service, State, Health, ID}] of this workspace's containers ([] if none / docker down)."""
     if not compose_file(ws).exists() or not docker_ready():
         return []
     p = run(ws, "ps", "--all", "--format", "json", timeout=60)
@@ -321,6 +435,7 @@ def ps(ws) -> list:
         except ValueError:
             continue
         for d in doc if isinstance(doc, list) else [doc]:
-            out.append({"service": d.get("Service"), "state": d.get("State"), "health": d.get("Health") or ""})
+            out.append({"service": d.get("Service"), "state": d.get("State"), "health": d.get("Health") or "",
+                        "id": d.get("ID") or ""})
     return out
 
