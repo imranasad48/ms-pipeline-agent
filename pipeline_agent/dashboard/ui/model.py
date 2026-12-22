@@ -898,12 +898,14 @@ class World:
                         f"{W.when(t, self.now).lower()}. {REPAIR}")
         return ""
 
-    def part_down(self, runtime: dict | None) -> str:
+    def part_down(self, runtime: dict | None, minutes: float = 0) -> str:
         """Which part of the stack is not running and the one thing to do, as the end of a sentence ("" when
-        the service found none, or found it only a moment ago: a part that restarts is not down)."""
+        the service found none, or none that has been down for ``minutes``: while the checking goes on, a
+        part that restarts is not down; a scheduler that is not reached was asked for long enough already)."""
         down = ((((runtime or {}).get("parts") or {}).get("airflow_poller") or {}).get("down")) or {}
+        now = dt.datetime.now()                       # not self.now: what a page reads may be kept from before the part went down
         down = [p for p, at in down.items() if (t := W.parse_time(at)) is not None
-                and (self.now - t).total_seconds() >= PART_DOWN_MINUTES * 60]
+                and (minutes == 0 or (now - t).total_seconds() >= minutes * 60)]
         if not down:
             return ""
         if "docker" in down:
@@ -928,7 +930,7 @@ class World:
         out = self._status_line(runtime)
         note = self.restarted_note(runtime)
         if not self.not_watching(runtime):                # a part that is down while the checking goes on
-            part = self.part_down(runtime)
+            part = self.part_down(runtime, PART_DOWN_MINUTES)
             note = " ".join(x for x in (part[:1].upper() + part[1:], note) if x)
         return {**out, "text": f"{out['text']} {note}"} if note else out
 

@@ -328,7 +328,11 @@ def test_home_says_which_part_is_down_and_the_one_thing_to_do(world):
     assert "(Postgres) and the scheduler (Airflow) are not running" in t
     assert "The dashboards' server (Grafana) is not running. Run pa up" in say(down={"grafana": 1})
     assert "pa up" not in say(down={"grafana": 0})                # a part that restarts right now is not down
+    assert "(Postgres) is not running" in say(down={"postgres": 0}, error="x")   # not reached: said at once
     assert "pa up" not in say()
+    w.now -= dt.timedelta(minutes=10)                             # what the page reads was kept from before
+    assert "(Postgres) is not running" in say(down={"postgres": 0}, error="x")
+    assert "(Grafana) is not running" in say(down={"grafana": 0.1})
 
 
 def test_the_service_finds_which_part_is_down_and_that_it_is_back(world, monkeypatch):
