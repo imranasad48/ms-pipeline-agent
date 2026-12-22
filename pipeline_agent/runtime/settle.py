@@ -135,12 +135,37 @@ def record_unrecorded(db, r: dict, table: str) -> None:
     M.update_run(db, r["pipeline_id"], r["run_id"], status="failed", finished_at=M.utc_now(), error=r["error"])
 
 
+AGAIN_WORDS = "The system started the load again through Airflow as run"
+
+
+def still_to_start_again(db) -> list:
+    """The pipelines whose latest run was stopped part-way (or left no record) and has not been started
+    again: it could not be at the time (its loads were held, another run was in the way)."""
+    rows = _q(db, "SELECT pipeline_id, run_id, status, error, phase FROM _pa_runs WHERE origin='airflow' "
+                  "AND run_id NOT LIKE '%~%' ORDER BY started_at DESC, rowid DESC")
+    out, seen = [], set()
+    for r in rows:
+        if r["pipeline_id"] in seen:
+            continue
+        seen.add(r["pipeline_id"])
+        text = str(r["error"] or "")
+        if r["status"] == "failed" and (STOPPED_WORDS in text or NO_RECORD_WORDS in text) and AGAIN_WORDS not in text:
+            out.append(r)
+    return out
+
+
+def came_from(db, run_id: str) -> str | None:
+    """The stopped run that ``run_id`` was started again for, from the record; None when it was not."""
+    rows = _q(db, "SELECT run_id FROM _pa_runs WHERE error LIKE ? LIMIT 1", (f"%{AGAIN_WORDS} {run_id}.%",))
+    return rows[0]["run_id"] if rows else None
+
+
 def started_again(db, r: dict, new_run: str) -> None:
     """Say in the closed run's record that the load was started again through Airflow, and as which run."""
     rows = _q(db, "SELECT error FROM _pa_runs WHERE pipeline_id=? AND run_id=?", (r["pipeline_id"], r["run_id"]))
     was = str((rows[0] if rows else {}).get("error") or r.get("error") or "")
     M.update_run(db, r["pipeline_id"], r["run_id"],
-                 error=(was + f" The system started the load again through Airflow as run {new_run}.")[:2000])
+                 error=(was + f" {AGAIN_WORDS} {new_run}.")[:2000])
 
 
 def newer_run(db, pid: str, run_id: str) -> bool:

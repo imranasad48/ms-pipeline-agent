@@ -194,6 +194,8 @@ def _keep_the_loaded_rows(request):
         if s.backend == "bigquery":
             ds = next(d for d in s.project.datasets if "trips" in s.project.datasets[d]["tables"])
             LOADED["rows"] = list(s.project.datasets[ds]["tables"]["trips"]["rows"])
+        else:
+            LOADED["rows"] = s.ws.storage.read(lambda c: [tuple(r) for r in c.execute("SELECT * FROM trips ORDER BY rowid")])
     yield
 
 
@@ -224,3 +226,30 @@ def test_a_load_stopped_every_time_is_not_started_again_for_ever(system):
     s.svc.log = said.append
     assert s.svc.start_again({"pipeline_id": "trips", "run_id": "rerun__3", "error": "x"}, {}) is None
     assert any("3 times in a row" in t for t in said)
+
+
+def test_a_stopped_load_that_was_held_is_started_again_when_its_hold_lifts(system):
+    """23 Dec: the poller refused to start two stopped loads again because they were held; the holds lifted by
+    themselves 22 s later and nothing asked again, so two tables stayed behind until their next schedule."""
+    s = system
+    said = []
+    s.svc.log = said.append
+    tamper(s, lambda r: r[:-2])
+    s.svc.warehouse_tick(full_now=["trips"])                       # held
+    M.start_run(s.ws.warehouse, "trips", "scheduled__2", contract_version=1, origin="airflow", table="trips")
+    kill_time = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=10)).replace(microsecond=0).isoformat()
+    M.update_run(s.ws.warehouse, "trips", "scheduled__1", started_at="2026-01-01T00:00:00+00:00")
+    M.update_run(s.ws.warehouse, "trips", "scheduled__2", started_at=kill_time, status="running", phase="extract")
+    s.af.runs["scheduled__2"] = {"state": "failed", "tasks": [{"task_id": "extract", "state": "failed", "start": "1"}]}
+    again = lambda: [r for r in s.af.runs if r.startswith("rerun__")]  # noqa: E731
+    s.svc.poll_airflow()
+    s.svc.poll_airflow()
+    assert again() == [] and sum("its loads are held" in str(t) for t in said) == 1      # said once
+    tamper(s, lambda _r: LOADED["rows"])
+    s.svc.warehouse_tick(full_now=["trips"])                       # right again: the hold lifts by itself
+    s.svc.poll_airflow()
+    s.svc.poll_airflow()
+    assert len(again()) == 1 and s.af.runs[again()[0]]["state"] == "success"
+    assert SE.came_from(s.ws.warehouse, again()[0]) == "scheduled__2" and s.svc._times_again(again()[0]) == 1
+    s.svc.loads = []                                               # a service started since knows it from the record
+    assert s.svc._times_again(again()[0]) == 1

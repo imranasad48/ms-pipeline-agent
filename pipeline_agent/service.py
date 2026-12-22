@@ -79,6 +79,7 @@ class Service:
         self.triggers: list = []                     # the detection runs started because files became ready
         self.loads: list = []                        # the pipeline runs started because their files arrived
         self._trig_lock = threading.Lock()
+        self._not_again: dict = {}                   # pipeline -> (run, why) last said not to be started again
         self.arrivals_deciding = 0                   # detection reports applied whose loads are not started yet
         self._warehouse_lock = threading.Lock()
         self._requests_lock = threading.Lock()
@@ -721,6 +722,13 @@ class Service:
                 self.log(f"airflow-poller: could not compare {m.pipeline_id}'s runs: {type(ex).__name__}: {ex}")
         for r in stopped:                                 # brief X4, 5.1: such a load is started again, in Airflow
             self.start_again(r, dags)
+        try:                                              # ... also one that could not be then (its loads were held)
+            tried = {r["run_id"] for r in stopped}
+            for r in SE.still_to_start_again(self.ws.warehouse):
+                if r["run_id"] not in tried:
+                    self.start_again(r, dags)
+        except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
+            self.log(f"airflow-poller: could not look for loads to start again: {type(ex).__name__}: {ex}")
         for m in manifests:
             if (self.jobs.active() or {}).get("pipeline_id") == m.pipeline_id:
                 continue                                  # being generated or replaced: its job judges that run
@@ -777,7 +785,9 @@ class Service:
         elif self._times_again(rid) >= AGAIN_LIMIT:       # something stops it every time: a person looks
             why = f"it was started again {AGAIN_LIMIT} times in a row and stopped each time; its schedule goes on"
         if why:
-            self.log(f"airflow-poller: {pid} {rid} is not started again: {why}")
+            if self._not_again.get(pid) != (rid, why):    # asked at every poll, said once
+                self.log(f"airflow-poller: {pid} {rid} is not started again: {why}")
+                self._not_again[pid] = (rid, why)
             return None
         now = time.time()
         new = "rerun__" + dt.datetime.fromtimestamp(now).strftime("%Y%m%dT%H%M%S") + f"_{int(now * 1000) % 1000:03d}"
@@ -797,12 +807,14 @@ class Service:
         return new
 
     def _times_again(self, run_id: str) -> int:
-        """How many starts-again in a row led to this run (0: Airflow's schedule or a person started it)."""
+        """How many starts-again in a row led to this run (0: Airflow's schedule or a person started it), from
+        what this service started and, for what an earlier one did, from the record."""
+        from .runtime import settle as SE
         with self._trig_lock:
-            came_from = {r.get("run_id"): r.get("again_for") for r in self.loads}
+            mine = {r.get("run_id"): r.get("again_for") for r in self.loads}
         n = 0
-        while came_from.get(run_id) and n < AGAIN_LIMIT:
-            n, run_id = n + 1, came_from[run_id]
+        while n < AGAIN_LIMIT and (before := mine.get(run_id) or SE.came_from(self.ws.warehouse, run_id)):
+            n, run_id = n + 1, before
         return n
 
     def _refresh_due(self, m, ck):
