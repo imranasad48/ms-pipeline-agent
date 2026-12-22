@@ -25,6 +25,9 @@ import time
 from pathlib import Path
 
 
+AGAIN_LIMIT = 3                # a stopped load is started again at most this often in a row
+
+
 class Service:
     def __init__(self, ws, port: int | None = None, log=print, airflow=None, heal_fn=None, detect_fn=None,
                  mailer=None):
@@ -645,7 +648,7 @@ class Service:
     def poll_airflow(self) -> None:
         """One poll: refresh the DAG status, write the run-state snapshot, turn run-health findings
         into incidents (a failed run becomes an incident and a "pipeline broke" alert)."""
-        from .dashboard.airflow import DETECTION_DAG, write_snapshot
+        from .dashboard.airflow import DETECTION_DAG, snapshot_doc, write_snapshot
         from .detection import config as C
         from .detection.checks.run_health import runtime_findings
         from .detection.manifest import load_manifests
@@ -679,9 +682,10 @@ class Service:
         except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
             self.log(f"airflow-poller: could not close unfinished runs: {type(ex).__name__}: {ex}")
         manifests = load_manifests(self.ws.contracts, cfg)
+        latest = snapshot_doc(dags)["dags"]               # {pipeline: {"latest_run": {...}}}, what settle.py reads
         for m in manifests:                               # ... and one Airflow ran that left no record at all
             try:
-                gone = SE.unrecorded(self.ws.warehouse, m.pipeline_id, dags.get(m.pipeline_id))
+                gone = SE.unrecorded(self.ws.warehouse, m.pipeline_id, latest.get(m.pipeline_id))
                 if gone:
                     SE.record_unrecorded(self.ws.warehouse, gone, m.dest_table)
                     self.log(f"airflow-poller: {m.pipeline_id} {gone['run_id']}: {gone['error']}")
@@ -743,6 +747,8 @@ class Service:
         elif any(x.get("state") in ("queued", "running")
                  for x in getattr(self.airflow, "active_runs", lambda _p: [])(pid)):
             why = "another run of it is queued or running"
+        elif self._times_again(rid) >= AGAIN_LIMIT:       # something stops it every time: a person looks
+            why = f"it was started again {AGAIN_LIMIT} times in a row and stopped each time; its schedule goes on"
         if why:
             self.log(f"airflow-poller: {pid} {rid} is not started again: {why}")
             return None
@@ -762,6 +768,15 @@ class Service:
         self._save_loads()
         self.log(f"loads: {pid} run {new} requested: the load {rid} was stopped part-way and is started again")
         return new
+
+    def _times_again(self, run_id: str) -> int:
+        """How many starts-again in a row led to this run (0: Airflow's schedule or a person started it)."""
+        with self._trig_lock:
+            came_from = {r.get("run_id"): r.get("again_for") for r in self.loads}
+        n = 0
+        while came_from.get(run_id) and n < AGAIN_LIMIT:
+            n, run_id = n + 1, came_from[run_id]
+        return n
 
     def _refresh_due(self, m, ck):
         """When pipeline ``m``'s table was really due a refresh (detection/refresh_due.py): its

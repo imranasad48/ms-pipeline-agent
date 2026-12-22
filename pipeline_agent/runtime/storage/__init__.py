@@ -245,7 +245,8 @@ class Storage:
         kinds = T.kinds(frame, load_time_column)
         doc = {"op": "table", "table": table, "columns": [list(k) for k in kinds],
                "parts": canonical_parts(frame, parts, kinds)}
-        doc["warehouse"] = self._send_table(table, frame, parts, kinds)
+        doc["write_id"] = self._announce(doc)
+        doc["warehouse"] = self._send_table(table, frame, parts, kinds, write_id=doc["write_id"])
         return self._land_or_send(doc, record)
 
     def replace_periods(self, table: str, parts: dict, expect: str, record=None,
@@ -257,7 +258,8 @@ class Storage:
         kinds = self._kinds_of(table, parts)
         doc = {"op": "periods", "table": table, "expect": expect, "columns": [list(k) for k in kinds],
                "parts": canonical_parts(None, parts, kinds)}
-        doc["warehouse"] = self._send_periods(table, parts, expect, kinds)
+        doc["write_id"] = self._announce(doc)
+        doc["warehouse"] = self._send_periods(table, parts, expect, kinds, write_id=doc["write_id"])
         return self._land_or_send(doc, record)
 
     def _kinds_of(self, table, parts) -> list:
@@ -265,13 +267,24 @@ class Storage:
         ``Changed`` when it is not there."""
         raise NotImplementedError
 
-    def _send_table(self, table, frame, parts, kinds) -> dict:
+    def _announce(self, doc: dict) -> str | None:
+        """Put on record what a load is about to write, before it writes it (storage/watch.py THE
+        WRITES): needed where the table and its record cannot change in one step, so that a load
+        stopped between the two is known as this system's own. None where they change together."""
+        return None
+
+    def last_change(self, table: str, modified_ms: int | None) -> dict | None:
+        """What the warehouse says made the change of ``table`` at ``modified_ms``: {"job_id", "kind",
+        "user", "write_id", "ended_ms"}; {} when it lists no job for it; None when it cannot say."""
+        return None
+
+    def _send_table(self, table, frame, parts, kinds, write_id=None) -> dict:
         """What a full load does to the warehouse itself, before its record file is written:
         nothing where the record file IS the warehouse; a load job elsewhere. Returns what the
         writer of the record file needs to know about it."""
         return {}
 
-    def _send_periods(self, table, parts, expect, kinds) -> dict:
+    def _send_periods(self, table, parts, expect, kinds, write_id=None) -> dict:
         """As ``_send_table`` for a load of periods."""
         return {}
 

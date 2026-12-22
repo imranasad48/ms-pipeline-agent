@@ -10,6 +10,12 @@ per source period where the table is loaded by period, the multiset of its rows'
 reprocessing, an approved proposal brought to live by its normal load -- the record is the one
 the load itself wrote.
 
+THE WRITES. Where the table and its record cannot change in one step (a remote warehouse), a load
+puts what it is about to write on record first (``_pa_table_writes``: columns, row count,
+fingerprint) and marks its job with that record's id. A load stopped after the warehouse took the
+table and before the load was recorded (a killed task, a computer that fell asleep) is then known:
+the last change of the table was made by that job, and the table holds exactly what it announced.
+
 TWO TIERS.
   cheap   every pass and right after each load: the table is there, its columns and their types,
           its row count, and its identity (when it last changed, as the warehouse says) against
@@ -27,7 +33,10 @@ FINDINGS (check ids ``warehouse.<kind>``, one source per table, ``table.<table>`
   table_missing         the table is gone, and not because the warehouse let it expire
   copy_differs          the read copy on this machine holds other rows than the warehouse
 
-NOT FINDINGS: a load still in flight (its pipeline's run is running: the table is looked at again
+NOT FINDINGS: a table whose last-changed time moved while its rows, columns and types are exactly what
+its loads wrote (the new time is recorded, once every row was read back); a write of this system that
+its record does not hold yet (THE WRITES: the next run of its pipeline loads the table again); a
+load still in flight (its pipeline's run is running: the table is looked at again
 next pass), anything in the test area (only live is checked), and a load of any origin, since every
 load writes the record its table is compared with.
 """
@@ -55,6 +64,13 @@ CREATE TABLE IF NOT EXISTS _pa_table_expect (
   table_name TEXT PRIMARY KEY, columns_json TEXT NOT NULL, rows INTEGER NOT NULL, fingerprint TEXT NOT NULL,
   identity TEXT, loaded_at TEXT, expires_ms INTEGER);
 """
+# only where the table and its record cannot change in one step (storage/bigquery.py makes it)
+WRITES_DDL = """
+CREATE TABLE IF NOT EXISTS _pa_table_writes (
+  write_id TEXT PRIMARY KEY, table_name TEXT NOT NULL, at TEXT NOT NULL, columns_json TEXT NOT NULL,
+  rows INTEGER NOT NULL, fingerprint TEXT NOT NULL, landed_at TEXT);
+"""
+WRITES_KEPT_DAYS = 7                 # an announced write is kept this long (a newer load prunes older ones)
 
 
 def source_of(table: str) -> str:
@@ -114,6 +130,71 @@ def record_expect(con, table: str, columns: list, identity: str, expires_ms=None
     con.execute("INSERT OR REPLACE INTO _pa_table_expect VALUES (?,?,?,?,?,?,?)",
                 (table, json.dumps(columns), len(keys), RK.fingerprint(keys), identity,
                  dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(), expires_ms))
+
+
+def _utc(days_ago: float = 0) -> str:
+    import datetime as dt
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago)).replace(microsecond=0).isoformat()
+
+
+def write_statement(write_id: str, table: str, columns: list, keys: list) -> list:
+    """The statement that puts a write on record before it is made."""
+    return ["INSERT INTO _pa_table_writes VALUES (?,?,?,?,?,?,NULL)",
+            [write_id, table, _utc(), json.dumps(columns), len(keys), RK.fingerprint(keys)]]
+
+
+def write_landed(con, table: str, write_id: str | None) -> None:
+    """In the load's transaction: this write is on record as a load now; old ones are forgotten."""
+    if not write_id:
+        return
+    con.execute("UPDATE _pa_table_writes SET landed_at=? WHERE write_id=?", (_utc(), write_id))
+    con.execute("DELETE FROM _pa_table_writes WHERE table_name=? AND at<?", (table, _utc(WRITES_KEPT_DAYS)))
+
+
+def writes(st, table: str) -> list:
+    """The writes on record for a table, newest first."""
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_table_writes'").fetchone():
+            return []
+        return [{"write_id": r[0], "columns": json.loads(r[1]), "rows": r[2], "fingerprint": r[3], "landed": bool(r[4])}
+                for r in con.execute("SELECT write_id, columns_json, rows, fingerprint, landed_at FROM _pa_table_writes "
+                                     "WHERE table_name=? ORDER BY rowid DESC", (table,))]
+    try:
+        return st.read(q, timeout_s=30)
+    except FileNotFoundError:
+        return []
+
+
+def own_write(st, table: str, lk: dict, deep: dict | None, change: dict | None) -> tuple:
+    """(the write of this system the table now holds although no load of it is on record or None, calls).
+    Both must hold: the warehouse names that write's job as the last change (where it names one; else
+    only a write never recorded as landed is considered), and the table holds exactly the columns
+    and rows the write announced. A table changed after such a write does not, and is a finding."""
+    calls = 0
+    named = (change or {}).get("job_id")
+    for w in writes(st, table):
+        if (change["write_id"] != w["write_id"]) if named else w["landed"]:
+            continue
+        if w["columns"] != lk.get("columns") or w["rows"] != lk.get("rows"):
+            continue
+        if not (deep and deep.get("comparable")):       # its columns are not the last load's: read it by its own
+            deep = full(st, table, w, {})
+            calls += deep["calls"]
+        if deep.get("comparable") and deep.get("fingerprint") == w["fingerprint"]:
+            return w, calls
+    return None, calls
+
+
+def settle(st, table: str, exp: dict, identity: str) -> None:
+    """Every row was read back and the table is exactly what its last load wrote, but for the time (or
+    row ids) the storage gives it: that is its identity from now on, for the checks and for the
+    pipeline's own record of its last load. Conditional on the record still being that load's."""
+    has_state = st.read(lambda con: con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_load_state'").fetchone(),
+                        timeout_s=30)
+    st.execute([["UPDATE _pa_table_expect SET identity=? WHERE table_name=? AND identity=?",
+                 [identity, table, exp["identity"]]]]
+               + ([["UPDATE _pa_load_state SET table_check=? WHERE table_name=? AND table_check=?",
+                    [identity, table, exp["identity"]]]] if has_state else []))
 
 
 def _load_of(exp: dict) -> str:
@@ -214,6 +295,7 @@ def cheap(st, table: str, expect: dict) -> dict:
         out["columns"] = [list(c) for c in info["columns"]]
         out["rows"] = info["rows"]
         out["identity"] = ident
+        out["modified_ms"] = info.get("modified")
         if out["columns"] != expect["columns"]:
             out["suspicious"].append("columns")
         if out["rows"] != expect["rows"]:
@@ -284,8 +366,24 @@ def _plain_periods(missing: dict) -> str:
     return text + (f" and {len(items) - 8} more period(s)" if len(items) > 8 else "")
 
 
-def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict | None, expired: bool = False) -> list:
-    """Finding dicts (lifecycle.apply_warehouse) from what the two tiers saw."""
+def differs(expect: dict, look: dict, deep: dict | None) -> list:
+    """What of the table is not as its last load wrote it: of "rows", "columns", "types" (each only when
+    seen to differ); [] when nothing but the time of the last change differs."""
+    out = []
+    want, now = dict(map(tuple, expect["columns"])), dict(map(tuple, look.get("columns") or []))
+    if look.get("rows") != expect["rows"] or (deep and deep.get("comparable") and not deep["same"]):
+        out.append("rows")
+    if list(want) != list(now):
+        out.append("columns")
+    if any(c in now and now[c] != t for c, t in want.items()):
+        out.append("types")
+    return out
+
+
+def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict | None, expired: bool = False,
+             change: dict | None = None) -> list:
+    """Finding dicts (lifecycle.apply_warehouse) from what the two tiers saw. ``change``: what the
+    warehouse says made the last change (``Storage.last_change``)."""
     out = []
     src = source_of(table)
     last = f"its last load (at {expect.get('loaded_at') or 'an unknown time'}) left {_count(expect['rows'], 'row')}"
@@ -320,6 +418,8 @@ def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict 
         same = bool(deep and deep.get("comparable") and deep.get("same"))
         add(OUTSIDE, {"identity": expect["identity"], "loaded_at": expect.get("loaded_at")},
             {"identity": look["identity"], "rows": look.get("rows"), "tier": "cheap",
+             "differs": differs(expect, look, deep), "compared": bool(deep), "modified_ms": look.get("modified_ms"),
+             "loaded_rows": expect["rows"], "made_by": change,
              "text": f"{table} was changed in the warehouse and no load of this system did it; {last}."
                      + (" Its rows are still exactly the rows the loads wrote." if same else "")},
             f"outside:{look['identity']}")
@@ -354,6 +454,8 @@ def findings(table: str, pipeline_id: str, expect: dict, look: dict, deep: dict 
 
 # ------------------------------------------------------------------ one look at the live tables
 STATE = "warehouse_checks.json"
+OWN_STATE = ("a load of this system wrote it and was stopped before it could record that: its next load writes "
+             "it again")
 DEFAULTS = {"every_minutes": 5.0, "full_every_hours": 24.0}
 EXPIRY_MARGIN_MS = 120_000           # a table gone this close to its expiry was removed by the storage
 
@@ -411,6 +513,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
     old = read_state(ws)
     last_full = dict(old.get("last_full") or {})
     full_seen = dict(old.get("full_seen") or {})      # {table: the load identity its last read-back saw}
+    own = dict(old.get("own") or {})                  # {table: [identity, load]} known as this system's own write
     confirm = set(confirm)
     tables = dict(old.get("tables") or {}) if only else {}
     out = {"pipelines": {}, "calls": 0}
@@ -442,6 +545,17 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
             continue
         lk = cheap(st, real, exp)
         out["calls"] += lk["calls"]
+        if own.get(table) != [lk.get("identity"), _load_of(exp)]:
+            own.pop(table, None)
+        elif table not in full_now:                    # still the write known at an earlier look: not read again
+            p = out["pipelines"].setdefault(pid, {"findings": [], "sources": [], "unchecked": {}})
+            p["sources"].append(source_of(table))
+            p["unchecked"][source_of(table)] = [COPY]
+            tables[table] = {"pipeline_id": pid, "at": at, "tier": "cheap", "seconds": lk["seconds"],
+                             "calls": lk["calls"], "state": OWN_STATE, "suspicious": [], "rows": lk.get("rows"),
+                             "full_at": dt.datetime.fromtimestamp(float(last_full[table])).isoformat(timespec="seconds")
+                             if last_full.get(table) else None}
+            continue
         due = table in full_now or (interval and now - float(last_full.get(table) or 0) >= conf["full_every_hours"] * 3600)
         # a table with an open finding only a read-back can see is read back again once a load has
         # written it since the last read-back (a rebuild): that is how its end is known
@@ -465,7 +579,22 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
             continue
         expired = bool(not lk["present"] and st.capabilities.tables_expire and exp.get("expires_ms")
                        and st.now_ms() >= int(exp["expires_ms"]) - EXPIRY_MARGIN_MS)
-        fs = findings(table, pid, exp, lk, deep, expired)
+        state, change, mine = "", None, None
+        if lk["present"] and "identity" in lk["suspicious"]:
+            if deep and deep.get("comparable") and deep["same"] and not differs(exp, lk, deep):
+                settle(st, real, exp, lk["identity"])  # nothing differs but the time of its last change
+                exp = {**exp, "identity": lk["identity"]}
+                lk["suspicious"] = []
+                state = "as its loads left it (written again with the same rows)"
+            else:
+                change = st.last_change(real, lk.get("modified_ms"))
+                mine, calls = own_write(st, real, lk, deep, change)
+                out["calls"] += calls + (change is not None)
+        if mine:
+            own[table] = [lk["identity"], _load_of(exp)]
+            state, fs = OWN_STATE, []
+        else:
+            fs = findings(table, pid, exp, lk, deep, expired, change)
         p = out["pipelines"].setdefault(pid, {"findings": [], "sources": [], "unchecked": {}})
         p["findings"] += fs
         p["sources"].append(source_of(table))
@@ -479,7 +608,8 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
                          "seconds": round(lk["seconds"] + (deep or {}).get("seconds", 0), 3),
                          "calls": lk["calls"] + (deep or {}).get("calls", 0),
                          "state": ("expired: the storage keeps it" if expired else
-                                   "; ".join(sorted({f["check_id"].split(".", 1)[1] for f in fs})) or "as its loads left it"),
+                                   "; ".join(sorted({f["check_id"].split(".", 1)[1] for f in fs})) or state
+                                   or "as its loads left it"),
                          "suspicious": lk["suspicious"], "rows": lk.get("rows"),
                          "full_at": dt.datetime.fromtimestamp(float(last_full[table])).isoformat(timespec="seconds")
                          if last_full.get(table) else None}
@@ -487,5 +617,5 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
     out["at"] = dt.datetime.fromtimestamp(now).isoformat(timespec="seconds")
     out["tables"] = tables
     _write_state(ws, {"at": out["at"], "seconds": out["seconds"], "calls": out["calls"], "tables": tables,
-                      "last_full": last_full, "full_seen": full_seen, "settings": conf})
+                      "last_full": last_full, "full_seen": full_seen, "own": own, "settings": conf})
     return out

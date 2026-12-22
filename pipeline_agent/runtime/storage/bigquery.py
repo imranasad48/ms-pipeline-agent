@@ -34,8 +34,11 @@ date in one transaction. A copy is only ever a copy: a fetch, in any order, chan
 relies on.
 
 A table and its load state cannot change in one transaction here: the load job runs first, the
-state is recorded after. If the process dies between the two, the recorded identity no longer
-matches the table and the next run rebuilds it in full.
+state is recorded after. What a load is about to write is therefore put on record BEFORE its job
+runs, and the job carries that record's id as a label (``pa_write``). If the process dies between
+the two (a killed task, a computer that fell asleep), the recorded identity no longer matches the
+table and the next run rebuilds it in full; until then the warehouse checks know the change as this
+system's own (storage/watch.py, THE WRITES).
 
 THE API SEAM. Everything this backend asks of BigQuery is the few calls of ``GoogleApi``. Tests
 put a stand-in with the same calls in ``API_FACTORY`` and run without a network.
@@ -64,6 +67,9 @@ FRESH_SECONDS = 30.0
 SCOPE = "https://www.googleapis.com/auth/bigquery"
 FREE_QUERY_BYTES_PER_MONTH = 1024 ** 4          # 1 TiB of query processing a month at no charge
 FREE_STORAGE_BYTES = 10 * 1024 ** 3             # 10 GiB of storage at no charge
+
+WRITE_LABEL = "pa_write"                        # on a load job: the id of the write this system recorded first
+CHANGE_SLACK_MS = 2_000                         # a table's last-modified time and its job's times, a moment apart
 
 _CHECKED: dict = {}                             # (companion file, table) -> when this process last compared it
 
@@ -166,7 +172,7 @@ class Steady:
                     if done is not None:
                         return done
 
-    def load(self, name: str, schema: list, rows, replace: bool) -> dict:
+    def load(self, name: str, schema: list, rows, replace: bool, labels: dict | None = None) -> dict:
         rows = list(rows)                                     # sent again as they are
         before = None if replace else identity_of(self.get_table(name))
 
@@ -176,7 +182,7 @@ class Steady:
             return {"bytes": 0} if identity_of(self.get_table(name)) != before else None
         from ... import timeline as TL
         with TL.span("warehouse: load job", table=name, rows=len(rows)):
-            return self._again(lambda: self._inner.load(name, schema, rows, replace), landed)
+            return self._again(lambda: self._inner.load(name, schema, rows, replace, labels), landed)
 
 
 # ---------------------------------------------------------------------------------------- the API
@@ -280,7 +286,7 @@ class GoogleApi:
                 "rows": int(t.num_rows or 0), "bytes": int(t.num_bytes or 0), "created_ms": ms(t.created),
                 "modified_ms": ms(t.modified), "expires_ms": ms(t.expires)}
 
-    def load(self, name: str, schema: list, rows, replace: bool) -> dict:
+    def load(self, name: str, schema: list, rows, replace: bool, labels: dict | None = None) -> dict:
         """One load job of newline-delimited JSON: replace the table, or append to it.
         Returns {"bytes": uploaded bytes}."""
         import gzip
@@ -304,11 +310,37 @@ class GoogleApi:
         cfg = bq.LoadJobConfig(
             schema=fields, source_format=bq.SourceFormat.NEWLINE_DELIMITED_JSON,
             write_disposition=bq.WriteDisposition.WRITE_TRUNCATE if replace else bq.WriteDisposition.WRITE_APPEND,
-            create_disposition=bq.CreateDisposition.CREATE_IF_NEEDED)
+            create_disposition=bq.CreateDisposition.CREATE_IF_NEEDED, labels=dict(labels or {}))
         size = buf.tell()
         buf.seek(0)
         self.client.load_table_from_file(buf, ref, job_config=cfg, rewind=True).result()
         return {"bytes": size}
+
+    def last_change(self, name: str, modified_ms: int) -> dict:
+        """The finished job that wrote table ``name`` at ``modified_ms``, from the list of jobs (no
+        query is run): {} when none is listed (a change of the table's description has no job)."""
+        from google.api_core.exceptions import Forbidden
+        at = dt.datetime.fromtimestamp(modified_ms / 1000, dt.timezone.utc)
+        window = {"min_creation_time": at - dt.timedelta(hours=6), "max_creation_time": at + dt.timedelta(minutes=1)}
+
+        def listed(everyone: bool) -> list:
+            return list(self.client.list_jobs(all_users=everyone, **window))
+        try:
+            jobs = listed(True)
+        except Forbidden:                         # a key that may only list its own jobs
+            jobs = listed(False)
+        best = None
+        for j in jobs:
+            d = getattr(j, "destination", None)
+            if j.state != "DONE" or j.error_result or d is None or not j.ended or not j.created \
+                    or (d.dataset_id, d.table_id) != (self.dataset_id, name):
+                continue
+            ended = int(j.ended.timestamp() * 1000)
+            if j.created.timestamp() * 1000 - CHANGE_SLACK_MS <= modified_ms <= ended + CHANGE_SLACK_MS:
+                if best is None or abs(ended - modified_ms) < abs(best["ended_ms"] - modified_ms):
+                    best = {"job_id": j.job_id, "kind": j.job_type, "user": j.user_email, "ended_ms": ended,
+                            "write_id": (j.labels or {}).get(WRITE_LABEL)}
+        return best or {}
 
     def rows(self, name: str):
         """Every row as a tuple of the API's values (the row-listing API: no query is run)."""
@@ -771,12 +803,34 @@ class BigQueryStorage(Storage):
         except Exception:                                    # noqa: BLE001  (the expiry stays as BigQuery set it)
             pass
 
-    def _send_table(self, table, frame, parts, kinds) -> dict:
+    def _announce(self, doc: dict) -> str:
+        import secrets
+        from . import rowkeys as RK
+        table, types = doc["table"], [T.LOCAL[k] for _, k in doc["columns"]]
+        keys = [k for _p, rows in doc["parts"] for k in RK.keys_of(rows, types)]
+        if doc["op"] == "periods":
+            new = {p for p, _ in doc["parts"]}
+            keys += [k for p, held in self.periods(table).items() if p not in new for k in held["keys"]]
+        write_id = secrets.token_hex(12)
+        self.execute([W.write_statement(write_id, table, [[n, T.BIGQUERY[k]] for n, k in doc["columns"]], keys)],
+                     ddl=W.WRITES_DDL)
+        return write_id
+
+    def last_change(self, table: str, modified_ms: int | None) -> dict | None:
+        if not modified_ms:
+            return None
+        try:
+            return self.api.last_change(self._name(table), int(modified_ms))
+        except Exception:                                    # noqa: BLE001  (evidence only: "cannot say")
+            return None
+
+    def _send_table(self, table, frame, parts, kinds, write_id=None) -> dict:
         ks = [k for _, k in kinds]
         schema = [[c, T.BIGQUERY[k]] for c, k in kinds]
         name = self._name(table)
         frames = [frame] if parts is None else [parts[p] for p in sorted(parts)]
-        sent = self.api.load(name, schema, self._upload_rows(frames, ks), replace=True)
+        sent = self.api.load(name, schema, self._upload_rows(frames, ks), replace=True,
+                             labels={WRITE_LABEL: write_id} if write_id else None)
         self._renew(name)
         info = self.api.get_table(name)
         return {"info": info, "used": [self._use_statement("load job", int(info["rows"]),
@@ -817,7 +871,7 @@ class BigQueryStorage(Storage):
         _c, _k, listed = self._canonical_rows(table, info)
         return [tuple(RK.canon_row(r, local)) for r in listed], "listed"
 
-    def _send_periods(self, table, parts, expect, kinds) -> dict:
+    def _send_periods(self, table, parts, expect, kinds, write_id=None) -> dict:
         from . import rowkeys as RK
         name = self._name(table)
         info = self.api.get_table(name)
@@ -831,8 +885,9 @@ class BigQueryStorage(Storage):
         held = self.periods(table)
         old = {p: held[p]["keys"] for p in parts if (held.get(p) or {}).get("keys")}
         used = []
+        labels = {WRITE_LABEL: write_id} if write_id else None
         if not old:
-            sent = self.api.load(name, schema, self._upload_rows(new, ks), replace=False)
+            sent = self.api.load(name, schema, self._upload_rows(new, ks), replace=False, labels=labels)
             sent_rows = sum(len(f) for f in new)
         else:
             rows, how = self._current_rows(table, info, local)
@@ -852,7 +907,7 @@ class BigQueryStorage(Storage):
                 for rec in kept:
                     yield tuple(T.to_bigquery(v, k) for v, k in zip(rec, ks))
                 yield from self._upload_rows(new, ks)
-            sent = self.api.load(name, schema, upload(), replace=True)
+            sent = self.api.load(name, schema, upload(), replace=True, labels=labels)
             sent_rows = len(kept) + sum(len(f) for f in new)
         self._renew(name)
         info2 = self.api.get_table(name)
@@ -887,6 +942,7 @@ class BigQueryStorage(Storage):
                 periods = record_periods(c, table, doc["parts"], types, replace_all=replace_all)
                 W.record_expect(c, table, [[n, T.BIGQUERY[k]] for n, k in doc["columns"]], ident,
                                 info.get("expires_ms"))
+                W.write_landed(c, table, doc.get("write_id"))
                 self._set_state(c, table, info)
                 run_statements(c, (doc.get("warehouse") or {}).get("used") or [])
                 run_statements(c, doc.get("record") or [], ident)

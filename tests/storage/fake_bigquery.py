@@ -28,6 +28,7 @@ class FakeProject:
         self.billing = billing
         self.datasets: dict = {}                 # dataset id -> {"location", "tables": {name: table}}
         self.jobs: list = []                     # (kind, dataset, table, rows)
+        self.job_list: list = []                 # what the list of jobs says: who wrote which table, and when
         self.now_ms = int(time.time() * 1000)
         self.clock = itertools.count(self.now_ms + 1000, 1000)
         self.fail_next_load = None               # a message: the next load job fails with it
@@ -48,6 +49,12 @@ class FakeProject:
     def api(self, project: str, dataset: str, location: str | None):
         return FakeApi(self, dataset, location)
 
+    def ran(self, dataset, name, kind, user, labels=None) -> None:
+        """A finished job, as BigQuery lists it. The table's last-modified time falls inside it."""
+        self.job_list.append({"job_id": f"job{len(self.job_list) + 1}", "dataset": dataset, "table": name,
+                              "kind": kind, "user": user, "labels": dict(labels or {}),
+                              "created_ms": self.now_ms - 900, "ended_ms": self.now_ms + 90})
+
     def tamper(self, dataset: str, name: str, rows_fn=None, schema_fn=None) -> None:
         """A change made to a table from outside the system (a person, another tool): its rows
         (as the warehouse holds them, typed) and/or its schema, through ``fn(old) -> new``."""
@@ -57,6 +64,7 @@ class FakeProject:
         if rows_fn is not None:
             t["rows"] = [tuple(r) for r in rows_fn(list(t["rows"]))]
         t["modified_ms"] = self.tick()
+        self.ran(dataset, name, "query", "someone@example.org")
 
     def snapshot(self, dataset: str) -> dict:
         """Everything a dataset holds, for an exact before/after comparison."""
@@ -158,7 +166,7 @@ class FakeApi:
                 "bytes": sum(len(repr(r)) for r in t["rows"]), "created_ms": t["created_ms"],
                 "modified_ms": t["modified_ms"], "expires_ms": t["expires_ms"]}
 
-    def load(self, name: str, schema: list, rows, replace: bool):
+    def load(self, name: str, schema: list, rows, replace: bool, labels=None):
         if self._d is None:
             raise JobFailed(f"Not found: Dataset {self.dataset_id}")
         typed = [tuple(_typed(v, t, c) for v, (c, t) in zip(rec, schema)) for rec in rows]
@@ -182,6 +190,7 @@ class FakeApi:
             old["rows"] = old["rows"] + typed
             old["modified_ms"] = now
         self.p.jobs.append(("replace" if replace else "append", self.dataset_id, name, len(typed)))
+        self.p.ran(self.dataset_id, name, "load", "system@example.org", labels)
         if drop == "after":
             raise ConnectionError("Connection aborted: remote end closed connection without response")
         return {"bytes": sum(len(repr(r)) for r in typed)}
@@ -202,8 +211,16 @@ class FakeApi:
             raise JobFailed(f"Not found: Table {name}")
         if not self.p.billing and (expires_ms is None or expires_ms > self.p.now_ms + SANDBOX_DAYS * DAY_MS):
             raise JobFailed("Billing has not been enabled for this project: a table cannot be kept longer than 60 days")
-        t["expires_ms"] = expires_ms
-        t["modified_ms"] = self.p.tick()
+        t["expires_ms"] = expires_ms             # BigQuery does not move the last-modified time for this
+                                                 # (seen on 22 Dec 2026: it stayed inside the load job)
+
+    def last_change(self, name: str, modified_ms: int):
+        for j in reversed(self.p.job_list):
+            if (j["dataset"], j["table"]) == (self.dataset_id, name) and \
+                    j["created_ms"] <= modified_ms <= j["ended_ms"]:
+                return {"job_id": j["job_id"], "kind": j["kind"], "user": j["user"], "ended_ms": j["ended_ms"],
+                        "write_id": j["labels"].get("pa_write")}
+        return {}
 
     # -- a dashboard chart's SELECT (storage/charts.py, BigQuery dialect), run on a copy in SQLite
     def select(self, sql: str, params: list, dry_run: bool = False, max_bytes=None, row_limit: int = 1000,

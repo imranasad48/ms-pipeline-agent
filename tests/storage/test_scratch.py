@@ -171,7 +171,9 @@ def test_one_writer_of_the_read_copy_at_a_time_also_across_a_shared_folder(tmp_p
     in_container.note("t", "seen", "from a container")
     with pytest.raises(Exception):
         in_container.write(lambda con: None)                            # no direct write at all
-    assert [p for p, _ in sent] == ["/internal/storage/write", "/internal/storage/land", "/internal/storage/write"]
+    # its own statement; the load: what it is about to write (brief X5), then what it did; the note
+    assert [p for p, _ in sent] == ["/internal/storage/write", "/internal/storage/write", "/internal/storage/land",
+                                    "/internal/storage/write"]
     assert {f for _, f in sent} == {"bigquery_live.db"}
     assert opened and set(opened) == {None}                             # only the service's side opened it
     monkeypatch.delenv("PA_IN_CONTAINER")
