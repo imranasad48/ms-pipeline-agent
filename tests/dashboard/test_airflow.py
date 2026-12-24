@@ -216,11 +216,11 @@ def test_orchestrate_route_refusals(server):
     for path, needle in [("/pipeline/detection_watch/orchestrate", "system DAG"),
                          ("/pipeline/nosuch/orchestrate", "No pipeline")]:
         status, loc, _ = _req(port, "POST", path, {})
-        assert status == 303 and "err=1" in loc and needle.replace(" ", "+") in loc, loc
+        assert status == 303 and "err=1" in loc and needle in loc, loc
     gw.af.outcome = "hang"
     jid = m.submit(form())
     status, loc, _ = _req(port, "POST", "/pipeline/orders/orchestrate", {})
-    assert status == 303 and "err=1" in loc and "job+is+running" in loc
+    assert status == 303 and "err=1" in loc and "job is running" in loc
     html = _req(port, "GET", "/pipeline/orders")[2]
     assert "Enable schedule and run now" not in html and "A job is running" in html
     m.cancel(jid)
