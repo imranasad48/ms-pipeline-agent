@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 
+from ...contracts import rowrules as RR
 from ..manifest import SourceSpec
 from ..readers import FileProfile
 from .common import emit
@@ -26,6 +27,7 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
         ctx.stats.evaluate("duplicates.key")
         seen: dict = {}
         dup_values: dict = defaultdict(int)
+        differ, pairs = 0, []
         files: dict = defaultdict(int)
         for p in readable:
             for rec in p.records:
@@ -37,11 +39,18 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
                         continue
                     ident = vals
                 if ident in seen:
+                    first = seen[ident][1]
+                    if key != ("*",) and not RR.same_record(first, rec):
+                        differ += 1                       # another record under the same key, not a copy
+                        if len(pairs) < 3:
+                            pairs.append({"key": dict(zip(key, vals)), "differs_in": {
+                                c: [first.get(c), rec.get(c)] for c in rec if not RR.same_record(
+                                    {c: first.get(c)}, {c: rec.get(c)})}})
                     dup_values[ident if key != ("*",) else "row"] += 1
                     files[p.rel] += 1
-                    files[seen[ident]] += 0     # the first copy's file is affected too
+                    files[seen[ident][0]] += 0  # the first copy's file is affected too
                 else:
-                    seen[ident] = p.rel
+                    seen[ident] = (p.rel, rec)
         n = len(dup_values) if key != ("*",) else sum(dup_values.values())
         ctx.stats.utilisation("duplicates.key", n, tolerance + 1)
         if n > tolerance:
@@ -51,7 +60,8 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
                 ctx, spec, "duplicates", cid, "duplicates.key",
                 key != ("*",) and any(c in spec.key_columns for c in key),
                 {"max_duplicate_keys": tolerance},
-                {r: {"duplicate_keys": n, "extra_copies": c, "examples": examples}
+                {r: {"duplicate_keys": n, "extra_copies": c, "examples": examples,
+                     **({"rows_that_differ": differ, "differing": pairs} if differ else {})}
                  for r, c in sorted(files.items())},
                 rule={"rule": "repeat", "key": list(key)}))
     return findings

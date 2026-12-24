@@ -13,6 +13,8 @@ of operations applied to the files as read, between reading and everything else.
         the column removed from every file of the source
     {"op": "fill_column", "source": id, "column": name, "value": v}
         the column present in every file of the source, holding v in every record
+    {"op": "add_rows", "source": id, "rows": {rel: [record, ...]}}
+        these records added at the end of those files (a probe: does the table keep them?)
 
 An operation that cannot be carried out (no counterfactual exists) fails the extract with
 ``NoCounterfactual``: the caller reads that as "cannot tell", never as "equal".
@@ -29,6 +31,11 @@ class NoCounterfactual(RuntimeError):
     pass
 
 
+def _date(period) -> str:
+    """The date (or week) a period belongs to: the hours of one day are one date."""
+    return str(period or "").split("T", 1)[0]
+
+
 def apply(plan_path, files: dict, tokens=()) -> None:
     for op in json.loads(Path(plan_path).read_text()):
         fl = files.get(op["source"], [])
@@ -42,6 +49,12 @@ def apply(plan_path, files: dict, tokens=()) -> None:
                 if op["column"] not in f.columns:
                     f.columns = [*f.columns, op["column"]]
                 f.records = [{**r, op["column"]: op["value"]} for r in f.records]
+        elif kind == "add_rows":
+            for f in fl:
+                more = op.get("rows", {}).get(f.rel) or []
+                if more:
+                    f.records = [*f.records, *more]
+                    f.rows = len(f.records)
         elif kind == "drop_rows":
             for f in fl:
                 idx = set(op.get("rows", {}).get(f.rel, []))
@@ -58,9 +71,12 @@ def apply(plan_path, files: dict, tokens=()) -> None:
                 for f in fl:
                     f.rows = len(f.records)
                 continue
-            seen: set = set()
+            seen: dict = {}
+            dates = {_date(f.period) for f in fl if f.rel in names}   # a key is unique within one date's files
             for f in fl:
                 if rule.get("rule") == "repeat" and f.rel not in names:
+                    if _date(f.period) not in dates:
+                        continue
                     RR.counterfactual(rule, f.records, f.columns, tokens, seen)   # earlier files' keys count
                     continue
                 if f.rel not in names:

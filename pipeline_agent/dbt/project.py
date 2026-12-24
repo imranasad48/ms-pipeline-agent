@@ -191,7 +191,7 @@ def problems(raw: dict, folder: Path) -> list:
     return out
 
 
-def _check_test(pid: str, check: dict, aside=()) -> dict:
+def _check_test(pid: str, check: dict, aside=(), sources: dict | None = None) -> dict:
     """A contract check as a generic dbt test; a source the contract's quarantine rules set rows
     aside from is read as the rows kept, as the Python runtime counts the rows read."""
     p = dict(check.get("params") or {})
@@ -201,8 +201,11 @@ def _check_test(pid: str, check: dict, aside=()) -> dict:
         if p.get("equals_rows_of"):
             p["equals_rows_of"] = cleaned_name(p["equals_rows_of"])
         if p.get("equals_distinct_of"):
-            p["equals_distinct_of"] = {"source": cleaned_name(p["equals_distinct_of"]["source"]),
-                                       "columns": list(p["equals_distinct_of"]["columns"])}
+            from ..contracts.kinds import one_row_per_record
+            eq = p["equals_distinct_of"]
+            p["equals_distinct_of"] = {"source": cleaned_name(eq["source"]), "columns": list(eq["columns"])}
+            if one_row_per_record((sources or {}).get(str(eq["source"])), eq["columns"]):
+                p["equals_distinct_of"]["one_per_record"] = True
     if typ == "foreign_key":
         p["source"] = cleaned_name(p["source"])
     body = {"name": test_name(pid, check["id"])}
@@ -291,7 +294,7 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
         for t in ready:
             entry = {"name": t, "config": {"materialized": "table"}}
             if t == dest:
-                tests = [_check_test(pid, c, aside) for c in raw.get("validation_checks") or [] if c["type"] in GENERIC]
+                tests = [_check_test(pid, c, aside, {str(s["id"]): s for s in raw.get("sources") or []}) for c in raw.get("validation_checks") or [] if c["type"] in GENERIC]
                 if tests:
                     entry["data_tests"] = tests
             doc["models"].append(entry)

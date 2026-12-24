@@ -35,6 +35,18 @@ def optional_columns(raw: dict, key: str = "optional_columns") -> dict:
     return out
 
 
+def one_row_per_record(source: dict | None, columns) -> bool:
+    """Does a table with one row per distinct ``columns`` of this source claim one row per delivered
+    RECORD of it? Yes when the columns are an identifier the source declares and the source brings
+    new records (a ``snapshot`` source delivers the same record again in another state, and a table
+    of its latest state is what a snapshot is for). Then two delivered rows that share the
+    identifier and differ in any column are two records, and a table that keeps one of them has
+    lost the other (brief X6, fault 1)."""
+    if not isinstance(source, dict) or str(source.get("delivery") or "incremental") == "snapshot":
+        return False
+    return any(isinstance(k, list) and set(map(str, k)) == set(map(str, columns)) for k in source.get("unique") or [])
+
+
 def source_ids(raw: dict) -> list:
     return [str(s["id"]) for s in (raw or {}).get("sources") or [] if isinstance(s, dict) and s.get("id")]
 

@@ -385,6 +385,8 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
     {"test_rows", "live_rows" (None: not in live), "columns_added", "columns_removed",
      "added", "removed", "changed", "same", "identical", "text"}"""
     from collections import Counter
+
+    from .samerows import unmatched
     t = test_storage.rows(table)
     lv = live_storage.rows(table)
     if t is None:
@@ -401,18 +403,16 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
     removed_cols = [c for c in lcols if c not in tcols]
     shared = [c for c in tcols if c in lcols]
     ti, li = [t[0].index(c) for c in shared], [lv[0].index(c) for c in shared]
-    trows = Counter(tuple(r[i] for i in ti) for r in t[1])
-    lrows = Counter(tuple(r[i] for i in li) for r in lv[1])
-    only_t, only_l = trows - lrows, lrows - trows
-    same = sum((trows & lrows).values())
+    only_t, only_l = unmatched([tuple(r[i] for i in ti) for r in t[1]], [tuple(r[i] for i in li) for r in lv[1]])
+    same = len(t[1]) - len(only_t)
     changed = 0
     key = [k for k in (key or []) if k in shared]
     if key:
         ki = [shared.index(k) for k in key]
-        tk = Counter(tuple(r[i] for i in ki) for r in only_t.elements())
-        lk = Counter(tuple(r[i] for i in ki) for r in only_l.elements())
+        tk = Counter(tuple(r[i] for i in ki) for r in only_t)
+        lk = Counter(tuple(r[i] for i in ki) for r in only_l)
         changed = sum((tk & lk).values())
-    added, removed = sum(only_t.values()) - changed, sum(only_l.values()) - changed
+    added, removed = len(only_t) - changed, len(only_l) - changed
     identical = not (added or removed or changed or added_cols or removed_cols)
     bits = [f"In the test area {table} has {_count(len(t[1]), 'row')}; live has {len(lv[1]):,}."]
     if identical:

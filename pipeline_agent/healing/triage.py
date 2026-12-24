@@ -14,12 +14,17 @@ is, and a flagged cell (null, orphan, out of range) takes the value of the same 
 nearest record that is not flagged. The runner applies the rules between reading and everything
 else (runtime/rewrite.py).
 
+Run A and run B are made twice: on the files of the finding's period, and then, when they are equal
+there, on ALL the files. A table is built from all of them, and a row of one period can push out a
+row of another (brief X6, fault 7), so only the whole table can say that nothing needed to change.
+
 The incident needs no change when, and only when:
   1. every finding of the group has such a counterfactual,
   2. run A passes every phase and every check,
   3. run B passes every phase and every check, and
   4. the destination table of A equals that of B, row for row (as multisets; the load-time
-     column is left out).
+     column is left out), and
+  5. the same four hold on all the files of the data root.
 Then the deviation exists in the file and does not reach the destination. Any other result, also
 "cannot tell", is "not triaged": the incident goes on to the agent or to a human. A finding about
 rows that are absent, frozen, unparseable or of unknown true content has no counterfactual and
@@ -36,11 +41,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections import Counter
 from pathlib import Path
 
 from ..contracts import rowrules as RR
 from ..contracts import shared as SH
+from ..runtime.storage.samerows import unmatched
 from .checks import trial as _trial
 from .verdict import FAIL, PASS
 
@@ -91,8 +96,8 @@ def compare(db_a: Path, db_b: Path, table: str, ignore=()) -> dict:
         return {"equal": False, "why": "a destination table is missing"}
     if a[0] != b[0]:
         return {"equal": False, "why": f"columns differ: {a[0]} vs {b[0]}"}
-    ca, cb = Counter(map(repr, a[1])), Counter(map(repr, b[1]))
-    only_a, only_b = sum((ca - cb).values()), sum((cb - ca).values())
+    left, right = unmatched(a[1], b[1])               # a rounding of the arithmetic itself is no difference
+    only_a, only_b = len(left), len(right)
     return {"equal": not only_a and not only_b, "rows_a": len(a[1]), "rows_b": len(b[1]),
             "only_in_a": only_a, "only_in_b": only_b}
 
@@ -147,10 +152,39 @@ def triage(settings, case, baseline: dict, run_pipeline) -> dict:
     if not cmp_["equal"]:
         return {**rec, "why": "the destination differs from what the pipeline builds without the deviation: "
                               "the damage reaches the table"}
+    if settings.data_root is None or not Path(settings.data_root).is_dir():
+        return {**rec, "why": "the whole table could not be compared: there is no data root"}
+    whole = whole_table(settings, case, plan_path, table, ignore, run_pipeline)
+    rec["whole_table"] = whole
+    if not whole["ok"]:
+        return {**rec, "why": whole["why"]}
     return {**rec, "outcome": "no_change", "checks_passed": len(baseline["pipeline"]),
             "why": f"the unpatched pipeline passes all {len(baseline['pipeline'])} phases and checks and builds the "
-                   f"same {cmp_['rows_a']} row(s) of {table} with and without the deviation: it does not reach "
-                   "the destination"}
+                   f"same {whole['rows_a']} row(s) of {table} from all the files with and without the deviation: it "
+                   "does not reach the destination"}
+
+
+def whole_table(settings, case, plan_path, table: str, ignore, run_pipeline) -> dict:
+    """The unpatched pipeline on all the files, as they are and without the deviation: is the whole
+    table the same? {"ok", "why", "rows_a", ...}."""
+    from .checks import together
+    a, b = together(
+        settings,
+        lambda: run_pipeline(settings, case.originals, case.pipeline_id, case.steps, settings.data_root, case.work,
+                             "whole_as_delivered"),
+        lambda: run_pipeline(settings, case.originals, case.pipeline_id, case.steps, settings.data_root, case.work,
+                             "whole_without", rewrite=plan_path))
+    for res, what in ((a, "from all the files as delivered"), (b, "from all the files without the deviation")):
+        if not all_pass(res["results"]):
+            bad = sorted(k for k, v in res["results"].items() if v != PASS)
+            return {"ok": False, "why": f"the whole table could not be compared: it does not build {what} ("
+                                        + ", ".join(bad[:4]) + ")"}
+    cmp_ = compare(_trial(settings, case.work, "whole_as_delivered"), _trial(settings, case.work, "whole_without"),
+                   table, ignore)
+    return {**cmp_, "ok": cmp_["equal"],
+            "why": "the whole table is the same" if cmp_["equal"] else
+            "the whole table differs from what the pipeline builds without the deviation: the damage reaches the "
+            f"table ({cmp_.get('only_in_b', 0)} row(s) are missing or changed)"}
 
 
 # ------------------------------------------------------------------ a finding on the destination
@@ -370,6 +404,132 @@ def basis_proof(settings, case, basis: dict | None) -> dict | None:
                                       f"({', '.join(rec['values_on_flagged_rows'][:4])})"}
 
 
+# ------------------------------------------------------------------ what identifies a row
+def identifiers(contract_path: Path) -> dict:
+    """{source id: the columns this contract says identify one of its records in the table}: the
+    distinct columns the table has one row for, else the source's first declared key."""
+    from ..contracts import kinds as K
+    raw = SH.load(contract_path)
+    by = {str(s["id"]): s for s in raw.get("sources") or []}
+    out = {}
+    for c in raw.get("validation_checks") or []:
+        eq = (c.get("params") or {}).get("equals_distinct_of") if isinstance(c, dict) else None
+        if isinstance(eq, dict) and K.one_row_per_record(by.get(str(eq.get("source"))), eq.get("columns") or []):
+            out[str(eq["source"])] = [str(x) for x in eq["columns"]]
+    return out
+
+
+def _probe_rows(records: list, old: list, new: list) -> dict | None:
+    """Two records made from the delivered ones, to ask a table what it keeps: ``other`` shares the
+    ``old`` identifier with a delivered record and has another ``new`` one (its other columns are
+    values delivered in the same file); ``copy`` repeats that record exactly. None when the
+    delivered records hold no two values to make one from."""
+    more = [c for c in new if c not in old]
+    ident = lambda r, cols: tuple(RR._key(r.get(c)) for c in cols)    # noqa: E731
+    have = {ident(r, new) for r in records}
+    for base in records:
+        if any(base.get(c) in (None, "") for c in [*old, *new]):
+            continue
+        for donor in records:
+            other = {**base, **{c: donor.get(c) for c in more}}
+            if any(other.get(c) in (None, "") for c in more) or ident(other, new) in have:
+                continue
+            return {"base": base, "other": other, "copy": dict(base)}
+    return None
+
+
+def identifier_proof(settings, case, run_pipeline) -> dict:
+    """A fix that changes what identifies a row changes the very checks that watch it, so those
+    checks prove nothing. What must hold is stated by the finding (two different records share the
+    old identifier) and by the new identifier: both records are in the table, and an exact copy of
+    a record is still loaded once. It is asked of the pipelines themselves, with one record added to
+    the case's files that shares the old identifier with a delivered one and differs in the new, and
+    one exact copy: the pipeline as it is must fail the probe (it loses a record or refuses the
+    files) and the patched one must hold exactly one row more. {source: {"ok", "why", ...}}."""
+    from pipeline_agent.detection.manifest import load_manifest
+    from pipeline_agent.detection.readers import profile_file
+    from pipeline_agent.detection.schedule import _slot
+    try:
+        old, new = identifiers(case.originals / case.contract_rel), identifiers(case.staging / case.contract_rel)
+    except (OSError, KeyError, TypeError, ValueError):
+        return {}
+    changed = [sid for sid in sorted(set(old) & set(new)) if set(old[sid]) != set(new[sid])]
+    if not changed:
+        return {}
+    cfg = settings.detection_config()
+    tokens = tuple(cfg["nulls"]["null_tokens"])
+    specs = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
+    table, ignore = destination(case.staging / case.contract_rel)
+    out = {}
+    for sid in changed:
+        rec = {"old": old[sid], "new": new[sid], "ok": False}
+        if set(new[sid]) <= set(old[sid]):
+            out[sid] = {**rec, "why": "the new identifier has fewer columns than the old one: rows that were told "
+                                      "apart would now count as one"}
+            continue
+        made, at = None, None
+        for inc in case.targets or [case.incident]:
+            if inc["source_id"] != sid:
+                continue
+            for rel in files_of(inc):
+                if (case.scoped_root / rel).exists():
+                    prof = profile_file(_slot(specs[sid], case.scoped_root, rel, None, None), specs[sid], tokens)
+                    made, at = _probe_rows(prof.records, old[sid], new[sid]), prof.rel
+                if made:
+                    break
+            if made:
+                break
+        if not made:
+            out[sid] = {**rec, "why": "the finding's files hold no two records from which the new identifier could be "
+                                      "tried"}
+            continue
+        plan = case.work / f"identifier_probe_{sid}.json"
+        plan.write_text(json.dumps([{"op": "add_rows", "source": sid, "rows": {at: [made["other"], made["copy"]]}}],
+                                   default=str))
+        # the tables without the probe: the case's own loads; when the case's few files are not enough to
+        # load the table at all (a check that needs the rest of the data), the same on all the files
+        root, tags = case.scoped_root, {"was": "baseline", "now": "patched"}
+        if any(table_rows(_trial(settings, case.work, t), table, ignore) is None for t in tags.values()):
+            root, tags = settings.data_root, {"was": "identifier_whole_was", "now": "identifier_whole_now"}
+            for side, files in (("was", case.originals), ("now", case.staging)):
+                run_pipeline(settings, files, case.pipeline_id, case.steps, root, case.work, tags[side])
+        base = table_rows(_trial(settings, case.work, tags["now"]), table, ignore)
+        was = run_pipeline(settings, case.originals, case.pipeline_id, case.steps, root, case.work,
+                           f"identifier_before_{sid}", rewrite=plan)
+        now = run_pipeline(settings, case.staging, case.pipeline_id, case.steps, root, case.work,
+                           f"identifier_after_{sid}", rewrite=plan)
+        got = table_rows(_trial(settings, case.work, f"identifier_after_{sid}"), table, ignore) \
+            if _loaded(now) else None
+        old_base = table_rows(_trial(settings, case.work, tags["was"]), table, ignore)
+        old_got = table_rows(_trial(settings, case.work, f"identifier_before_{sid}"), table, ignore) \
+            if _loaded(was) else None
+        rec.update(probe={"file": at, "shares": {c: made["base"].get(c) for c in old[sid]},
+                          "differs": {c: [made["base"].get(c), made["other"].get(c)] for c in new[sid]
+                                      if made["base"].get(c) != made["other"].get(c)}})
+        if old_got is not None and old_base is not None and len(old_got[1]) == len(old_base[1]) + 1:
+            out[sid] = {**rec, "why": "the pipeline as it is already keeps two records that share the old identifier: "
+                                      "there is nothing for this change to repair"}
+            continue
+        if base is None or got is None:
+            bad = sorted(k for k, v in now["results"].items() if v != PASS)
+            out[sid] = {**rec, "why": "the patched pipeline does not load two records that share the old identifier: "
+                                      + ", ".join(bad[:4])}
+            continue
+        lost, added = unmatched(base[1], got[1])
+        ok = not lost and len(added) == 1
+        out[sid] = {**rec, "ok": ok, "rows": len(base[1]), "rows_with_probe": len(got[1]),
+                    "why": ("two records that share the old identifier and differ in the new one are both loaded, an "
+                            "exact copy is loaded once, and every other row is unchanged; the pipeline as it is loses "
+                            "one of them or refuses the file") if ok else
+                           f"with one other record and one exact copy added, {len(lost)} row(s) are lost and "
+                           f"{len(added)} added (it must lose none and add one)"}
+    return out
+
+
+def _loaded(res: dict) -> bool:
+    return (res.get("results") or {}).get("step:load") == PASS
+
+
 # ------------------------------------------------------------------ optional columns
 def added_optional(case) -> list:
     """[(source id, column)] the staged contract marks optional and the live one does not."""
@@ -447,10 +607,10 @@ def column_proof(settings, case, run_pipeline=None) -> dict:
                                              f"(had {old[0]}, has {new[0]})"}
             continue
         keep = [new[0].index(c) for c in old[0]]
-        was, now = Counter(map(repr, old[1])), Counter(repr(tuple(r[i] for i in keep)) for r in new[1])
-        if was != now:
+        lost, fresh = unmatched(old[1], [tuple(r[i] for i in keep) for r in new[1]])
+        if lost or fresh:
             out[name] = {"ok": False, "why": "the columns the destination already had changed: "
-                                             f"{sum((was - now).values())} row(s) lost, {sum((now - was).values())} new"}
+                                             f"{len(lost)} row(s) lost, {len(fresh)} new"}
             continue
         delivered, raw = set(), {}
         for rel in files_of(inc):
@@ -476,7 +636,7 @@ def column_proof(settings, case, run_pipeline=None) -> dict:
             if got is not None and all(c in got[0] for c in new[0]):
                 gkeep = [got[0].index(c) for c in old[0]]
                 gidx = [got[0].index(c) for c in extra]
-                same_old = Counter(repr(tuple(x[i] for i in gkeep)) for x in got[1]) == was
+                same_old = unmatched(old[1], [tuple(x[i] for i in gkeep) for x in got[1]]) == ([], [])
                 filled = {_text(x[i]) for x in got[1] for i in gidx if x[i] is not None and _text(x[i]) != ""}
                 if same_old and filled == {probe}:
                     out[name] = {"ok": True, "added_columns": extra, "delivered_values": len(delivered),

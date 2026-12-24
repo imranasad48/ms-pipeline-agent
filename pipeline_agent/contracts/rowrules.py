@@ -228,7 +228,28 @@ def stand_in(col: str, records: list, flagged: set, tokens=()):
     return out
 
 
-def counterfactual(rule: dict, records: list, columns: list, tokens=(), seen: set | None = None):
+def same_record(a: dict, b: dict) -> bool:
+    """Do two records hold the same value in every column (a column one of them lacks is empty)?"""
+    return all(_key(a.get(c)) == _key(b.get(c)) for c in set(a) | set(b))
+
+
+def differing(rule: dict, records: list, seen: dict | None = None) -> list:
+    """The indexes of the records that share a ``repeat`` rule's key with an earlier record and
+    differ from it in another column."""
+    seen, out = {} if seen is None else seen, []
+    for i, r in enumerate(records):
+        ident = _ident(rule, r)
+        if ident is None:
+            continue
+        if ident in seen:
+            if not same_record(seen[ident], r):
+                out.append(i)
+        else:
+            seen[ident] = r
+    return out
+
+
+def counterfactual(rule: dict, records: list, columns: list, tokens=(), seen: dict | None = None):
     """(records, columns) as they would be read without the deviation the rule describes, or None
     when no counterfactual can be built (the true values are unknown and nothing stands in).
 
@@ -236,7 +257,9 @@ def counterfactual(rule: dict, records: list, columns: list, tokens=(), seen: se
     extra_column       the column is left out
     order              the records in time order (stable)
     repeat             later records with a key already seen are left out (``seen`` carries the
-                       keys across the files of one source period)
+                       records across the files of one source period), when each is an exact copy of
+                       the first. A record that shares the key and differs in another column is
+                       another record, not a repeat: there is no read "without" it, so None
     padded             each value without the whitespace around it
     variant            each listed value replaced by the known value it is a form of
     null / orphan / out_of_range
@@ -257,14 +280,16 @@ def counterfactual(rule: dict, records: list, columns: list, tokens=(), seen: se
             return None
         return [records[i] for _, i in sorted(keyed, key=lambda x: (x[0], x[1]))], list(columns)
     if kind == "repeat":
-        seen = set() if seen is None else seen
+        seen = {} if seen is None else seen
         out = []
         for r in records:
             ident = _ident(rule, r)
             if ident is not None:
                 if ident in seen:
+                    if not same_record(seen[ident], r):
+                        return None
                     continue
-                seen.add(ident)
+                seen[ident] = r
             out.append(r)
         return out, list(columns)
     if kind == "padded":

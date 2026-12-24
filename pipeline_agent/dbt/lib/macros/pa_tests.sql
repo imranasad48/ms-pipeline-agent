@@ -24,6 +24,15 @@
 
 {%- macro pa_problem(text) -%}select {{ pa_quote(text) }} as problem{%- endmacro -%}
 
+{#- the columns a file delivered, without the ones the platform adds to a cleaned table -#}
+{%- macro pa_delivered_columns(model) -%}
+  {%- set out = [] -%}
+  {%- for c in pa_columns_of(model) if c not in ['_source_file', '_period', '_row', '_delivery', '_unparsed'] -%}
+    {%- do out.append(c) -%}
+  {%- endfor -%}
+  {{- return(out) -}}
+{%- endmacro -%}
+
 {% test pa_row_count(model, min=1, max=none, equals_rows_of=none, equals_distinct_of=none) %}
 with n as (select count(*) as n from {{ model }})
 select 'rows' as problem, n.n as found, {{ min }} as expected from n where n.n < {{ min }}
@@ -40,6 +49,19 @@ from n cross join (select count(*) as n from (select distinct {% for c in equals
   from {{ ref(equals_distinct_of['source']) }}
   where {% for c in equals_distinct_of['columns'] %}{{ adapter.quote(c) }} is not null{{ " and " if not loop.last }}{% endfor %}) d) s
 where n.n <> s.n
+{%- if equals_distinct_of.get('one_per_record') and execute %}
+{#- one row per delivered record: rows that share the identifier and differ are two records; only an
+    exact copy is a repeat -#}
+{%- set by = equals_distinct_of['columns'] %}
+union all select {{ pa_quote('rows of ' ~ equals_distinct_of['source'] ~ ' that would be lost: they differ from the rows that are kept but have the same ' ~ (by | join(', '))) }}, r.n - k.n, 0
+from (select count(*) as n from (select distinct {% for c in pa_delivered_columns(ref(equals_distinct_of['source'])) %}{{ adapter.quote(c) }}{{ ", " if not loop.last }}{% endfor %}
+  from {{ ref(equals_distinct_of['source']) }}
+  where {% for c in by %}{{ adapter.quote(c) }} is not null{{ " and " if not loop.last }}{% endfor %}) d) r
+cross join (select count(*) as n from (select distinct {% for c in by %}{{ adapter.quote(c) }}{{ ", " if not loop.last }}{% endfor %}
+  from {{ ref(equals_distinct_of['source']) }}
+  where {% for c in by %}{{ adapter.quote(c) }} is not null{{ " and " if not loop.last }}{% endfor %}) d) k
+where r.n <> k.n
+{%- endif %}
 {%- endif %}
 {% endtest %}
 

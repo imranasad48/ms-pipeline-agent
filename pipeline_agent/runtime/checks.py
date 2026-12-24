@@ -12,6 +12,7 @@ contracts/checktypes.py; ``custom`` checks are functions the pipeline registers 
 """
 from __future__ import annotations
 
+from ..contracts.kinds import one_row_per_record
 from ..dashboard.ui.words import count as _count
 
 import datetime as dt
@@ -112,6 +113,17 @@ def run_check(check: dict, table: pd.DataFrame, ctx) -> CheckResult:
                 if n != want:
                     problems.append(f"{_count(n, 'row')}, but {eq['source']} has {want} distinct "
                                     f"{', '.join(eq['columns'])}")
+                spec = ctx.sources._spec(eq["source"])
+                if one_row_per_record({"unique": [list(k) for k in spec.unique_keys], "delivery": spec.delivery},
+                                      eq["columns"]):
+                    whole = [c for c in ctx.sources.schema(eq["source"]) if c in frame.columns]
+                    rows = frame.loc[keys.index, whole].drop_duplicates()       # an exact copy is one record
+                    lost = len(rows) - want
+                    if lost:
+                        problems.append(f"{_count(lost, 'row')} of {eq['source']} would be lost: it differs from the "
+                                        f"row that is kept but has the same {', '.join(eq['columns'])}" if lost == 1 else
+                                        f"{_count(lost, 'row')} of {eq['source']} would be lost: they differ from the "
+                                        f"rows that are kept but have the same {', '.join(eq['columns'])}")
         return CheckResult(check["id"], typ, not problems, n, 0 if not problems else n, [],
                            "; ".join(problems), str(check.get("description") or ""))
     if typ in ("unique", "not_null"):

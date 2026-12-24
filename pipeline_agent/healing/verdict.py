@@ -13,6 +13,8 @@ CONTAIN_KEY = {CONTAIN: "contain:exactly_the_failing_rows", PENDING: "contain_pe
 BASIS_KEY = "fix:changed_values_have_a_stated_basis"
 SHARED_KEY = "policy:shared_sources_unchanged"
 COLUMN_KEY = "load_column:added_as_delivered_nothing_else_changed"
+IDENTIFIER_KEY = "identifier:every_record_is_kept"      # a fix of what identifies a row, proven by a probe
+WHOLE_KEY = "whole_data:every_check_passes"             # what the trial slice cannot show, shown on all the files
 PASS, FAIL, SKIPPED = "pass", "fail", "skipped"
 
 
@@ -35,6 +37,15 @@ def select_targets(before: dict, incident_key) -> list:
         return outputs
     keys = [incident_key] if isinstance(incident_key, str) or incident_key is None else list(incident_key)
     return [k for k in keys if k and k in before]
+
+
+def excused_targets(target_keys: list, after: dict, scope_artifacts=()) -> list:
+    """The targets a trial slice cannot judge: checks that fail there without the incident's files
+    too (``scope_artifacts``) and still fail after the patch. Such a check is neither a target nor a
+    blocker on the slice (brief X6, fault 3: no fix could ever pass one). It is not forgiven: what it
+    asks must hold on all the files (``WHOLE_KEY``, healing/heal.py)."""
+    artifacts = set(scope_artifacts)
+    return sorted(k for k in target_keys if k in artifacts and after.get(k) != PASS)
 
 
 def decide(before: dict, after: dict, target_keys: list, scope_artifacts=(),

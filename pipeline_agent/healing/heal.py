@@ -18,8 +18,9 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
 from .settings import Settings
 from . import triage as T
 from ..runtime import quarantine as Q
-from .verdict import (BASIS_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, SHARED_KEY, carry_contained, DECISIONS, ESCALATED, FAILED, FAIL,
-                      NO_CHANGE, PASS, POLICY, READY, SKIPPED, decide, merge_detection, select_targets, table_rows)
+from .verdict import (BASIS_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
+                      carry_contained, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
+                      decide, excused_targets, merge_detection, select_targets, table_rows)
 
 
 def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipeline) -> dict:
@@ -444,6 +445,12 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             proofs.pop("column")
         for name, p in (proofs.get("column") or {}).items():
             before[f"{COLUMN_KEY}:{name}"], after[f"{COLUMN_KEY}:{name}"] = FAIL, PASS if p["ok"] else FAIL
+    if decision == FIX and case.runtime:
+        proofs["identifier"] = T.identifier_proof(settings, case, ahead.run)
+        if not proofs["identifier"]:
+            proofs.pop("identifier")
+        for sid, p in (proofs.get("identifier") or {}).items():
+            before[f"{IDENTIFIER_KEY}:{sid}"], after[f"{IDENTIFIER_KEY}:{sid}"] = FAIL, PASS if p["ok"] else FAIL
     from ..contracts import shared as SH
     sh_new, sh_old = SH.path((case.staging / mrel).parent), SH.path((case.originals / mrel).parent)
     if sh_old.is_file() or sh_new.is_file():
@@ -470,6 +477,14 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     targets = select_targets(before, case.detection_keys)
     if decision in CONTAINS and CONTAIN_KEY[decision] in before and CONTAIN_KEY[decision] not in targets:
         targets = sorted(targets + [CONTAIN_KEY[decision]])
+    targets = sorted(set(targets) | {k for k in before if k.startswith(IDENTIFIER_KEY)})
+    # a pipeline without the runtime has no load of all the files to prove it on: it keeps the earlier
+    # rule (``excuse_targets`` below, when its source had to be emptied for the control)
+    excused = excused_targets(targets, after, baseline.get("scope_artifacts", [])) if case.runtime else []
+    if excused:
+        targets = [k for k in targets if k not in excused]
+        if not targets:                    # only the finding itself is left to prove it by
+            targets = select_targets({k: v for k, v in before.items() if k not in excused}, case.detection_keys)
     d = decide(before, after, targets, baseline.get("scope_artifacts", []),
                excuse_targets=baseline.get("control_mode") in ("emptied_source", "reduced_source"),
                non_evidence=non_evidence)
@@ -481,6 +496,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         d["regressions"] = sorted(d["regressions"] + [MODEL_RULES_KEY])
         d["model_rules"] = model_rules
     out = {**d, "rows": table_rows(before, after, d["target_keys"], baseline.get("scope_artifacts", []), non_evidence),
+           "excused": excused, "needs_whole": bool(excused) or bool(proofs.get("identifier")),
            "before": before, "after": after, "redefined": red, "non_evidence": sorted(non_evidence),
            "proofs": proofs,
            "checks_after": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
@@ -488,6 +504,34 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
            "errors_after": res["errors"], "errors_before": baseline["errors"]}
     (case.root / "validation.json").write_text(json.dumps(out, indent=1))
     return out
+
+
+def whole_proof(settings: Settings, case: Case, validation: dict, full: "FullLoadAhead | None") -> dict:
+    """What the trial slice could not show, on all the files: the proposed pipeline loads them and
+    passes every one of its checks. Asked for when the verdict set a check aside because it fails on
+    the slice without the fault too, or when the fix changed what identifies a row. The result is
+    added to the validation; a failure makes the verdict FAILED."""
+    if full is None and getattr(settings, "workspace_root", None):
+        full = FullLoadAhead(settings, case)
+        validation["_full"] = full
+    if full is not None:
+        rep = full.result()
+        ok, bad = rep.ok, rep.errors[:3]
+    else:
+        res = run_pipeline(settings, case.staging, case.pipeline_id, case.steps, settings.data_root, case.work, "whole")
+        ok = T.all_pass(res["results"])
+        bad = [f"{k}: {res['errors'].get(k, v)}" for k, v in res["results"].items() if v != PASS][:3]
+    rec = {"ok": ok, "excused": validation.get("excused") or [],
+           "why": "loaded from all the files, every check passes" if ok else
+                  "loaded from all the files, it does not pass: " + "; ".join(map(str, bad))[:600]}
+    validation["proofs"]["whole"] = rec
+    validation["before"][WHOLE_KEY], validation["after"][WHOLE_KEY] = FAIL, PASS if ok else FAIL
+    validation["rows"].append((WHOLE_KEY, FAIL, PASS if ok else FAIL, "TARGET"))
+    validation["target_keys"] = [*validation["target_keys"], WHOLE_KEY]
+    if not ok:
+        validation["verdict"], validation["target_resolved"] = FAILED, False
+        validation["unresolved_targets"] = [*validation["unresolved_targets"], WHOLE_KEY]
+    return rec
 
 
 MODEL_RULES_KEY = "policy:dbt_model_rules"
@@ -669,6 +713,11 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         try:
             with TL.span("heal: validation", decision=decision["decision"]):
                 validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"))
+            if validation["verdict"] == READY and validation.get("needs_whole"):
+                with TL.span("heal: the whole data"):
+                    whole_proof(settings, case, validation, full)
+                    full = validation.pop("_full", full)
+                (case.root / "validation.json").write_text(json.dumps(validation, indent=1))
         except BaseException:
             if full is not None:
                 full.drop()

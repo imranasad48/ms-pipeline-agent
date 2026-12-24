@@ -238,6 +238,10 @@ def check_words(key: str, source_name, descriptions: dict) -> str:
     if kind == "load_column":
         col = rest.rsplit(".", 1)[-1] if "." in rest else ""
         return f"the new column{' “' + col + '”' if col else ''} is loaded as delivered and nothing else changes"
+    if kind == "identifier":
+        return f"two different records of {source_name(rest.rsplit(':', 1)[-1])} are both kept, and an exact copy is loaded once"
+    if kind == "whole_data":
+        return "every check, on all the files"
     if kind == "policy":
         return "the rules every change must follow"
     if kind == "optional":
@@ -307,6 +311,16 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
     for name, p in (proofs.get("column") or {}).items():
         if isinstance(p, dict) and p.get("why"):
             out.append(f"The new column: {W.scrub(p['why'])}.")
+    for sid, p in (proofs.get("identifier") or {}).items():
+        if isinstance(p, dict) and p.get("why"):
+            out.append(f"What identifies a record of {source_name(sid)} was tried with one more record that shares "
+                       f"{joined(p.get('old') or [])} with a delivered one and differs in "
+                       f"{joined(sorted((p.get('probe') or {}).get('differs') or {}) or [c for c in p.get('new') or [] if c not in (p.get('old') or [])])}, "
+                       f"and with one exact copy: {W.scrub(p['why'])}.")
+    wp = proofs.get("whole")
+    if wp:
+        out.append("Then all the files were loaded with the fix: " + ("every check passes." if wp.get("ok") else
+                                                                     "it did not pass every check."))
     for name, p in (proofs.get("optional") or {}).items():
         if isinstance(p, dict) and p.get("why"):
             out.append(f"The column “{name}”: {W.scrub(p['why'])}.")
