@@ -145,6 +145,7 @@ class Engine:
     def __init__(self, stores: dict, pipeline_id: str, scratch: Path, kept=()):
         self.stores, self.pid, self.scratch = stores, pipeline_id, Path(scratch)
         self.kept = sorted(kept)
+        self.day = ""                            # the workspace's day of the run (macro pa_today)
 
     def start(self, sources: dict, log=print) -> None:
         """Make the raw tables of these sources ({id: declaration}), and the kept cleaned tables,
@@ -230,7 +231,7 @@ class DuckEngine(Engine):
 
     def variables(self) -> dict:
         return {"pa_raw_schema": "raw", "pa_raw_prefix": "", "pa_cleaned_schema": "cleaned", "pa_cleaned_prefix": "",
-                "pa_ready_schema": "ready", "pa_ready_prefix": ""}
+                "pa_ready_schema": "ready", "pa_ready_prefix": "", "pa_today": self.day}
 
     def rows(self, layer: str, table: str) -> int | None:
         return self._helper({"op": "count", "tables": [{"schema": layer, "name": table}]})[f"{layer}.{table}"]["rows"]
@@ -282,7 +283,7 @@ class WarehouseEngine(Engine):
 
     def variables(self) -> dict:
         raw = self.stores[K.RAW].place()
-        out = {"pa_raw_schema": raw["schema"], "pa_raw_prefix": raw["prefix"]}
+        out = {"pa_raw_schema": raw["schema"], "pa_raw_prefix": raw["prefix"], "pa_today": self.day}
         for layer, st in self.builds.items():
             p = st.place()
             out[f"pa_{layer}_schema"], out[f"pa_{layer}_prefix"] = p["schema"], p["prefix"]

@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from ..contracts import shared as SH
+from ..dbt import ownclock as OC
 from ..dbt import project as P
 
 IGNORED_TOP = {"context", "scratch", "agent_out", ".claude", "case"}
@@ -89,6 +90,9 @@ def query_problems(name: str, sql: str, may_ref: set, allowed_macros: set) -> li
     for pat, say in ENGINE_ONLY.items():
         if re.search(pat, plain):
             out.append(f"{name}: not available in every engine: {say}")
+    for fn in OC.calls(sql):
+        out.append(f"{name}: {fn} is the warehouse's own clock, not this workspace's day: write {{{{ pa_today() }}}} "
+                   "(the day as ISO text); how late or how old something is at an instant comes from the data")
     if re.search(r"\b(from|join)\s+[`\"]?[a-z_][a-z0-9_\-]*[`\"]?\.[`\"]?[a-z_]", plain):
         out.append(f"{name}: a model names no schema or dataset: read tables through ref('...')")
     if not refs:

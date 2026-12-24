@@ -77,6 +77,8 @@ def purpose(inc: dict, contain: bool, pending: bool, table: str) -> str:
                 + ("They stay set aside until you confirm they are wrong or release them into the table."
                    if pending else "You can look at them and release them later."))
     k, col = P.kind_of(inc.get("check_id") or ""), P.column_of(inc.get("check_id") or "")
+    if k == "pipeline.own_clock":
+        return f"{table} counts from this workspace's day instead of the warehouse's own date."
     if k == "schema.renamed" and "->" in col:
         old, new = col.split("->", 1)
         return f"{table} reads the column now delivered as “{new}” as the column it knows as “{old}”."
@@ -240,6 +242,8 @@ def check_words(key: str, source_name, descriptions: dict) -> str:
         return f"the new column{' “' + col + '”' if col else ''} is loaded as delivered and nothing else changes"
     if kind == "identifier":
         return f"two different records of {source_name(rest.rsplit(':', 1)[-1])} are both kept, and an exact copy is loaded once"
+    if kind == "clock":
+        return "every step counts from this workspace's day"
     if kind == "whole_data":
         return "every check, on all the files"
     if kind == "policy":

@@ -62,6 +62,19 @@ def from_doc(doc: dict) -> Clock:
     return Clock(str(doc.get("mode") or "live"), as_of, doc.get("set_at"))
 
 
+def day_of_run(loc) -> str:
+    """"Today" for a run (ISO date): the workspace's day, wherever the run loads; the wall clock's
+    outside a workspace. ``loc``: the run's locations (runtime/context.py)."""
+    from . import workspace as W
+    try:
+        ws = W.load(loc.workspace) if getattr(loc, "workspace", None) else W.resolve_or_none()
+        return load(ws.root).now().date().isoformat() if ws is not None else dt.date.today().isoformat()
+    except ClockError:
+        raise                                                # a clock that cannot be read is never guessed around
+    except Exception:                                        # noqa: BLE001  (no workspace: a bare run)
+        return dt.date.today().isoformat()
+
+
 def path(ws_root) -> Path:
     return Path(ws_root) / FILE
 

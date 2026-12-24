@@ -42,6 +42,7 @@ from ..runtime.storage import Changed
 from . import checking as CHK
 from . import cleaned as CL
 from . import engine as E
+from . import ownclock as OC
 from . import project as P
 from .. import timeline as TL
 
@@ -57,6 +58,9 @@ LAND_TRIES = 3
 
 class BuildFailed(RuntimeError):
     """dbt could not build a model (the message is the model and dbt's own words)."""
+
+
+DAY_MARK = "@"              # in a fingerprint: the day a table that counts from today was built for
 
 
 class DbtPipeline(Pipeline):
@@ -91,7 +95,20 @@ class DbtPipeline(Pipeline):
             return d, P.assemble(d, {self.id: raw}, {self.id: self.folder})
 
     def _engine(self, loc, run_id, kept=()) -> E.Engine:
-        return E.engine_for(self.stores(loc), self.id, self._scratch(loc, run_id) / "build", kept)
+        eng = E.engine_for(self.stores(loc), self.id, self._scratch(loc, run_id) / "build", kept)
+        eng.day = self._today(loc, run_id)
+        return eng
+
+    def _today(self, loc, run_id) -> str:
+        """The workspace's day of this run: read once, so every phase of a run counts from the same day."""
+        p = self._scratch(loc, run_id) / "today.txt"
+        try:
+            return p.read_text().strip()
+        except OSError:
+            from ..clock import day_of_run
+            day = day_of_run(loc)
+            p.write_text(day)
+            return day
 
     def run_phase(self, phase, run_id, locations=None, origin="airflow", log=print):
         try:
@@ -115,6 +132,11 @@ class DbtPipeline(Pipeline):
         stores = self.stores(loc)
         _, made = self._project(loc, raw, run_id)             # refuses a pipeline that is not whole, before any load
         self._fp = made["fingerprint"]
+        day = ""
+        if OC.reads_today(self.folder):                       # the table is another one each day
+            (self._scratch(loc, run_id) / "today.txt").unlink(missing_ok=True)
+            day = self._today(loc, run_id)
+            self._fp += DAY_MARK + day
         stores[K.RAW].ensure()
         request = self._request(loc)
         state = INC.read_state(loc.warehouse, self.id)
@@ -158,7 +180,9 @@ class DbtPipeline(Pipeline):
         if meta is None:
             plan.reason = "first load"
         elif meta.get("fingerprint") != self._fp:
-            plan.reason = "the pipeline's models or contract changed"
+            same = str(meta.get("fingerprint") or "").split(DAY_MARK)[0] == self._fp.split(DAY_MARK)[0]
+            plan.reason = (f"the day changed: the table counts from today ({day})" if same and day else
+                           "the pipeline's models or contract changed")
         elif asked:
             plan.reason = "a reload was requested"
         elif changed:
@@ -211,6 +235,7 @@ class DbtPipeline(Pipeline):
             log(f"[transform] nothing to build: {plan.reason}")
             M.update_run(loc.warehouse, self.id, run_id, rows_built=0, load_time=M.utc_now())
             return {"rows_built": 0}
+        self._verdict(loc, run_id).unlink(missing_ok=True)     # what is built now is judged anew
         project, made = self._project(loc, raw, run_id)
         cl = self._cleaned(loc, run_id)
         eng = self._engine(loc, run_id, cl["kept"])
@@ -353,6 +378,9 @@ class DbtPipeline(Pipeline):
         except OSError:
             return {"entries": [], "checks": [], "contained": []}
 
+    def _verdict(self, loc, run_id) -> Path:
+        return self._scratch(loc, run_id) / "verdict.json"
+
     def _cleaned(self, loc, run_id) -> dict:
         try:
             return json.loads((self._scratch(loc, run_id) / "cleaned.json").read_text())
@@ -396,6 +424,13 @@ class DbtPipeline(Pipeline):
                 + (f"; the {len(carried)} check(s) of run {rid}, which built them, are carried" if carried else ""))
             M.record_checks(loc.warehouse, self.id, run_id, carried)
             return carried
+        if self._verdict(loc, run_id).exists():
+            # Airflow tries a failed task again. The checks have spoken about what this run built, and
+            # their answer is the same however often they are asked; the build they judged is gone
+            # (brief X6, fault 10: the second try found no tables and called every check failed)
+            said = json.loads(self._verdict(loc, run_id).read_text())
+            log(f"[validate] these tables were judged already: {said['text']}")
+            raise ValidationFailed(said["text"])
         project = self._scratch(loc, run_id) / "dbt"
         checks = json.loads((project / "pa_checks.json").read_text())
         cl = self._cleaned(loc, run_id)
@@ -459,8 +494,11 @@ class DbtPipeline(Pipeline):
         log(f"[validate] {len(found) - len(failed) - len(broken)}/{len(found)} checks passed "
             f"(dbt tests, in the build area, {asked} quer{'y' if asked == 1 else 'ies'})")
         if failed or broken:
-            eng.finish()
-            raise ValidationFailed(failure_text(failed, broken, len(found)))
+            text = failure_text(failed, broken, len(found))
+            if not broken:                # a check that could not run is asked again: what it reads stays, and
+                self._verdict(loc, run_id).write_text(json.dumps({"text": text}))   # the next run clears it
+                eng.finish()
+            raise ValidationFailed(text)
         return found
 
     # ------------------------------------------------------------ load: publish, table by table

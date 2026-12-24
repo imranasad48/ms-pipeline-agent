@@ -77,6 +77,7 @@ def run_key(run_id: str) -> str:
 
 
 class Pipeline:
+    _day = None                                             # the workspace's day of the run in hand
     def __init__(self, pipeline_id: str):
         if not re.match(r"^[A-Za-z][A-Za-z0-9_]*$", pipeline_id or ""):
             raise ValueError(f"not a pipeline id: {pipeline_id!r}")
@@ -132,6 +133,8 @@ class Pipeline:
         loc = C.for_run(C.resolve(locations), run_id)
         raw = self.contract(loc)
         table = raw["destination"]["table"]
+        from ..clock import day_of_run
+        self._day = day_of_run(loc)                         # what sources.today says
         if self.SUCCEEDED_RUN_ENDS_QUIETLY and (M.run_status(loc.warehouse, self.id, run_id) or "") == "succeeded":
             # brief X4, 5.2: Airflow runs a task a second time after the run already succeeded (it lost
             # the task's heartbeat, e.g. while the computer slept). The run is done: its work folder is
@@ -283,7 +286,7 @@ class Pipeline:
     def _build(self, raw, files, as_read=None, loader=None) -> tuple:
         """Call the transform on these files: (the table, the read options it used)."""
         sources = Sources(self._specs(raw), files, null_tokens(), as_read, optional=K.optional_columns(raw),
-                          loader=loader)
+                          loader=loader, today=self._day)
         table = self._transform_fn(sources)
         if not isinstance(table, pd.DataFrame):
             raise TypeError(f"the transform must return a pandas DataFrame, not {type(table).__name__}")
@@ -461,7 +464,7 @@ class Pipeline:
                     memo.append(self._whole(loc, raw, files, built, state, loader))
                 return memo[0]
         ctx = CheckContext(Sources(specs, files, tokens, as_read, optional=K.optional_columns(raw),
-                                   loader=loader), files,
+                                   loader=loader, today=self._day), files,
                            raw["destination"].get("load_time_column"), self.custom_checks)
         declared = list(raw.get("validation_checks") or [])
         results = CK.run_all(declared, table, ctx, whole, INC.WHOLE_TABLE) + self._file_checks(raw, files)

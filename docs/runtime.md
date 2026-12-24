@@ -63,6 +63,14 @@ Returns every row of every file of the source (full refresh) as one DataFrame:
 * a truncated or unreadable file fails the read; `skip_unreadable=True` skips it instead (it is still
   recorded in the run metadata with its status).
 
+`sources.today` is the workspace's day (ISO text). The code never asks the computer's own clock
+(`date.today()`, `datetime.now()`): the workspace may replay a history. A table that reads
+`sources.today` is built again when the day changes.
+
+Repeated rows: remove a repeat only when it is identical in every delivered column
+(`drop_duplicates()` of all of them). Rows that share an identifier and differ elsewhere are different
+records; keeping one loses the other. Only a source with `delivery: snapshot` keeps the latest.
+
 `sources.ids`, `sources.schema(id)` and `sources.files(id)` (path, period, status, rows) describe
 what was read. Only the sources of the pipeline's own contract can be read.
 

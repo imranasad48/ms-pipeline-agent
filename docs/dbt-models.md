@@ -64,6 +64,7 @@ Use the macro, never the engine's own function:
 | a cast that gives null instead of failing | `{{ pa_try('x', pa_type('int64')) }}` |
 | the instant of an ISO date-time text (any offset; none means UTC), comparable, null when it cannot be read | `{{ pa_instant('x') }}` |
 | the calendar date of an ISO date or date-time text | `{{ pa_date('x') }}` |
+| the workspace's day ("today"), as ISO date text. Never `current_date` or another clock of the engine: the workspace may replay a history or live in another time zone | `{{ pa_today() }}`; in another macro: `{{ pa_days_between(pa_today(), 'expiry_date') }}` |
 | whole days from one ISO date text to another | `{{ pa_days_between('earlier', 'later') }}` |
 | seconds (a float) from one ISO date-time text to another | `{{ pa_seconds_between('earlier', 'later') }}` |
 | does text contain a match of a regular expression (anchor with `^` and `$` for the whole value) | `{{ pa_matches('x', '^[A-Z]{2}-[0-9]+$') }}` |
@@ -81,6 +82,13 @@ Not available (they differ or do not exist in one engine): `::` casts, `strftime
 `date_trunc`, `datediff`/`date_diff`, `regexp_*`, `safe_cast`/`try_cast`, `string_agg`/`listagg`,
 `qualify`, `pivot`, `ilike`, `//`, `%` on floats, `interval` arithmetic, `select * except/exclude`,
 arrays and structs, user functions, any statement other than one `select`.
+
+**Repeated rows.** A model removes a repeat only when it is identical in every column the source
+delivers: `select distinct` of those columns (not of `_period`, `_source_file`, `_row`). Two rows that
+share an identifier and differ in any other column are two records; keeping one of them loses the
+other. A `row_count` check with `equals_distinct_of` on a source's `unique` key fails when that would
+happen. Only a source with `delivery: snapshot` sends a record again in its newest state, and only
+there does a model keep the latest.
 
 Two habits matter for equal results:
 

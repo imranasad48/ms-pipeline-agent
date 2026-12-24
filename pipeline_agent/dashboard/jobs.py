@@ -595,7 +595,18 @@ class JobManager:
                                [self.cfg.python, "-m", "pipeline_agent.generation", "reuse",
                                 "--from", str(Path(req["reuse"]).resolve()), "--job-dir", str(d.resolve())]),
                    "reused": req.get("reuse"), **self._airflow_fields(job_id)}
+            self._decided(job)
             return self._start(job, self._run)
+
+    def _decided(self, job: dict) -> None:
+        """A person asked for this: said in the decision record."""
+        from .. import decided as D
+        word, what = {"generate": ("Generate", "New pipeline asked for"),
+                      "replace": ("Replace", "Pipeline asked to be made again")}.get(job["kind"], ("Asked", "Pipeline job"))
+        said = " ".join(str(job.get("prompt") or "").split())
+        D.add(self.cfg.repo_root, f"{what}: {job['pipeline_id']}" + (f". “{said[:240]}”" if said else ""),
+              word, {"decided_by": job["actor"], "decided_via": job["channel"], "decided_at": job["created_at"]},
+              job_id=job["job_id"])
 
     def submit_switch(self, convert_job_id: str) -> str:
         """A person approves a conversion: the converted pipeline, exactly as it was validated,

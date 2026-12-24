@@ -145,14 +145,30 @@ class Service:
         return {"archived": str(dest)}
 
     def load_anyway(self, incident_id: str, channel: str = "dashboard") -> dict:
-        """A person releases the hold an open incident puts on its pipeline's load."""
+        """A person releases the hold an open incident puts on its pipeline's load, and the load is
+        started now, through Airflow (unless another finding still holds it)."""
+        from . import decided as D
+        from . import plain as P
         from .healing.proposals import decision_record
+        decided = decision_record(channel, self.settings.actor)
         try:
-            inc = self.life.load_anyway(incident_id, decision_record(channel, self.settings.actor))
+            inc = self.life.load_anyway(incident_id, decided)
         except (KeyError, ValueError) as ex:
             raise SystemExit(str(ex) if isinstance(ex, ValueError) else f"unknown incident {incident_id}") from None
         self.log(f"incident {incident_id}: load anyway chosen via {channel}; {inc['pipeline_id']} is no longer held")
-        return {"incident_id": incident_id, "pipeline_id": inc["pipeline_id"], "held": self.life.held()}
+        pid, held = inc["pipeline_id"], self.life.held()
+        run_id = None if held.get(pid) else self._start_run(pid, "anyway", "its next scheduled run loads it")
+        out = {"incident_id": incident_id, "pipeline_id": pid, "held": held, "run_id": run_id,
+               "still_held": len(held.get(pid) or [])}
+        self.store.note(incident_id, f"load started: run {run_id}" if run_id else
+                        "no load started: " + ("another finding still holds it" if held.get(pid) else
+                                               "Airflow did not answer; the next scheduled run loads it"))
+        from .names import table_of
+        out["text"] = P.loaded_anyway(out, table_of(self.ws, pid))
+        D.add(self.ws.root, f"Load anyway: {table_of(self.ws, pid)}, although this was seen: "
+              f"{P.name(inc['check_id']).lower()} ({inc['period']})", "Load anyway", decided, incident_id=incident_id,
+              run_id=run_id)
+        return out
 
     def incident_action(self, action: str, incident_id: str, note: str = "", channel: str = "dashboard") -> dict:
         """A person's decision on one incident (dashboard, or the CLI through the internal API):
@@ -366,13 +382,16 @@ class Service:
         return started
 
     def _run_after_release(self, pipeline_id: str) -> str | None:
-        run_id = "released__" + dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+        return self._start_run(pipeline_id, "released", "its next scheduled run loads the released rows")
+
+    def _start_run(self, pipeline_id: str, why: str, otherwise: str) -> str | None:
+        """Start a load through Airflow now; None (logged) when Airflow does not take it."""
+        run_id = f"{why}__" + dt.datetime.now().strftime("%Y%m%dT%H%M%S")
         try:
             self.airflow.trigger(pipeline_id, run_id)
             return run_id
-        except Exception as ex:                                       # noqa: BLE001  (its schedule loads them)
-            self.log(f"loads: {pipeline_id} not started after the release ({type(ex).__name__}: {ex}); "
-                     "its next scheduled run loads the released rows")
+        except Exception as ex:                                       # noqa: BLE001  (its schedule does it)
+            self.log(f"loads: {pipeline_id} not started ({why}; {type(ex).__name__}: {ex}); {otherwise}")
             return None
 
     def submit_pipeline_job(self, body: dict) -> dict:
@@ -757,8 +776,11 @@ class Service:
                                                              f.get("fingerprint") or "")
                     if words:
                         f["observed"]["text"] = words
-            self.life.apply_run_health(m.pipeline_id, found,
-                                       sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}"))
+            from .dbt import ownclock as OC
+            own = OC.finding(m.pipeline_id, self.ws.pipelines / m.pipeline_id)     # a model on the warehouse's clock
+            self.life.apply_run_health(m.pipeline_id, found + ([own] if own else []),
+                                       sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}",
+                                                OC.SOURCE_PREFIX + m.pipeline_id))
         self.deliver_alerts()
 
     def start_again(self, r: dict, dags: dict) -> str | None:

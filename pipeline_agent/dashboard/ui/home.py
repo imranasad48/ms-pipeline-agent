@@ -79,9 +79,8 @@ def need_actions(n: dict, back: str) -> str:
                              "I examine it and come back with a change for you to approve or reject, or tell you why "
                              "nothing needs to change. Nothing is changed without you.", "/incident-action", f, back,
                              "Yes, look into it", primary=True))
-    if n.get("hold"):
-        out.append(K.ask("Load anyway", "The table is loaded now although this period is missing, incomplete or the "
-                         "same as before. What was found stays open. Recorded with your name.", "/load-anyway",
+    if n.get("hold") and P.loadable((n["hold"] or {}).get("check_id") or ""):
+        out.append(K.ask("Load anyway", P.LOAD_ANYWAY, "/load-anyway",
                          {"incident_id": iid, "confirm": "load"}, back, "Yes, load anyway"))
     if iid and not n.get("proposal"):
         out.append(f'<a class="btn" href="/evidence/{quote(iid)}">See the evidence</a>')

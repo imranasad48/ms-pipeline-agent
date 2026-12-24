@@ -510,7 +510,8 @@ class World:
                     "set_aside": self.said(inc) + " The good rows loaded; these are kept until you say whether they are bad or real.",
                     }.get(kind, self.said(inc))
             if hold is not None:
-                text += f" {self.table_name(self.pipeline_table(hold[0]))} is on hold: it keeps what it had until you decide."
+                text += (f" {self.table_name(self.pipeline_table(hold[0]))} is on hold: it keeps what it had "
+                         + ("until you decide." if P.loadable(inc["check_id"]) else "until then. " + P.NOT_LOADABLE_WHY))
             rel_said, rel_at = self.related_sentence(inc)
             if rel_said:                                   # a failed load caused by an open finding: said once
                 text += " " + rel_said

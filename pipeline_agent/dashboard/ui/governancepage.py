@@ -98,6 +98,14 @@ def record(w: M.World) -> list:
                             "href": f"/dashboards/{h['dashboard']}" if h["kind"] in ("accepted", "changed") else ""})
     except Exception:                                                  # noqa: BLE001
         pass
+    try:                                                               # brief X6: load anyway, a pipeline asked for
+        from ... import decided as D
+        for h in D.read(w.root):
+            out.append({"at": h.get("at"), "what": W.scrub(str(h.get("what") or ""))[:400], "decision": h.get("decision") or "Decided",
+                        "who": f"{h.get('by') or ''} ({h.get('via')})",
+                        "href": f"/evidence/{h['incident_id']}" if h.get("incident_id") else ""})
+    except Exception:                                                  # noqa: BLE001
+        pass
     out = [x for x in out if W.parse_time(x["at"]) is not None]
     out.sort(key=lambda x: W.parse_time(x["at"]), reverse=True)
     return out

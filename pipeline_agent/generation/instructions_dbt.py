@@ -35,6 +35,10 @@ own helper models; only the SQL listed there as safe in both engines, and the pl
 wherever engines differ; no other template code. The destination's model returns the table's
 columns without the load-time column. Keep the transformation faithful to the TASK; when the TASK
 asks to keep data "as it is", do not drop or alter those rows.
+Repeated rows: remove a repeat only when it is identical in every column the source delivers. Rows
+that share an identifier and differ elsewhere are different records: keep them all (only a source
+declared `delivery: snapshot` sends a record again in its newest state; there the latest is kept).
+"Today" is the workspace's day, {{ pa_today() }}; never current_date or another clock of the engine.
 A table column that has the name of a source field holds that field's values as delivered. A value
 you compute gets a name of its own.
 """

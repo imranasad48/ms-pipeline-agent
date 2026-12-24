@@ -57,6 +57,7 @@ KINDS = {
     "warehouse.columns_changed": ("A table's columns changed", "The columns of the table in the warehouse are not those its loads wrote."),
     "warehouse.table_missing": ("A table was removed", "The table is not in the warehouse, and it had not expired: it was removed from outside this system."),
     "warehouse.copy_differs": ("The read copy differs from the warehouse", "The copy of the table this machine reads is not the table in the warehouse."),
+    "pipeline.own_clock": ("A table counts from another day", "A step that builds this table reads the warehouse's own date instead of this workspace's day, so what it counts from today is counted from another day."),
     "person.report": ("Reported by a person", "A person reported that something looks wrong."),
 }
 
@@ -250,6 +251,34 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
     where = (" while " + " and ".join(STEPS.get(t, t.replace("_", " ")) for t in tasks)) if tasks else ""
     return {"what": f"The load of {table} failed{where}, and it stopped before it could record why.",
             "means": unchanged + " The next load tries again.", "checks": [], "raw": raw}
+
+
+# a file in this state stops every load that reads it: no choice of a person makes it load
+NOT_LOADABLE = ("freshness.truncated_file", "freshness.unreadable_file")
+NOT_LOADABLE_WHY = ("This file cannot be loaded as it is: it is cut off or cannot be read. The table loads again by "
+                    "itself once a whole file is delivered in its place.")
+LOAD_ANYWAY = ("The table is loaded now although this period is missing, incomplete or the same as before. What was "
+               "found stays open. Recorded with your name.")
+
+
+def loadable(check_id: str) -> bool:
+    """Can a load succeed while this finding is open (then "Load anyway" is offered)?"""
+    return kind_of(check_id) not in NOT_LOADABLE
+
+
+def loaded_anyway(out: dict, table: str) -> str:
+    """What "Load anyway" did, for the page, the terminal and the assistant: ``out`` is the service's
+    answer {"run_id": the run started or None, "still_held": how many other findings hold the load}."""
+    big = table[:1].upper() + table[1:]
+    kept = " What was found stays open. Recorded with your name."
+    n = int(out.get("still_held") or 0)
+    if n:
+        return (f"Hold released for this finding, but {table} is not loaded yet: {'one other finding' if n == 1 else f'{n} other findings'} "
+                f"still {'holds' if n == 1 else 'hold'} its load." + kept)
+    if out.get("run_id"):
+        return f"Hold released. The load of {table} has been started now. Activity shows how it ends." + kept
+    return (f"Hold released. The load could not be started now, because the scheduler did not answer. {big} is loaded at "
+            "its next scheduled load." + kept)
 
 
 OUTSIDE = "warehouse.changed_outside_load"

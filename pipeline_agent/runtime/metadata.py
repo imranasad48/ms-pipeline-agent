@@ -271,13 +271,22 @@ def failure_words(db, pid: str, run_id: str | None, log=None) -> str:
     if not run or run.get("status") != "failed" or (run_id and run.get("run_id") != run_id):
         return ""
     table = run.get("destination_table") or pid
-    bad = [c for c in run.get("checks") or [] if not c.get("passed")]
+    every = [c for c in run.get("checks") or [] if not c.get("passed")]
+    broken = [c for c in every if str(c.get("message") or "").startswith("could not run")]
+    bad = [c for c in every if c not in broken]               # a check that could not run found nothing in the data
+    more = (f" {len(broken)} more of its checks could not run." if len(broken) != 1 else
+            " One more of its checks could not run.") if broken else ""
+    if broken and not bad:
+        return (f"The load of {table} failed while checking the table: {len(broken)} of its {len(run['checks'])} checks "
+                f"could not run ({str(broken[0]['message'])[len('could not run: '):][:300]}) Nothing was loaded: the "
+                "table is as its last good load left it.")
     if bad:
         shown = "; ".join(f"{c['check_id']}" + (f" ({c['failing_rows']:,} offending row(s))" if c.get("failing_rows") else
                                                 (f" ({str(c['message'])[:120]})" if c.get("message") else ""))
                           for c in bad[:6])
         return (f"The load of {table} stopped at its checks: {len(bad)} of {len(run['checks'])} failed ({shown}"
-                + (" ..." if len(bad) > 6 else "") + "). Nothing was loaded: the table is as its last good load left it.")
+                + (" ..." if len(bad) > 6 else "") + "). Nothing was loaded: the table is as its last good load left it."
+                + more)
     step = {"extract": "reading the sources", "transform": "building the table", "validate": "checking the table",
             "load": "loading the table"}.get(str(run.get("phase")), "running")
     return (f"The load of {table} failed while {step}: {str(run.get('error') or 'no reason was recorded')[:600]} "

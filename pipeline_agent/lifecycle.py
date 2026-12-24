@@ -330,7 +330,7 @@ class Lifecycle:
             if not result.get("partial"):
                 current = set(result.get("unit_keys") or [])
                 for r in self.store.query("SELECT source_id, period FROM units"):
-                    if r["source_id"].split(".", 1)[0] in ("airflow", "warehouse", "table"):
+                    if r["source_id"].split(".", 1)[0] in ("airflow", "warehouse", "table", "pipeline"):
                         continue                    # the loads and the warehouse checks: not detection's to end
                     if f"{r['source_id']}|{r['period']}" not in current:
                         for inc in self.store.incidents("source_id=? AND period=? AND status<>? AND check_family<>?",
@@ -386,6 +386,18 @@ class Lifecycle:
                                                           "resolves or a person chooses \"load anyway\"")
         return now
 
+    def loadable(self, inc: dict) -> bool:
+        """Can the pipeline load at all while this finding is open? A cut-off or unreadable file stops
+        every load that reads it, except of a Python pipeline that says it leaves such files out."""
+        from . import plain as P
+        if P.loadable(inc["check_id"]):
+            return True
+        try:
+            code = (self.contracts_dir.parent / "pipelines" / inc["pipeline_id"] / "pipeline.py").read_text()
+        except OSError:
+            return False
+        return "skip_unreadable=True" in code.replace(" ", "")
+
     def load_anyway(self, incident_id: str, decided: dict | None = None) -> dict:
         """A person chooses to load although the incident is open: the hold of this occurrence
         ends (recorded like any decision); the incident itself stays as it is."""
@@ -396,6 +408,9 @@ class Lifecycle:
             raise ValueError(f"{incident_id} does not hold a load")
         if self.released(inc):
             raise ValueError(f"the hold of {incident_id} was already released")
+        if not self.loadable(inc):
+            from . import plain as P
+            raise ValueError(P.NOT_LOADABLE_WHY)
         decided = decided or {}
         with self.store.tx():
             self.store.set_meta(f"load_anyway:{incident_id}:{inc['occurrence']}", json.dumps(decided, default=str))
@@ -436,7 +451,9 @@ class Lifecycle:
                 "SELECT DISTINCT source_id FROM incidents WHERE pipeline_id=? AND check_family='run_health' "
                 "AND status<>?", (pipeline_id, S.RESOLVED))}
             for src in sorted(set(by_src) | known | set(sources) | {f"airflow.{pipeline_id}"}):
-                r, gone = self._reconcile(pipeline_id, src, "-", by_src.get(src, []), src not in seen, "data", set())
+                # what a pipeline's own files show is no history to catch up with: it is raised at once
+                new = src not in seen and not src.startswith("pipeline.")
+                r, gone = self._reconcile(pipeline_id, src, "-", by_src.get(src, []), new, "data", set())
                 raised_by_unit.setdefault((src, "-"), []).extend(r)
                 out.resolved += gone
                 con.execute("INSERT OR REPLACE INTO units VALUES (?,?,?,?,?)", (src, "-", "run_health", "{}", S.now_iso()))

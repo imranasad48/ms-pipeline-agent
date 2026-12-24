@@ -18,7 +18,7 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
 from .settings import Settings
 from . import triage as T
 from ..runtime import quarantine as Q
-from .verdict import (BASIS_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
+from .verdict import (BASIS_KEY, CLOCK_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
                       carry_contained, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
                       decide, excused_targets, merge_detection, select_targets, table_rows)
 
@@ -468,6 +468,11 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status
+    clock = own_clock_only(case)
+    if clock:
+        from ..dbt import ownclock as OC
+        before[CLOCK_KEY] = FAIL if OC.in_folder(case.originals / "pipelines" / case.pipeline_id) else PASS
+        after[CLOCK_KEY] = FAIL if OC.in_folder(case.staging / "pipelines" / case.pipeline_id) else PASS
     model_rules = dbt_model_rules(case)
     if model_rules is not None:          # what applying refuses is refused here first (brief T2)
         before[MODEL_RULES_KEY], after[MODEL_RULES_KEY] = PASS, FAIL if model_rules else PASS
@@ -477,7 +482,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     targets = select_targets(before, case.detection_keys)
     if decision in CONTAINS and CONTAIN_KEY[decision] in before and CONTAIN_KEY[decision] not in targets:
         targets = sorted(targets + [CONTAIN_KEY[decision]])
-    targets = sorted(set(targets) | {k for k in before if k.startswith(IDENTIFIER_KEY)})
+    targets = sorted(set(targets) | {k for k in before if k.startswith((IDENTIFIER_KEY, CLOCK_KEY))})
     # a pipeline without the runtime has no load of all the files to prove it on: it keeps the earlier
     # rule (``excuse_targets`` below, when its source had to be emptied for the control)
     excused = excused_targets(targets, after, baseline.get("scope_artifacts", [])) if case.runtime else []
@@ -496,7 +501,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         d["regressions"] = sorted(d["regressions"] + [MODEL_RULES_KEY])
         d["model_rules"] = model_rules
     out = {**d, "rows": table_rows(before, after, d["target_keys"], baseline.get("scope_artifacts", []), non_evidence),
-           "excused": excused, "needs_whole": bool(excused) or bool(proofs.get("identifier")),
+           "excused": excused, "needs_whole": bool(excused) or clock or bool(proofs.get("identifier")),
            "before": before, "after": after, "redefined": red, "non_evidence": sorted(non_evidence),
            "proofs": proofs,
            "checks_after": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
@@ -532,6 +537,12 @@ def whole_proof(settings: Settings, case: Case, validation: dict, full: "FullLoa
         validation["verdict"], validation["target_resolved"] = FAILED, False
         validation["unresolved_targets"] = [*validation["unresolved_targets"], WHOLE_KEY]
     return rec
+
+
+def own_clock_only(case: Case) -> bool:
+    """Is this case the finding that a model reads the warehouse's own clock, and nothing else?"""
+    from ..dbt import ownclock as OC
+    return case.dbt and all(t["check_id"] == OC.CHECK for t in case.targets or [case.incident])
 
 
 MODEL_RULES_KEY = "policy:dbt_model_rules"
@@ -664,8 +675,13 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     before_snap = _live_snapshot(settings, case)
     agent_fn = agent_fn or (lambda s, c: anyio.run(agent_mod.run_agent, s, c))
     print("[3/5] agent session ...")
-    with TL.span("heal: agent session"):
-        session = agent_fn(settings, case)
+    session = None
+    if own_clock_only(case):                    # one word for another: no agent is needed for it
+        from ..dbt import ownclock as OC
+        session = OC.fix(settings, case)
+    if session is None:
+        with TL.span("heal: agent session"):
+            session = agent_fn(settings, case)
     violations = [k for k, v in _live_snapshot(settings, case).items() if before_snap.get(k) != v]
 
     decision = agent_mod.read_decision(case)

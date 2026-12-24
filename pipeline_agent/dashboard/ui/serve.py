@@ -66,8 +66,6 @@ SAID = {
     ("/approve", ""): "Approved. The change is installed and is being checked now: the table is loaded again and what "
                       "was seen is looked for once more. Recorded with your name.",
     ("/reject", ""): "Rejected. Nothing was changed; what was seen stays open and waits for you. Recorded with your name.",
-    ("/load-anyway", ""): "The table is loaded at its next load although the period is not complete. What was found "
-                          "stays open. Recorded with your name.",
     ("/feed/ack", ""): "Noted: marked as seen by you.",
     ("/feed/treat", ""): "Sent back with your instruction. I am looking at it again and will come back with a change "
                          "for you to approve, or tell you why it cannot be done.",

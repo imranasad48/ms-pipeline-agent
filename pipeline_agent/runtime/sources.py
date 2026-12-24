@@ -297,7 +297,8 @@ class Sources:
     """What the transform sees: the sources of its contract, read once by the extract phase."""
 
     def __init__(self, specs: dict, files: dict, tokens=(), as_read: dict | None = None,
-                 optional: dict | None = None, loader=None):
+                 optional: dict | None = None, loader=None, today: str | None = None):
+        self._today = today
         # loader(source_id): loads, in place, the files of a source an incremental run left alone
         # (runtime/incremental.py); only the validate phase reads a source whole
         self._loader = loader
@@ -312,6 +313,13 @@ class Sources:
     @property
     def as_read(self) -> dict:
         return dict(self._as_read)
+
+    @property
+    def today(self) -> str:
+        """The workspace's day (ISO text): what "today" means for this run."""
+        if not self._today:
+            raise SourceError("this read was given no day")
+        return self._today
 
     @property
     def ids(self) -> list:

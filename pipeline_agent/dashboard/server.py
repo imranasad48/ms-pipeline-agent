@@ -327,7 +327,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         out = {"pipeline_id": lifecycle.load_anyway(iid, decision_record("dashboard", settings.actor))["pipeline_id"]}
                     else:
                         return self._redirect("No life cycle in this process: use `pa heal load-anyway`.", True)
-                    return self._redirect(f"Hold released: the next run of {out['pipeline_id']} loads. "
+                    return self._redirect(out.get("text") or f"Hold released: the next run of {out['pipeline_id']} loads. "
                                           f"Incident {iid} stays open; the decision is recorded.")
                 except (SystemExit, KeyError, ValueError) as ex:
                     return self._redirect(f"Refused: {ex}", True)

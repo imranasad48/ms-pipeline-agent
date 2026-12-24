@@ -49,6 +49,7 @@ import collections
 import dataclasses
 import hashlib
 import json
+import re
 import os
 import pickle
 import time
@@ -140,7 +141,11 @@ def fingerprint(pipe, loc) -> str:
     if src:
         for p in sorted(Path(src).parent.rglob("*.py")):
             h.update(p.name.encode())
-            h.update(p.read_bytes())
+            text = p.read_bytes()
+            h.update(text)
+            if re.search(rb"\bsources\.today\b", text):    # the table is another one each day
+                from ..clock import day_of_run
+                h.update(day_of_run(loc).encode())
     return h.hexdigest()
 
 

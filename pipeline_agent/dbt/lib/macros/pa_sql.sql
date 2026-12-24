@@ -14,6 +14,13 @@
   {{ pa_try("substr(" ~ x ~ ", 1, 10)", "date") }}
 {%- endmacro -%}
 
+{#- the workspace's day, as ISO date text. The run gives it (dbt/pipeline.py): never the engine's own
+    clock, which knows nothing of a workspace that replays a history -#}
+{%- macro pa_today() -%}
+  {%- if not var('pa_today', none) and execute -%}{{ exceptions.raise_compiler_error("pa_today: the run gave no day") }}{%- endif -%}
+  '{{ var('pa_today', '') }}'
+{%- endmacro -%}
+
 {%- macro pa_days_between(earlier, later) -%}
   {%- if target.type == 'bigquery' -%} date_diff({{ pa_date(later) }}, {{ pa_date(earlier) }}, day)
   {%- else -%} date_diff('day', {{ pa_date(earlier) }}, {{ pa_date(later) }})

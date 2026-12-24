@@ -41,6 +41,7 @@ ALLOWED_IMPORTS = {"pandas", "numpy", "datetime", "re", "math", "json", "decimal
                    "itertools", "functools", "statistics", "typing", "dataclasses", "string", "hashlib",
                    "unicodedata", "__future__", "operator", "enum", "fractions", "textwrap"}
 FORBIDDEN_CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint", "globals"}
+OWN_CLOCK = {"today", "now", "utcnow"}                 # date.today(), datetime.now(), pd.Timestamp.now(), ...
 PATH_HINTS = ("/opt/", "/tmp/", "/Users/", "/home/", "${DATA_ROOT}", "${WAREHOUSE_DB}", "DATA_ROOT",
               "WAREHOUSE_DB", "C:\\")
 
@@ -125,6 +126,9 @@ def code_rules(source: str, pid: str, custom_ids: set) -> list:
         elif isinstance(node, ast.Call):
             fn = node.func
             name = fn.id if isinstance(fn, ast.Name) else fn.attr if isinstance(fn, ast.Attribute) else None
+            if isinstance(fn, ast.Attribute) and fn.attr in OWN_CLOCK:
+                errors.append(f"line {node.lineno}: .{fn.attr}() reads the computer's own clock; the workspace's day is "
+                              "sources.today (ISO text)")
             if isinstance(fn, ast.Name) and name in FORBIDDEN_CALLS:
                 errors.append(f"line {node.lineno}: {name}() is not allowed")
             if isinstance(fn, ast.Attribute) and fn.attr in ("read_csv", "read_json", "read_excel",

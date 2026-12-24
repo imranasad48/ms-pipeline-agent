@@ -153,7 +153,8 @@ def main(argv=None) -> int:
     elif a.cmd == "load-anyway":
         via = _service(a)
         if via is not None:
-            via.post("/internal/incidents/load-anyway", {"incident_id": a.incident_id})
+            print(via.post("/internal/incidents/load-anyway", {"incident_id": a.incident_id}).get("text") or "")
+            return 0
         else:
             from .proposals import decision_record
             try:

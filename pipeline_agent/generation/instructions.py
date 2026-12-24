@@ -103,6 +103,10 @@ paths, no environment variables, no open(), no database connections, no os/sys/s
 runtime reads, loads and records. Return the destination table without the load-time column.
 Keep the transform faithful to the TASK; when the TASK asks to keep data "as it is", do not drop or
 alter those rows.
+Repeated rows: remove a repeat only when it is identical in every column the source delivers. Rows
+that share an identifier and differ elsewhere are different records: keep them all (only a source
+declared `delivery: snapshot` sends a record again in its newest state; there the latest is kept).
+"Today" is the workspace's day, sources.today (ISO text); never the computer's own clock.
 A table column that has the name of a source field holds that field's values as delivered. A value
 you compute (a total, a converted unit, a cleaned or combined value, a default filled in) gets a
 name of its own; it never replaces the source field under the source's name. The test run compares

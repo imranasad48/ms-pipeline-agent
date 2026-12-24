@@ -6,6 +6,7 @@ Nothing here writes state or reads the evaluation's ground-truth manifest.
 """
 from __future__ import annotations
 
+from .. import plain as P
 from ..dashboard.ui.words import count as _count
 
 import datetime as dt
@@ -161,6 +162,8 @@ def holds_card(holds: dict, links: Links, live: bool, only: str | None = None) -
                     'missing, incomplete or stale</label> '
                     '<button class="approve" type="submit">Load anyway</button></form>') if live else (
                 f'<code>pa heal load-anyway {e(h["incident_id"])}</code>')
+            if not P.loadable(h.get("check_id") or ""):
+                form = e(P.NOT_LOADABLE_WHY)
             rows.append([a(links.pipeline(pid), pid), h.get("source_id", ""), h.get("period", ""),
                          code(h.get("check_id", "")), code(h.get("incident_id", "")), Raw(form)])
     if not rows:

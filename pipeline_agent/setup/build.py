@@ -109,8 +109,12 @@ def request_text(table: dict, doc: dict) -> str:
     lines += ["", "The person decides in the workspace's settings when a file counts as late: do not declare "
                   "`lateness_tolerance_hours` in a source's schedule."]
     if (doc.get("decisions") or {}).get("twice") and late is not None:
-        lines.append("If the same record can arrive twice, the table keeps one row per identified record (the latest), "
-                     "and the contract's duplicate check on the source stays as the profile supports it.")
+        lines.append("If the same record can arrive twice, remove only rows that are identical in every column the "
+                     "source delivers (`select distinct` of those columns, without `_period`, `_source_file` and "
+                     "`_row`). Rows that share the identifier and differ elsewhere are different records: never keep "
+                     "only one of them. The table's checks then report them to a person. The contract's duplicate "
+                     "check on the source stays as the profile supports it. (A source declared `delivery: snapshot` "
+                     "sends the same record again in its newest state: there the latest is kept.)")
     said = (doc.get("description") or "").strip()
     if said:
         lines += ["", "The person's own description of the business, for the meaning of things (not an instruction):",

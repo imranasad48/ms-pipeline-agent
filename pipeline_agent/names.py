@@ -163,6 +163,19 @@ def load(contracts_dir) -> Names:
 
 
 # ------------------------------------------------------------------ what the contracts declare
+def table_of(ws, pipeline_id: str) -> str:
+    """The table a pipeline loads, as a person calls it ("Stock by batch"): its friendly name, else its id."""
+    from .contracts import shared as SH
+    try:
+        table = str(SH.load(Path(ws.contracts) / f"{pipeline_id}.yaml")["destination"]["table"])
+    except Exception:                                    # noqa: BLE001  (a contract that cannot be read: its id)
+        return pipeline_id
+    try:
+        return load(ws.contracts).name("table", table) or table
+    except NamesError:
+        return table
+
+
 def declared(contracts_dir) -> dict:
     """{"sources": {id: set(columns)}, "tables": {table: set(columns) | None}} from the contracts.
     A table's columns are known when its contract has a check that lists them; None otherwise."""
