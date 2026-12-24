@@ -113,6 +113,18 @@ def by_person(inc: dict) -> bool:
     return (inc.get("check_family") or "") == PERSON_FAMILY
 
 
+def can_send_back(inc: dict, why: str | None) -> bool:
+    """May a person send this incident back with their own words? What the system ended or only recorded by
+    itself, what waits because the policy asks, and what the system could not finish: a fix that could not
+    be proven, or that the person rejected. ``why``: what makes it theirs (``owned``), if anything."""
+    from .feed import is_quiet
+    status = inc["status"]
+    return bool(is_quiet(inc) or (status in (S.OPEN, S.ESCALATED) and why in ("ask", "block"))
+                or status == S.HEAL_FAILED or (status == S.ESCALATED and why == "instruction")
+                or (status == S.OPEN and int(inc.get("needs_human") or 0)
+                    and (why == "instruction" or bool(inc.get("proposal_id")))))
+
+
 def person_can(inc: dict, owned: dict | None) -> dict:
     """What a person may do with one incident from where they look at it (an opened Incidents row, the
     Evidence page, the assistant), brief X2: {"close": None | why not, "send_back": None | why not}.
@@ -123,7 +135,6 @@ def person_can(inc: dict, owned: dict | None) -> dict:
     meant) -- closing is never a way round those. Send back with an instruction: what the system
     ended or only recorded by itself, or what waits because the policy says to ask (as
     treat_differently allows); never a load or the warehouse."""
-    from .feed import is_quiet
     status = str(inc.get("status") or "")
     check = str(inc.get("check_id") or "")
     why = (owned or {}).get("why")
@@ -143,8 +154,7 @@ def person_can(inc: dict, owned: dict | None) -> dict:
     back = None
     if check.startswith(NEVER_HEALED):
         back = "it is about a load or the warehouse, not the data: no change to a pipeline treats it"
-    elif not (is_quiet(inc) or (status in (S.OPEN, S.ESCALATED) and why in ("ask", "block"))
-              or (status in (S.ESCALATED, S.HEAL_FAILED) and why == "instruction")):
+    elif not can_send_back(inc, why):
         back = "the system did not handle it by itself"
     return {"close": close, "send_back": back}
 
@@ -1153,16 +1163,13 @@ class Lifecycle:
         agent with that instruction and ends in a normal proposal (or an escalation that says why it
         cannot be done). From then on only a person closes it. ``pressed``: the button's own words,
         when the instruction was written by the system for that button and not typed by the person."""
-        from .feed import is_quiet
         inc = self._mine(incident_id)
         text = " ".join(str(instruction or "").split())
         if not text:
             raise ValueError("say what you want instead: the instruction is what the agent works from")
         mine = (self.owned(inc) or {}).get("why")
-        if not (is_quiet(inc) or (inc["status"] in (S.OPEN, S.ESCALATED) and mine in ("ask", "block"))
-                or (inc["status"] in (S.ESCALATED, S.HEAL_FAILED) and mine == "instruction")
-                or (inc["status"] == S.OPEN and mine == "instruction" and int(inc.get("needs_human") or 0))):   # its change was rejected
-            raise ValueError(f"{incident_id} was not handled automatically (it is {inc['status']}): use the "
+        if not can_send_back(inc, mine):
+            raise ValueError(f"the finding {incident_id} was not handled automatically (it is {inc['status']}): use the "
                              "decision that is offered for it")
         if inc["check_id"].startswith(NEVER_HEALED):
             raise ValueError(f"{incident_id} is about a load or the warehouse, not about data: no change to a pipeline "

@@ -543,3 +543,23 @@ def test_a_live_file_changed_while_the_agent_works_is_judged_by_who_changed_it(s
         assert inc["status"] == "heal_failed" and "INTEGRITY VIOLATION" in said
     else:
         assert inc["status"] == "heal_failed" and "was changed by an approval while" in said and "INTEGRITY" not in said
+
+
+def test_what_the_system_could_not_finish_can_be_sent_back_as_the_page_says(system):
+    """Brief X6, found on Hand test: "You can send it back with your own words" was said of a fix that could
+    not be proven, and sending it back was refused."""
+    from pipeline_agent.lifecycle import can_send_back, person_can
+    s = system
+    s.detect()
+    rename(s.rides())
+    s.detect()
+    assert s.work() == 1
+    pid = s.inc()["proposal_id"]
+    s.client.post("/internal/proposals/reject", {"proposal_id": pid, "reason": "not like this"})
+    inc = s.inc()
+    assert inc["status"] == "open" and person_can(inc, None)["send_back"] is None
+    s.store.update_incident(inc["incident_id"], status="heal_failed")
+    assert can_send_back(s.inc(), None) and person_can(s.inc(), None)["send_back"] is None
+    out = s.svc.life.treat_differently(inc["incident_id"], "call it by its new name", {"decided_by": "me", "decided_via": "dashboard"})
+    assert out["heal_jobs"] and s.inc()["status"] == "heal_queued"
+    assert not can_send_back(s.inc(), "instruction")                       # one at a time
