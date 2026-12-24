@@ -70,8 +70,8 @@ def _shell(title: str, sub: str, body: str, doc: dict, eng: bool, flash: str, er
     back = K.btn("Back to Home", "/", ghost=True, sm=True) if home else ""   # a workspace with tables already
     inner = (f'<div id="live-region" style="display:contents" data-setup="{signature(doc)}"{" data-busy" if busy else ""}>'
              f"{K.head(title, sub, _pills(doc) + back)}{body}</div>"
-             '<p class="faint" style="font-size:12.5px">Nothing is built or changed until you confirm it. Every answer is '
-             "written into the record of decisions, and what you type is kept as you type it.</p>")
+             '<p class="faint" style="font-size:12.5px">' + ("" if doc.get("build") else "Nothing is built or changed until you confirm it. ")
+             + "Every answer is written into the record of decisions, and what you type is kept as you type it.</p>")
     return K.shell("Set up your data", "settings", inner, eng, K.Ctx.light(None, "/setup"), crumb=[("Settings", "/settings")],
                    flash=flash, flash_error=err)
 
@@ -297,7 +297,7 @@ def _understood_card(doc: dict, eng: bool, busy: bool, open_: str = "") -> str:
         n = len(u.get("links") or [])
         cells = (("Source", f'<a class="rowlink" href="{e(href)}"><b>{e(u["name"])}</b></a>'
                             f'<div class="sub">{e(_what_it_is(u))}</div>{_changed_line(key, s, busy)}'),
-                 ("Arrives", e(str(f.get("arrives") or ""))), ("Identified by", e(_identified(s))),
+                 ("Arrives", "No schedule" if f.get("cadence") == "static" else e(str(f.get("arrives") or ""))), ("Identified by", e(_identified(s))),
                  ("Links", str(n) if n else "None"),
                  ("Status", K.chip("Check this", "warn") if doubt else K.chip("Looks right", "ok")))
         rows += (f'<tr data-href="{e(href)}"{" class=on" if key == open_ else ""}>'
@@ -658,7 +658,7 @@ def _screen_build(doc: dict, eng: bool) -> str:
     done = [t for t in (b.get("tables") or {}).values() if t["status"] == "done"]
     end = ""
     if done:
-        end = '<a class="big" href="/">Open Home</a>'
+        end = '<p style="margin-top:16px"><a class="big" href="/">Open Home</a></p>'
     elif b.get("status") == "failed":
         end = ('<p class="sm-note">Nothing was built. Each line above says why and what you can do. Your answers are kept: '
                "you can try again.</p>")
@@ -689,6 +689,9 @@ def render(doc: dict, ws, eng: bool, flash: str = "", err: bool = False, has_pip
                     _screen_decide(doc, ws, eng, busy, getattr(ws, "timezone", None)))
     if step == S.PREVIEW:
         return page("What I will build", "Nothing is built until you press the button at the end.", _screen_preview(doc, ws, eng, busy))
+    if (doc.get("build") or {}).get("status") == "done":
+        return page("Your pipelines are built", "Each table was built and checked in the test area first, then loaded.",
+                    _screen_build(doc, eng), building)
     return page("Building your pipelines", "Each table is built and checked in the test area first, then loaded.",
                 _screen_build(doc, eng), building)
 

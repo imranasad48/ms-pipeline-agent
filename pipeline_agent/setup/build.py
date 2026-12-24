@@ -30,7 +30,7 @@ from . import decisions as D
 from . import session as S
 
 PHASE = {"queued": "Waiting for its turn.", "preparing": "Reading the sources it is built from.",
-         "generating": "Working out how to build it and writing that down. This is the long part: often 10 to 30 minutes.",
+         "generating": "Working out how to build it and writing that down. This is the long part: a few minutes, up to half an hour for a hard one.",
          "validating": "Checking what was written, and building the table on a copy in the test area.",
          "installing": "It passed. Putting it in place.",
          "orchestrating": "Loading it for the first time: once in the test area, then for real.",

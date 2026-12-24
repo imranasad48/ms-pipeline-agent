@@ -383,3 +383,25 @@ def test_every_part_of_the_page_script_has_the_helpers_it_calls():
         for name in ("q", "qa"):
             if re.search(rf"(?<![\w.]){name}\(", re.sub(rf"function {name}\(", "", block)):
                 assert f"function {name}(" in block, block[:200]
+
+
+def test_the_ask_page_offers_first_what_the_person_said_they_want_to_know(tmp_path):
+    """Brief X6 stage 7: after a setup that knew "Which deliveries were late?", the page offered "Which placed in
+    comes up most often"."""
+    from types import SimpleNamespace
+    from pipeline_agent.dashboard.ui import dashboardspage as P
+    f = tmp_path / "state" / "setup" / "session.json"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"plan": {"questions": [
+        {"question": "Which rides were long?", "table": "rides", "columns": ["minutes"]},
+        {"question": "Which docks are empty?", "table": "docks", "columns": ["bikes"]},          # its table was not built
+        {"question": "Which rides were wet?", "table": "rides", "columns": ["rain"]}]}}))       # its column is not there
+    w = SimpleNamespace(root=tmp_path)
+    assert P._own_questions(w, {"tables": {"rides": {"columns": {"minutes": {}}}}}) == ["Which rides were long?"]
+    assert P._own_questions(SimpleNamespace(root=tmp_path / "none"), {"tables": {}}) == []
+
+
+def test_the_page_does_not_say_nothing_is_built_while_it_builds():
+    from pipeline_agent.dashboard.ui import setuppage as P
+    page = lambda **d: P._shell("t", "s", "", {"step": 4, **d}, False, "", False, False, False)   # noqa: E731
+    assert "Nothing is built or changed until" in page() and "Nothing is built or changed until" not in page(build={"status": "running"})

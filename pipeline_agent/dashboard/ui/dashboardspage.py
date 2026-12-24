@@ -9,7 +9,9 @@ checked and its first rows as a small table, never a chart of business data.
 """
 from __future__ import annotations
 
+import json
 from html import escape as e
+from pathlib import Path
 from urllib.parse import quote
 
 from ...dashboards import agent as AG
@@ -186,6 +188,18 @@ def _eng_tabs(on: str) -> str:
 
 
 # ------------------------------------------------------------------ ask
+def _own_questions(w: M.World, cat: dict) -> list:
+    """The questions the setup drew from what the person said they want to know, each one checked against
+    tables and columns then: those whose table and columns are there now."""
+    try:
+        plan = json.loads((Path(w.root) / "state" / "setup" / "session.json").read_text()).get("plan") or {}
+    except (OSError, ValueError):
+        return []
+    have = {k: set(v.get("columns") or {}) for k, v in (cat.get("tables") or {}).items()}
+    return [str(q["question"]) for q in plan.get("questions") or [] if isinstance(q, dict) and q.get("question")
+            and q.get("table") in have and set(q.get("columns") or []) <= have[q["table"]]][:6]
+
+
 def render_ask(w: M.World, eng: bool, query: dict, flash: str = "", err: bool = False, runtime=None) -> str:
     from ...dashboards import catalog as DC
     from ...runtime.storage import workspace as SW
@@ -197,7 +211,9 @@ def render_ask(w: M.World, eng: bool, query: dict, flash: str = "", err: bool = 
                        K.Ctx.of(w, "/dashboards/ask", runtime), crumb=[("Dashboards", "/dashboards")])
     filled = (query.get("q") or [""])[0][:600]
     try:
-        sugg = AG.suggestions(DC.for_world(w, lambda: SW.live(w.ws))[1])    # kept until the records change
+        cat = DC.for_world(w, lambda: SW.live(w.ws))[1]                     # kept until the records change
+        own = _own_questions(w, cat)                                       # what the person said they want to know
+        sugg = [*own, *(AG.suggestions(cat) if len(own) < 3 else [])]
     except Exception:                                                  # noqa: BLE001
         sugg = []
     busy = AG.drafting(w.root)

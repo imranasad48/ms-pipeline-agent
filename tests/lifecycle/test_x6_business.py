@@ -130,3 +130,15 @@ def test_a_kind_of_place_is_said_with_the_place_itself():
     assert B._said("location_type", row["location_type"], row) == "Warehouse zone WH-01-Z2"
     assert B._said("customer_name", "City Hospital", row) == "City Hospital"
     assert B._said("location_type", "warehouse_zone", {}) == "Warehouse zone"
+
+
+def test_a_place_is_said_once_when_several_columns_name_it():
+    """Brief X6 stage 7: "Nguyen Pharmacy, Sialkot, Retail pharmacy Nguyen Pharmacy, Sialkot, Sialkot"."""
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE sent (id TEXT, customer_name TEXT, customer_type TEXT, city TEXT, days REAL)")
+    con.execute("INSERT INTO sent VALUES ('D1', 'Nguyen Pharmacy, Sialkot', 'retail_pharmacy', 'Sialkot', 9)")
+    con.row_factory = None
+    rule = B.check_shape({"id": "slow", "name": "Slow", "kind": "limit", "table": "sent", "column": "days", "direction": "above",
+                          "limit": {"value": 2}, "per": ["id"], "message": "Slow."})
+    got = B.evaluate_rule(con, rule, NOW)
+    assert list(got[0]["about"].values()) == ["Nguyen Pharmacy, Sialkot", "Retail pharmacy"]

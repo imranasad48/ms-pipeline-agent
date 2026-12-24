@@ -472,7 +472,11 @@ def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = Non
         day, n, worst, lim, first, last, *rest = row[max(len(per), 1):]
         # what the row says of itself in words (the room, the customer, the product): not codes or figures
         vals = {c: v for c, v in zip(named, rest) if isinstance(v, str) and v.strip() and len(v) <= 60}
-        about = {c: _said(c, v, vals) for c, v in vals.items() if READS.search(v)}
+        said = {c for c, v in vals.items() if READS.search(v)}
+        about = {c: _said(c, vals[c], {k: v for k, v in vals.items() if k == c or k not in said}) for c in vals if c in said}
+        about = {c: v for c, v in about.items()              # each thing once: a city the customer's name says already
+                 if not any(k != c and v.lower() in w.lower() and (len(w) > len(v) or list(about).index(k) < list(about).index(c))
+                            for k, w in about.items())}
         out.append({"entity": ent, "day": day or "", "rows": int(n), "worst": worst, "limit": lim,
                     "first_at": first, "last_at": last, "about": dict(list(about.items())[:MAX_ABOUT])})
     return out
