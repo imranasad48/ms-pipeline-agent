@@ -369,3 +369,17 @@ def test_the_words_written_with_a_new_pipeline_are_saved_and_never_replace_a_per
 def test_both_ways_of_writing_a_pipeline_ask_for_the_words():
     from pipeline_agent.generation import instructions, instructions_dbt
     assert "names.json" in instructions.CONVENTIONS and "names.json" in instructions_dbt.CONVENTIONS_DBT
+
+
+def test_every_part_of_the_page_script_has_the_helpers_it_calls():
+    """A block of app.js that calls q() or qa() without one of its own stops with an error, and nothing in
+    it works: the setup's saving of every field did not run in a browser (found by the panel's Chrome test)."""
+    import re
+    from pathlib import Path
+
+    from pipeline_agent.dashboard import layout
+    js = (Path(layout.__file__).parent / "static" / "app.js").read_text()
+    for block in re.split(r"^\(function\(\)\{", js, flags=re.M)[1:]:
+        for name in ("q", "qa"):
+            if re.search(rf"(?<![\w.]){name}\(", re.sub(rf"function {name}\(", "", block)):
+                assert f"function {name}(" in block, block[:200]

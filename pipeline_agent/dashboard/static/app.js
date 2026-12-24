@@ -250,6 +250,8 @@ if(document.readyState!=='loading')all();else document.addEventListener('DOMCont
 // other. Ticking a question or typing unticks Skip; ticking Skip greys the answers. The server decides
 // the same way without this: an answer always wins over a skip.
 (function(){
+  function q(s,r){return (r||document).querySelector(s)}
+  function qa(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
   var box=document.getElementById('setup-see'); if(!box) return;
   var skip=q('input[name="see_skip"]',box), text=q('#see-text',box), picks=qa('input[name="see_q"]',box);
   if(!skip) return;
@@ -265,6 +267,8 @@ if(document.readyState!=='loading')all();else document.addEventListener('DOMCont
 // the setup (brief X6): every field of a form with data-draft is kept as it changes, so a reload, a
 // restart or another button never loses it; and the page is read again when the work behind it is done.
 (function(){
+  function q(s,r){return (r||document).querySelector(s)}
+  function qa(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
   var forms=qa('form[data-draft]'),waiting={};
   function body(f){var b=new URLSearchParams();b.set('_form',f.getAttribute('data-draft'));
     Array.prototype.forEach.call(f.elements,function(x){

@@ -129,7 +129,7 @@ def test_the_service_serves_the_progress_and_refuses_to_switch_without_running(l
     assert status == 200 and json.loads(body)["served_by"] == "service"
     assert "Switching to Bike share" in _req(port, "GET", "/switching")[2]
     status, loc, _ = _req(port, "POST", "/switch", {"to": "nope"})
-    assert status == 303 and "err=1" in loc and "running+service" in loc  # this server is not the service
+    assert status == 303 and "err=1" in loc and "running service" in loc  # this server is not the service
     status, _, html = _req(port, "GET", "/workspaces/add")
     assert status == 200 and 'action="/workspaces/add"' in html and "Only one workspace runs at a time" in html
 

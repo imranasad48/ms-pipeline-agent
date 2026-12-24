@@ -227,7 +227,7 @@ def test_orchestrate_route_refusals(server):
     m.wait(jid, 30)
     gw.af.available = False
     status, loc, _ = _req(port, "POST", "/pipeline/orders/orchestrate", {})
-    assert "Airflow+is+not+running" in loc
+    assert "Airflow is not running" in loc
 
 
 # ------------------------------------------------------------------ pages never wait
