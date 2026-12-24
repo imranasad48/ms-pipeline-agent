@@ -292,6 +292,9 @@ def loaded_anyway(out: dict, table: str) -> str:
     if n:
         return (f"Hold released for this finding, but {table} is not loaded yet: {'one other finding' if n == 1 else f'{n} other findings'} "
                 f"still {'holds' if n == 1 else 'hold'} its load." + kept)
+    if out.get("run_id") and out.get("waits"):
+        return (f"Hold released. The load of {table} is next: another load of this table has not finished yet, and this one starts "
+                "when it has. Activity shows how it ends." + kept)
     if out.get("run_id"):
         return f"Hold released. The load of {table} has been started now. Activity shows how it ends." + kept
     return (f"Hold released. The load could not be started now, because the scheduler did not answer. {big} is loaded at "

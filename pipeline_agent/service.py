@@ -157,8 +157,12 @@ class Service:
             raise SystemExit(str(ex) if isinstance(ex, ValueError) else f"unknown incident {incident_id}") from None
         self.log(f"incident {incident_id}: load anyway chosen via {channel}; {inc['pipeline_id']} is no longer held")
         pid, held = inc["pipeline_id"], self.life.held()
+        try:                                                       # another load of the same table goes first
+            waits = bool(self.airflow.active_runs(pid))
+        except Exception:                                          # noqa: BLE001
+            waits = False
         run_id = None if held.get(pid) else self._start_run(pid, "anyway", "its next scheduled run loads it")
-        out = {"incident_id": incident_id, "pipeline_id": pid, "held": held, "run_id": run_id,
+        out = {"incident_id": incident_id, "pipeline_id": pid, "held": held, "run_id": run_id, "waits": waits,
                "still_held": len(held.get(pid) or [])}
         self.store.note(incident_id, f"load started: run {run_id}" if run_id else
                         "no load started: " + ("another finding still holds it" if held.get(pid) else

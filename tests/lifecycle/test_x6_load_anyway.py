@@ -80,3 +80,12 @@ def test_a_pipeline_a_person_asks_for_is_in_the_decision_record(system):  # noqa
     s.svc.jobs._decided(job)
     rec = [r for r in G.record(M.World(Paths.from_workspace(s.ws))) if r["decision"] == "Generate"]
     assert len(rec) == 1 and "fares" in rec[0]["what"] and "Fares per day" in rec[0]["what"] and "A person" in rec[0]["who"]
+
+
+def test_a_load_that_waits_for_another_is_not_said_to_have_started(system, monkeypatch):  # noqa: F811
+    s = system
+    inc = _missing(s)
+    monkeypatch.setattr(s.svc.airflow, "active_runs", lambda pid: [{"run_id": "arrival__1"}], raising=False)
+    out = s.svc.load_anyway(inc["incident_id"])
+    assert out["run_id"] and "is next: another load of this table has not finished" in out["text"]
+    assert "started now" not in out["text"]
