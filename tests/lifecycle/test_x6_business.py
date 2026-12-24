@@ -142,3 +142,11 @@ def test_a_place_is_said_once_when_several_columns_name_it():
                           "limit": {"value": 2}, "per": ["id"], "message": "Slow."})
     got = B.evaluate_rule(con, rule, NOW)
     assert list(got[0]["about"].values()) == ["Nguyen Pharmacy, Sialkot", "Retail pharmacy"]
+
+
+def test_an_alert_does_not_say_a_status_for_a_place_nor_a_number_twice():
+    """Brief X6 stage 7, seen in a real workspace: "Order SO-1 was delivered 5 h late. Picked, Urgent, Delivered,
+    Order ID SO-1, 11 November 2026: 5 h late"."""
+    a = {"message": "Order SO-1 was delivered late.", "entity": {"order_id": "SO-1", "tracking": "T-9"}, "day": DAY, "kind": "later_than",
+         "worst": 7200, "about": {"pick_status": "Picked", "priority": "Urgent", "customer_name": "City Hospital"}}
+    assert B.details(a) == f"Order SO-1 was delivered late. City Hospital, Tracking T-9, {B._day(DAY)}: 2 h late."

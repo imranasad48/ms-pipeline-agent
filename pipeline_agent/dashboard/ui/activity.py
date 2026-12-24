@@ -112,7 +112,8 @@ def business_entries(w: M.World) -> list:
     for (rid, _, _, _), xs in shut.items():
         name, one = xs[0].get("rule_name") or "A business alert", len(xs) == 1
         out.append({"at": xs[0]["closed_at"], "tag": "Closed", "title": f"{name}: closed" if one else f"{name}: {len(xs):,} closed",
-                    "text": _closed_words(xs[0]) + (" " + w.alert_says(xs[0]) if one else ""), "actions": "" if one else see(rid)})
+                    "text": _closed_words(xs[0]) + (" " + str(xs[0].get("message") or "") if one and len(str(xs[0].get("message") or "")) <= 90 else ""),
+                    "actions": see(rid)})
     return out
 
 

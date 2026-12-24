@@ -280,7 +280,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
 form.inl{display:inline-flex;margin:0}
 .acts{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
 details.ask{display:inline-block;position:relative}
-details.ask>summary{list-style:none}
+details.ask>summary{list-style:none} details.ask:not([open])>.askbox{display:none}
 details.ask[open]>summary:not(.primary):not(.danger){background:var(--surface-2);border-color:var(--line-2)}
 .askbox{margin-top:8px;padding:14px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);box-shadow:var(--pop);
   width:min(440px,calc(100vw - 40px));display:flex;flex-direction:column;gap:10px;font-size:13.5px;color:var(--ink);white-space:normal}
@@ -657,3 +657,6 @@ pre.prompt{margin:0;padding:10px 12px;border-left:3px solid var(--line-2);backgr
 /* one bad file is one card with its parts (X6) */
 .need.group{align-items:stretch} .need.group .need{padding:12px 0} .need.group .muted+.need{margin-top:10px} .need.group .need .bar{display:none}
 #preview,#dash,#query,#record,#decide{scroll-margin-top:76px}
+/* a long label takes a second line on a phone, and a question inside a menu stays inside it (brief X6) */
+@media (max-width:900px){.bt.nowrap{min-width:0;max-width:100%} .bt.nowrap .chip{white-space:normal;min-width:0;border-radius:var(--r)}
+  .askbox .askbox{width:auto;max-width:100%}}

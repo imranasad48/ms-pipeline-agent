@@ -1021,7 +1021,12 @@ class BigQueryStorage(Storage):
         ks = [T.KIND_OF_BIGQUERY.get(t, "string") for _, t in info["schema"]]
         # a few rows at each of five places (tabledata.list: no query, nothing billed)
         places = steps(int(info.get("rows") or 0), 5 if int(info.get("rows") or 0) > n else 1)
-        raw = [r for at in places for r in self.api.head(self._name(table), max(1, n // len(places)), at)] if places else []
+        raw = []
+        if places:                                         # asked for together: a person is waiting for the page
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(len(places)) as pool:
+                raw = [r for part in pool.map(lambda at: list(self.api.head(self._name(table), max(1, n // len(places)), at)), places)
+                       for r in part]
         return [c for c, _ in info["schema"]], [tuple(T.from_warehouse(v, k) for v, k in zip(rec, ks)) for rec in raw]
 
     def head(self, table, n: int = 20):

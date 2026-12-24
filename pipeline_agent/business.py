@@ -56,6 +56,14 @@ MAX_ALERTS_PER_RULE = 5000
 READS = re.compile(r"^[^\W\d_][^_]*[a-z]{3}")          # a value that reads as words, not as a code or a date
 
 
+# a column that says how a thing stands or how it is counted, not which thing it is or where
+_NOT_WHERE = {"status", "state", "priority", "level", "unit", "uom", "currency", "country", "result", "method", "flag", "phase", "stage"}
+
+
+def _says_where(column: str) -> bool:
+    return not _NOT_WHERE & set(re.split(r"[^a-z0-9]+", str(column).lower()))
+
+
 class RuleError(ValueError):
     """A rule a person can fix: the message says what is wrong."""
 
@@ -318,8 +326,9 @@ def details(a: dict, rule: dict | None = None, words=None) -> str:
     def col(c):
         return W.name(c, words.column("table", a.get("table_name") or a.get("table") or "", c) if words else "")
     ent, about = a.get("entity") or {}, a.get("about") or {}
-    where = [str(v) for v in about.values()]
-    where += [f"{col(k)} {v}" for k, v in ent.items() if not _day(v)]
+    said = " ".join(str(a.get("message") or "").split())
+    where = [str(v) for c, v in about.items() if _says_where(c) and str(v) not in said]
+    where += [f"{col(k)} {v}" for k, v in ent.items() if not _day(v) and not re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", said)]
     days = [_day(v) for v in ent.values() if _day(v)]
     if not days and a.get("day"):
         days = [_day(a["day"]) or str(a["day"])]
@@ -339,7 +348,6 @@ def details(a: dict, rule: dict | None = None, words=None) -> str:
     if int(a.get("rows") or 1) > 1:
         much += f", in {int(a['rows']):,} records"
     place = ", ".join(x for x in where + days if x)
-    said = " ".join(str(a.get("message") or "").split())
     more = ": ".join(x for x in (place, much) if x)
     return f"{said} {more}." if more else said
 
@@ -472,7 +480,7 @@ def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = Non
         day, n, worst, lim, first, last, *rest = row[max(len(per), 1):]
         # what the row says of itself in words (the room, the customer, the product): not codes or figures
         vals = {c: v for c, v in zip(named, rest) if isinstance(v, str) and v.strip() and len(v) <= 60}
-        said = {c for c, v in vals.items() if READS.search(v)}
+        said = {c for c, v in vals.items() if READS.search(v) and _says_where(c)}
         about = {c: _said(c, vals[c], {k: v for k, v in vals.items() if k == c or k not in said}) for c in vals if c in said}
         about = {c: v for c, v in about.items()              # each thing once: a city the customer's name says already
                  if not any(k != c and v.lower() in w.lower() and (len(w) > len(v) or list(about).index(k) < list(about).index(c))
