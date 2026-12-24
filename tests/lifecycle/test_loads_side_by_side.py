@@ -289,7 +289,9 @@ def test_no_change_is_decided_without_the_control_and_by_the_same_two_loads(syst
     monkeypatch.setattr(HL, "run_pipeline", spy)
     s.work()
     assert not s.agent_ran
-    assert sorted(ended) == ["baseline", "counterfactual"]          # the proof's two loads ran to their end
+    # the proof's two loads ran to their end, then the same two over the whole table (brief X6, 1.4: "nothing
+    # needed to change" is said only when it holds for the whole table); the control was never among them
+    assert sorted(ended) == ["baseline", "counterfactual", "whole_as_delivered", "whole_without"]
     [rec] = [json.loads(p.read_text()) for p in HL.triage_dir(s.svc.settings).glob("*.json")]
     assert rec["outcome"] == "no_change" and rec["comparison"]["equal"]
     assert _nothing_left_in_the_test_area(s)                        # also nothing of a control that was ended
