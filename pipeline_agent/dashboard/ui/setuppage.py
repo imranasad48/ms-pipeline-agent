@@ -261,6 +261,8 @@ def _doubts(key: str, s: dict, busy: bool) -> str:
                        + _post("repeats", "Mistakes: report them to me", {"key": key, "answer": "report"}))
         elif d["kind"] == "quantity":
             buttons = _post("identifier", "Yes, it identifies a row", {"key": key})
+        elif d["kind"] == "none":
+            buttons = _post("identifier", "Nothing does: count every row", {"key": key})
         out += (f'<div class="says"><span class="warn">{e(d["text"])}</span></div>{rows}'
                 + (f'<div class="line">{buttons}</div>' if buttons and not busy else ""))
     return out
@@ -278,7 +280,9 @@ def _identified(s: dict) -> str:
         return ID.in_words(u["key"], name)
     if asked.get("answer") == "report":
         return ID.in_words(asked["columns"], name)
-    return "Not settled yet" if asked and not asked.get("answer") else "Nothing by itself"
+    if asked and not asked.get("answer") or not asked and not u.get("key_confirmed"):
+        return "Not settled yet"
+    return "Nothing by itself"
 
 
 def _understood_card(doc: dict, eng: bool, busy: bool, open_: str = "") -> str:

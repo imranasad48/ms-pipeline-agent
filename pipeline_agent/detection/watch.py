@@ -351,6 +351,9 @@ def run_and_report(ws, log=print, client=None, run_id: str | None = None) -> dic
     manifests = load_manifests(ws.contracts, cfg)
     if not manifests:
         log("detection: no contracts in this workspace yet; nothing to evaluate")
+        # reported all the same (`pa up` waits to hear that a pass was made); it says nothing of any finding
+        client.post("/internal/detect/report", {"nothing_to_check": True, "run_id": run_id, "started_at": None,
+                                                "as_of": ck.now().isoformat(timespec="seconds"), "units": [], "stats": {}})
         return {"units": 0}
     result = run_pass(manifests, context_for(ws, cfg), plan.get("ledger"), ck.now(), ck.replay,
                       ws.restricted_files, log=log, gate=R.Gate.for_workspace(ws, cfg))

@@ -314,6 +314,12 @@ class Lifecycle:
     def apply_pass(self, result: dict, verifying: set | None = None) -> PassSummary:
         """Apply one detection pass result (detection/watch.py: run_pass) in one transaction."""
         out = PassSummary()
+        if result.get("nothing_to_check"):        # no table yet: the pass was made, and says nothing of any finding
+            with self.store.tx():
+                self.store.set_meta("last_pass_at", S.now_iso())
+                self.store.set_meta("last_pass_as_of", result.get("as_of", ""))
+                self.store.set_meta("last_pass_stats", "{}")
+            return out
         pipes_of = source_pipelines(self.contracts_dir)
         optional = optional_columns(self.contracts_dir)
         ignored = optional_columns(self.contracts_dir, "ignored_columns")

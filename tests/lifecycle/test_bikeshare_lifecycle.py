@@ -563,3 +563,28 @@ def test_what_the_system_could_not_finish_can_be_sent_back_as_the_page_says(syst
     out = s.svc.life.treat_differently(inc["incident_id"], "call it by its new name", {"decided_by": "me", "decided_via": "dashboard"})
     assert out["heal_jobs"] and s.inc()["status"] == "heal_queued"
     assert not can_send_back(s.inc(), "instruction")                       # one at a time
+
+
+def test_a_pass_with_nothing_to_check_yet_is_reported_as_made_and_ends_no_finding(system):
+    """Brief X6 stage 7: `pa up` in a workspace whose setup is not finished waited ten minutes for a pass
+    that had been made, because a pass without a table reported nothing."""
+    from pipeline_agent.detection import watch as DW
+    s = system
+    s.detect()
+    rename(s.rides())
+    s.detect()
+    before = s.store.incidents("status<>'resolved'")
+    assert before
+    con = s.store.tx()
+    with con:
+        s.store.set_meta("last_pass_at", "")
+    kept = {p: p.read_text() for p in s.ws.contracts.rglob("*.yaml")}
+    for p in kept:
+        p.unlink()
+    try:
+        assert DW.run_and_report(s.ws, log=lambda *_: None, client=s.client, run_id="up__1") == {"units": 0}
+    finally:
+        for p, text in kept.items():
+            p.write_text(text)
+    assert s.store.meta("last_pass_at")
+    assert s.store.incidents("status<>'resolved'") == before

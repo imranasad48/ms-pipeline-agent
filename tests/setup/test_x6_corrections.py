@@ -110,6 +110,27 @@ def test_an_identifier_that_holds_a_quantity_is_not_built_on_until_the_person_sa
     assert ID.settled(src)["key"] == ["Item Code", "On Hand"] and not ID.doubts(src)
 
 
+def test_a_source_nothing_identifies_is_questioned_and_the_person_can_say_nothing_does(s):
+    """Brief X6 stage 7: a stock count whose only identifier held a quantity came back with none and "Looks right"."""
+    s.post("/setup/correct", key=RIDES, text="ride_ref does not identify a ride.")
+    with s.flow.session.change() as d:
+        u = d["sources"][RIDES]["understanding"]
+        u["key"] = []
+        for k in ("asked", "key_confirmed", "repeats"):
+            u.pop(k, None)
+    src = s.doc()["sources"][RIDES]
+    assert [d["kind"] for d in ID.doubts(src)][:1] == ["none"]
+    f = {**src, "facts": {**src["facts"], "keys": [["item", "on_hand"]], "columns": [
+        {"name": "item", "type": "string"}, {"name": "on_hand", "type": "int64", "min": 0, "max": 9, "distinct": 9}]}}
+    assert "on_hand is a measured quantity, so that may be a coincidence" in ID.doubts(f)[0]["text"]
+    page = plain(s.get("/setup"))
+    assert "Not settled yet" in page and "Check this" in page
+    s.post("/setup/identifier", key=RIDES)
+    src = s.doc()["sources"][RIDES]
+    assert not [d for d in ID.doubts(src) if d["kind"] == "none"] and ID.settled(src)["key"] == []
+    assert "Nothing by itself" in plain(s.get("/setup"))
+
+
 # ------------------------------------------------------------------ S4: a figure equals what it counts
 def known(**kw):
     src = {f"s{i}": {"id": f"list_{i}", "files": 1, "facts": {"rows_total": 50, "columns": [

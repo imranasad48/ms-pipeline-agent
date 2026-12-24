@@ -505,12 +505,15 @@ class Setup:
         self._settle(key, "You said these rows are " + ("separate records" if answer == "keep" else "mistakes"), fn)
 
     def keep_identifier(self, key: str) -> None:
-        """The person says an identifier that holds a quantity does identify a row."""
+        """The person says an identifier that holds a quantity does identify a row, or, where none was
+        found, that nothing does."""
+        u = ((self.doc().get("sources") or {}).get(key) or {}).get("understanding") or {}
+
         def fn(u):
-            if not u.get("key"):
+            if not u.get("key") and u.get("asked"):
                 raise Refused("There is no identifier to confirm there.")
             u["key_confirmed"] = True
-        self._settle(key, "You confirmed what identifies a row", fn)
+        self._settle(key, "You confirmed what identifies a row" if u.get("key") else "You said nothing identifies a row", fn)
 
     def undo(self, key: str) -> None:
         """Take the last change of a source's line back."""
