@@ -321,7 +321,10 @@ def run_pipeline(settings: Settings, pipeline_root: Path, pid: str, steps: list,
     with slot(settings, stop), TL.span("test load", tag=tag, pipeline=pid):
         with TL.span("test area: emptied", tag=tag):
             if is_runtime_root(pipeline_root, pid):
-                open_storage(trial(settings, work, tag)).destroy()
+                from ..dbt import cleaned as CL
+                area = open_storage(trial(settings, work, tag))
+                area.destroy()
+                CL.release_dead(area.sibling("cleaned"))      # never two loads into one scope: a claim here is a stopped load's
             else:
                 (work / f"{tag}_warehouse.db").unlink(missing_ok=True)
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",

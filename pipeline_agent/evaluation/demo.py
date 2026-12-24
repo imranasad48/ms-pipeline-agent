@@ -37,6 +37,7 @@ import os
 import shutil
 from pathlib import Path
 
+from . import scorer as SC
 from . import settings as S
 from .builder import scenario_dir
 
@@ -129,7 +130,7 @@ def answer_key(ws, at: str) -> Path:
     own folder of this computer. Never in the workspace, whose files the agents may read, nor the data root."""
     from .. import workspaces as WL
     home = Path(S.HOME) if S.HOME is not None else WL.home()
-    return home / "answer_keys" / ws.name / f"error_manifest_{at.replace(':', '')}.json"
+    return SC.own_key(home, ws.name, at)
 
 
 def _specs(ws) -> dict:

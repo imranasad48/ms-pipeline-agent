@@ -35,6 +35,12 @@ def load_mapping(path: Path | None = None) -> dict:
     return yaml.safe_load(Path(path or S.require("MAPPING_PATH")).read_text())
 
 
+def own_key(home: Path, workspace: str, at: str) -> Path:
+    """Where the answer key of a workspace's own injected fault is kept, under the name every reader but the
+    scorer is refused (contracts' restricted files)."""
+    return Path(home) / "answer_keys" / workspace / f"error_manifest_{at.replace(':', '')}.json"
+
+
 def load_incidents(db: Path) -> list[dict]:
     """Incidents de-duplicated across pipelines; affected files unioned."""
     if not Path(db).exists():

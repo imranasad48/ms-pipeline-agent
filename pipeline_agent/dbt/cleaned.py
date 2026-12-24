@@ -107,6 +107,15 @@ def release(store, run_id: str) -> None:
         pass
 
 
+def release_dead(store) -> list:
+    """Give up every claim of a storage no load is working in (a trial area before its next load): what
+    claimed them was stopped part-way, and the next load would wait for it. Returns the runs."""
+    dead = sorted({c[1] for c in claims(store).values()})
+    for run_id in dead:
+        release(store, run_id)
+    return dead
+
+
 def tests_of(store, table: str) -> dict:
     """The raw and cleaned tests of the source as they were found when its cleaned table was built
     ({check id: {"id", "type", "passed", "rows_checked", "failing_rows", "sample", "message", "description"}})."""

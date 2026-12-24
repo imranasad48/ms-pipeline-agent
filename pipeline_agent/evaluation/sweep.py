@@ -414,13 +414,9 @@ class Sweep:
     def about(self, e: dict, source: str, period: str = "") -> bool:
         """Is this email about a finding of this source (and period)? Its subject is a plain sentence with
         no internal name, so what it is about is what its findings are about."""
-        import sqlite3
-        con = sqlite3.connect(f"file:{self.ws.incidents_db}?mode=ro", uri=True, timeout=10)
-        try:
-            of = con.execute("SELECT source_id, period FROM incidents WHERE group_id=?", (e["group"],)).fetchall()
-        finally:
-            con.close()
-        return any(s == source and (not period or p == period) for s, p in of)
+        from ..state import read_only
+        of = read_only(self.ws.incidents_db, "SELECT source_id, period FROM incidents WHERE group_id=?", (e["group"],))
+        return any(r["source_id"] == source and (not period or r["period"] == period) for r in of)
 
     def email_keys(self) -> set:
         return {r["key"] for r in self.ledger.rows(include_seeded=True)}

@@ -199,3 +199,16 @@ def test_a_dbt_table_that_would_lose_a_row_that_differs_fails_its_checks(rig):
     assert res["results"]["validate:one_row_per_ride_record"] == "fail" and res["results"]["step:load"] == "skipped"
     c = next(c for c in M.latest_run(rig.loc.warehouse, "trips")["checks"] if c["check_id"] == "one_row_per_ride_record")
     assert "would be lost" in c["message"] and "ride_ref" in c["message"]
+
+
+def test_a_stopped_load_leaves_no_claim_that_the_next_load_of_its_trial_area_waits_for(tmp_path):
+    """Brief X6 stage 7: a trial load ended part-way kept its claim on the cleaned tables, and the next load
+    into the same trial area waited half an hour for a load that was gone."""
+    from pipeline_agent.dbt import cleaned as CL
+    from pipeline_agent.runtime.storage import open_storage
+    store = open_storage(tmp_path / "p__control.db").sibling("cleaned")
+    assert CL.release_dead(store) == []                                    # nothing there yet, and nothing made
+    assert CL.claim(store, "rides", "k1", "runner__1") == "runner__1"      # then its process was ended
+    assert CL.claim(store, "rides", "k1", "runner__2") == "runner__1"      # the next one would wait for it
+    assert CL.release_dead(store) == ["runner__1"] and CL.claims(store) == {}
+    assert CL.claim(store, "rides", "k1", "runner__2") == "runner__2"
