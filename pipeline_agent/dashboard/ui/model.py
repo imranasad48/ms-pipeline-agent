@@ -645,6 +645,12 @@ class World:
             return "The system decided this is not something a change to the pipeline can fix."
         if not proposal_id or v is None:
             return "The system could not finish its work on it (it stopped before it had a change to try)."
+        if v.get("skipped") == "live files changed":
+            return ("Files of the workspace were changed from outside while the system worked on it, so its change was not trusted "
+                    "and not tried.")
+        if v.get("skipped") == "changed meanwhile":
+            return ("This table was changed by an approval while the system worked on it, so the change was made for an earlier "
+                    "version of the table and was not tried. Send it back to have it worked on again.")
         if v.get("errors_after") or v.get("errors_before"):
             return "The trial of the change could not run to the end."
         if v.get("regressions"):

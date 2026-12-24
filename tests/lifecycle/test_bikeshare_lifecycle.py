@@ -508,3 +508,38 @@ def test_a_live_table_that_is_not_the_proven_one_is_not_called_verified(system, 
     inc, [vj] = s.inc(), s.store.jobs(kind="verify")
     assert (inc["status"], inc["needs_human"]) == ("open", 1) and vj["result"]["verified"] is False
     assert "from the same files: 3 rows changed." in inc["reason"]
+
+
+@pytest.mark.parametrize("who", ["an approval of another table", "nobody known", "an approval of this table"])
+def test_a_live_file_changed_while_the_agent_works_is_judged_by_who_changed_it(system, who):
+    """Brief X6, found on Hand test: a repair was refused as an "integrity violation" of the agent because
+    a person approved the repair of another table while it was being worked on."""
+    from pipeline_agent import installs as INS
+    s = system
+    s.detect()
+    rename(s.rides())
+    s.detect()
+    f = s.ws.contracts / ("trips.yaml" if "this table" in who else "safety.yaml")
+
+    def on_case(job, case):
+        f.write_text(f.read_text() + "# changed while the agent worked\n")
+        if who != "nobody known":
+            INS.note(s.ws.root, [f])
+    agent = globals()["alias_agent"]
+
+    def run(job, ids):
+        def fn(settings, case):
+            on_case(job, case)
+            return agent(settings, case)
+        case, verdict = run_heal(s.svc.settings, ids, agent_fn=fn)
+        return case.proposal_id, verdict
+    s.svc.worker.heal_fn = run
+    assert s.work() == 1
+    inc = s.inc()
+    said = (s.svc.settings.proposals_dir / inc["proposal_id"] / "proposal.md").read_text() if inc["proposal_id"] else ""
+    if "another" in who:
+        assert inc["status"] == "proposal_ready"
+    elif who == "nobody known":
+        assert inc["status"] == "heal_failed" and "INTEGRITY VIOLATION" in said
+    else:
+        assert inc["status"] == "heal_failed" and "was changed by an approval while" in said and "INTEGRITY" not in said

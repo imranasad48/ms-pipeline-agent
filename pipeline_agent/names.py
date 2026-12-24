@@ -360,6 +360,8 @@ def save(contracts_dir, doc: dict, decided: dict, what: str = "") -> Names:
     tmp = p.with_suffix(".yaml.tmp")
     tmp.write_text(text)
     tmp.replace(p)
+    from . import installs as INS
+    INS.note(Path(contracts_dir).parent, [p])
     n = counts(doc)
     rec = {"at": decided.get("decided_at") or dt.datetime.now().isoformat(timespec="seconds"),
            "by": decided.get("decided_by") or "", "via": decided.get("decided_via") or "",

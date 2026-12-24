@@ -25,6 +25,7 @@ from pathlib import Path
 
 import yaml
 
+from .. import installs as INS
 from ..contracts import shared as SH
 
 from ..runtime.dag import dag_file_text
@@ -221,6 +222,7 @@ def install(job_dir: Path, workspace_root: Path, pid: str) -> list:
         info = json.loads((Path(job_dir) / "installed.json").read_text())
         info.update(files=info["files"] + moved, backup=True, shared=moved)
         (Path(job_dir) / "installed.json").write_text(json.dumps(info, indent=1))
+    INS.note(root, written + moved)
     sync_dbt(root)
     return written + moved
 
@@ -260,6 +262,7 @@ def uninstall(job_dir: Path, workspace_root: Path) -> list:
                 shutil.copy2(backup / rel, live)
             restored.append(rel)
     f.rename(f.with_suffix(".undone.json"))
+    INS.note(root, restored)
     sync_dbt(root)
     return restored
 

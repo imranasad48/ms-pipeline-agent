@@ -281,6 +281,9 @@ def install_shared(settings: Settings, root: Path, changed: list) -> list:
     tmp = live.with_suffix(".yaml.installing")
     tmp.write_bytes((root / "staging" / rel).read_bytes())
     tmp.replace(live)
+    if settings.workspace_root:
+        from .. import installs as INS
+        INS.note(settings.workspace_root, [live])
     from ..generation.job import sync_dbt
     sync_dbt(live.parent.parent)
     return [rel]

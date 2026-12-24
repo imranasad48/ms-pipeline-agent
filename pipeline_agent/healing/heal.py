@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from pathlib import Path
 
 import anyio
@@ -89,6 +90,24 @@ def _live_snapshot(settings: Settings, case: Case) -> dict:
             if p.is_file() and "__pycache__" not in p.parts and p.suffix in {".py", ".yaml"}:
                 snap[str(p)] = sha256(p)
     return snap
+
+
+def _changed_live(settings: Settings, case: Case, before: dict, began: float) -> tuple:
+    """(live files changed by nobody known, this case's own files changed by the system itself) since the
+    session began. What an approval or a generated pipeline installed meanwhile is the system's doing, not the
+    agent's; a file of another pipeline changed that way does not concern this fix."""
+    from .. import installs as INS
+
+    def look():
+        changed = [k for k, v in _live_snapshot(settings, case).items() if before.get(k) != v]
+        at = {k: str(k if Path(k).is_absolute() else settings.live_path(k)) for k in changed}
+        ours = INS.ours(getattr(settings, "workspace_root", None), set(at.values()), began)
+        return changed, at, ours
+    changed, at, ours = look()
+    if changed and any(at[k] not in ours for k in changed):       # an install may be half-way: its record comes last
+        time.sleep(2)
+        changed, at, ours = look()
+    return [k for k in changed if at[k] not in ours], [k for k in changed if at[k] in ours and k in case.live_files]
 
 
 _EMPTY_BY_SUFFIX = {".json": "[]\n", ".jsonl": "", ".ndjson": "", ".txt": ""}
@@ -673,7 +692,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         print(f"[triage] {rec['outcome']}: {rec['why']}")
         (case.staging / "case" / "triage.json").write_text(json.dumps(rec, indent=1, default=str))
 
-    before_snap = _live_snapshot(settings, case)
+    before_snap, began = _live_snapshot(settings, case), time.time()
     agent_fn = agent_fn or (lambda s, c: anyio.run(agent_mod.run_agent, s, c))
     print("[3/5] agent session ...")
     session = None
@@ -683,7 +702,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     if session is None:
         with TL.span("heal: agent session"):
             session = agent_fn(settings, case)
-    violations = [k for k, v in _live_snapshot(settings, case).items() if before_snap.get(k) != v]
+    violations, meanwhile = _changed_live(settings, case, before_snap, began)
 
     decision = agent_mod.read_decision(case)
     diag_path = case.staging / "agent_out" / "diagnosis.md"
@@ -694,6 +713,12 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     if violations:
         verdict = FAILED
         notes.append(f"INTEGRITY VIOLATION: live files changed during the agent session: {violations}")
+        (case.root / "validation.json").write_text(json.dumps({"skipped": "live files changed"}))
+    elif meanwhile:
+        verdict = FAILED
+        notes.append("This pipeline itself was changed by an approval while the fix was being worked on, so the fix was made for "
+                     f"an earlier version of it: {', '.join(meanwhile)}. Nothing of it is used.")
+        (case.root / "validation.json").write_text(json.dumps({"skipped": "changed meanwhile"}))
     elif not session.get("ok") or decision is None:
         verdict = FAILED
         notes.append(f"Agent session produced no decision ({session.get('error') or 'no decision.json'}).")
