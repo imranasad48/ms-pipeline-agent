@@ -95,7 +95,9 @@ def test_the_triage_reason_is_said_in_plain_words():
                 "something new the triage says"):
         said = P.triage_words({"why": why})
         assert "counterfactual" not in said and "deviation" not in said and said.endswith(".")
-    assert "exactly the same" in P.triage_words({"outcome": "no_change", "why": "the unpatched pipeline passes"})
+    assert "exactly the same" in P.triage_words({"outcome": "no_change", "whole_table": {"ok": True}, "why": "the unpatched pipeline passes"})
+    # brief X6, fault 7: proven on one file only (a record from before) is not said of the whole table
+    assert "does not prove" in P.triage_words({"outcome": "no_change", "why": "the unpatched pipeline passes"})
 
 
 # ------------------------------------------------------------------ 4.4 one rule for a column's name

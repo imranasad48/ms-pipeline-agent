@@ -362,3 +362,16 @@ def test_rows_that_share_a_key_and_differ_are_not_called_copies():
     inc = {"check_id": "duplicates.key:batch_no", "source_id": "s", "period": "2026-W41",
            "observed_json": __import__("json").dumps({"duplicate_keys": 1, "rows_that_differ": 1})}
     assert "not a copy" in PL.seen(inc) and "every row is kept" in PL.seen(inc)
+
+
+def test_a_record_to_try_is_found_when_the_old_and_the_new_identifier_share_no_column():
+    """Found on Hand test: every value of the new identifier was taken from one other record, which is that
+    record's own identifier and so never a new one: a correct repair was refused."""
+    from pipeline_agent.healing.triage import _probe_rows
+    rows = [{"product": f"P{i}", "qty": 10 + i, "day": "2026-11-04", "zone": f"Z{i % 2}", "batch": f"B{i}", "by": "ab"[i % 2]}
+            for i in range(4)]
+    new = ["day", "zone", "batch", "by"]
+    got = _probe_rows(rows, ["product", "qty"], new)
+    assert got and (got["other"]["product"], got["other"]["qty"]) == (got["base"]["product"], got["base"]["qty"])
+    assert tuple(got["other"][c] for c in new) not in {tuple(r[c] for c in new) for r in rows}
+    assert _probe_rows([rows[0]], ["product", "qty"], new) is None

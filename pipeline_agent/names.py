@@ -90,6 +90,8 @@ class Names:
         return (self.sources if kind == "source" else self.tables).get(str(ident)) or {}
 
     def name(self, kind: str, ident) -> str:
+        if kind == "source" and str(ident).startswith("pipeline."):      # a finding about how a table is built
+            kind, ident = "table", str(ident).removeprefix("pipeline.")
         return _line(self._entry(kind, ident).get("name"))
 
     def meaning(self, kind: str, ident) -> str:

@@ -340,9 +340,28 @@ def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: 
     return dest
 
 
+def same_input(trial_db, live_db, pipeline_id: str) -> bool | None:
+    """Did the approval's test load and the live load after it read exactly the same files, on the same day?
+    None: not known. Then a difference between their tables has no innocent explanation."""
+    from ..runtime import metadata as M
+    try:
+        a, b = M.latest_run(trial_db, pipeline_id), M.latest_run(live_db, pipeline_id)
+        files = [{(f["source_id"], f["file"], f["bytes"], f["rows"]) for f in (r or {}).get("files") or []} for r in (a, b)]
+    except Exception:                                    # noqa: BLE001  (no record to read)
+        return None
+    if not all(files):
+        return None
+    return files[0] == files[1] and str(a.get("started_at"))[:10] == str(b.get("started_at"))[:10]
+
+
+class NotAsProven(Exception):
+    """The live table is not the one that was proven, although both were loaded from the same files."""
+
+
 def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str) -> str:
     """After an approved change was loaded into live: is live now the table the approval's test
-    load built? One plain sentence; then the proposal's scopes of the test area are removed."""
+    load built? One plain sentence; then the proposal's scopes of the test area are removed. Raises
+    NotAsProven when it is not and new files cannot be the reason."""
     from ..generation.validate import beside_live
     from ..contracts import shared as SH
     from .checks import clean_trials, trial
@@ -350,12 +369,16 @@ def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str) -
     try:
         root = proposal_dir(settings, proposal_id)
         raw = SH.load(settings.live_path(f"contracts/{pipeline_id}.yaml"))
-        cmp_ = beside_live(trial(settings, root / "work", "apply"), settings.warehouse_db, raw)
+        tested = trial(settings, root / "work", "apply")
+        cmp_ = beside_live(tested, settings.warehouse_db, raw)
         if cmp_ and cmp_.get("test_rows") is not None:
             text = ("live now holds exactly the table that was proven in the test area" if cmp_.get("identical")
                     else "live differs from the table proven in the test area (files may have arrived since): "
                          + cmp_["text"])
             (root / "live_after_apply.json").write_text(json.dumps(cmp_, indent=1, default=str))
+            if not cmp_.get("identical") and same_input(tested, settings.warehouse_db, pipeline_id):
+                raise NotAsProven("the live table is not the one that was proven in the test area, although both were loaded "
+                                  "from the same files: " + cmp_["text"])
     except (SystemExit, OSError, ValueError, KeyError) as ex:
         text = f"live could not be compared with the proven table ({type(ex).__name__})"
     finally:

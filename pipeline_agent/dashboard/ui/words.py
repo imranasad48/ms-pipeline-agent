@@ -61,7 +61,7 @@ def name(identifier, title: str | None = None) -> str:
     """How a source, a table or a column is called on a page."""
     if title and str(title).strip():
         return str(title).strip()
-    s = re.sub(r"[_\s]+", " ", str(identifier or "")).strip()
+    s = re.sub(r"[_\s]+", " ", str(identifier or "").removeprefix("pipeline.")).strip()   # a finding about how a table is built
     return (s[:1].upper() + s[1:]) if s else ""
 
 

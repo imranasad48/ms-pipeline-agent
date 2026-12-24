@@ -140,11 +140,11 @@ def test_what_was_only_pressed_is_not_quoted_as_typed_and_a_rejected_change_is_n
 
 def test_quality_never_says_every_check_passed_when_the_newest_data_was_not_checked():
     t = {"name": "Sales", "pipeline_id": "sales", "state": W.FRESH, "run": {"status": "succeeded", "checks": [{"check_type": "unique", "passed": True}]}}
-    good = _world([], tables=[t], sto={}, cards=[])
+    good = _world([], tables=[t], sto={})
     assert good.quality_of()["line"] == "Every check passed at the last load" and good.quality_of()["state"] == W.GOOD
-    seen = _world([], [_inc("schema.renamed:a->b", backlog=0)], tables=[t], sto={}, cards=[])
+    seen = _world([], [_inc("schema.renamed:a->b", backlog=0)], tables=[t], sto={})
     assert seen.quality_of()["line"] == "1 problem found in the newest data" and seen.quality_of()["state"] == W.LOOK
-    failed = _world([], [_inc("run_health.airflow_run_failed", backlog=0)], tables=[t], sto={}, cards=[])
+    failed = _world([], [_inc("run_health.airflow_run_failed", backlog=0)], tables=[t], sto={})
     assert failed.quality_of()["line"] == "The newest load of 1 table did not finish its checks"
 
 
@@ -182,3 +182,11 @@ def test_runs_held_back_on_purpose_are_not_called_not_succeeded():
     from pipeline_agent.dashboard.ui import engineer
     src = inspect.getsource(engineer.overview)
     assert "held back on purpose" in src and "} not\"" not in src
+
+
+def test_a_finding_about_how_a_table_is_built_is_named_by_the_table():
+    from pipeline_agent import names as N
+    from pipeline_agent.dashboard.ui import words as W
+    assert W.name("pipeline.stock_by_batch") == "Stock by batch"
+    n = N.Names()
+    assert W.name("pipeline.stock_by_batch", n.name("source", "pipeline.stock_by_batch")) == "Stock by batch"

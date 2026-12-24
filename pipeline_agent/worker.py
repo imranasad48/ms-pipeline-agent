@@ -310,6 +310,7 @@ class Worker:
         if not res["ok"]:
             self._verify_failed(job, proposal, f"Airflow run {run_id}: {res['error']}")
             return
+        from .healing.proposals import NotAsProven
         run = self._run_record(pid, run_id)
         if run and (run.get("status") != "succeeded" or run.get("checks_failed")):
             self._verify_failed(job, proposal, f"Airflow run {run_id} ended {run.get('status')} with "
@@ -330,7 +331,11 @@ class Worker:
         carried = bool(run and run.get("checks_total") and run.get("carried") == run.get("checks_total"))
         checks = ("nothing new to build; the checks of the load that built the table are carried" if carried else
                   f"{run['checks_total']} validation checks passed" if run else "the run succeeded")
-        proven = self._proven(proposal, pid)
+        try:
+            proven = self._proven(proposal, pid)
+        except NotAsProven as ex:
+            self._verify_failed(job, proposal, f"Airflow run {run_id} succeeded, but {ex}")
+            return
         self.life.verify_finished(job, True, f"Airflow run {run_id} succeeded ({checks}); "
                                   f"{_count(len(units), 'source period')} re-evaluated with nothing new"
                                   + (f"; {proven}" if proven else ""))
@@ -348,12 +353,15 @@ class Worker:
 
     def _proven(self, proposal: str | None, pid: str) -> str:
         """Live beside the table the approval proved in the test area; the test area is then cleaned."""
+        from .healing.proposals import NotAsProven
         settings = getattr(self.life, "settings", None)
         if not proposal or settings is None or not getattr(settings, "workspace_root", None):
             return ""
         try:
             from .healing.proposals import proven_beside_live
             return proven_beside_live(settings, proposal, pid)
+        except NotAsProven:
+            raise
         except Exception as ex:                                       # noqa: BLE001  (evidence never fails a verify)
             self.log(f"verify {proposal}: test area: {type(ex).__name__}: {ex}")
             return ""

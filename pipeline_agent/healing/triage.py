@@ -431,14 +431,18 @@ def _probe_rows(records: list, old: list, new: list) -> dict | None:
     more = [c for c in new if c not in old]
     ident = lambda r, cols: tuple(RR._key(r.get(c)) for c in cols)    # noqa: E731
     have = {ident(r, new) for r in records}
+    # one column at a time first, the one with the fewest values (who, when) before the others: when the old and
+    # the new identifier share no column, taking them all from one other record only gives that record's own
+    ways = [[c] for c in sorted(more, key=lambda c: len({RR._key(r.get(c)) for r in records}))] + [more]
     for base in records:
         if any(base.get(c) in (None, "") for c in [*old, *new]):
             continue
-        for donor in records:
-            other = {**base, **{c: donor.get(c) for c in more}}
-            if any(other.get(c) in (None, "") for c in more) or ident(other, new) in have:
-                continue
-            return {"base": base, "other": other, "copy": dict(base)}
+        for change in ways:
+            for donor in records:
+                other = {**base, **{c: donor.get(c) for c in change}}
+                if any(other.get(c) in (None, "") for c in more) or ident(other, new) in have:
+                    continue
+                return {"base": base, "other": other, "copy": dict(base)}
     return None
 
 

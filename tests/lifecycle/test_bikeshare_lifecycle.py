@@ -490,3 +490,21 @@ def test_an_approved_proposals_load_is_not_a_warehouse_finding(system):
     doc = s.svc.warehouse_tick(full_now=["trips"])
     assert doc["tables"]["trips"] == {**doc["tables"]["trips"], "tier": "full", "state": "as its loads left it"}
     assert s.store.incidents("check_family='warehouse'") == []
+
+
+def test_a_live_table_that_is_not_the_proven_one_is_not_called_verified(system, monkeypatch):
+    """Brief X6, found on Hand test: the load after an approval built another table than the one that was
+    proven, from the same files, and was called verified ("files may have arrived since")."""
+    from pipeline_agent.generation import validate as V
+    from pipeline_agent.healing import proposals as PR
+    s = system
+    _to_applied(s)
+    monkeypatch.setattr(V, "beside_live", lambda *a, **k: {"identical": False, "test_rows": 3, "live_rows": 3, "text": "3 rows changed."})
+    same = PR.same_input
+    monkeypatch.setattr(PR, "same_input", lambda *a: seen.append(same(*a)) or seen[-1])
+    seen = []
+    assert s.work() == 1
+    assert seen == [True]                                               # read from the two loads' own records
+    inc, [vj] = s.inc(), s.store.jobs(kind="verify")
+    assert (inc["status"], inc["needs_human"]) == ("open", 1) and vj["result"]["verified"] is False
+    assert "from the same files: 3 rows changed." in inc["reason"]

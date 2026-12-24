@@ -68,11 +68,36 @@ def day_of_run(loc) -> str:
     from . import workspace as W
     try:
         ws = W.load(loc.workspace) if getattr(loc, "workspace", None) else W.resolve_or_none()
-        return load(ws.root).now().date().isoformat() if ws is not None else dt.date.today().isoformat()
+        if ws is None:
+            return dt.date.today().isoformat()
+        from .internal_api import api_file
+        if api_file(ws).exists() and not path(ws.root).exists() and not copy_path(ws.root).exists():
+            raise ClockError("this load cannot see the workspace's clock, so it does not know what today is; "
+                             "restart the workspace (pa down, pa up)")
+        return load(ws.root).now().date().isoformat()
     except ClockError:
         raise                                                # a clock that cannot be read is never guessed around
     except Exception:                                        # noqa: BLE001  (no workspace: a bare run)
         return dt.date.today().isoformat()
+
+
+def copy_path(ws_root) -> Path:
+    """The clock as Airflow's container sees it: the container is given the workspace's own files one by
+    one, not its folder, and state/internal is the folder it reads what the service tells it from. (A
+    single file cannot be handed over: replacing it would leave the container with the old one.)"""
+    return Path(ws_root) / "state" / "internal" / FILE
+
+
+def share(ws_root) -> None:
+    """Write the clock where a load in Airflow reads it (at every start of the service and every change)."""
+    p = copy_path(ws_root)
+    text = yaml.safe_dump({k: v for k, v in load(ws_root).to_doc().items() if k != "now"}, sort_keys=False)
+    if p.is_file() and p.read_text() == text:
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, p)
 
 
 def path(ws_root) -> Path:
@@ -99,7 +124,8 @@ def parse_duration(text: str) -> dt.timedelta:
 
 def load(ws_root) -> Clock:
     try:
-        doc = yaml.safe_load(path(ws_root).read_text()) or {}
+        own = path(ws_root)
+        doc = yaml.safe_load((own if own.exists() else copy_path(ws_root)).read_text()) or {}
     except OSError:
         return Clock()
     if not isinstance(doc, dict) or doc.get("mode") != "replay" or not doc.get("as_of"):
@@ -116,6 +142,8 @@ def _write(ws_root, clock: Clock) -> Clock:
                                      "as_of": clock.as_of.isoformat() if clock.as_of else None,
                                      "set_at": clock.set_at}, sort_keys=False))
     os.replace(tmp, p)
+    if copy_path(ws_root).parent.is_dir():
+        share(ws_root)
     return clock
 
 

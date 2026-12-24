@@ -121,6 +121,8 @@ def ensure(ws, port: int | None = None) -> dict:
         tmp.write_text(json.dumps(new, indent=1))
         os.chmod(tmp, 0o600)
         os.replace(tmp, f)
+    from . import clock as CK
+    CK.share(ws.root)                                   # a load in Airflow counts from the same day
     return new
 
 

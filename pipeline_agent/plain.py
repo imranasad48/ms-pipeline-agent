@@ -496,6 +496,9 @@ TRIAGE_WORDS = (
                                              "reaches your table."),
     ("the counterfactual run does not pass", "Built without what was seen, the table does not pass its checks "
                                              "either, so the effect could not be judged this way."),
+    ("the whole table could not be compared", "On the file where this was seen the rows come out the same, but the whole table could not "
+                                              "be compared, so it is not said that your table is unaffected."),
+    ("the whole table differs", "With what was seen taken out the whole table would be different: what was seen reaches your table."),
     ("the destination differs", "Without what was seen the table would be different: what was seen reaches your table."),
     ("the findings select no rows", "No rows match what was seen, so there is nothing to set aside."),
     ("the rows set aside are not exactly", "The rule would not set aside exactly the rows that were seen, so it was "
@@ -507,6 +510,9 @@ TRIAGE_FALLBACK = "The system checked how far this reaches; the details are for 
 def triage_words(rec: dict) -> str:
     """One plain sentence for a triage record."""
     if (rec or {}).get("outcome") == "no_change":
+        if not (rec.get("whole_table") or {}).get("ok"):             # a record from before the whole table was compared
+            return ("On the file where this was seen the rows come out the same with and without it. The whole table was not "
+                    "compared, so this does not prove that your table is unaffected.")
         return "Your table is exactly the same with and without what was seen: it does not reach your table."
     why = str((rec or {}).get("why") or "")
     return next((said for start, said in TRIAGE_WORDS if why.startswith(start)), TRIAGE_FALLBACK)
