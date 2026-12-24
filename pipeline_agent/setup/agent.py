@@ -55,8 +55,11 @@ HARD RULES
   values. Never state anything about the data that the profile or the files do not show. Never
   invent a figure, a value, a column or a file.
 - You choose only among what the profile found. An identifying column set must be one of the
-  source's "keys" in facts.json, or contain one of them (with other columns of the source). A link must be one of the source's "links" in facts.json. A column
-  must be one of the source's columns, spelled exactly as in facts.json.
+  source's "keys" in facts.json, or contain one of them (with other columns of the source); only a
+  person's correction may name another. A link must be one of the source's "links" in facts.json.
+  A column must be one of the source's columns, spelled exactly as in facts.json.
+- Every figure you write is checked against what was counted, and a sentence whose figure does not
+  equal the thing it counts is not shown. Count before you write, and prefer no figure at all.
 - Words are for a person who knows the business and no data engineering: short, plain, concrete.
   No jargon (no "schema", "primary key", "foreign key", "dimension", "fact table", "ETL",
   "pipeline", "incremental"). A name is 1 to 4 words, in the business's own terms where the
@@ -77,7 +80,9 @@ For EVERY source in context/facts.json write, under "sources" keyed by the sourc
   "row"      "One row is ..." (what a single record stands for)
   "key"      the list of columns that identifies a row: one of that source's "keys" in
              facts.json (or that key with further columns of the source, when the business
-             identifies a record that way), or [] when nothing identifies a row
+             identifies a record that way), or [] when nothing identifies a row. A key that
+             holds a measured quantity (an amount, a weight, a count) is unique by coincidence:
+             take one without, if there is one
   "links"    the links that are real relationships of the business, each copied from that source's
              "links" in facts.json as {"column", "to", "to_column"} (leave out the ones that are a
              coincidence of values)
@@ -85,8 +90,14 @@ For EVERY source in context/facts.json write, under "sources" keyed by the sourc
 Also "reply": one or two plain sentences to the person saying what you looked at and anything they
 should check. If context/task.json has a "correction", the person corrected what is in
 context/current.json: change exactly what they asked (for the source named, or for all if none is
-named), keep everything else as it is in current.json, and let "reply" say in one sentence what
-you changed, or why the data does not allow it.
+named), keep everything else as it is in current.json. Then also give, at the top of the answer:
+  "identifier"  "named" when the person says which columns identify a row, "rejected" when they only
+                say that the present ones do not, "not mentioned" otherwise
+When it is "named", put EXACTLY the columns the person means into that source's "key", also when
+the data seems to contradict them: the system counts the rows itself and asks the person about the
+ones that contradict it. When it is "rejected", put []. Do not argue about the identifier in
+"reply". Let "reply" say in one sentence what else you changed, or, for anything you did not
+change, why the data does not allow it.
 
 out/answer.json: {"reply": "...", "sources": {"<key>": {"name": ..., "meaning": ..., "row": ...,
 "key": [...], "links": [...], "columns": {"<column>": {"name": ..., "meaning": ...}}}}}
@@ -302,18 +313,22 @@ def plain_name(ident: str) -> str:
 
 def default_understanding(source: dict) -> dict:
     """What is said of a source when no agent has said anything: its id as words, the first key
-    the profile found, every link the profile found."""
+    the profile found (one without a quantity first), every link the profile found."""
+    from .identity import first_key
     f = source.get("facts") or {}
     return {"name": plain_name(source.get("id") or source["key"]), "meaning": "", "row": "",
-            "key": list((f.get("keys") or [[]])[0]) if f.get("keys") else [],
+            "key": first_key(f),
             "links": [{k: ln[k] for k in ("column", "to", "to_column")} for ln in f.get("links") or []],
             "columns": {}}
 
 
-def check_understanding(answer: dict, sources: dict, previous: dict | None = None) -> tuple[dict, list]:
+def check_understanding(answer: dict, sources: dict, previous: dict | None = None,
+                        correction: dict | None = None) -> tuple[dict, list]:
     """(what holds, what was dropped and why) for an ``understand`` answer. ``sources``: {key: the
     surveyed source with its facts}; ``previous``: {key: understanding} kept where the answer says
-    nothing usable."""
+    nothing usable. ``correction`` ({"source", "text"}): the answer to a person's correction: only
+    the source they corrected may change, and an identifier the person named that the profile did
+    not find is returned under "wanted" for the caller to measure (flow.py)."""
     out, dropped = {}, []
     given = answer.get("sources") if isinstance(answer.get("sources"), dict) else {}
     for k in given:
@@ -323,6 +338,9 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
         f = src.get("facts") or {}
         base = dict((previous or {}).get(key) or default_understanding(src))
         a = given.get(key)
+        if correction and correction.get("source") not in (None, key):
+            out[key] = base                              # the person said nothing about this one
+            continue
         if not isinstance(a, dict):
             if key not in (previous or {}):
                 dropped.append(f"{key}: the answer says nothing about it; shown by its id")
@@ -341,6 +359,9 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
                     and any(set(c) <= set(key_cols) for c in f.get("keys") or []):
                 u["key"] = key_cols                      # a key the profile found, or one with more of the source's columns
             else:
+                if correction and key_cols and len(set(key_cols)) == len(key_cols) <= 8 \
+                        and set(key_cols) <= {c["name"] for c in f.get("columns") or []}:
+                    u["wanted"] = key_cols
                 dropped.append(f"{key}: {a.get('key')!r} does not identify a row in the data (the profile found: "
                                f"{f.get('keys') or 'no key'})")
         if "links" in a and isinstance(a.get("links"), list):

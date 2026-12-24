@@ -83,6 +83,24 @@ def fresh(tables: list) -> dict:
             "names": None, "applied": [], "finish": {"status": "waiting", "said": ""}}
 
 
+def _identifier(source: dict) -> str:
+    """What the builder is told identifies a row of a source: only what is settled (identity.py)."""
+    from .identity import settled
+    st = settled(source)
+
+    def cols(c):
+        return ", ".join(f"`{x}`" for x in c)
+    if st["key"]:
+        return f"A row is identified by {cols(st['key'])}. "
+    if st["together"] and st["repeats"] == "report":
+        return (f"A row should be identified by {cols(st['together'])}; the person says that rows which share them are "
+                "mistakes: declare that set `unique` (a repeat is then reported to them) and keep every row. ")
+    if st["together"]:
+        return (f"Rows that share {cols(st['together'])} are separate records: nothing identifies a row by itself. Keep "
+                "every row, and declare no `unique` set and no duplicate check on those columns. ")
+    return "Nothing identifies a row by itself: declare no `unique` set, and keep every row. "
+
+
 def request_text(table: dict, doc: dict) -> str:
     """What the generation agent is asked for one table: composed from what the person confirmed,
     always the same text for the same confirmations."""
@@ -102,8 +120,7 @@ def request_text(table: dict, doc: dict) -> str:
                           for ln in u.get("links") or [] if ln["to"] in doc["sources"])
         lines.append(f"- catalog source `{key}`: declare it with the source id `{s['id']}` unless it is declared already "
                      f"(then reference that declaration). {u.get('name', '')}: {u.get('meaning', '')} {u.get('row', '')} "
-                     + (f"A row is identified by {', '.join('`' + c + '`' for c in u['key'])}. " if u.get("key") else
-                        "Nothing identifies a row by itself. ")
+                     + _identifier(s)
                      + (f"Links: {links}." if links else ""))
     late = (doc.get("decisions") or {}).get("late") or {}
     lines += ["", "The person decides in the workspace's settings when a file counts as late: do not declare "

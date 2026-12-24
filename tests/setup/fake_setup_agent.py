@@ -43,6 +43,7 @@ def understand(task, facts, current, script):
     c = task.get("correction")
     if c:
         text = c["text"]
+        rejected = False
         targets = [c["source"]] if c.get("source") else list(out)
         for key in targets:
             u = out[key]
@@ -55,9 +56,15 @@ def understand(task, facts, current, script):
             m = re.search(r"identified by\s+([^.;]+)", text, re.I)
             if m:
                 u["key"] = [x.strip() for x in re.split(r"\s+and\s+|,", m.group(1)) if x.strip()]
+            if re.search(r"does not identify", text, re.I):
+                u["key"], rejected = [], True
             if re.search(r"no link|not linked", text, re.I):
                 u["links"] = []
         reply = "I changed it as you said."
+        if script.get("declines"):                        # an agent that changes nothing and says why
+            return {"reply": script["declines"], "sources": json.loads(json.dumps(current)), "identifier": script.get("identifier", "")}
+        if rejected:
+            return {"reply": reply, "sources": out, "identifier": "rejected"}
     return {"reply": reply, "sources": out}
 
 

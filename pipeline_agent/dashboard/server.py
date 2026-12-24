@@ -547,6 +547,12 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         flow.describe(text)
                 elif action == "correct":
                     flow.correct(f("key"), f("text"))
+                elif action == "repeats":
+                    flow.answer_repeats(f("key"), f("answer"))
+                elif action == "identifier":
+                    flow.keep_identifier(f("key"))
+                elif action == "undo":
+                    flow.undo(f("key"))
                 elif action == "confirm":
                     flow.confirm_explain()
                 elif action == "go":

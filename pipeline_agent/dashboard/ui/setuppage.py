@@ -17,7 +17,9 @@ from __future__ import annotations
 from html import escape as e
 from pathlib import Path
 
+from ...setup import changes as CH
 from ...setup import decisions as D
+from ...setup import identity as ID
 from ...setup import session as S
 from ...setup import survey as SV
 from . import frame as U
@@ -70,8 +72,14 @@ def understood_line(src: dict, sources: dict) -> str:
     arrives = str(f.get("arrives") or "")
     parts = [u.get("row") or "", "" if not arrives else (arrives[:1].upper() + arrives[1:] + ".") if f.get("cadence") == "static"
              else f"Arrives {arrives}."]
+    asked = u.get("asked") or {}
     if u.get("key"):
         parts.append("A row is identified by " + " and ".join(col_name(src, c) for c in u["key"]) + ".")
+    elif asked.get("answer") == "report":
+        parts.append(f"A row is identified by {ID.in_words(asked['columns'], lambda c: col_name(src, c))}; rows that share them "
+                     "are mistakes, reported to you.")
+    elif asked and not asked.get("answer"):
+        parts.append("What identifies a row is not settled yet.")
     elif f:
         parts.append("Nothing identifies a row by itself.")
     for ln in u.get("links") or []:
@@ -185,6 +193,34 @@ def _viz_card() -> str:
                   "</div></div>", lead="Where your dashboards are shown.", size="small", hid="setup-viz")
 
 
+def _changed_line(key: str, s: dict, busy: bool) -> str:
+    """"Changed: … (was …)" after a correction, with Undo."""
+    ch = s.get("changed") or {}
+    if not ch.get("lines"):
+        return ""
+    return (f'<div class="line"><span class="info">Changed. {e(CH.told(ch["lines"]))}</span>'
+            + ("" if busy else _post("undo", "Undo", {"key": key})) + "</div>")
+
+
+def _doubts(key: str, s: dict, busy: bool) -> str:
+    """What the person should look at on this source: the question, the rows it is about, the answers."""
+    out = ""
+    u = s.get("understanding") or {}
+    for d in ID.doubts(s, lambda c: CH.col(u, c)):
+        rows, buttons = "", ""
+        if d["kind"] == "repeats":
+            for ex in u["asked"].get("examples") or []:
+                rows += (f'<p class="sm-note">{e(", ".join(ex["files"]))}</p>'
+                         + _rows({"columns": ex["columns"], "rows": ex["rows"]}, s))
+            buttons = (_post("repeats", "Separate records: keep every one", {"key": key, "answer": "keep"})
+                       + _post("repeats", "Mistakes: report them to me", {"key": key, "answer": "report"}))
+        elif d["kind"] == "quantity":
+            buttons = _post("identifier", "Yes, it identifies a row", {"key": key})
+        out += (f'<div class="says"><span class="warn">{e(d["text"])}</span></div>{rows}'
+                + (f'<div class="line">{buttons}</div>' if buttons and not busy else ""))
+    return out
+
+
 def _understood_card(doc: dict, eng: bool, busy: bool) -> str:
     sources = doc["sources"]
     rows = ""
@@ -215,7 +251,8 @@ def _understood_card(doc: dict, eng: bool, busy: bool) -> str:
             f' &middot; keys found <code>{e(str(f.get("keys") or []))}</code></p>', eng)
         rows += (f'<div class="und"><div class="text"><b>{e(u["name"])}</b>'
                  f'<div class="says">{e(u.get("meaning") or "")}</div>'
-                 f'<div class="says">{e(understood_line(s, sources))}</div>{cols}{engineer}</div>{correct}</div>')
+                 f'<div class="says">{e(understood_line(s, sources))}</div>'
+                 f'{_changed_line(key, s, busy)}{_doubts(key, s, busy)}{cols}{engineer}</div>{correct}</div>')
     if not rows:
         return ""
     dropped = (doc.get("dropped") or {}).get("understand") or []

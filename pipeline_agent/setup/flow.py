@@ -31,7 +31,10 @@ import yaml
 from .. import workspace as W
 from ..healing.proposals import decision_record
 from . import agent as A
+from . import changes as CH
 from . import decisions as D
+from . import figures as FG
+from . import identity as ID
 from . import session as S
 from . import survey as SV
 
@@ -69,12 +72,6 @@ def set_keys(root, changes: dict) -> None:
             cfg[k] = v
     head = "".join(ln + "\n" for ln in text.splitlines() if ln.startswith("#"))
     W.write_settings(root, head + yaml.safe_dump(cfg, sort_keys=False))
-
-
-def grounded(reply: str, corpus: str) -> bool:
-    """Does every figure in the agent's reply appear in what was measured? A reply that states a
-    number the profile does not hold is not shown."""
-    return all(n in corpus for n in re.findall(r"\d[\d,.]*\d|\d", reply) if len(n.replace(",", "").replace(".", "")) >= 2)
 
 
 class Setup:
@@ -143,7 +140,7 @@ class Setup:
         with self.session.change() as doc:
             old = doc.get("sources") or {}
             doc["sources"] = {s["key"]: {**s, **{k: v for k, v in (old.get(s["key"]) or {}).items()
-                                                 if k in ("facts", "understanding", "sample")}} for s in found["sources"]}
+                                                 if k in ("facts", "understanding", "sample", "changed")}} for s in found["sources"]}
             doc["unreadable"], doc["covered"] = found["unreadable"], [c["key"] for c in found["covered"]]
             doc["data"] = {**(doc.get("data") or {}), "path": str(ws.data_root), "surveyed_at": S.now()}
         return found
@@ -299,32 +296,181 @@ class Setup:
         res = A.run(self.agent, "understand", ctx)
         previous = {k: s["understanding"] for k, s in doc["sources"].items() if s.get("understanding")}
         srcs = {k: s for k, s in self.doc()["sources"].items()}
-        checked, dropped = A.check_understanding(res["answer"] or {}, srcs, previous)
-        reply = A._one_line((res["answer"] or {}).get("reply"), REPLY_MAX) if res["ok"] else ""
-        if reply and not grounded(reply, text + (doc.get("description") or "")):
-            dropped.append("the reply stated a figure the profile does not hold; it is not shown")
-            reply = ""
+        about = (correction or {}).get("source")
+        checked, dropped = A.check_understanding(res["answer"] or {}, srcs, previous, correction)
+        measured = []
+        if correction and res["ok"]:
+            measured = self._identifiers(correction, res["answer"] or {}, srcs, previous, checked)
+        reply, left = "", []
+        if res["ok"]:
+            known = FG.Counts({k: {**s, "understanding": checked.get(k) or {}} for k, s in srcs.items()}, about=about,
+                              measured=measured, said=(doc.get("description") or "") + " " + (correction or {}).get("text", ""),
+                              corpus=text)
+            reply, left = FG.checked(A._one_line((res["answer"] or {}).get("reply"), REPLY_MAX), known)
+            dropped += [f"left out of the reply, a figure in it is not what was counted: {x}" for x in left]
+        names = {k: u["name"] for k, u in checked.items()}
+        changed = {k: CH.between(previous[k], u, names) for k, u in checked.items() if k in previous}
+        changed = {k: v for k, v in changed.items() if v}
         with self.session.change() as d:
             for k, u in checked.items():
                 d["sources"][k]["understanding"] = u
+                if changed.get(k):
+                    self._mark(d, k, previous[k], changed[k])
             d["understood_at"] = S.now()
-            d["confirmed"].pop("explain", None)
-            d["plan"] = {}
+            if not correction or changed:
+                d["confirmed"].pop("explain", None)
+                d["plan"] = {}
             d.setdefault("dropped", {})["understand"] = dropped
             d["last_agent"] = {"task": "understand", "dir": res["dir"], "ok": res["ok"], "error": res["error"],
                                "seconds": round(res["seconds"], 1)}
         if not res["ok"]:
-            self.session.say("system", "I could not put what I read into words this time ("
-                             + (res["error"] if "too long" in res["error"] or "stopped" in res["error"]
-                                else "the part that writes the words did not finish")
-                             + "). On the right is what the files themselves show. You can correct each line, or send "
-                               "your description again.")
+            why = (res["error"] if "too long" in res["error"] or "stopped" in res["error"]
+                   else "the part that writes the words did not finish")
+            self.session.say("system", (f"Nothing was changed: I could not work through your correction this time ({why}). "
+                                        "Please send it again.") if correction else
+                             f"I could not put what I read into words this time ({why}). On the right is what the files "
+                             "themselves show. You can correct each line, or send your description again.")
             return ""
         n = len(checked)
-        self.session.say("system", reply or (f"Thank you. I read {'the source' if n == 1 else f'all {n} sources'}. On the right is what I understood. "
-                                             "Correct anything that is wrong." if not correction else
-                                             "I changed it. Check the line on the right."))
+        if correction:
+            self.session.say("system", self._outcome(about, changed, checked, measured, reply, left))
+        else:
+            self.session.say("system", reply or (f"Thank you. I read {'the source' if n == 1 else f'all {n} sources'}. On the "
+                                                 "right is what I understood. Correct anything that is wrong."))
         return ""
+
+    @staticmethod
+    def _mark(doc: dict, key: str, before: dict, changes: list) -> None:
+        """Keep what a source's line said before its last change, for "Changed: … (was …)" and Undo."""
+        doc["sources"][key]["changed"] = {"was": before, "lines": changes, "at": S.now()}
+
+    def _identifiers(self, correction: dict, answer: dict, srcs: dict, previous: dict, checked: dict) -> list:
+        """What the person says identifies a row, measured on every row of the source. Changes
+        ``checked`` and returns the measurements. An identifier they rejected is never kept; one the
+        data contradicts is asked about, with the rows."""
+        said = str(answer.get("identifier") or "").strip().lower()
+        measured = []
+        for k, u in checked.items():
+            if k not in previous or correction.get("source") not in (None, k):
+                continue
+            before, wanted = previous[k], u.pop("wanted", None)
+            columns = wanted or list(u.get("key") or [])
+            unchanged = columns == list(before.get("key") or []) and not wanted
+            told = said
+            if told not in ("named", "rejected", "not mentioned") and unchanged and correction.get("source") \
+                    and re.search(r"\b(not|never|wrong|isn't|doesn't|don't)\b.{0,60}\b(identif|unique)", correction.get("text") or "", re.I | re.S):
+                told = "rejected"
+            if told == "named" and correction.get("source"):
+                raw = ((answer.get("sources") or {}).get(k) or {}).get("key")
+                if raw != columns or (unchanged and not all(ID.mentioned(c, CH.col(before, c), correction["text"]) for c in columns)):
+                    told = "rejected"                    # what they named is not what came back: ask, never keep the old one
+            if told == "not mentioned" or (unchanged and told != "rejected" and not (told == "named" and correction.get("source"))):
+                for f in ("key", "asked", "key_confirmed", "repeats"):       # nothing was said about it: as it was
+                    u.pop(f, None)
+                    if f in before:
+                        u[f] = before[f]
+                continue
+            for f in ("asked", "key_confirmed", "repeats"):
+                u.pop(f, None)
+            if told == "rejected":
+                if correction.get("source") or not unchanged:
+                    u["key"], u["asked"] = [], {"columns": []}
+                continue
+            if not columns:
+                u["key"] = []
+                continue
+            m = ID.measure(self.ws.data_root, srcs[k], columns, self.ws.restricted_files)
+            measured.append(m)
+            if m["error"]:                               # not measured: nothing is claimed, and nothing kept that was rejected
+                u["key"], u["asked"] = [], {"columns": []}
+            elif m["shared"]:
+                u["key"], u["asked"] = [], m
+            else:
+                u["key"], u["key_confirmed"] = columns, True      # the person's own words, and the data agrees
+        return measured
+
+    def _outcome(self, about, changed: dict, now: dict, measured: list, reply: str, left: list) -> str:
+        """What a correction did, from what is really different now; then what is still asked."""
+        parts = [f"Changed for {now[k]['name']}. {CH.told(v)}." for k, v in changed.items()]
+        asked = [k for k, u in now.items() if (u.get("asked") or {}) and not u["asked"].get("answer")
+                 and (k in changed or k == about)]
+        if not changed:
+            parts.append(f"Nothing was changed for {now[about]['name']}." if about in now else
+                         "Nothing was changed on the right.")
+            why = reply or (f"The reason I was given, whose figures I could not confirm: “{' '.join(left)}”" if left else "")
+            if not asked:
+                parts.append(why or "I found nothing in your words that the lines on the right do not say already. Say it in "
+                                    "other words if something is still wrong.")
+        elif reply and not asked:
+            parts.append(reply)
+        for k in asked:
+            u = now[k]
+            a = u["asked"]
+            if a.get("columns"):
+                parts.append(f"You said {ID.in_words(a['columns'], lambda c: CH.col(u, c))} identifies a row of {u['name']}. "
+                             + ID.finding(a, lambda c: CH.col(u, c))
+                             + " Those rows are shown beside it: tell me what they are. Until then I build on no identifier "
+                               "there, and every row is kept.")
+            else:
+                parts.append(f"Which columns identify a row of {u['name']}? Until you say so I build on no identifier there, and "
+                             "every row is kept.")
+        return " ".join(parts)
+
+    def _settle(self, key: str, what: str, fn) -> None:
+        """One answer about a source's identifier, given with a button: said, recorded, shown."""
+        self._need_free()
+        doc = self.doc()
+        s = doc.get("sources", {}).get(key) or {}
+        if not s.get("understanding"):
+            raise Refused("There is no such source.")
+        import copy
+        before, u = s["understanding"], copy.deepcopy(s["understanding"])
+        fn(u)
+        names = {k: (x.get("understanding") or {}).get("name") for k, x in doc["sources"].items()}
+        lines = CH.between(before, u, names)
+        self.note("Explain", f"{what} ({before['name']})", CH.told(lines))
+        with self.session.change() as d:
+            d["sources"][key]["understanding"] = u
+            if lines:
+                self._mark(d, key, before, lines)
+            d["confirmed"].pop("explain", None)
+            d["plan"] = {}
+        self.session.say("system", f"{what} for {u['name']}." + (f" {CH.told(lines)}." if lines else ""))
+
+    def answer_repeats(self, key: str, answer: str) -> None:
+        """What the rows are that share the identifier the person named: "keep" (separate records)
+        or "report" (mistakes)."""
+        if answer not in ("keep", "report"):
+            raise Refused("Say what these rows are: separate records, or mistakes.")
+
+        def fn(u):
+            if not (u.get("asked") or {}).get("columns"):
+                raise Refused("There is nothing to answer there any more.")
+            u["asked"] = {**u["asked"], "answer": answer}
+        self._settle(key, "You said these rows are " + ("separate records" if answer == "keep" else "mistakes"), fn)
+
+    def keep_identifier(self, key: str) -> None:
+        """The person says an identifier that holds a quantity does identify a row."""
+        def fn(u):
+            if not u.get("key"):
+                raise Refused("There is no identifier to confirm there.")
+            u["key_confirmed"] = True
+        self._settle(key, "You confirmed what identifies a row", fn)
+
+    def undo(self, key: str) -> None:
+        """Take the last change of a source's line back."""
+        self._need_free()
+        s = self.doc().get("sources", {}).get(key) or {}
+        if not s.get("changed"):
+            raise Refused("There is no change to undo there.")
+        before = s["changed"]["was"]
+        self.note("Explain", f"Undid the last change of {s['understanding']['name']}", CH.told(s["changed"]["lines"]))
+        with self.session.change() as d:
+            d["sources"][key]["understanding"] = before
+            d["sources"][key].pop("changed", None)
+            d["confirmed"].pop("explain", None)
+            d["plan"] = {}
+        self.session.say("system", f"Undone. {before['name']} reads as it did before that change.")
 
     def describe(self, text: str) -> None:
         """The person's own words about the business (the first time: the data is profiled and read
@@ -388,7 +534,11 @@ class Setup:
         text = (S.folder(self.ws) / "profile.md").read_text()
         with self.session.change() as d:
             d["agent_sessions"] = int(d.get("agent_sessions") or 0) + 1
-        res = A.run(self.agent, "plan", self._context(text, doc))
+        ctx = self._context(text, doc)
+        for k, u in ctx["current.json"].items():          # only an identifier that is settled is built on
+            ctx["current.json"][k] = {**{x: v for x, v in u.items() if x not in ("asked", "key_confirmed", "repeats")},
+                                      "key": ID.settled(doc["sources"][k])["key"]}
+        res = A.run(self.agent, "plan", ctx)
         taken = existing_pipeline_ids(GenConfig.from_workspace(self.ws))
         from ..runtime.storage import open_storage
         try:
@@ -400,8 +550,9 @@ class Setup:
         samples = {k: s.get("sample") or SV.sample(self.ws.data_root, s, self.ws.restricted_files)
                    for k, s in doc["sources"].items()}
         reply = A._one_line((res["answer"] or {}).get("reply"), REPLY_MAX) if res["ok"] else ""
-        if reply and not grounded(reply, text + (doc.get("description") or "")):
-            reply = ""
+        reply, left = FG.checked(reply, FG.Counts(doc["sources"], tables=len(plan["tables"]), said=doc.get("description") or "",
+                                                  corpus=text))
+        dropped += [f"left out of the reply, a figure in it is not what was counted: {x}" for x in left]
         with self.session.change() as d:
             d["plan"] = {**plan, "samples": samples, "planned_at": S.now(), "ok": bool(res["ok"] and plan["tables"]),
                          "error": res["error"]}

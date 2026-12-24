@@ -144,8 +144,11 @@ def test_a_correction_of_what_was_understood_changes_what_is_built(fresh):
     text = plain(s.post("/setup/correct", key=RIDES, text="Call it Trip book. One row is one paid trip. "
                                                            "It is identified by bike_ref and dock_from."))
     assert "Trip book" in text and "One row is one paid trip." in text
-    # the key the person named is not one the data supports: said in the engineer view, not taken
-    assert s.doc()["sources"][RIDES]["understanding"]["key"] == ["ride_ref"]
+    # the key the person named is not one the data supports: neither it nor the one they rejected is
+    # taken; the rows that contradict it are shown and the person is asked what they are (brief X6)
+    u = s.doc()["sources"][RIDES]["understanding"]
+    assert u["key"] == [] and u["asked"]["columns"] == ["bike_ref", "dock_from"] and u["asked"]["shared"] > 0
+    assert "What are they?" in text and "Separate records: keep every one" in text
     assert "does not identify a row in the data" in s.get("/setup", eng=True)
     # a key the data supports together with another column of the source is taken as the person says it
     s.post("/setup/correct", key=RIDES, text="It is identified by ride_ref and bike_ref.")
