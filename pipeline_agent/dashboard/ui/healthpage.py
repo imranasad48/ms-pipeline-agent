@@ -85,7 +85,8 @@ def ingestion(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     bad_range = t[HD.LATE] + t[HD.MISSING] + t[HD.INCOMPLETE]
     show = (query.get("state") or [""])[0] if isinstance(query.get("state"), list) else (query.get("state") or "")
     here = "/health/ingestion"
-    tiles = K.tiles(K.tile("Files expected today", h["expected"], "every source", "", K.url(here, query, state=None, offset=None),
+    tiles = K.tiles(K.tile("Files expected today", h["expected"],
+                           f"{h['arriving']} still to come" if h["arriving"] else "every source", "", K.url(here, query, state=None, offset=None),
                            not show),
                     K.tile("Arrived on time", h["on_time"], "", "ok" if h["expected"] and h["on_time"] == h["expected"] else "",
                            K.url(here, query, state="ontime", offset=None), show == "ontime"),

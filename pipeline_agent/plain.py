@@ -148,6 +148,10 @@ def seen(inc: dict, names=None) -> str:
         col = column_label(inc, col, names) if col and "->" not in col else col   # "a->b.c" points to, not a rename
     text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")
     text = text.replace("{col}", col or "a column")
+    if k == "duplicates.key" and isinstance(obs.get("rows_that_differ"), int) and obs["rows_that_differ"]:
+        d = obs["rows_that_differ"]
+        text += (" 1 of them differs from the other in another column, so it is" if d == 1 else
+                 f" {d:,} of them differ in other columns, so they are") + " not a copy: every row is kept until you say what they are."
     n = next((obs[x] for x in ("failing_rows", "rows_affected", "count", "affected_rows", "n_bad", "bad_rows")
               if isinstance(obs.get(x), int)), None)
     return text + ((" 1 row is affected." if n == 1 else f" {n:,} rows are affected.") if n else "")
@@ -361,8 +365,12 @@ def handled(inc: dict) -> tuple[str, str]:
     if res == "no_change_needed" and inc.get("proposal_id"):
         return ("The system examined it and found nothing to change: the pipeline passes every one of its checks on "
                 "this data.", "The data was loaded as delivered.")
-    if res == "no_change_needed":
+    if res == "no_change_needed" and "from all the files" not in reason:       # a record from before the whole table was compared
         return ("The system loaded this data twice in a sandbox, as delivered and with the deviation taken out, and "
+                "the rows of that file came out the same. The rest of the table was not compared.",
+                "The data was loaded as delivered.")
+    if res == "no_change_needed":
+        return ("The system loaded all the files twice in a sandbox, as delivered and with the deviation taken out, and "
                 "both gave exactly the same table. So nothing needed to change.",
                 "The loaded table is exactly what it would have been without the deviation.")
     if res == "recorded":

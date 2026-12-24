@@ -43,6 +43,10 @@ A chart:
  "filters": [{"column", "op", "value"}] (optional, at most 5),
  "kind": "number" (not grouped) | "line" (grouped by time) | "bars" (grouped) | "table" (grouped)}
 "op" is one of: = != > >= < <= "is empty" "is not empty".
+A value compared with a time column is a day, "YYYY-MM-DD", or "today", "today-7", "today+30" (days).
+"today" is this workspace's own day (`tables` gives it; it is not the date you know) and is worked out
+each time the chart is read. For expired, overdue, due soon, the last 30 days and the like ALWAYS use
+it: a chart with today's date written as a fixed date is refused.
 
 GOOD DASHBOARDS
 - Start with one to three single numbers that answer the question at a glance, then a line over time,

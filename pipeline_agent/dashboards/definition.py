@@ -19,6 +19,10 @@ SQL (runtime/storage/charts.py turns it into one SELECT):
      "filters": [{"column", "op", "value"}],        optional; op is one of charts.OPS
      "kind": number | line | bars | table}
 
+A value compared with a time column is a day ("2026-10-01"), or "today", "today-7", "today+30": the
+workspace's day at the moment the chart is read (charts.day_value). ``fixed_days`` refuses, in a new
+draft, today's date written as a fixed one: it would be wrong tomorrow.
+
 A column of a joined table is written "<table>.<column>". AI decides WHAT a chart shows; it never
 writes the query (charts.py does), never decides whether a chart may be shown (checks.py does).
 """
@@ -30,7 +34,7 @@ import re
 import uuid
 from pathlib import Path
 
-from ..runtime.storage.charts import GRAINS, MEASURES, OPS, TOP_LIMIT
+from ..runtime.storage.charts import GRAINS, MEASURES, OPS, TOP_LIMIT, day_value
 
 MAX_CHARTS = 10
 KINDS = ("number", "line", "bars", "table")
@@ -160,6 +164,19 @@ def chart_errors(chart: dict, catalog: dict) -> list:
                 out.append(f"the filter compares the number column {f.get('column')!r} with {f.get('value')!r}")
     if len(chart.get("filters") or []) > 5:
         out.append("a chart has at most 5 filters")
+    return out
+
+
+def fixed_days(chart: dict, catalog: dict) -> list:
+    """The conditions of a chart that name the present day as a fixed date (the workspace's day, or
+    the day this computer shows): in plain words, what to write instead."""
+    now = {str(catalog.get("today") or ""), dt.date.today().isoformat()}
+    out = []
+    for c in list(chart.get("filters") or []) + [(chart.get("measure") or {}).get("where") or {}]:
+        if isinstance(c, dict) and str(c.get("value") or "")[:10] in now and _cols_of(chart, catalog).get(
+                str(c.get("column") or ""), {}).get("kind") == "time":
+            out.append(f"the condition on {c.get('column')!r} names {c['value']} as if it were a fixed date; write \"today\" "
+                       "(or \"today-7\", \"today+30\"), which is the workspace's day each time the chart is read")
     return out
 
 

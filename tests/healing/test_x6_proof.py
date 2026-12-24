@@ -346,3 +346,19 @@ def test_only_an_exact_copy_is_a_repeat():
     rule = {"rule": "repeat", "key": ["k"]}
     assert RR.counterfactual(rule, rows[:2], ["k", "v"])[0] == rows[:1]
     assert RR.counterfactual(rule, rows, ["k", "v"]) is None and RR.differing(rule, rows) == [2]
+
+
+def test_a_record_that_only_compared_one_file_does_not_claim_the_whole_table():
+    from pipeline_agent import plain as PL
+    old = PL.handled({"resolution": "no_change_needed", "reason": "builds the same 70 row(s) of t with and without it"})
+    new = PL.handled({"resolution": "no_change_needed", "reason": "builds the same 70 row(s) of t from all the files with "
+                                                                  "and without the deviation"})
+    assert "exactly what it would have been" not in old[1] and "was not compared" in old[0]
+    assert "exactly what it would have been" in new[1]
+
+
+def test_rows_that_share_a_key_and_differ_are_not_called_copies():
+    from pipeline_agent import plain as PL
+    inc = {"check_id": "duplicates.key:batch_no", "source_id": "s", "period": "2026-W41",
+           "observed_json": __import__("json").dumps({"duplicate_keys": 1, "rows_that_differ": 1})}
+    assert "not a copy" in PL.seen(inc) and "every row is kept" in PL.seen(inc)

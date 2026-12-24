@@ -104,6 +104,12 @@ def parse_time(ts) -> dt.datetime | None:
     return t
 
 
+class RealTime(dt.datetime):
+    """The real clock's now, in a workspace that replays past data. "Today" there is the day its own
+    clock stands at (clock.py), so a time of the real world (a load, a decision, a check) is never
+    said with "today" or "yesterday": ``when``, ``day_word`` and the frame's kin write its date."""
+
+
 def ago(ts, now: dt.datetime) -> str:
     """"4 minutes ago", "6 hours ago", "2 days ago"."""
     t = parse_time(ts)
@@ -119,9 +125,9 @@ def ago(ts, now: dt.datetime) -> str:
     return count(round(s / 86400), "day") + " ago"
 
 
-def day_word(d: dt.date, today: dt.date) -> str:
-    """"Today", "Yesterday", else the date written out."""
-    n = (today - d).days
+def day_word(d: dt.date, today: dt.date, real: bool = False) -> str:
+    """"Today", "Yesterday", else the date written out (always, with ``real``: see RealTime)."""
+    n = 99 if real else (today - d).days
     return "Today" if n == 0 else "Yesterday" if n == 1 else d.strftime("%A, %d %B %Y").replace(" 0", " ")
 
 
@@ -130,7 +136,7 @@ def when(ts, now: dt.datetime) -> str:
     t = parse_time(ts)
     if t is None:
         return ""
-    n = (now.date() - t.date()).days
+    n = 99 if isinstance(now, RealTime) else (now.date() - t.date()).days
     day = "Today" if n == 0 else "Yesterday" if n == 1 else t.strftime("%d %B").lstrip("0")
     return f"{day}, {t:%H:%M}"
 

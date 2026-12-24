@@ -848,7 +848,8 @@ class Lifecycle:
         """Close an incident as "no change needed": resolved, informational, no alert. The same
         evidence never reopens it; changed evidence is a new occurrence and is triaged again."""
         how = ("the agent found nothing to change and the unpatched pipeline passes every check"
-               if proposal_id else "triage: the unpatched pipeline builds the same table with and without the deviation")
+               if proposal_id else "triage: the unpatched pipeline builds the same table from all the files with and "
+                                   "without the deviation")
         self.store.transition(inc["incident_id"], S.RESOLVED, f"no change needed ({how})", severity="info",
                               resolution=S.NO_CHANGE, accepted_fingerprint=inc["fingerprint"], needs_human=0,
                               proposal_id=proposal_id)

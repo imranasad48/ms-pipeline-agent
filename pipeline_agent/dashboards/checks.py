@@ -93,8 +93,9 @@ def reconcile(chart: dict, total_row: list, base_row: list, groups: list | None)
 
 
 def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_bytes: int = MAX_SCAN_BYTES,
-        label: str = "dashboards") -> dict:
-    """Every check, in order; the chart's rows when they all pass."""
+        label: str = "dashboards", drafting: bool = False) -> dict:
+    """Every check, in order; the chart's rows when they all pass. ``drafting``: a chart being drawn
+    up now (it may not write today's date as a fixed one)."""
     out = {"passed": False, "checks": [], "columns": [], "rows": [], "sql": "", "params": [], "tables": [],
            "bytes_scanned": 0, "bytes_billed": 0, "reason": "", "seconds": 0.0}
     started = time.monotonic()
@@ -105,7 +106,7 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
             out["reason"] = detail or SAID[cid]
         return ok
 
-    errs = D.chart_errors(chart, catalog)
+    errs = D.chart_errors(chart, catalog) or (D.fixed_days(chart, catalog) if drafting else [])
     q = None
     if not errs:
         try:
@@ -168,7 +169,7 @@ def try_dashboard(doc: dict, catalog: dict, live, label: str = "dashboards") -> 
     for i, ch in enumerate(doc.get("charts") or []):
         ch = dict(ch)
         ch.setdefault("id", f"c{i + 1}")
-        r = run(ch, catalog, live, label=label)
+        r = run(ch, catalog, live, label=label, drafting=True)
         ch["checks"] = {"passed": r["passed"], "results": r["checks"], "sql": r["sql"], "params": r["params"],
                         "tables": r["tables"], "bytes_scanned": r["bytes_scanned"], "bytes_billed": r["bytes_billed"],
                         "first_rows": r["rows"][:8], "columns": r["columns"], "rows": len(r["rows"]),

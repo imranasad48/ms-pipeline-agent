@@ -275,6 +275,8 @@ class World:
         self.d = assemble(paths)
         self.scope = HD.scope_of(paths, {"range": [str(RECENT_DAYS)]}, now)
         self.clock_now = self.scope.clock_now          # the workspace's clock (replay: not the wall clock)
+        if self.scope.replay:                          # "today" is the workspace's day: a real time is said by its date
+            self.now = W.RealTime.fromisoformat(self.now.replace(tzinfo=None).isoformat())
         self.ing = _safe(lambda: HD.ingestion(paths, self.scope), {"sources": [], "loads": [], "totals": {}, "holds": {}})
         self.sto = _safe(lambda: HD.storage(paths, self.scope), {"tables": [], "quarantine_now": [], "bytes": None})
         self.qua = _safe(lambda: HD.quality(paths, self.scope), {"checks": {"runs": [], "checks": []}})

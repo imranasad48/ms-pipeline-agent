@@ -611,13 +611,15 @@ def legend(items) -> str:
 
 
 def when(t, now=None) -> str:
-    """Local time: "09:12" today, "Yesterday, 16:20", "12 Dec, 08:00"."""
+    """Local time: "09:12" today, "Yesterday, 16:20", "12 Dec, 08:00" (never "Yesterday" or a weekday for a
+    time of the real world in a workspace that replays past data: words.RealTime)."""
     from . import words as W
     x = W.parse_time(t)
     if x is None:
         return ""
     now = now or dt.datetime.now()
     n = (now.date() - x.date()).days
+    n = 99 if n and isinstance(now, W.RealTime) else n       # an hour alone claims no day
     if n == 0:
         return x.strftime("%H:%M")
     if n == 1:
@@ -635,4 +637,5 @@ def short_day(t, now=None) -> str:
         return ""
     now = now or dt.datetime.now()
     n = (now.date() - x.date()).days
+    n = 99 if n and isinstance(now, W.RealTime) else n       # an hour alone claims no day
     return x.strftime("%H:%M") if n == 0 else x.strftime("%a") if 0 < n < 7 else x.strftime("%-d %b")

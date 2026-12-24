@@ -447,15 +447,28 @@ def test_a_finding_seen_again_shows_when_it_was_seen_this_time(asst):
     w = world(s)
     i = next(x for x in w.incidents if x["incident_id"] == iid)
     assert str(i["seen_at"])[:10] == __import__("datetime").date.today().isoformat()
-    out = TL.incident(w, iid)
-    assert out["seen"].startswith("Today, ") and out["first_seen"] == "6 January, 20:55"
-    assert "2026-" not in json.dumps(out)                              # no raw timestamp reaches the agent
-    listed = next(x for x in TL.incidents(w, "all")["items"] if x["incident_id"] == iid)
-    assert listed["seen"].startswith("Today, ")
-    _, html = get(s, f"/incidents?id={iid}", ENG)
-    assert "first seen 6 Jan" in html
-    _, html = get(s, f"/evidence/{iid}")
-    assert "Seen today, " in html and "(first seen 6 January, 20:55)" in html
+    # while the workspace replays past data "today" is its own day, so a real time is said by its date (brief X6)
+    import datetime as dt
+
+    from pipeline_agent import clock as CK
+    from pipeline_agent.dashboard import health_data as HD
+    real = f"{dt.date.today().day} {dt.date.today():%B}, "
+
+    def said(day):
+        out = TL.incident(w, iid)
+        assert out["seen"].startswith(day) and out["first_seen"] == "6 January, 20:55"
+        assert "2026-" not in json.dumps(out)                          # no raw timestamp reaches the agent
+        listed = next(x for x in TL.incidents(w, "all")["items"] if x["incident_id"] == iid)
+        assert listed["seen"].startswith(day)
+        _, html = get(s, f"/incidents?id={iid}", ENG)
+        assert "first seen 6 Jan" in html
+        _, html = get(s, f"/evidence/{iid}")
+        assert f"Seen {day[:1].lower()}{day[1:]}" in html and "(first seen 6 January, 20:55)" in html
+    said(real)
+    CK.go_live(s.ws.root)
+    HD.clear_cache()
+    w = world(s)
+    said("Today, ")
 
 
 def test_an_answer_with_a_raw_timestamp_is_cut(asst):

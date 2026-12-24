@@ -30,7 +30,7 @@ def tables(c: Context) -> dict:
     for t, info in c.catalog["tables"].items():
         out.append({"table": t, "name": info["name"], "holds": info.get("brief") or "", "rows": info.get("rows"),
                     "columns": [{"column": k, "name": v["name"], "kind": v["kind"]} for k, v in info["columns"].items()]})
-    return {"count": len(out), "tables": out,
+    return {"count": len(out), "tables": out, "today": c.catalog.get("today"),
             "kinds": {"number": "sum, average, minimum, maximum, a number filter", "time": "group by day, week or month",
                       "text": "group by category, count distinct values, a share of rows meeting a condition"}}
 
@@ -84,7 +84,7 @@ def try_chart(c: Context, chart: dict) -> dict:
     c.tried += 1
     if c.tried > TRY_LIMIT:
         return {"error": f"you have tried {TRY_LIMIT} charts; submit the dashboard now"}
-    r = CK.run(dict(chart or {}), c.catalog, c.live)
+    r = CK.run(dict(chart or {}), c.catalog, c.live, drafting=True)
     return {"passed": r["passed"], "reason": r["reason"], "checks": [{"check": x["id"], "passed": x["passed"],
                                                                      "detail": x["detail"]} for x in r["checks"]],
             "first_rows": r["rows"][:8], "columns": r["columns"]}

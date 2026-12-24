@@ -18,11 +18,15 @@ is taken from the catalog of the live ready tables and quoted, never from the de
                                                     # column's non-empty values
 
 ``catalog``: {"tables": {table: {"name", "rows", "columns": {column: {"name", "kind"}}}},
-"links": [{"from", "column", "to", "to_column"}]}. ``kind``: number, time, text (what a column can
+"links": [{"from", "column", "to", "to_column"}], "today": "YYYY-MM-DD"}. ``today``: the workspace's
+day (clock.py), which "today", "today-7" or "today+30" in a filter on a time column stands for: it is
+worked out each time a chart is read, never when it was drawn up. ``kind``: number, time, text (what a column can
 be used for), worked out by dashboards/catalog.py.
 """
 from __future__ import annotations
 
+import datetime as dt
+import re
 from dataclasses import dataclass, field
 
 MEASURES = ("count", "count_distinct", "sum", "avg", "min", "max", "share")
@@ -31,6 +35,25 @@ OPS = {"=": "=", "!=": "<>", ">": ">", ">=": ">=", "<": "<", "<=": "<=", "is emp
 GRAINS = ("day", "week", "month")
 ROW_LIMIT = 500                                    # a chart never has more rows than this
 TOP_LIMIT = 50
+
+
+TODAY = re.compile(r"^\s*today\s*(?:([+-])\s*(\d{1,4})\s*(?:days?|d)?)?\s*$", re.I)
+
+
+def day_value(value, today: str | None) -> str | None:
+    """"today", "today-7", "today+30" as that day (ISO text); None when it says no such thing."""
+    m = TODAY.match(str(value if value is not None else ""))
+    if not m:
+        return None
+    d = dt.date.fromisoformat(str(today)[:10]) if today else dt.date.today()
+    n = int(m.group(2) or 0)
+    return (d + dt.timedelta(days=-n if m.group(1) == "-" else n)).isoformat()
+
+
+def uses_today(chart: dict) -> bool:
+    """Does what this chart shows depend on the day it is read?"""
+    conds = list(chart.get("filters") or []) + [(chart.get("measure") or {}).get("where") or {}]
+    return any(isinstance(c, dict) and TODAY.match(str(c.get("value") if c.get("value") is not None else "")) for c in conds)
 
 
 class ChartError(ValueError):
@@ -129,6 +152,23 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
         params.append((f"p{len(params)}", v))
         return engine.param(len(params) - 1)
 
+    def condition(alias: str, c: str, info: dict, op: str, val) -> str:
+        """One comparison of a column with a value, for a filter or a share."""
+        expr = engine.col(alias, c)
+        if op in ("is empty", "is not empty"):
+            return f"{expr} {OPS[op]}"
+        if info["kind"] == "number":
+            try:
+                val = float(val) if "." in str(val) else int(val)
+            except (TypeError, ValueError):
+                raise ChartError(f"the filter on {c!r} compares a number with {val!r}") from None
+            return f"{expr} {OPS[op]} {p(val)}"
+        if info["kind"] == "time":
+            day = day_value(val, catalog.get("today"))
+            if day is not None or engine.dialect == "bigquery":
+                return f"{engine.day_of(expr, info.get('type', ''))} {OPS[op]} {p(day or str(val))}"
+        return f"CAST({expr} AS {'STRING' if engine.dialect == 'bigquery' else 'TEXT'}) {OPS[op]} {p(str(val))}"
+
     # FROM and the joins (each one a link the data map draws)
     frm = f"{engine.table(base)} AS b"
     read = [base]
@@ -147,21 +187,7 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
         op = str(f.get("op") or "")
         if op not in OPS:
             raise ChartError(f"{op!r} is not a comparison a filter can make")
-        expr = engine.col(alias, c)
-        if op in ("is empty", "is not empty"):
-            conds.append(f"{expr} {OPS[op]}")
-        else:
-            val = f.get("value")
-            if info["kind"] == "number":
-                try:
-                    val = float(val) if "." in str(val) else int(val)
-                except (TypeError, ValueError):
-                    raise ChartError(f"the filter on {c!r} compares a number with {val!r}") from None
-                conds.append(f"{expr} {OPS[op]} {p(val)}")
-            elif info["kind"] == "time" and engine.dialect == "bigquery":
-                conds.append(f"{engine.day_of(expr, info.get('type', ''))} {OPS[op]} {p(str(val))}")
-            else:
-                conds.append(f"CAST({expr} AS {'STRING' if engine.dialect == 'bigquery' else 'TEXT'}) {OPS[op]} {p(str(val))}")
+        conds.append(condition(alias, c, info, op, f.get("value")))
 
     # the measure
     m = chart.get("measure") or {}
@@ -177,17 +203,12 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
         op = str(w.get("op") or "")
         if op not in OPS:
             raise ChartError(f"{op!r} is not a comparison a share can count")
-        expr = engine.col(alias, c)
-        if op in ("is empty", "is not empty"):
-            cond = f"{expr} {OPS[op]}"
-        elif info["kind"] == "number":
+        if info["kind"] == "number" and op not in ("is empty", "is not empty"):
             try:
-                v = float(w.get("value"))
+                float(w.get("value"))
             except (TypeError, ValueError):
                 raise ChartError(f"the share compares the number column {c!r} with {w.get('value')!r}") from None
-            cond = f"{expr} {OPS[op]} {p(v)}"
-        else:
-            cond = f"CAST({expr} AS {'STRING' if engine.dialect == 'bigquery' else 'TEXT'}) {OPS[op]} {p(str(w.get('value')))}"
+        cond = condition(alias, c, info, op, w.get("value"))
         value = f"100.0 * SUM(CASE WHEN {cond} THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)"
         n, mcol = "COUNT(*)", None
     else:

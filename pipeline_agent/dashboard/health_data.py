@@ -329,6 +329,8 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
                 return NOT_DUE
             return MISSING if now >= slot.available_at + tol else ARRIVING
         arrived = present[2]
+        if scope.replay and slot.available_at is not None and arrived > now and now < slot.available_at + tol:
+            return ARRIVING                   # the replayed day has not come to it yet: neither expected nor on time
         if slot.available_at is None or (scope.replay and arrived > now):
             return ON_TIME                    # no schedule, or written after the replayed time: no arrival to judge
         return LATE if arrived - slot.available_at > tol else ON_TIME
@@ -484,7 +486,8 @@ def ingestion(paths: Paths, scope: Scope) -> dict:
             counts[s["state"]] += 1
         present = [s for s in slots if s["arrived"] is not None]
         all_files = source_files(paths, spec)
-        last = max(all_files, key=lambda f: f[3]) if all_files else None
+        by_now = [f for f in all_files if not scope.replay or f[3] <= scope.clock_now]    # what the workspace's day has seen
+        last = max(by_now or all_files, key=lambda f: f[3]) if all_files else None
         latest = slots[-1] if slots else None
         frows = rows_of.get(sid, {})
         sources.append({

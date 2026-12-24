@@ -110,8 +110,11 @@ class Session:
             self.proc.kill()
 
 
-def _first_message(request: str, replaces: dict | None, revises: dict | None = None) -> str:
+def _first_message(request: str, replaces: dict | None, revises: dict | None = None, today: str = "") -> str:
     out = f"The person asks, in their own words:\n<request>\n{request}\n</request>\n"
+    if today:
+        out += (f"\nToday, in this workspace, is {today}. Write \"today\" in a condition, never this date: it is worked out "
+                "each time a chart is read.\n")
     base = revises or replaces
     if base:
         spec = {k: base.get(k) for k in ("title", "sentence")}
@@ -187,7 +190,7 @@ def draft(root, request: str, who: str, replaces: str | None = None, origin: str
     tries, doc, checked, errors, err, turns, used = 0, None, None, [], "", 0, []
     proposed = 0
     try:
-        msg = _first_message(request, base, prev)
+        msg = _first_message(request, base, prev, str(ctx.catalog.get("today") or ""))
         while tries < MAX_TRIES:
             tries += 1
             got = sess.ask(msg)

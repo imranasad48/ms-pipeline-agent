@@ -205,7 +205,8 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
     shown = listed[off:off + lim]
     items = []
     def band(x):
-        return "Waiting for you" if x["group"] == "needs" and show == "all" else W.day_word(x["at"].date(), w.now.date())
+        return "Waiting for you" if x["group"] == "needs" and show == "all" else W.day_word(
+            x["at"].date(), w.now.date(), isinstance(w.now, W.RealTime))
     prev = band(listed[off - 1]) if off and off - 1 < len(listed) else None
     for x in shown:
         d = band(x)
