@@ -221,6 +221,21 @@ BAR_PX = {12: 560, 24: 1180}                       # what the bars of a half and
 CHAR_PX = 7.5
 
 
+def axis_end(end: float, half: float) -> float:
+    """Where the axis under lying bars ends: far enough past its last round number for that number to be
+    written whole ("2,000,000,000" cut to "2,000,000" is another figure). ``half``: half a written figure,
+    as a share of the axis."""
+    import math
+    if end <= 0:
+        return end
+
+    def cut(e: float) -> float:                 # how much of the last figure would be cut, at the steps a chart may take
+        k = 10 ** math.floor(math.log10(e))
+        steps = [s * k * f for f in (0.1, 1) for s in (1, 2, 2.5, 5) if 3 <= e / (s * k * f) <= 5.5]
+        return max([math.floor(e / s + 1e-9) * s + half * e - e for s in steps] or [0]) / e
+    return min((end * (1 + 0.01 * i) for i in range(41)), key=lambda e: (max(0.0, round(cut(e), 3)), e))
+
+
 def bar_style(ch: dict, width: int) -> dict:
     """How bars are drawn so that no name and no figure lies over another: upright while every name and
     figure fits above and below its own bar, else lying down, one line each, as high as its bars need."""
@@ -320,7 +335,9 @@ def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:
         p["fieldConfig"]["defaults"]["custom"] = {"axisLabel": m_head}
         if not style["upright"] and style["big"]:           # room after the longest bar for its own figure
             room_px = style["longest"] * CHAR_PX + 12
-            p["fieldConfig"]["defaults"]["custom"]["axisSoftMax"] = round(style["big"] * (1 + room_px / (BAR_PX[pos["w"]] * 0.55)), 2)
+            plot = BAR_PX[pos["w"]] * 0.55
+            p["fieldConfig"]["defaults"]["custom"]["axisSoftMax"] = round(axis_end(
+                style["big"] * (1 + room_px / plot), (style["longest"] + 1) * CHAR_PX / 2 / plot), 2)
         p["options"] = {"xField": g_head, "orientation": "vertical" if style["upright"] else "horizontal",
                         "showValue": "always" if rows <= (room if style["upright"] else BAR_LABELS_FULL) else "never",
                         "text": {"valueSize": 12}, "barWidth": 0.7,

@@ -114,3 +114,13 @@ def test_a_live_dashboard_s_page_is_short_and_a_draft_shows_its_rows(system, sta
     assert "Which docks are busy." in top and "All checks passed" in top and before.count("data-line=") == 1
     assert "Version 2 · in use" in top and "only two" in top and "Version 1" in top and "busy docks" in top
     assert before.index("Open in Grafana") < before.index(">Change<") and 'class="btn primary" href="http' in before
+
+
+@pytest.mark.parametrize("big", [1501936900.48, 9.3, 17374, 3446653, 0.8, 50.56])
+def test_the_last_number_of_the_axis_is_not_cut(big):
+    """Brief X6 stage 7: "2,000,000,000" at the end of the axis was cut to "2,000,000"."""
+    end = GF.axis_end(big * 1.3, 0.1)
+    assert big * 1.3 <= end <= big * 1.3 * 1.41
+    for step in (s * 10 ** e for e in range(-3, 10) for s in (1, 2, 2.5, 5)):
+        if 3 <= end / step <= 5.5:                                       # the last round number has room for its second half
+            assert end - (end // step) * step >= 0.099 * end, (end, step)
