@@ -96,7 +96,7 @@ def try_chart(c: Context, chart: dict) -> dict:
     c.tried += 1
     if c.tried > TRY_LIMIT:
         return {"error": f"you have tried {TRY_LIMIT} charts; submit the dashboard now"}
-    r = CK.run(dict(chart or {}), c.catalog, c.live, drafting=True)
+    r = CK.run(D.whole_periods(chart or {}), c.catalog, c.live, drafting=True)
     return {"passed": r["passed"], "reason": r["reason"], "checks": [{"check": x["id"], "passed": x["passed"],
                                                                      "detail": x["detail"]} for x in r["checks"]],
             "first_rows": r["rows"][:8], "columns": r["columns"]}

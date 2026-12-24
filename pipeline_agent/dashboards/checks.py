@@ -17,13 +17,15 @@ CHECKS, in order (the first that fails stops the rest):
 """
 from __future__ import annotations
 
+import datetime as dt
 import math
 import time
 
 from ..runtime.storage import ScanTooLarge
-from ..runtime.storage.charts import ROW_LIMIT, ChartError, compile_chart
+from ..runtime.storage.charts import ROW_LIMIT, ChartError, compile_chart, period_edges
 from ..dashboard.ui.words import count as _count
 from . import definition as D
+from . import periods as PD
 from .fmt import number as _n
 
 MAX_SCAN_BYTES = 100 * 1000 * 1000                 # 100 MB a chart may scan on BigQuery
@@ -92,12 +94,35 @@ def reconcile(chart: dict, total_row: list, base_row: list, groups: list | None)
     return True, ""
 
 
+def whole_only(chart: dict, catalog: dict, live, select, day_range: tuple | None) -> tuple:
+    """(the days the chart covers, the line that says what is left out, "" for nothing) of a chart that
+    leaves out a first and last period the data does not cover whole (periods.py)."""
+    g = chart.get("group") or {}
+    grain = g.get("grain") or "day"
+    q = period_edges(chart, catalog, live.chart_engine())
+    got = select(q.sql, q.params, q.tables)
+    if got.get("cut_off"):                                       # more periods than a chart may show: not judged
+        return day_range, ""
+    day = dt.date.fromisoformat
+    edges = sorted({tuple(day(str(v)[:10]) for v in r) for r in got["rows"] if all(r)})
+    today = day(str(catalog.get("today") or dt.date.today())[:10])
+    res = PD.judge(edges, grain, today, bool(catalog.get("today_over")))
+    rng = res["range"]
+    if day_range:
+        a, b = (day(str(x)[:10]) for x in day_range)
+        lo, hi = PD.clip(edges, grain, (a, b)) if grain != "day" else (a, b)
+        if rng:
+            lo, hi = max(lo, rng[0]), min(hi, rng[1])
+        rng = (lo, hi) if lo <= hi else (a, b)
+    return (tuple(x.isoformat() for x in rng) if rng else None), PD.said(res, grain)
+
+
 def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_bytes: int = MAX_SCAN_BYTES,
         label: str = "dashboards", drafting: bool = False) -> dict:
     """Every check, in order; the chart's rows when they all pass. ``drafting``: a chart being drawn
     up now (it may not write today's date as a fixed one)."""
     out = {"passed": False, "checks": [], "columns": [], "rows": [], "sql": "", "params": [], "tables": [],
-           "bytes_scanned": 0, "bytes_billed": 0, "reason": "", "seconds": 0.0, "groups": None, "total": None}
+           "bytes_scanned": 0, "bytes_billed": 0, "reason": "", "seconds": 0.0, "groups": None, "total": None, "left_out": ""}
     started = time.monotonic()
 
     def done(cid, ok, detail=""):
@@ -108,6 +133,17 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
 
     errs = D.chart_errors(chart, catalog) or (D.fixed_days(chart, catalog) if drafting else [])
     q = None
+
+    def select(sql, params, tables=None):
+        r = live.select(sql, params, tables or q.tables, row_limit=ROW_LIMIT, max_bytes=max_bytes, label=label)
+        out["bytes_scanned"] += int(r.get("dry_run_bytes") or r.get("bytes_processed") or 0)
+        out["bytes_billed"] += int(r.get("bytes_billed") or 0)
+        return r
+    if not errs and (chart.get("group") or {}).get("whole"):
+        try:
+            day_range, out["left_out"] = whole_only(chart, catalog, live, select, day_range)
+        except Exception as ex:                                  # noqa: BLE001  (the chart's own checks say what is wrong)
+            print(f"[charts] the ends of {chart.get('title')!r} could not be judged: {type(ex).__name__}: {str(ex)[:160]}")
     if not errs:
         try:
             q = compile_chart(chart, catalog, live.chart_engine(), day_range)
@@ -117,12 +153,6 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
     out.update(sql=q.sql, params=q.params, tables=q.tables)
-
-    def select(sql, params):
-        r = live.select(sql, params, q.tables, row_limit=ROW_LIMIT, max_bytes=max_bytes, label=label)
-        out["bytes_scanned"] += int(r.get("dry_run_bytes") or r.get("bytes_processed") or 0)
-        out["bytes_billed"] += int(r.get("bytes_billed") or 0)
-        return r
     try:
         main = select(q.sql, q.params)
     except ScanTooLarge as ex:
@@ -163,20 +193,25 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
     return out
 
 
+def kept_checks(ch: dict, r: dict) -> dict:
+    """What a draft keeps of a chart's checks (``run``'s result)."""
+    return {"passed": r["passed"], "results": r["checks"], "sql": r["sql"], "params": r["params"],
+            "tables": r["tables"], "bytes_scanned": r["bytes_scanned"], "bytes_billed": r["bytes_billed"],
+            "first_rows": r["rows"][:8], "columns": r["columns"], "rows": len(r["rows"]), "groups": r["groups"],
+            "left_out": r["left_out"], "seconds": r["seconds"],
+            # the first and last day a chart over time shows (Grafana's default time range)
+            "span": ([str(r["rows"][0][0]), str(r["rows"][-1][0])]
+                     if (ch.get("group") or {}).get("by") == "time" and r["rows"] else None)}
+
+
 def try_dashboard(doc: dict, catalog: dict, live, label: str = "dashboards") -> dict:
     """Every chart of a draft through the checks: the draft keeps the charts that pass (with their
     results) and lists the ones dropped with the reason. Returns the draft."""
     kept, dropped = [], []
     for i, ch in enumerate(doc.get("charts") or []):
-        ch = dict(ch)
+        ch = D.whole_periods(ch)
         ch.setdefault("id", f"c{i + 1}")
         r = run(ch, catalog, live, label=label, drafting=True)
-        ch["checks"] = {"passed": r["passed"], "results": r["checks"], "sql": r["sql"], "params": r["params"],
-                        "tables": r["tables"], "bytes_scanned": r["bytes_scanned"], "bytes_billed": r["bytes_billed"],
-                        "first_rows": r["rows"][:8], "columns": r["columns"], "rows": len(r["rows"]), "groups": r["groups"],
-                        "seconds": r["seconds"],
-                        # the first and last day a chart over time shows (Grafana's default time range)
-                        "span": ([str(r["rows"][0][0]), str(r["rows"][-1][0])]
-                                 if (ch.get("group") or {}).get("by") == "time" and r["rows"] else None)}
+        ch["checks"] = kept_checks(ch, r)
         (kept if r["passed"] else dropped).append(ch if r["passed"] else {"chart": ch, "reason": r["reason"]})
     return {**doc, "charts": kept, "dropped": list(doc.get("dropped") or []) + dropped}

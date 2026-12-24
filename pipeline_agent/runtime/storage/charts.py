@@ -54,6 +54,8 @@ def day_value(value, today: str | None) -> str | None:
 
 def uses_today(chart: dict) -> bool:
     """Does what this chart shows depend on the day it is read?"""
+    if (chart.get("group") or {}).get("whole"):                 # whether its last period is over
+        return True
     conds = list(chart.get("filters") or []) + [(chart.get("measure") or {}).get("where") or {}]
     return any(isinstance(c, dict) and TODAY.match(str(c.get("value") if c.get("value") is not None else "")) for c in conds)
 
@@ -164,6 +166,24 @@ def _link(base: str, ref: str, catalog: dict) -> dict:
     if not links:
         raise ChartError(f"{base!r} does not point to {ref!r}: a chart joins only a reference table its checks name")
     return links[0]
+
+
+def period_edges(chart: dict, catalog: dict, engine: Engine) -> Compiled:
+    """For a chart over time: each period with the first and last day found in it, over every row of the
+    table (the chart's filters left out). What dashboards/periods.py judges the first and last period by."""
+    engine = replace(engine, zone=str(catalog.get("timezone") or "UTC"))
+    g = chart.get("group") or {}
+    alias, t, c, info = _resolve(g.get("column"), chart, catalog)
+    expr, typ = engine.col(alias, c), info.get("type", "")
+    day = engine.day_of(expr, typ)
+    label = engine.bucket(expr, g.get("grain") or "day", typ)
+    if (g.get("grain") or "day") == "day":                    # only its two ends say anything about days
+        one = f"SELECT {{0}}({day}) AS a, {{0}}({day}) AS b, {{0}}({day}) AS c FROM {engine.table(t)} AS {alias} WHERE {day} IS NOT NULL"
+        sql = one.format("MIN") + " UNION ALL " + one.format("MAX")
+    else:
+        sql = (f"SELECT {label} AS a, MIN({day}) AS b, MAX({day}) AS c FROM {engine.table(t)} AS {alias} "
+               f"WHERE {day} IS NOT NULL GROUP BY 1 ORDER BY 1 LIMIT {ROW_LIMIT + 1}")
+    return Compiled(sql=sql, params=[], tables=[t], columns=["period", "first", "last"])
 
 
 def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple | None = None) -> Compiled:

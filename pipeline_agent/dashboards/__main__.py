@@ -56,6 +56,8 @@ GOOD DASHBOARDS
 - Prefer the grain that gives 10 to 60 points over the data's dates. Use top N for many categories.
 - Group by a NAME, not a code: when `table` gives a column "named_by", group by the column it names.
 - A chart cut at its top N says so in its sentence.
+- A chart over time leaves out by itself a first or last period the data does not cover whole, and a line
+  under it says so: do not filter those out and do not mention them.
 - Words: plain, short, no jargon, no ids in titles or sentences.
 """
 
@@ -131,7 +133,16 @@ def main(argv=None) -> int:
     ag = sub.add_parser("agent")
     ag.add_argument("--workspace", required=True)
     ag.add_argument("--max-turns", type=int, default=40)
+    wp = sub.add_parser("whole-periods", help="offer each live dashboard as a draft whose charts over time leave out incomplete periods")
+    wp.add_argument("--workspace", required=True)
     a = ap.parse_args(argv)
+    if a.cmd == "whole-periods":
+        from . import agent as AG
+        made = AG.offer_whole_periods(a.workspace)
+        for d in made:
+            print(f"{d['title']}: a draft waits for you at /dashboards/{d['id']}; the live dashboard is unchanged")
+        print("nothing to offer" if not made else "accept or discard each one on the Dashboards page")
+        return 0
     return cmd_agent(a)
 
 

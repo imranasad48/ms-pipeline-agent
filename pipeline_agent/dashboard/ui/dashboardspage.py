@@ -347,7 +347,9 @@ def _chart_card(w: M.World, doc: dict, ch: dict, names: dict, eng: bool, catalog
             f'<p>{e(ch.get("sentence") or "")}</p>'
             + (f'<p data-cut>It shows only {e(F.cut(ch))}.</p>' if F.cut(ch) else "") +
             f'<p class="faint" style="font-size:13px">Shows {e(MEASURE_WORDS.get(m.get("kind"), ""))} · reads {e(", ".join(reads))}</p>'
-            f'{first}{more}{fold}</div></section>')
+            f'{first}{more}'
+            + (f'<p class="faint" style="font-size:13px" data-left-out>{e(ck["left_out"])}</p>' if ck.get("left_out") else "")
+            + f'{fold}</div></section>')
 
 
 def chart_lines(doc: dict) -> str:

@@ -390,6 +390,42 @@ def republish_all(root) -> int:
     return n
 
 
+WHOLE_REQUEST = "Leave out the first and last week, month or day of a chart over time when the data does not cover it whole."
+
+
+def offer_whole_periods(root, ctx=None, who: str = "datAutonomic") -> list:
+    """For each live dashboard accepted before charts over time left out incomplete periods: a draft of the
+    same dashboard that does (brief X7, 1.2). No AI: the definition is the accepted one with that one mark,
+    put through every check. The live dashboard stays as it is until a person accepts the draft; one that has a
+    draft waiting, or whose owner discarded this one, is not offered again. Returns the drafts made."""
+    root, out = Path(root), []
+    asked = {r.get("replaces") for r in D.read_record(root, 10 ** 6) if r.get("kind") == "whole_offered"}
+    waiting = {d.get("replaces") for d in D.all_(root) if d.get("status") == "draft"}
+    for live in D.all_(root):
+        did = live["id"]
+        if live.get("status") != "live" or did in asked | waiting or all(D.whole_periods(c) == c for c in live["charts"]):
+            continue
+        ctx = ctx or context(root)
+        at, started = dt.datetime.now().isoformat(timespec="seconds"), time.time()
+        charts = []
+        for c in live["charts"]:
+            new = D.whole_periods(c)
+            if new == c:                                      # not over time: exactly as it was accepted
+                charts.append(c)
+                continue
+            r = CK.run({k: v for k, v in new.items() if k != "checks"}, ctx.catalog, ctx.live)
+            if not r["passed"]:
+                raise DraftError(f"“{c.get('title')}” did not pass its checks: {r['reason']}")
+            charts.append({**new, "checks": CK.kept_checks(new, r)})
+        doc = {"id": D.new_id(live["title"]), "title": live["title"], "sentence": live["sentence"], "charts": charts,
+               "dropped": live.get("dropped") or [], "status": "draft", "request": WHOLE_REQUEST, "made_by": who, "made_at": at,
+               "origin": "system", "replaces": did, "seconds": round(time.time() - started, 1), "tries": 0, "version": 1}
+        D.save(root, doc)
+        D.record(root, {"kind": "whole_offered", "dashboard": doc["id"], "replaces": did, "title": live["title"], "by": who})
+        out.append(doc)
+    return out
+
+
 # ------------------------------------------------------------------ what to suggest
 def suggestions(catalog: dict, n: int = 5) -> list:
     """Questions a person might ask, written from this workspace's own tables (no AI): plain words

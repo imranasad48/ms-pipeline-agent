@@ -82,7 +82,7 @@ def chart_rows(root, live, catalog: dict, did: str, cid: str, rng: tuple | None 
     spec = {k: v for k, v in ch.items() if k not in ("checks",)}
     tables = [ch.get("table")] + list(ch.get("joins") or [])
     idents = [_identity(live, t) for t in tables]
-    key = hashlib.sha256(json.dumps([VERSION, spec, rng, idents, tz or "", catalog.get("today") if uses_today(spec) else ""], sort_keys=True, default=str).encode()).hexdigest()[:24]
+    key = hashlib.sha256(json.dumps([VERSION, spec, rng, idents, tz or "", [catalog.get("today"), bool(catalog.get("today_over"))] if uses_today(spec) else ""], sort_keys=True, default=str).encode()).hexdigest()[:24]
     cache = D.folder(root) / "cache" / f"{did}__{cid}.json"
     try:
         hit = json.loads(cache.read_text())
@@ -106,7 +106,7 @@ def chart_rows(root, live, catalog: dict, did: str, cid: str, rng: tuple | None 
     out = {"dashboard": did, "chart": cid, "title": ch.get("title"), "kind": ch.get("kind"), "columns": cols,
            "rows": r["rows"], "data": data, "cached": False, "timezone": tz or "UTC",
            "as_of": dt.datetime.now().isoformat(timespec="seconds"), "range": list(rng) if rng else None,
-           "checks": [{"id": c["id"], "passed": c["passed"]} for c in r["checks"]],
+           "left_out": r["left_out"], "checks": [{"id": c["id"], "passed": c["passed"]} for c in r["checks"]],
            "bytes_scanned": r["bytes_scanned"]}
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)

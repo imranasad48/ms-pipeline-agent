@@ -172,6 +172,14 @@ def chart_errors(chart: dict, catalog: dict) -> list:
     return out
 
 
+def whole_periods(chart: dict) -> dict:
+    """The chart, marked to leave out a first and last period the data does not cover whole (periods.py).
+    Every new draft's charts over time are; one accepted before the mark existed is not, until its owner
+    accepts a version that is."""
+    g = chart.get("group") or {}
+    return {**chart, "group": {**g, "whole": True}} if g.get("by") == "time" else dict(chart)
+
+
 def fixed_days(chart: dict, catalog: dict) -> list:
     """The conditions of a chart that name the present day as a fixed date (the workspace's day, or
     the day this computer shows): in plain words, what to write instead."""

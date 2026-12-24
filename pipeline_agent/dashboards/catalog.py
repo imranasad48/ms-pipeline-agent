@@ -49,6 +49,13 @@ def _declared_times(contract: dict) -> set:
     return out
 
 
+def day_over(w) -> bool:
+    """Is the workspace's day as good as over (a replay's clock stands at 23:59)? A day that is not over
+    can still bring data (dashboards/periods.py)."""
+    now = getattr(w, "clock_now", None) or dt.datetime.now()
+    return (now.hour, now.minute) >= (23, 55)
+
+
 _KEPT: dict = {}
 _LOCK = threading.Lock()
 
@@ -62,7 +69,7 @@ def for_world(w, live_of) -> tuple:
     """(live storage, catalog) for the pages' World ``w``, worked out once per state of the tables:
     their columns change only when a table is built or loaded again, or its contract changes. The
     ask page and the reporting endpoint share it. On BigQuery it takes calls per table."""
-    key = (str(getattr(w, "root", "")), day_of(w),
+    key = (str(getattr(w, "root", "")), day_of(w), day_over(w),
            tuple((t["table"], str(t.get("loaded_at") or ""), str(t.get("version") or ""), t.get("rows"))
                  for t in w.tables),
            tuple(sorted((pid, str((c or {}).get("version") or "")) for pid, c in (w.contracts or {}).items())))
@@ -122,5 +129,5 @@ def build(w, live) -> dict:
         a, b = x["from"]["table"], x["to"]["table"]
         if a in tables and b in tables and x.get("col") in tables[a]["columns"] and x.get("tocol") in tables[b]["columns"]:
             links.append({"from": a, "column": x["col"], "to": b, "to_column": x["tocol"], "why": x.get("why") or ""})
-    return {"tables": tables, "links": links, "today": day_of(w),
+    return {"tables": tables, "links": links, "today": day_of(w), "today_over": day_over(w),
             "timezone": str(getattr(getattr(w, "ws", None), "timezone", "") or "UTC")}

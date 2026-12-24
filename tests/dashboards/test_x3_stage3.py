@@ -181,7 +181,8 @@ def test_accept_change_and_remove_are_the_person_s_and_go_in_the_decision_record
     code, to, msg, err, _ = post(s, f"/dashboards/{d['id']}/accept")
     assert not err and to == f"/dashboards/{d['id']}" and GF.published(s.ws.root) == [d["id"]]
     g = json.loads((GF.dashboards_dir(s.ws.root) / f"{d['id']}.json").read_text())
-    assert g["uid"] == d["id"][:40] and [p["title"] for p in g["panels"]] == ["Fares", "Trips a day"]
+    assert g["uid"] == d["id"][:40] and [(p["type"], p["title"]) for p in g["panels"]] == [
+        ("stat", "Fares"), ("timeseries", "Trips a day"), ("text", "")]          # the line under a chart over time (X7)
     code, page = get(s, "/dashboards")
     assert "Live" in page and "Open in Grafana" in page and f"/dashboards/ask?change={d['id']}" in page
     # a change: drafted, the live one stays until it is accepted

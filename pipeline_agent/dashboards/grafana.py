@@ -26,6 +26,8 @@ import json
 import urllib.request
 from pathlib import Path
 
+from .periods import always, bucket_end
+
 IMAGE = "grafana/grafana-oss:12.4.3"
 IMAGE_DIGEST = "sha256:2e986801428cd689c2358605289c90ab37d2b39e24808874971f54c99bcdc412"
 PLUGIN = "yesoreyeram-infinity-datasource"
@@ -148,16 +150,6 @@ def time_range(doc: dict, clock_day: dt.date) -> tuple:
     return min(first, last), last
 
 
-def bucket_end(start: dt.date, grain: str) -> dt.date:
-    """The last day of the day, week or month that starts on ``start`` (a chart's last group)."""
-    if grain == "week":
-        return start + dt.timedelta(days=6)
-    if grain == "month":
-        nxt = (start.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
-        return nxt - dt.timedelta(days=1)
-    return start
-
-
 def _panel_target(doc: dict, ch: dict, catalog: dict) -> dict:
     from . import fmt as F
     g = ch.get("group") or {}
@@ -258,6 +250,20 @@ def table_height(rows: int) -> int:
     return max(6, min(14, 3 + int(rows or 0)))
 
 
+NOTE_H = 1                                         # the one line under a chart over time
+
+
+def _whole(ch: dict) -> bool:
+    return bool((ch.get("group") or {}).get("whole"))
+
+
+def _note(ch: dict, pid: int, pos: dict) -> dict:
+    """The line under a chart over time: which periods it leaves out (a text panel, one row high)."""
+    return {"id": pid, "type": "text", "title": "", "transparent": True,
+            "gridPos": {"x": pos["x"], "y": pos["y"] + pos["h"], "w": pos["w"], "h": NOTE_H},
+            "options": {"mode": "markdown", "content": always((ch.get("group") or {}).get("grain") or "day")}}
+
+
 def layout(charts: list) -> list:
     """[(chart, gridPos)] by rule: single numbers first, in rows of up to four equal panels; then lines
     and bars two to a row (one left alone takes the whole width); then tables, each the whole width."""
@@ -278,11 +284,11 @@ def layout(charts: list) -> list:
         h = max([CHART_H] + [bar_style(c, w)["height"] for c in two if c["kind"] == "bars"])
         for j, ch in enumerate(two):
             out.append((ch, {"x": 12 * j, "y": y, "w": w, "h": h}))
-        y += h
+        y += h + (NOTE_H if any(_whole(c) for c in two) else 0)
     for ch in [c for c in charts if c["kind"] not in ("number", "line", "bars")]:
         h = table_height((ch.get("checks") or {}).get("rows") or 0)
         out.append((ch, {"x": 0, "y": y, "w": 24, "h": h}))
-        y += h
+        y += h + (NOTE_H if _whole(ch) else 0)
     return out
 
 
@@ -292,7 +298,9 @@ def render(doc: dict, catalog: dict, app_url: str, clock_day: dt.date, timezone:
     from midnight to midnight there (fmt.day_stamp), never in the browser's zone."""
     from . import fmt as F
     tz = timezone or "UTC"
-    panels = [_panel(doc, ch, catalog, i + 1, pos) for i, (ch, pos) in enumerate(layout(doc.get("charts") or []))]
+    placed = layout(doc.get("charts") or [])
+    panels = [_panel(doc, ch, catalog, i + 1, pos) for i, (ch, pos) in enumerate(placed)]
+    panels += [_note(ch, 100 + i, pos) for i, (ch, pos) in enumerate(placed) if _whole(ch)]
     t0, t1 = time_range(doc, clock_day)
     return {
         "uid": doc["id"][:40], "title": doc["title"], "description": doc.get("sentence") or "",
