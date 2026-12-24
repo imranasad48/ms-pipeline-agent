@@ -60,6 +60,11 @@ def unfinished(ws) -> bool:
     return not has_pipelines(ws) and (pending(ws) or S.Session(ws).exists())
 
 
+def before_build(ws) -> bool:
+    """A setup in which nothing is being built yet: it needs no scheduler (the build starts it, build.ensure_airflow)."""
+    return pending(ws) or (unfinished(ws) and not (S.Session(ws).read().get("build") or {}).get("status"))
+
+
 def reached(doc: dict) -> int:
     """The furthest step the person has been on (sessions from before it was kept: the step they are on)."""
     return max(int(doc.get("reached") or 1), int(doc.get("step") or 1))

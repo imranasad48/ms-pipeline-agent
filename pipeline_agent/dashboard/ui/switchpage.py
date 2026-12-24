@@ -121,6 +121,8 @@ def render(doc: dict) -> str:
     """The whole page (light, like the reference)."""
     frm, to = doc.get("from") or "this workspace", doc.get("to") or "the other workspace"
     title = f"Switching to {to}" if doc else "Switching workspace"
+    kept = (f"{e(frm)} is removed once {e(to)} runs, as you chose; its data folder is not touched." if doc.get("discard") else
+            f"{e(frm)} keeps its data and its history; it is only stopped.")
     return ('<!doctype html><html lang="en" data-mode="light"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{e(title)} · datAutonomic</title><link rel="stylesheet" href="/static/datautonomic.css"></head>'
@@ -138,5 +140,4 @@ def render(doc: dict) -> str:
             f'<span class="faint" style="font-size:12.5px">Nothing has been stopped yet; {e(frm)} goes on.</span></form>'
             f'<p class="faint" style="font-size:12.5px">Opening {e(to)} also runs the loads that came due while it was closed. '
             'Switching back waits until they are done.</p>'
-            f'<p class="faint" style="font-size:12.5px">You can leave this page open. {e(frm)} keeps its data and its history; '
-            'it is only stopped.</p></div></div>' + JS + "</body></html>")
+            '<p class="faint" style="font-size:12.5px">You can leave this page open. ' + kept + '</p></div></div>' + JS + "</body></html>")

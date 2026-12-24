@@ -97,14 +97,14 @@ def cmd_up(a) -> int:
     if a.detach or service_state(ws):              # one command, any starting state (brief X5)
         return bringup.bring_up(ws, a.port, getattr(a, "restart", False), say=print, ask=lambda q: _ask(q))
     from .setup import flow as setup_flow
-    pending = setup_flow.pending(ws)
+    pending = setup_flow.before_build(ws)
     if not pending and not compose.docker_ready():
         print(bringup.NO_DOCKER)
         return 1
     ws.ensure_dirs()
     internal_api.ensure(ws, a.port)                # the container mounts it: it must exist before Airflow starts
     if pending:                                    # no data yet: the scheduler starts when the first tables are built
-        print(f"setup: this workspace has no data yet. Open http://localhost:{a.port or ws.dashboard_port}/ and tell it "
+        print(f"setup: this workspace has no tables yet. Open http://localhost:{a.port or ws.dashboard_port}/ and tell it "
               "about your data; Airflow is started when you confirm what to build.")
     else:                                          # in the foreground the service holds the terminal: Airflow first
         if not bringup.containers(ws)[0]:

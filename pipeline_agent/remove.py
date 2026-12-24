@@ -158,10 +158,12 @@ def discard_plan(root, running_ok: bool = False) -> dict:
     here, data = Path(ws.root).resolve(), Path(ws.data_root).resolve()
     if here == data or _inside(here, data) and here.name in OWN:
         raise RemoveRefused("its folder is its data folder")
-    empty = _inside(data, here) and data.is_dir() and not any(x.is_file() for x in data.rglob("*") if x.name != ".DS_Store")
+    def bare(d: Path) -> bool:
+        return _inside(d, here) and d.is_dir() and not d.is_symlink() and not any(x.is_file() for x in d.rglob("*") if x.name != ".DS_Store")
+    empty = bare(data)
     p["parts"] = [str(here / n) for n in OWN if (here / n).exists() and not (_inside(data, here / n) and not empty)]
-    if empty:                                            # the folder "Add workspace" made for data that never came
-        p["parts"].append(str(data))
+    # the folder "Add workspace" made for data that never came, or that the person then kept elsewhere
+    p["parts"] += [str(d) for d in dict.fromkeys((data, here / "data")) if d != here and bare(d)]
     p["folder"] = str(here)
     p["left"] = [x for x in p["left"] if x[0].startswith("BigQuery")]
     return p

@@ -231,9 +231,38 @@ def test_a_switch_ends_when_the_service_sees_its_scheduler(tmp_path, monkeypatch
     def status(ws, timeout=20):
         asked.append(1)
         return {"parts": {"airflow_poller": {"error": "connection refused" if len(asked) < 3 else "", "last_ok_at": "2026-01-01T00:00:00" if len(asked) >= 3 else None}}}
-    monkeypatch.setattr(SF, "pending", lambda ws: False)
+    monkeypatch.setattr(SF, "before_build", lambda ws: False)
     monkeypatch.setattr(compose, "up", lambda ws, log=print: True)
     monkeypatch.setattr(cli, "_enable_system_dag", lambda ws: None)
     monkeypatch.setattr(BU, "_status", status)
     monkeypatch.setattr(SW, "LOOK_S", 0.01)
     assert SW._start_scheduler(str(b.root)) == "" and len(asked) == 3
+
+
+def test_a_setup_continued_before_its_build_starts_no_scheduler(s, monkeypatch):
+    """Seen on "Setup trial": "Continue setup" started an Airflow for a workspace without a table, and took a minute more."""
+    from pipeline_agent.airflow import compose
+    from pipeline_agent.setup import flow as SF
+    ws = W.load(s.ws.root)
+    monkeypatch.setattr(compose, "up", lambda *a, **k: pytest.fail("a scheduler was started"))
+    assert not SF.pending(ws) and SF.before_build(ws) and SW._start_scheduler(str(ws.root)) == ""
+    with s.flow.session.change() as d:
+        d["build"] = {"status": "running"}
+    assert not SF.before_build(ws)                                  # a build that is under way needs it
+
+
+def test_the_empty_folder_made_for_data_goes_with_the_discarded_setup(tmp_path, no_docker):
+    """Seen on "Setup trial": its data was kept elsewhere, and the empty folder "data" stayed behind."""
+    ws = _unfinished(tmp_path, tmp_path / "elsewhere")
+    (tmp_path / "elsewhere" / "sales.csv").write_text("a\n1\n")
+    (ws.root / "data").mkdir(exist_ok=True)
+    RM.discard(ws.root, log=lambda *_: None)
+    assert not ws.root.exists() and (tmp_path / "elsewhere" / "sales.csv").exists()
+
+
+def test_the_progress_page_does_not_say_a_discarded_setup_is_kept():
+    from pipeline_agent.dashboard.ui import switchpage as SP
+    doc = {"from": "Trial", "to": "Other", "steps": []}
+    assert "Trial keeps its data" in SP.render(doc)
+    page = SP.render({**doc, "discard": True})
+    assert "keeps its data" not in page and "Trial is removed once Other runs" in page and "data folder is not touched" in page

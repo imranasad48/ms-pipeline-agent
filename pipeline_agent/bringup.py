@@ -188,7 +188,7 @@ def bring_up(ws, port=None, restart: bool = False, say=print, ask=lambda q: Fals
     from .service import service_state
     from .setup import flow as setup_flow
     t0 = time.monotonic()
-    pending = setup_flow.pending(ws)                     # no data yet: there is no scheduler to look at
+    pending = setup_flow.before_build(ws)                     # no data yet: there is no scheduler to look at
     if not pending and not compose.docker_ready():
         say(NO_DOCKER)
         return 1
@@ -198,7 +198,7 @@ def bring_up(ws, port=None, restart: bool = False, say=print, ask=lambda q: Fals
     if not service(ws, port, restart, say, ask):
         return 1
     if pending:
-        say(f"setup: this workspace has no data yet. Open http://localhost:{port or ws.dashboard_port}/ and tell it "
+        say(f"setup: this workspace has no tables yet. Open http://localhost:{port or ws.dashboard_port}/ and tell it "
             "about your data; Airflow is started when you confirm what to build.")
         return 0
     ok, was_well = containers(ws, say)

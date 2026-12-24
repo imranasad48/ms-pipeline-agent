@@ -150,7 +150,7 @@ def start(from_root, to_root, port: int, discard: bool = False) -> dict:
     """Begin a switch (the dashboard's button). Raises ValueError when one cannot begin. ``discard``: the setup
     that is left was not finished and the person discards it: it is removed once the other workspace runs."""
     from . import workspace as W
-    from .setup.flow import pending
+    from .setup.flow import before_build
     if busy():
         raise ValueError("A switch is already in progress.")
     a, b = W.load(from_root), W.load(to_root)
@@ -164,7 +164,7 @@ def start(from_root, to_root, port: int, discard: bool = False) -> dict:
             raise ValueError(str(ex)) from None
     from .dashboard.ui import words as WD
     doc = {"pid": None, "started": _now(), "port": int(port), "from_root": str(a.root), "to_root": str(b.root),
-           "from": WD.name(a.name), "to": WD.name(b.name), "steps": _steps(WD.name(a.name), WD.name(b.name), not pending(b), discard),
+           "from": WD.name(a.name), "to": WD.name(b.name), "steps": _steps(WD.name(a.name), WD.name(b.name), not before_build(b), discard),
            "discard": bool(discard),
            "error": "", "done": False, "reverted": False, "home": str(b.root)}
     for s in doc["steps"]:
@@ -382,9 +382,9 @@ def _start_scheduler(root: str) -> str:
     from . import workspace as W
     from .airflow import compose
     from .cli import _enable_system_dag
-    from .setup.flow import pending
+    from .setup.flow import before_build
     ws = W.load(root)
-    if pending(ws):
+    if before_build(ws):
         return ""
     if not compose.up(ws, log=_say):
         return "Airflow did not start"
