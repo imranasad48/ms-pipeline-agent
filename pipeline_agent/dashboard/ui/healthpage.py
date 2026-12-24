@@ -33,8 +33,8 @@ MEANS = {
     "quality": "Each table's checks run at every load; a failed check is raised as something found, and what needs a "
                "person is listed under Needs you. Rows set aside are kept, not deleted.",
     "querying": "Questions asked in the query box are recorded with who asked; the system's own counts are recorded as "
-                "the system's and are not listed here. How fast tables answer reports, and which reports read them, is "
-                "not measured until a dashboard tool is connected.",
+                "the system's and are not listed here. Which dashboards read a table is shown "
+                "on the table's own page. How fast tables answer them is not measured.",
 }
 
 

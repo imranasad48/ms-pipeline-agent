@@ -70,6 +70,22 @@ MEANS = {
     REBUILD: "The table is loaded again from its sources at once, by its pipeline's normal load; it is shown under "
              "“Handled automatically” with what was seen.",
 }
+
+
+def means(treatment: str, ws=None) -> str:
+    """What a treatment does, as it is set up now: an email is promised only when one can be sent."""
+    if treatment != NOTIFY or ws is None:
+        return MEANS[treatment]
+    from .setup import decisions as D
+    if not ws.alerts.get("enabled", True):
+        return "It is written down and shown at once. Emails are switched off."
+    to = D.address(ws)
+    if to and D.can_send(ws):
+        return MEANS[NOTIFY]
+    return ("It is written down, and a message is written at once to the outbox on this computer. "
+            + ("No mail server is set up" if to else "No email address is set up") + ", so nothing is emailed.")
+
+
 # the warehouse checks (runtime/storage/watch.py): a table that is not what its loads wrote. Told at
 # once and waiting for a person by default, its loads held; or rebuilt from the sources at once
 WAREHOUSE = "warehouse."

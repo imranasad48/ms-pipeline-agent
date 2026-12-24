@@ -304,6 +304,13 @@ def checks_card(status: dict | None) -> str:
             'were learned.</p>' + "".join(parts) + "</section>")
 
 
+def checks_said(declared: int, run: dict | None) -> str:
+    """How many checks, the same on every part of the page: those the contract names, and those every
+    load adds for the raw and the cleaned layer (dbt)."""
+    added = sum(str(c.get("check_id") or "").startswith(("raw.", "cleaned.")) for c in (run or {}).get("checks") or [])
+    return f"{declared} on the ready table and {added} on raw and cleaned: {declared + added} at a load" if added else str(declared)
+
+
 def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, now=None,
                     live: bool = False, airflow: dict | None = None, generating: dict | None = None,
                     has_dag: bool = True, check_status: dict | None = None, run: dict | None = None,
@@ -329,7 +336,7 @@ def render_pipeline(pid: str, d: dict, contracts: list[dict], df: pd.DataFrame, 
                 f'<dt>sources</dt><dd>{sources}</dd>'
                 f'<dt>destination</dt><dd><code>{e(p["destination"] or "-")}</code></dd>'
                 f'<dt>load mode</dt><dd>{e(mode)}</dd>'
-                f'<dt>validation checks</dt><dd>{len(c["checks"])}</dd>'
+                f'<dt>validation checks</dt><dd>{e(checks_said(len(c["checks"]), run))}</dd>'
                 f'<dt>manifest</dt><dd><code>contracts/{e(c["file"])}</code></dd></dl>'
                 f'<p><a href="{e(links.governance(pid))}">Full contract on Governance &rarr;</a></p></section>')
     load = ('<section class="card"><h2>Last load</h2><dl class="kv">'

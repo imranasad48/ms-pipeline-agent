@@ -195,7 +195,7 @@ def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str
     lst = f'<div id="rules-list">{"".join(out) or K.empty("No rule matches.", "Try other words, or clear the filter.")}</div>'
     if (query.get("part") or [""])[0] == "rules-list":
         return lst
-    means = "".join(f'<p><b>{e(_label(t))}.</b> {e(T.MEANS[t].replace("“Handled automatically”", "“Handled for you”"))}</p>'
+    means = "".join(f'<p><b>{e(_label(t))}.</b> {e(T.means(t, w.ws).replace("“Handled automatically”", "“Handled for you”"))}</p>'
                     for t in T.TREATMENTS)
     chip = K.chip(f"Changed from default · {n_changed}", "acc" if changed else "",
                   href=K.url("/governance", query, changed=None if changed else "1"))

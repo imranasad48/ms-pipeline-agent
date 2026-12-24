@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 import pytest
 import yaml
 
+from pipeline_agent import treatment as T
 from pipeline_agent import workspace as W
 from pipeline_agent.contracts import kinds as K
 from pipeline_agent.contracts import shared as SH
@@ -405,3 +406,20 @@ def test_the_page_does_not_say_nothing_is_built_while_it_builds():
     from pipeline_agent.dashboard.ui import setuppage as P
     page = lambda **d: P._shell("t", "s", "", {"step": 4, **d}, False, "", False, False, False)   # noqa: E731
     assert "Nothing is built or changed until" in page() and "Nothing is built or changed until" not in page(build={"status": "running"})
+
+
+def test_the_rules_page_promises_an_email_only_when_one_can_be_sent(fresh):
+    """Brief X6 fault 23: Governance said "you get an email at once" in a workspace with no address."""
+    s = fresh
+    s.decided()
+    for path in ("/governance", "/policy"):
+        page = plain(s.get(path))
+        assert "you get an email at once" not in page and "No email address is set up, so nothing is emailed" in page, path
+    assert T.means(T.NOTIFY) == T.MEANS[T.NOTIFY] and T.means(T.ASK, s.ws) == T.MEANS[T.ASK]
+
+
+def test_the_health_page_does_not_wait_for_a_dashboard_tool_that_is_there(fresh):
+    """Brief X6 fault 26."""
+    s = fresh
+    page = plain(s.get("/health/querying"))
+    assert "dashboard tool is connected" not in page and "Which dashboards read a table is shown" in page

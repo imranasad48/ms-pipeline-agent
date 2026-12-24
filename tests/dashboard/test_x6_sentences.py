@@ -196,3 +196,11 @@ def test_a_trial_that_loads_neither_way_says_so_once_and_why():
     said = C.tested({"excused": ["validate:a"], "before": {}, "after": {}}, (None, None), str, {}, False)[0]
     assert "neither the pipeline as it is nor the one with the fix" in said and "need the rest of the files" in said
     assert "with the fix it loaded 5 rows" in C.tested(None, (None, 5), str, {}, False)[0]
+
+
+def test_the_number_of_checks_is_the_same_on_every_part_of_a_pipelines_page():
+    """Brief X6 fault 42: "validation checks 11" above "checks 17 recorded" (the build adds its own for raw and cleaned)."""
+    from pipeline_agent.dashboard import pages as PG
+    run = {"checks": [{"check_id": x} for x in ("raw.a.lines_parsed", "cleaned.a.types_hold", "key_unique", "rows")]}
+    assert PG.checks_said(2, run) == "2 on the ready table and 2 on raw and cleaned: 4 at a load"
+    assert PG.checks_said(5, {"checks": [{"check_id": "key_unique"}]}) == "5" and PG.checks_said(5, None) == "5"

@@ -83,7 +83,12 @@ def render_policy(paths: Paths, pipelines: list, now=None, live: bool = True) ->
                   '<button class="secondary" type="submit">Save</button></form>') if live else e(T.LABEL[r["treatment"]])
         rows.append([Raw(f'<b>{e(r["name"])}</b><br><span class="muted">{e(r["seen"])}</span>'), Raw(choose), state,
                      Raw(f'<span class="muted">{e(T.LABEL[r["default"]])}</span>')])
-    legend = "".join(f"<dt>{e(T.LABEL[t])}</dt><dd>{e(T.MEANS[t])}</dd>" for t in T.TREATMENTS)
+    try:
+        from .. import workspace as W
+        ws = W.load(root)
+    except Exception:                                                  # noqa: BLE001  (a folder of records without its workspace)
+        ws = None
+    legend = "".join(f"<dt>{e(T.LABEL[t])}</dt><dd>{e(T.means(t, ws))}</dd>" for t in T.TREATMENTS)
     ov_rows = []
     for o in pol.overrides:
         rm = (f'<form class="inline" method="post" action="/policy/unset">'
