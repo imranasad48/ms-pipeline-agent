@@ -304,6 +304,12 @@ if(document.readyState!=='loading')all();else document.addEventListener('DOMCont
     if(waiting[k])clearTimeout(waiting[k].t);waiting[k]={f:f,t:setTimeout(function(){keep(f)},350)}}
   if(forms.length){document.addEventListener('input',changed);document.addEventListener('change',changed);
     document.addEventListener('submit',function(ev){flush(ev.target)});window.addEventListener('pagehide',function(){flush()})}
+  var log=document.getElementById('setup-log'),on=q('#setup-sources tr.on'),box=document.getElementById('setup-sources');
+  if(log){                                            // the newest message is in view (brief X7), also once the font has come
+    var end=function(){log.scrollTop=log.scrollHeight},mine=false;
+    ['wheel','touchstart','keydown','pointerdown'].forEach(function(n){log.addEventListener(n,function(){mine=true},{passive:true})});
+    end();if(document.fonts&&document.fonts.ready)document.fonts.ready.then(function(){if(!mine)end()})}
+  if(on&&box)box.scrollTop=Math.max(0,on.offsetTop-box.clientHeight/2);
   var live=q('[data-setup]');
   if(live&&live.hasAttribute('data-busy'))(function tick(){setTimeout(function(){
     if(document.hidden)return tick();

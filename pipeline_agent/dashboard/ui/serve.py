@@ -181,6 +181,37 @@ def frame_page(paths, eng: bool, runtime=None) -> str:
     return K.shell("", "", "", eng, K.Ctx.light(paths, "/"))
 
 
+def leave_setup_page(paths, eng: bool, action: str, fields: dict) -> str:
+    """Leaving a setup that is not finished asks what becomes of it (brief X7): kept, or discarded."""
+    from html import escape as e
+    from ... import remove as RM
+    from ... import workspace as WS
+    ws = WS.load(paths.root)
+    name = W.name(ws.name)
+    try:
+        left = RM.discard_plan(ws.root)["left"]
+        cannot = ""
+    except RM.RemoveRefused as ex:
+        left, cannot = [], str(ex)
+    stays = (" Empty datasets it may have made in your BigQuery project stay there; you can remove them in the Google Cloud console."
+             if left else "")
+
+    def choice(leave, label, cls):
+        return (f'<form method="post" action="{e(action)}" class="inl">{K.hidden({**fields, "leave": leave})}'
+                f'<button class="{cls}" type="submit">{label}</button></form>')
+    body = (K.head(f"The setup of {name} is not finished", "What should become of it?")
+            + K.card("Before you leave", '<div class="bd vstack" style="gap:14px;max-width:640px" data-leave-setup>'
+                     "<p><b>Keep it to finish later.</b> What you typed and what was understood is kept. It is in the list of "
+                     "workspaces as “Setup not finished”, with “Continue setup”.</p>"
+                     f"<p><b>Discard it.</b> {e(name)} is removed: its answers, its settings and its place in the list. This cannot "
+                     f"be undone. Your data folder is never touched.{stays}</p>"
+                     + (f'<p class="faint">It cannot be discarded here: {e(cannot)}.</p>' if cannot else "")
+                     + '<div style="display:flex;gap:8px;flex-wrap:wrap">' + choice("keep", "Keep it to finish later", "btn primary")
+                     + ("" if cannot else choice("discard", "Discard it", "btn"))
+                     + '<a class="btn ghost" href="/setup">Stay here</a></div></div>'))
+    return K.shell("Leave the setup", "", body, eng, K.Ctx.light(paths, "/setup"))
+
+
 def add_workspace_page(paths, eng: bool, msg: str = "", err: bool = False) -> str:
     """D11: a new workspace. It is made like `pa init` (no data yet), put on the list, and switched
     to; its Home is the setup conversation, which asks for the data and the storage."""

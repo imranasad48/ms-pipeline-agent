@@ -459,6 +459,28 @@ input[type=text],input[type=time],input[type=number],input[type=email],input[typ
 .tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:12px;align-items:start}
 .setup{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
 .chat{flex:1 1 380px;min-width:0}.cards{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:16px}
+/* a source is one line (brief X7): its name, then its description as far as it goes; the panel has all of it */
+.srcs .one{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap}
+.srcs .one>.sub,.srcs td:is(:nth-child(2),:nth-child(3)) .one{overflow:hidden;text-overflow:ellipsis} .srcs .one>.sub{flex:1 1 0;margin:0} .srcs .one form,.srcs .one .chip{flex:none;margin:0}
+.srcs td:is(:nth-child(2),:nth-child(3)) .one{display:block} .srcs .why{font-size:12.5px;color:var(--ink-2);min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* screen 2 fits the window: the title, the steps, Back and Continue stay; three parts scroll inside themselves */
+.chat .log{display:flex;flex-direction:column;gap:10px}
+@media (min-width:901px){
+  .app:has(.fit) .main{height:100vh}
+  .page:has(.fit){flex:1;min-height:0;max-width:none;padding:18px 24px 12px;gap:12px;container-type:inline-size}
+  .fit{flex:1;min-height:0;display:grid;grid-template-columns:300px minmax(0,1fr);grid-template-rows:minmax(0,1fr);gap:16px;align-items:stretch}
+  .fit.open{grid-template-columns:224px minmax(0,1fr) 392px}
+  .fit.open .srcs .one:has(.chip.acc)>.sub{display:none} .fit .send textarea{height:64px} .fit .bub{max-width:96%}
+  .fit>.chat,.fit>.cards,.fit .cards>.card{min-height:0;height:100%} .fit .cards>.card{display:flex;flex-direction:column}
+  .fit .log{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain} .fit .send{flex:none}
+  .fit #setup-sources{flex:1;min-height:0;overflow:auto} .fit .srcs{table-layout:fixed}
+  .fit .srcs th,.fit .srcs td{padding-left:10px;padding-right:10px} .fit .srcs td{height:44px;padding-top:6px;padding-bottom:6px;vertical-align:middle}
+  .fit .srcs th:nth-child(2){width:150px} .fit .srcs th:nth-child(3){width:15%} .fit .srcs th:nth-child(4){width:54px} .fit .srcs th:nth-child(5){width:276px}
+  .fit .panel{position:static;width:auto;height:100%;min-height:0;border:1px solid var(--line);border-radius:var(--r);box-shadow:none}
+  .fit.open .srcs :is(th,td):is(:nth-child(2),:nth-child(3),:nth-child(4)){display:none}
+  @container (max-width:1040px){.fit .srcs :is(th,td):is(:nth-child(2),:nth-child(3),:nth-child(4)){display:none}
+    .fit.open{grid-template-columns:minmax(0,1fr) minmax(0,1fr)} .fit.open>.chat{display:none}}
+}
 .t.peek{table-layout:fixed;width:100%} .t.peek td>span{overflow-wrap:anywhere}
 .bub{max-width:88%;border-radius:12px;padding:11px 14px;font-size:14px;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}
 .bub.sys{align-self:flex-start;background:var(--surface-2)}.bub.me{align-self:flex-end;background:var(--accent);color:#fff}
@@ -487,6 +509,7 @@ details.grp>summary{display:flex;align-items:center;gap:8px;padding:12px 18px;bo
 details.grp>summary::-webkit-details-marker,details.grp-more>summary::-webkit-details-marker{display:none}
 details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display:none}
 
+.pop .it .st:has(.go){display:grid;grid-template-columns:auto auto;gap:0 6px;align-items:center;white-space:normal} .pop .it .st .go{grid-column:2;color:var(--accent);font-weight:600}
 /* the workspace menu (D11): another workspace is a button that switches to it */
 .pop .it-form{margin:0} .pop button.it{width:100%;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
 .ws-av{width:26px;height:26px;border-radius:7px;background:var(--ink);color:var(--surface);display:grid;place-items:center;font-weight:650;font-size:11px;flex:none}

@@ -490,6 +490,12 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                               "then pa up --detach in the other workspace's folder.")
             if SW.busy():
                 return self._send(303, b"", headers=[("Location", "/switching")])
+            from ..setup import flow as SF
+            left = f("leave")                              # brief X7: what becomes of a setup that is not finished
+            if SF.unfinished(WS.load(paths.root)) and left not in ("keep", "discard"):
+                from .ui import frame as UF, serve as UI
+                hidden = {k: f(k) for k in ("to", "name", "folder") if f(k)}
+                return self._send(200, UI.leave_setup_page(paths, UF.engineer_on(self.headers.get("Cookie")), self.path, hidden).encode())
             if self.path == "/switch":
                 entry = WL.find(f("to"))
                 if entry is None:
@@ -516,7 +522,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 WL.add(ws.root, ws.name)
                 target = str(ws.root)
             try:
-                SW.start(paths.root, target, self.server.server_address[1])
+                SW.start(paths.root, target, self.server.server_address[1], discard=left == "discard")
             except (Exception, SystemExit) as ex:                     # noqa: BLE001
                 return refuse(f"Not switched: {ex}")
             return self._send(303, b"", headers=[("Location", "/switching")])

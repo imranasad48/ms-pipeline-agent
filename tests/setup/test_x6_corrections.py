@@ -32,8 +32,8 @@ def script(s, **more):
 # ------------------------------------------------------------------ item 1: no fixed success sentence
 def test_a_correction_that_changed_something_says_what_it_was_and_what_it_is(s):
     page = plain(s.post("/setup/correct", key=RIDES, text="Call it Trip book"))
-    assert "Its name: Trip book (was Ride ledger)" in last(s)
-    assert "Changed: Its name: Trip book (was Ride ledger)" in page and "Undo" in page
+    assert last(s) == "Changed Trip book: its name."                              # its before and after: in its panel, once (X7)
+    assert "What changed" in page and "Its name: Trip book (was Ride ledger)" in page and "Undo" in page
     s.post("/setup/undo", key=RIDES)
     assert s.doc()["sources"][RIDES]["understanding"]["name"] == "Ride ledger"
 
@@ -128,7 +128,7 @@ def test_a_source_nothing_identifies_is_questioned_and_the_person_can_say_nothin
     s.post("/setup/identifier", key=RIDES)
     src = s.doc()["sources"][RIDES]
     assert not [d for d in ID.doubts(src) if d["kind"] == "none"] and ID.settled(src)["key"] == []
-    assert "Nothing by itself" in plain(s.get("/setup"))
+    assert "Nothing: each row counts" in plain(s.get("/setup"))
 
 
 # ------------------------------------------------------------------ S4: a figure equals what it counts

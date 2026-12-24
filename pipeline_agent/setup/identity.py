@@ -149,24 +149,26 @@ def finding(m: dict, name=lambda c: c) -> str:
 
 
 def doubts(source: dict, name=lambda c: c) -> list:
-    """What the person should look at before a table is built on this source: [{"kind", "text"}]."""
+    """What the person should look at before a table is built on this source: [{"kind", "text", "why" (the
+    same in a few words, for its row)}]."""
     u, f = source.get("understanding") or {}, source.get("facts") or {}
     out, asked, key = [], u.get("asked") or {}, list(u.get("key") or [])
     if asked and not asked.get("answer"):
         out.append({"kind": "repeats" if asked.get("columns") else "open",
                     "text": (f"You said {in_words(asked['columns'], name)} identifies a row. " + finding(asked, name)
                              + " What are they?") if asked.get("columns") else
-                    "You said this does not identify a row. Which columns do?"})
+                    "You said this does not identify a row. Which columns do?",
+                    "why": "rows share their identifier" if asked.get("columns") else "what identifies a row?"})
     if not key and not asked and not u.get("key_confirmed"):
         by_chance = next((k for k in f.get("keys") or [] if quantities(k, f)), None)
-        out.append({"kind": "none", "text": "I found nothing that identifies a row here."
+        out.append({"kind": "none", "why": "nothing identifies a row yet", "text": "I found nothing that identifies a row here."
                     + (f" No two rows share their {in_words(by_chance, name)} so far, but {in_words(quantities(by_chance, f), name)} is a "
                        "measured quantity, so that may be a coincidence." if by_chance else "")
                     + " Until it is known, a record that is delivered again with a correction counts as a new one. "
                       "Which columns identify a row?"})
     held = quantities(key, f)
     if held and not u.get("key_confirmed"):
-        out.append({"kind": "quantity", "text": f"{in_words(held, name)} is a measured quantity. That no two rows are alike "
+        out.append({"kind": "quantity", "why": "identified by an amount", "text": f"{in_words(held, name)} is a measured quantity. That no two rows are alike "
                                                 f"in {in_words(key, name)} so far may be a coincidence. Does it really identify a row?"})
     for c in f.get("columns") or []:
         words = set(_words(c["name"]))
@@ -175,5 +177,5 @@ def doubts(source: dict, name=lambda c: c) -> list:
         if flag and c.get("distinct") == 1 and (f.get("rows_total") or 0) >= 20:
             v = c.get("min") if c.get("min") is not None else (c.get("examples") or ["the same"])[0]
             v = int(v) if isinstance(v, float) and v.is_integer() else v
-            out.append({"kind": "flag", "text": f"{name(c['name'])} is {v} in every row I read, so it cannot tell you anything yet."})
+            out.append({"kind": "flag", "why": "a flag that never changes", "text": f"{name(c['name'])} is {v} in every row I read, so it cannot tell you anything yet."})
     return out

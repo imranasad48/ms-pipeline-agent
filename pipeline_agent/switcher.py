@@ -134,18 +134,21 @@ def _now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-def _steps(from_name: str, to_name: str, scheduler: bool) -> list:
+def _steps(from_name: str, to_name: str, scheduler: bool, discard: bool = False) -> list:
+    gone = [{"key": "discard", "label": f"Discarding {from_name}", "done_label": f"Discarded {from_name}; its data folder is untouched"}]
     return [{"key": "stop", "label": f"Stopping {from_name}", "done_label": f"Stopped {from_name}"},
             {"key": "service", "label": f"Starting checks and alerts for {to_name}",
              "done_label": f"Started checks and alerts for {to_name}"},
             {"key": "scheduler", "label": f"Starting the scheduler for {to_name}",
              "done_label": f"Started the scheduler for {to_name}" if scheduler else
              f"{to_name} is not set up yet: its scheduler starts after setup", "skip": not scheduler},
+            *(gone if discard else []),                   # last: until the other one runs, this one can still be gone back to
             {"key": "home", "label": "Opening Home", "done_label": "Opening Home"}]
 
 
-def start(from_root, to_root, port: int) -> dict:
-    """Begin a switch (the dashboard's button). Raises ValueError when one cannot begin."""
+def start(from_root, to_root, port: int, discard: bool = False) -> dict:
+    """Begin a switch (the dashboard's button). Raises ValueError when one cannot begin. ``discard``: the setup
+    that is left was not finished and the person discards it: it is removed once the other workspace runs."""
     from . import workspace as W
     from .setup.flow import pending
     if busy():
@@ -153,9 +156,16 @@ def start(from_root, to_root, port: int) -> dict:
     a, b = W.load(from_root), W.load(to_root)
     if a.root == b.root:
         raise ValueError("That workspace is the one running.")
+    if discard:
+        from .remove import RemoveRefused, discard_plan
+        try:
+            discard_plan(a.root)
+        except RemoveRefused as ex:
+            raise ValueError(str(ex)) from None
     from .dashboard.ui import words as WD
     doc = {"pid": None, "started": _now(), "port": int(port), "from_root": str(a.root), "to_root": str(b.root),
-           "from": WD.name(a.name), "to": WD.name(b.name), "steps": _steps(WD.name(a.name), WD.name(b.name), not pending(b)),
+           "from": WD.name(a.name), "to": WD.name(b.name), "steps": _steps(WD.name(a.name), WD.name(b.name), not pending(b), discard),
+           "discard": bool(discard),
            "error": "", "done": False, "reverted": False, "home": str(b.root)}
     for s in doc["steps"]:
         s.update(state="todo", started=None, ended=None, usual_s=usual(s["key"], a.root if s["key"] == "stop" else b.root))
@@ -403,6 +413,23 @@ def _start(root: str, port: int, holder: "_Holder", doc: dict | None = None) -> 
     return ("scheduler", why) if why else ("", "")
 
 
+def _discard(root: str, doc: dict) -> None:
+    """The setup the person chose to discard is removed; the switch itself has worked whatever happens here."""
+    from . import remove as RM
+    _step(doc, "discard", "run")
+    try:
+        out = RM.discard(root, log=_say)
+        bad = [f"{w} ({y})" for _, w, y in out["failed"]]
+        if out["left"]:
+            _say("left in its folder, not the system's:", ", ".join(out["left"]))
+    except (Exception, SystemExit) as ex:                # noqa: BLE001
+        bad = [f"{type(ex).__name__}: {ex}"]
+    _step(doc, "discard", "fail" if bad else "done")
+    if bad:
+        _say("not discarded whole:", "; ".join(bad))
+        doc["error"] = f"{doc['from']} was not removed whole: {'; '.join(bad)}. {doc['to']} is running."
+
+
 def main() -> int:
     doc = read()
     if not doc:
@@ -437,6 +464,8 @@ def main() -> int:
     if not why:
         sched = next(s for s in doc["steps"] if s["key"] == "scheduler")
         _step(doc, "scheduler", "skip" if sched.get("skip") else "done")
+        if doc.get("discard"):
+            _discard(a, doc)
         _step(doc, "home", "done")
         for s in doc["steps"]:                           # what each step took here: the next estimate
             if s["state"] == "done" and s["key"] in EXPECT and s["key"] != "home" and not s.get("waited"):

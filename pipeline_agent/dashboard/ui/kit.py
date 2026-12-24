@@ -228,7 +228,8 @@ def ago(t: dt.datetime | None, now: dt.datetime | None = None) -> str:
 
 def _switcher(ctx: Ctx) -> str:
     """The workspace button and its list (D11)."""
-    sub = " · ".join(x for x in (ctx.storage, f"{ctx.tables} table{'s' if ctx.tables != 1 else ''}") if x)
+    begun = any(o.get("current") and o.get("unfinished") for o in ctx.workspaces)      # brief X7: never "0 tables"
+    sub = " · ".join(x for x in (ctx.storage, "Setup not finished" if begun else f"{ctx.tables} table{'s' if ctx.tables != 1 else ''}") if x)
     items = [f'<div class="it on"><span class="av ws-av">{e(initials(ctx.name))}</span><div class="grow">'
              f'<div style="font-weight:600">{e(ctx.name)}</div><div class="faint" style="font-size:12px">{e(sub)}</div></div>'
              f'<span class="st ok"><span class="dot ok"></span>Running</span></div>']
@@ -238,12 +239,13 @@ def _switcher(ctx: Ctx) -> str:
         inner = (f'<span class="av ws-av off">{e(initials(o["name"]))}</span><div class="grow">'
                  f'<div style="font-weight:600">{e(o["name"])}</div><div class="faint" style="font-size:12px">'
                  f'{e(o.get("sub") or "")}</div></div><span class="st {"warn" if o.get("state") == "Missing" else "mut"}">'
-                 f'<span class="dot"></span>{e(o.get("state") or "Stopped")}</span>')
+                 f'<span class="dot"></span>{e(o.get("state") or "Stopped")}'
+                 + ('<b class="go">Continue setup</b>' if o.get("unfinished") and o.get("state") != "Missing" else "") + "</span>")
         if o.get("state") == "Missing":
             items.append(f'<div class="it" title="{e(o.get("root") or "")}">{inner}</div>')
         else:
             items.append(f'<form method="post" action="/switch" class="it-form"><input type="hidden" name="to" value="{e(o["key"])}">'
-                         f'<button class="it" type="submit" title="Switch to {e(o["name"])}">{inner}</button></form>')
+                         f'<button class="it" type="submit" title="{"Continue the setup of" if o.get("unfinished") else "Switch to"} {e(o["name"])}">{inner}</button></form>')
     pop = ('<div class="pop" role="menu"><div class="ttl">Workspaces</div>' + "".join(items) + '<div class="sepr"></div>'
            f'<a class="it" href="/workspaces/add" style="color:inherit;text-decoration:none">{icon("plus")}'
            '<div style="font-weight:550">Add workspace</div></a>'

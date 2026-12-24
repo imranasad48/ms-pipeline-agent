@@ -55,6 +55,11 @@ def pending(ws) -> bool:
     return bool((ws.cfg.get("setup") or {}).get("pending")) if isinstance(ws.cfg.get("setup"), dict) else False
 
 
+def unfinished(ws) -> bool:
+    """Was a setup begun here and not finished: nothing is built yet (brief X7: leaving it asks whether to keep it)?"""
+    return not has_pipelines(ws) and (pending(ws) or S.Session(ws).exists())
+
+
 def reached(doc: dict) -> int:
     """The furthest step the person has been on (sessions from before it was kept: the step they are on)."""
     return max(int(doc.get("reached") or 1), int(doc.get("step") or 1))
@@ -123,8 +128,8 @@ class Setup:
             if add and not fresh:
                 self.note("Connect", "Opened the setup conversation again to add more data", "", "confirmation")
             doc = self.session.reset("add" if has_pipelines(self.ws) else "new")
-            self.session.say("system", "Welcome. Tell me about your business and the data you have, in your own words. "
-                                       "First: where your data is, and where the tables should be kept."
+            self.session.say("system", "Welcome. Here you tell me about your business and your data, and I tell you what I "
+                                       "understood."
                              if doc["mode"] == "new" else
                              "Welcome back. I will look for data in your folder that no table is built from yet.")
             if not pending(self.ws):
@@ -222,11 +227,11 @@ class Setup:
         found = self._survey()
         n, bad = len(found["sources"]), len(found["unreadable"])
         said = (f"I looked in {at['said']} and found {n} source{'s' if n != 1 else ''} I can read"
-                + (f", and {bad} thing{'s' if bad != 1 else ''} I cannot read yet (listed on the right, with the reason)" if bad else "")
+                + (f", and {bad} thing{'s' if bad != 1 else ''} I cannot read yet (the Connect step lists them, with the reason)" if bad else "")
                 + ".")
         if not n:
             said = (f"I looked in {at['said']} and found nothing I can read yet"
-                    + (" (what is there is listed on the right, with the reason)." if bad else ": it is empty."))
+                    + (" (the Connect step lists what is there, with the reason)." if bad else ": it is empty."))
         self.session.say("system", said)
         if changed and self.restart:
             self.restart()
@@ -446,7 +451,7 @@ class Setup:
 
     def _outcome(self, about, changed: dict, now: dict, measured: list, reply: str, left: list) -> str:
         """What a correction did, from what is really different now; then what is still asked."""
-        parts = [f"Changed for {now[k]['name']}. {CH.told(v)}." for k, v in changed.items()]
+        parts = [f"Changed {now[k]['name']}: {CH.short(v)}." for k, v in changed.items()]      # what it was: its panel (X7)
         asked = [k for k, u in now.items() if (u.get("asked") or {}) and not u["asked"].get("answer")
                  and (k in changed or k == about)]
         if not changed:
@@ -456,8 +461,6 @@ class Setup:
             if not asked:
                 parts.append(why or "I found nothing in your words that the lines on the right do not say already. Say it in "
                                     "other words if something is still wrong.")
-        elif reply and not asked:
-            parts.append(reply)
         for k in asked:
             u = now[k]
             a = u["asked"]
@@ -490,7 +493,7 @@ class Setup:
                 self._mark(d, key, before, lines)
             d["confirmed"].pop("explain", None)
             self._replan(d)
-        self.session.say("system", f"{what} for {u['name']}." + (f" {CH.told(lines)}." if lines else ""))
+        self.session.say("system", f"{what} for {u['name']}.")
 
     def answer_repeats(self, key: str, answer: str) -> None:
         """What the rows are that share the identifier the person named: "keep" (separate records)

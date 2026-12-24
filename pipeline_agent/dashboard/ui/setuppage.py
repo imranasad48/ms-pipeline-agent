@@ -110,14 +110,14 @@ def understood_line(src: dict, sources: dict) -> str:
              else f"Arrives {arrives}."]
     asked = u.get("asked") or {}
     if u.get("key"):
-        parts.append("A row is identified by " + " and ".join(col_name(src, c) for c in u["key"]) + ".")
+        parts.append("A row is identified by " + ID.in_words(u["key"], lambda c: col_name(src, c)) + ".")
     elif asked.get("answer") == "report":
         parts.append(f"A row is identified by {ID.in_words(asked['columns'], lambda c: col_name(src, c))}; rows that share them "
                      "are mistakes, reported to you.")
     elif asked and not asked.get("answer"):
         parts.append("What identifies a row is not settled yet.")
     elif f:
-        parts.append("Nothing identifies a row by itself.")
+        parts.append("Nothing identifies a row: each row counts as its own.")
     for ln in u.get("links") or []:
         to = sources.get(ln["to"]) or {}
         parts.append(f"{col_name(src, ln['column'])} links it to {(to.get('understanding') or {}).get('name') or ln['to']}.")
@@ -136,7 +136,7 @@ def _rows(sample: dict, src: dict | None = None) -> str:
 
 # ------------------------------------------------------------------ screen A: connect and explain
 def _conversation(doc: dict, busy: bool) -> str:
-    out = '<div class="cap">Conversation</div>'
+    out = ""
     for m in doc["messages"][-40:]:
         out += f'<div class="bub {"me" if m["who"] == "me" else "sys"}">{e(m["text"])}</div>'
     if busy:
@@ -146,10 +146,12 @@ def _conversation(doc: dict, busy: bool) -> str:
                 + "This takes a minute or two; the page shows it when I am done.</div>")
     hint = ("Say more, or correct something" if doc.get("understood_at") else
             "What does your business do, where does each of these come from, and what do you want to know from them?")
-    out += ('<form class="send" method="post" action="/setup/say" data-draft="say">'
+    send = ('<form class="send" method="post" action="/setup/say" data-draft="say">'
             f'<textarea name="text" aria-label="Message" rows="3" maxlength="4000" placeholder="{e(hint)}">{e(_kept(doc, "say", "text"))}</textarea>'
             f'<button type="submit"{" disabled" if busy else ""}>Send</button></form>')
-    return f'<section class="card chat">{out}</section>'
+    # the newest message stays in view (app.js) and the box to type in stands under it
+    return ('<section class="card chat"><div class="cap">Conversation</div>'
+            f'<div class="log" id="setup-log" tabindex="0" aria-label="Conversation">{out}</div>{send}</section>')
 
 
 def _data_card(doc: dict, ws, eng: bool, busy: bool, fixed: bool) -> str:
@@ -238,13 +240,22 @@ def datasets(ws) -> list:
 GRAFANA = "Dashboards are drawn in Grafana, which comes with the system, once your tables load; there is nothing to connect."
 
 
-def _changed_line(key: str, s: dict, busy: bool) -> str:
-    """"Changed: … (was …)" after a correction, with Undo."""
-    ch = s.get("changed") or {}
-    if not ch.get("lines"):
+def _undo(key: str, busy: bool) -> str:
+    return "" if busy else _post("undo", "Undo", {"key": key}, "btn ghost sm")
+
+
+def _changed_mark(key: str, s: dict, busy: bool) -> str:
+    """On its row a changed source is only marked; what changed is told in its panel (brief X7)."""
+    return K.chip("Changed", "acc") + _undo(key, busy) if (s.get("changed") or {}).get("lines") else ""
+
+
+def _what_changed(key: str, s: dict, busy: bool) -> str:
+    """In the panel: what each change made it, and what it was."""
+    lines = (s.get("changed") or {}).get("lines") or []
+    if not lines:
         return ""
-    return (f'<div class="line"><span class="info">Changed: {e(CH.told(ch["lines"]))}</span>'
-            + ("" if busy else _post("undo", "Undo", {"key": key})) + "</div>")
+    return ('<h3>What changed</h3><ul class="plain" data-changed>' + "".join(f"<li>{e(CH.line(c))}</li>" for c in lines)
+            + f"</ul>{_undo(key, busy)}")
 
 
 def _doubts(key: str, s: dict, busy: bool) -> str:
@@ -282,7 +293,12 @@ def _identified(s: dict) -> str:
         return ID.in_words(asked["columns"], name)
     if asked and not asked.get("answer") or not asked and not u.get("key_confirmed"):
         return "Not settled yet"
-    return "Nothing by itself"
+    return "Nothing: each row counts"
+
+
+def _why(doubts: list) -> str:
+    """Why a source is to be checked, in a few words; the panel says it whole."""
+    return doubts[0]["why"] + (f", and {len(doubts) - 1} more" if len(doubts) > 1 else "")
 
 
 def _understood_card(doc: dict, eng: bool, busy: bool, open_: str = "") -> str:
@@ -296,12 +312,13 @@ def _understood_card(doc: dict, eng: bool, busy: bool, open_: str = "") -> str:
         href = f"/setup?source={quote(key, safe='')}"
         n = len(u.get("links") or [])
         cells = (("Source", f'<a class="rowlink" href="{e(href)}"><b>{e(u["name"])}</b></a>'
-                            f'<div class="sub">{e(_what_it_is(u))}</div>{_changed_line(key, s, busy)}'),
+                            f'<span class="sub" title="{e(_what_it_is(u))}">{e(_what_it_is(u))}</span>{_changed_mark(key, s, busy)}'),
                  ("Arrives", "No schedule" if f.get("cadence") == "static" else e(str(f.get("arrives") or ""))), ("Identified by", e(_identified(s))),
                  ("Links", str(n) if n else "None"),
-                 ("Status", K.chip("Check this", "warn") if doubt else K.chip("Looks right", "ok")))
+                 ("Status", K.chip("Check this", "warn") + f'<span class="why" data-why title="{e(_why(doubt))}">{e(_why(doubt))}</span>' if doubt
+                  else K.chip("Looks right", "ok")))
         rows += (f'<tr data-href="{e(href)}"{" class=on" if key == open_ else ""}>'
-                 + "".join(f'<td data-l="{lab}"><div>{body}</div></td>' for lab, body in cells) + "</tr>")
+                 + "".join(f'<td data-l="{lab}"><div class="one"{" title=" + chr(34) + body + chr(34) if lab in ("Arrives", "Identified by") else ""}>{body}</div></td>' for lab, body in cells) + "</tr>")
     n = sum(1 for x in known if x[2])
     dropped = (doc.get("dropped") or {}).get("understand") or []
     last = doc.get("last_agent") or {}
@@ -312,7 +329,7 @@ def _understood_card(doc: dict, eng: bool, busy: bool, open_: str = "") -> str:
     lead = ((f"{W.count(n, 'source')} to check first. " if n else "") + "Open a source to see its columns and rows, and to fix "
             "what is wrong about it.")
     return K.card("What I understood", f'<p class="bd muted" style="padding-bottom:0">{e(lead)}</p>'
-                  '<div class="tw"><table class="t stack srcs"><thead><tr><th>Source</th><th>Arrives</th><th>Identified by</th>'
+                  '<div class="tw" id="setup-sources"><table class="t stack srcs"><thead><tr><th>Source</th><th>Arrives</th><th>Identified by</th>'
                   f'<th>Links</th><th>Status</th></tr></thead><tbody>{rows}</tbody></table></div>' + engineer, hid="setup-understood")
 
 
@@ -345,7 +362,7 @@ def _panel(doc: dict, key: str, eng: bool, busy: bool) -> str:
     return (f'<aside class="panel" id="source-panel" aria-label="{e(u["name"])}"><div class="hd"><h2>{e(u["name"])}</h2><span class="sp"></span>'
             f'{K.btn("Close", "/setup", sm=True)}</div><div class="bd vstack">{working}'
             f'<p>{e(u.get("meaning") or "")}</p><p class="says">{e(understood_line(s, doc["sources"]))}</p>'
-            f'{_changed_line(key, s, busy)}{_doubts(key, s, busy)}{fix}'
+            f'{_doubts(key, s, busy)}{_what_changed(key, s, busy)}{fix}'
             + f'<h3>What it links to</h3>{f"<ul class=plain>{links}</ul>" if links else "<p class=muted>Nothing.</p>"}'
             + f'<h3>Its columns</h3><ul class="plain">{cols}</ul><h3>A few rows of its newest file</h3>'
             + _rows(((doc.get("plan") or {}).get("samples") or {}).get(key) or s.get("sample") or {}, s) + engineer + "</div></aside>")
@@ -369,8 +386,10 @@ def _screen_explain(doc: dict, eng: bool, busy: bool, source: str = "") -> str:
         + "</p>", pad=True, hid="setup-understood")
     go = ('<form method="post" action="/setup/confirm"><button class="btn primary" type="submit"'
           + ("" if understood and not busy else " disabled") + ">Continue</button></form>")
-    return (f'<div class="setup">{_conversation(doc, busy)}<div class="cards">{right}</div></div>'
-            + _nav(doc, go, busy) + _panel(doc, source, eng, busy))
+    # brief X7: this screen fits the window; the conversation, the sources and the panel scroll inside themselves
+    panel = _panel(doc, source, eng, busy)
+    return (f'<div class="setup fit{" open" if panel else ""}">{_conversation(doc, busy)}<div class="cards">{right}</div>{panel}</div>'
+            + _nav(doc, go, busy))
 
 
 # ------------------------------------------------------------------ screens 3 and 4: decide, preview

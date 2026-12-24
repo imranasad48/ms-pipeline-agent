@@ -95,7 +95,7 @@ def describe(entry: dict) -> dict:
     if hit and time.monotonic() - hit[0] < 10:
         return hit[1]
     out = {"key": key_of(root), "root": root, "name": entry.get("name") or Path(root).name, "sub": "", "state": "Stopped",
-           "running": False}
+           "running": False, "unfinished": False}
     try:
         from . import workspace as W
         from .service import service_state
@@ -105,11 +105,13 @@ def describe(entry: dict) -> dict:
         label = ws.storage.label.lower()
         where = "BigQuery" if label.startswith("bigquery") else "On this computer"
         n = len(list(ws.contracts.glob("*.yaml")))
-        from .setup.flow import pending as setup_pending
-        pending = setup_pending(ws)
-        out["sub"] = f"{where} · " + ("not set up yet" if pending and not n else f"{n} table{'s' if n != 1 else ''}")
+        from .setup.flow import unfinished
+        out["unfinished"] = unfinished(ws)
+        out["sub"] = where if out["unfinished"] else f"{where} · {n} table{'s' if n != 1 else ''}"
         if service_state(ws):
             out["state"], out["running"] = "Running", True
+        elif out["unfinished"]:
+            out["state"] = "Setup not finished"
     except (Exception, SystemExit):                                    # noqa: BLE001 (WorkspaceError is a SystemExit)
         out["sub"], out["state"] = "folder not found or not a workspace", "Missing"
     _CACHE[root] = (time.monotonic(), out)

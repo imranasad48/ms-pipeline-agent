@@ -138,6 +138,53 @@ def plan(name: str, delete_files: bool = False, protected_ok: bool = False) -> d
             "data_root": str(data_root), "missing": ""}
 
 
+# what a workspace's folder holds (workspace.init and what the system writes there): nothing else is removed
+OWN = ("workspace.yaml", "thresholds.yaml", ".gitignore", ".git", ".DS_Store", "airflow", "assistant", "business", "clock.yaml",
+       "contracts", "dashboards", "dbt", "grafana", "history", "learned", "logs", "pipelines", "policy", "proposals", "setup",
+       "state", "warehouse", "detection.yaml", "evaluation")
+
+
+def discard_plan(root) -> dict:
+    """What discarding an unfinished setup removes (brief X7): the workspace whole, with its Docker parts and
+    its place in the menu, and never the data folder, wherever that is. RemoveRefused: why it may not."""
+    from . import workspace as W
+    from .setup.flow import unfinished
+    ws = W.load(root)
+    if not unfinished(ws):
+        raise RemoveRefused(f"{ws.name} has tables: only a setup that is not finished can be discarded")
+    p = plan(str(Path(root).resolve()))
+    here, data = Path(ws.root).resolve(), Path(ws.data_root).resolve()
+    if here == data or _inside(here, data) and here.name in OWN:
+        raise RemoveRefused("its folder is its data folder")
+    empty = _inside(data, here) and data.is_dir() and not any(x.is_file() for x in data.rglob("*") if x.name != ".DS_Store")
+    p["parts"] = [str(here / n) for n in OWN if (here / n).exists() and not (_inside(data, here / n) and not empty)]
+    if empty:                                            # the folder "Add workspace" made for data that never came
+        p["parts"].append(str(data))
+    p["folder"] = str(here)
+    p["left"] = [x for x in p["left"] if x[0].startswith("BigQuery")]
+    return p
+
+
+def discard(root, log=print) -> dict:
+    """Carry it out: {"removed", "failed", "left": what of the folder is not the system's and stays}."""
+    p = discard_plan(root)
+    here = Path(p["folder"])
+    failed = []
+    for f in p["parts"]:
+        f = Path(f)
+        try:
+            shutil.rmtree(f) if f.is_dir() and not f.is_symlink() else f.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError as ex:
+            failed.append(("file", f.name, str(ex)[:200]))
+    left = sorted(x.name for x in here.iterdir()) if here.is_dir() else []
+    if not left and here.is_dir():
+        here.rmdir()
+    out = carry_out({**p, "files": []}, log)
+    return {"removed": out["removed"], "failed": failed + out["failed"], "left": left}
+
+
 def _inside(p: Path, folder: Path) -> bool:
     try:
         p.resolve().relative_to(folder.resolve())

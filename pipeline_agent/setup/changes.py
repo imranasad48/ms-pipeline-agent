@@ -12,12 +12,13 @@ def col(u: dict, column: str) -> str:
 def _ident(u: dict) -> str:
     asked = u.get("asked") or {}
     if asked.get("answer") == "keep":
-        return "nothing identifies a row by itself; every row is kept"
+        return "nothing; each row counts as its own"
     if asked.get("answer") == "report":
         return in_words(asked["columns"], lambda c: col(u, c)) + ", and rows that share them are reported to you"
     if asked:
         return "not settled yet"
-    return in_words(u.get("key") or [], lambda c: col(u, c)) or "nothing by itself"
+    return in_words(u.get("key") or [], lambda c: col(u, c)) or ("nothing; each row counts as its own" if u.get("key_confirmed")
+                                                                 else "not known yet")
 
 
 def _links(u: dict, names: dict) -> set:
@@ -55,6 +56,16 @@ def between(before: dict, after: dict, names: dict | None = None) -> list:
 
 def line(change: dict) -> str:
     return f"{change['what']}: {change['now']} (was {change['was']})"
+
+
+def short(changes: list) -> str:
+    """What was changed, without the before and after (the panel tells those): "its name and its link"."""
+    seen = []
+    for c in changes:
+        what = c["what"][:1].lower() + c["what"][1:]
+        if what not in seen:
+            seen.append(what)
+    return in_words(seen) if len(seen) < 4 else in_words([*seen[:2], f"{len(seen) - 2} more things"])
 
 
 def told(changes: list, most: int = 6) -> str:

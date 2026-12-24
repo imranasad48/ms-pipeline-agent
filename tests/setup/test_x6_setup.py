@@ -304,7 +304,7 @@ def test_the_sources_to_check_come_first_and_a_row_opens_its_panel(fresh):
     panel = s.get(html.unescape(rows[0]))
     assert 'id="source-panel"' in panel and ">Fix this</button>" in panel and "Its columns" in panel
     page = s.post("/setup/correct", key=RIDES, text="call it Trip book")
-    assert "Changed: Its name: Trip book (was Ride ledger)" in plain(page) and ">Undo<" in page and 'id="source-panel"' in page
+    assert "What changed" in page and "Its name: Trip book (was Ride ledger)" in plain(page) and ">Undo<" in page and 'id="source-panel"' in page
     s.post("/setup/undo", key=RIDES)
     assert s.doc()["sources"][RIDES]["understanding"]["name"] == "Ride ledger"
 
