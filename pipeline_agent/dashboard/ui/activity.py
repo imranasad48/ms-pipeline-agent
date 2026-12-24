@@ -1,6 +1,6 @@
-"""Activity: everything that happened to the data, newest first, grouped by day. Nothing is
-hidden: what waits for a person, what the system handled, the loads, what happened in the
-business, and every decision a person made."""
+"""Activity: what happened to the data, newest first, grouped by day: what waits for a person, what
+the system handled, the loads, what happened in the business (by kind, with counts; each kind has its
+whole list), and every decision a person made."""
 from __future__ import annotations
 
 import re
@@ -20,7 +20,6 @@ from . import words as W
 
 DAYS = 14                    # how far back the list goes
 MOST = 250                   # and how many entries at most
-BUSINESS_MOST = 60
 FILTERS = (("all", "Everything"), ("needs", "Needs you"), ("handled", "Handled for you"), ("loads", "Loads"),
            ("business", "In your business"), ("decisions", "Your decisions"))
 
@@ -38,11 +37,12 @@ def entries(w: M.World) -> list:
         if t is not None:
             out.append({"at": t, "group": group, "tag": tag, "title": title, "text": text, "actions": actions})
 
-    for n in w.needs:
-        k = len(out)
-        add(n["at"], "needs", "Needs you", n["title"], n["text"], H.need_actions(n, back))
+    for c in w.cards:
+        k, n = len(out), c["parts"][0]
+        add(c["at"], "needs", "Needs you", c["title"], c["text"], H.need_actions(n, back) if len(c["parts"]) == 1 else
+            "".join(H.need_row(x, back) for x in c["parts"]))
         if len(out) > k:
-            out[-1]["need"], out[-1]["key"] = n, n["key"].replace(":", "-")
+            out[-1]["need"], out[-1]["key"] = n if len(c["parts"]) == 1 else {}, c["key"].replace(":", "-")
     for x in w.feed:
         add(x.get("at"), "handled", "Handled", H.feed_title(w, x), H.feed_text(x), H.feed_actions(x, back))
         out[-1:] and out[-1].setdefault("key", str(x.get("key") or ""))
@@ -50,18 +50,8 @@ def entries(w: M.World) -> list:
         add(x["at"], "loads", x["tag"], x["title"], x["text"])
         if x.get("n"):
             out[-1]["n"] = x["n"]
-    try:
-        alerts = B.alerts(w.paths.incidents, limit=BUSINESS_MOST)
-    except Exception:                                                  # noqa: BLE001
-        alerts = []
-    for a in alerts:
-        act = ""
-        if a.get("status") == "open":
-            act = '<div class="acts">' + U.ask(
-                "Close", "This alert is closed with your name. The data is not changed.", "/business/close",
-                {"alert_id": a["alert_id"]}, back, "Yes, close it", note="What was done about it (optional)") + "</div>"
-        add(a.get("raised_at") or a.get("last_at"), "business", "Business", a.get("rule_name") or "A business alert",
-            str(a.get("message") or "") + " The data is correct; this is something that happened.", act)
+    for x in business_entries(w):
+        add(x["at"], "business", x["tag"], x["title"], x["text"], x["actions"])
     for r in w.d.get("audit") or []:
         if not r.get("human_decision"):
             continue
@@ -77,6 +67,100 @@ def entries(w: M.World) -> list:
         add(h.get("at"), "decisions", "Setting changed", f"{h.get('by') or 'A person'} changed a setting", str(h.get("change") or ""))
     out.sort(key=lambda x: x["at"], reverse=True)
     return out
+
+
+def _alerts(w: M.World, **kw) -> list:
+    try:
+        return B.alerts(w.paths.incidents, limit=10 ** 6, **kw)
+    except Exception:                                                  # noqa: BLE001
+        return []
+
+
+def _close(a: dict, back: str) -> str:
+    if a.get("status") != "open":
+        return ""
+    return '<div class="acts">' + U.ask(
+        "Close", "This alert is closed with your name. The data is not changed.", "/business/close",
+        {"alert_id": a["alert_id"]}, back, "Yes, close it", note="What was done about it (optional)") + "</div>"
+
+
+def _closed_words(a: dict) -> str:
+    if a.get("closed_by") == B.ITSELF:
+        return f"Closed by itself: {str(a.get('note') or '')}"
+    return f"Closed by {a.get('closed_by') or 'a person'}" + (f": {a['note']}" if a.get("note") else ".")
+
+
+def business_entries(w: M.World) -> list:
+    """What happened in the business, as entries of the list: what was raised in one pass is one entry
+    per kind (one alert: in full), and what was closed says by whom and why."""
+    out, open_, shut = [], {}, {}
+    for a in _alerts(w):
+        t = W.parse_time(a.get("raised_at"))
+        if t is not None:
+            open_.setdefault((a["rule_id"], bool(a.get("existing")), t.date()), []).append(a)
+        t = W.parse_time(a.get("closed_at")) if a.get("status") == "closed" else None
+        if t is not None:
+            shut.setdefault((a["rule_id"], a.get("closed_by"), a.get("note"), t.date()), []).append(a)
+    see = lambda rid: (f'<div class="acts"><a class="btn" href="/activity?show=business&rule={quote(str(rid))}">See them all</a></div>')   # noqa: E731
+    for (rid, existing, _), xs in open_.items():
+        name, one = xs[0].get("rule_name") or "A business alert", len(xs) == 1
+        out.append({"at": xs[0]["raised_at"], "tag": "Business", "title": name if one else f"{name} ({len(xs):,})",
+                    "text": ("These were in your data already when it was first looked at. " if existing and not one else
+                             "This was in your data already when it was first looked at. " if existing else "")
+                    + ("" if one else "The latest: ") + w.alert_says(xs[0]),
+                    "actions": _close(xs[0], "/activity?show=business") if one else see(rid)})
+    for (rid, _, _, _), xs in shut.items():
+        name, one = xs[0].get("rule_name") or "A business alert", len(xs) == 1
+        out.append({"at": xs[0]["closed_at"], "tag": "Closed", "title": f"{name}: closed" if one else f"{name}: {len(xs):,} closed",
+                    "text": _closed_words(xs[0]) + (" " + w.alert_says(xs[0]) if one else ""), "actions": "" if one else see(rid)})
+    return out
+
+
+def business_list(w: M.World, query: dict) -> str:
+    """In your business: the open alerts by kind with counts, then what was closed lately; with ``rule``,
+    every alert of one kind (Load more)."""
+    rid = (query.get("rule") or [""])[0]
+    off, lim = K.page_of(query)
+    if rid:
+        every = _alerts(w, rule_id=rid)
+        items = []
+        for a in every[off:off + lim]:
+            t = W.parse_time(a.get("raised_at"))
+            end = K.chip("Open", "biz", dot=True) if a["status"] == "open" else K.chip("Closed")
+            body = f'<p class="muted">{e(w.alert_says(a))}</p>' + (
+                f"<p>{e(_closed_words(a))}</p>" if a["status"] == "closed" else _close(a, K.url("/activity", query, offset=None)))
+            sub = (_closed_words(a) if a["status"] == "closed" else "Already in your data when it was first looked at" if a.get("existing")
+                   else f"New, {K.when(t, w.now)}")
+            items.append(K.openrow(w.alert_says(a), sub, end, body))
+        name = every[0].get("rule_name") if every else "This kind"
+        top = "" if off else (f'<div class="listline"><a href="/activity?show=business">Every kind</a> › <b>{e(name)}</b> · '
+                              f'{sum(1 for a in every if a["status"] == "open"):,} open of {len(every):,}</div>')
+        return top + K.listing("activity-list", items, len(every), off, "/activity", query, "Nothing of this kind", "")
+    items = [K.row(g["name"], "The latest: " + g["newest"][0],
+                   (K.chip(f'{g["new"]:,} new', "acc") if g["new"] else "") + K.chip(f'{g["open"]:,} open', "biz", dot=True),
+                   href=f"/activity?show=business&rule={quote(str(g['rule_id']))}") for g in w.business_groups()]
+    closed = sorted((x for x in business_entries(w) if x["tag"] == "Closed"), key=lambda x: x["at"], reverse=True)
+    n = len(items)
+    items += [K.openrow(x["title"], x["text"], K.chip("Closed"), f'<p class="muted">{e(x["text"])}</p>{x["actions"]}',
+                        lead=f'<span class="tm">{e(K.short_day(W.parse_time(x["at"]), w.now))}</span>') for x in closed]
+    shown = items[off:off + max(lim, n)] if not off else items[off:off + lim]
+    top = "" if off else f'<div class="listline">{e(told_words(w))}</div>'
+    return top + K.listing("activity-list", shown, len(items), off, "/activity", query, "Nothing is open in your business",
+                           "Nothing your business rules watch for is in your data.")
+
+
+def told_words(w: M.World) -> str:
+    """How a new business alert reaches the person, as it is set up now."""
+    from ...setup import decisions as D
+    if w.ws is None:
+        return "A new one is shown here and on Home."
+    if not w.ws.alerts.get("enabled", True):
+        return "A new one is shown here and on Home. Emails are switched off."
+    to = D.address(w.ws)
+    if to and D.can_send(w.ws):
+        return f"A new one is shown here and on Home, and emailed to {to} at once."
+    return ("A new one is shown here and on Home. " + ("No mail server is set up" if to else "No email address is set up")
+            + ", so its email is written to the outbox on this computer instead.")
 
 
 def load_entries(w: M.World) -> list:
@@ -150,7 +234,7 @@ def _settings_history(w: M.World) -> list:
         return []
 
 
-TONE = {"Needs you": "warn", "Handled": "ok", "Loaded": "ok", "Ran": "", "Load failed": "bad", "Business": "biz",
+TONE = {"Needs you": "warn", "Handled": "ok", "Loaded": "ok", "Ran": "", "Load failed": "bad", "Business": "biz", "Closed": "",
         "Approved": "acc", "Rejected": "acc", "Rule changed": "acc", "Setting changed": "acc"}
 CHIP_WORD = {"Approved": "Your decision", "Rejected": "Your decision", "Rule changed": "Your decision",
              "Setting changed": "Your decision"}
@@ -201,6 +285,7 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
     since = w.now - dt.timedelta(days=DAYS)
     listed = [x for x in everything if (show == "all" or x["group"] == show) and (x["at"] >= since or x["group"] == "needs")]
     listed.sort(key=lambda x: x["group"] != "needs")             # what waits for you first, then newest first
+    here = "/activity"
     off, lim = K.page_of(query)
     shown = listed[off:off + lim]
     items = []
@@ -214,17 +299,16 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
             items.append(f'<div class="day">{e(d)}</div>')
             prev = d
         items.append(_row(_shape(w, x), w.now))
-    here = "/activity"
-    lst = K.listing("activity-list", items, len(listed), off, here, query, "Nothing here",
+    lst = business_list(w, query) if show == "business" else K.listing("activity-list", items, len(listed), off, here, query, "Nothing here",
                     f"Nothing of this kind happened in the last {DAYS} days.", count=len(shown))
     if (query.get("part") or [""])[0] == "activity-list":
         return lst
     week = w.now - dt.timedelta(days=M.RECENT_DAYS)
     unseen = sum(1 for x in w.feed if not x.get("acknowledged"))
     open_biz = sum(g["open"] for g in w.business_groups())
-    counts = {"needs": (len(w.needs), "warn"), "handled": (f"{unseen} new" if unseen else "", ""),
+    counts = {"needs": (len(w.cards), "warn"), "handled": (f"{unseen} new" if unseen else "", ""),
               "business": (f"{open_biz:,}" if open_biz else "", "biz")}
-    tabs = K.tabs([(label, K.url(here, query, show=None if k == "all" else k, offset=None), k == show,
+    tabs = K.tabs([(label, K.url(here, query, show=None if k == "all" else k, offset=None, rule=None), k == show,
                     *(counts.get(k) or ("", ""))) for k, label in FILTERS])
     main = f'<section class="card">{tabs}{lst}</section>'
     runs = [x for x in load_entries(w) if x["at"] >= week]
@@ -234,16 +318,16 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
     tiles = ('<div class="tiles" style="grid-template-columns:1fr 1fr">'
              + K.tile("Runs", n_runs, f"{brought} brought new data", "", K.url(here, query, show="loads", offset=None), show == "loads")
              + K.tile("Handled for you", handled, "", "", K.url(here, query, show="handled", offset=None), show == "handled")
-             + K.tile("Waiting for you", len(w.needs), "", "warn" if w.needs else "", K.url(here, query, show="needs", offset=None),
+             + K.tile("Waiting for you", len(w.cards), "", "warn" if w.cards else "", K.url(here, query, show="needs", offset=None),
                       show == "needs")
              + K.tile("Open business alerts", f"{open_biz:,}", "", "biz" if open_biz else "",
-                      K.url(here, query, show="business", offset=None), show == "business") + "</div>")
+                      K.url(here, query, show="business", offset=None, rule=None), show == "business") + "</div>")
     side = ('<div style="display:flex;flex-direction:column;gap:16px">'
             + K.card("This week", f'<div class="bd">{tiles}</div>')
             + K.card("Your daily summary", f'<div class="bd"><p class="muted">{e(_digest_words(w))}</p>'
                      '<p style="margin-top:10px"><a href="/settings?s=notifications">Change when and how you are told</a></p></div>')
             + "</div>")
-    body = (K.head("Activity", "Everything that happened to your data, newest first. Nothing is hidden.")
+    body = (K.head("Activity", f"What happened to your data in the last {DAYS} days, newest first; its loads for the last {M.RECENT_DAYS}. What waits for you is always here.")
             + f'<div class="cols" style="align-items:start">{main}{side}</div>')
     return K.shell("Activity", "activity", body, eng, K.Ctx.of(w, K.url(here, query, offset=None), runtime),
                    flash=flash, flash_error=flash_error)

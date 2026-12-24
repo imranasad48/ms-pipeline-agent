@@ -156,7 +156,7 @@ class Ctx:
             others = WL.listed(getattr(ws, "root", None))
         except Exception:                                   # noqa: BLE001
             others = []
-        return cls(name=name, storage=storage, tables=len(getattr(w, "tables", []) or []), needs=len(w.needs),
+        return cls(name=name, storage=storage, tables=len(getattr(w, "tables", []) or []), needs=len(w.cards),
                    replay_day=replay, checked_at=checked, next_check_s=nxt, user=getattr(ws, "user", "") or "",
                    workspaces=others, here=here, stopped=bool(w.not_watching(runtime)) if runtime else False)
 

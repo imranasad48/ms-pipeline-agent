@@ -181,7 +181,7 @@ class Service:
 
     def business_tick(self, force: bool = False) -> dict | None:
         """Evaluate the workspace's business rules (business.py) when the loaded data, the rules or
-        the clock changed since the last time. New alerts of a "notify" rule are emailed at once."""
+        the clock changed since the last time. New alerts are told to the person (business.tell)."""
         from . import business as B
         from . import clock as CK
         rules_file, wh = B.folder(self.ws.root) / B.FILE, self.ws.storage
@@ -192,19 +192,11 @@ class Service:
         if not force and key == getattr(self, "_business_key", None):
             return None
 
-        def notify(a: dict) -> None:
-            where = ", ".join(f"{k} {v}" for k, v in a["entity"].items())
-            again = f":{a['again_after']}" if a.get("again_after") else ""      # raised again: told again, once
-            self.life.notify(f"ba:{a['alert_id']}{again}", 1, None, "a business rule you asked to be told about at once matched",
-                             "Nothing: this is an event in the real world, not a data error. The data was loaded as "
-                             "delivered and nothing was changed.",
-                             title=f"Business alert: {a['rule_name']}", where=" ".join(x for x in (where, a["day"]) if x),
-                             seen=a["message"], can="Look at it and close it when it has been dealt with.",
-                             link="/business")
-        out = B.run(self.store, self.ws.root, wh, now, notify=notify, log=self.log)
+        out = B.run(self.store, self.ws.root, wh, now, log=self.log)
         self._business_key = key
-        if out["raised"] or out["existing"]:
-            self.log(f"business rules: {len(out['raised'])} new alert(s), {out['existing']} already in the data")
+        if out["raised"] or out["existing"] or out["closed"]:
+            self.log(f"business rules: {len(out['raised'])} new alert(s), {out['existing']} already in the data, "
+                     f"{out['closed']} closed because their rows are gone")
         return out
 
     def close_business_alerts(self, alert_ids, rule_id: str = "", note: str = "", channel: str = "dashboard") -> int:

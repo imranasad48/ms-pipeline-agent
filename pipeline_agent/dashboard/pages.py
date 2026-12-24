@@ -40,8 +40,11 @@ def _vc(df: pd.DataFrame, col: str) -> dict:
 
 # ------------------------------------------------------------------ pipelines
 def loaded_cell(ts) -> Raw:
-    """loaded_at is stored in UTC: show it with the zone, never as if it were local time."""
-    return (Raw(f'<span class="nowrap">{e(fmt_utc(ts))}</span>') if ts
+    """loaded_at is stored in UTC: shown with its zone, and with this computer's time beside it, as the
+    everyday pages show it (X6, fault 42)."""
+    from .ui import words as W
+    here = W.parse_time(ts)
+    return (Raw(f'<span class="nowrap">{e(fmt_utc(ts))}</span>' + (f'<br><span class="muted nowrap">{here:%H:%M} here</span>' if here else "")) if ts
             else Raw('<span class="muted">n/a</span>'))
 
 
@@ -546,7 +549,7 @@ def route(paths: Paths, path: str, query: dict | None = None, live: bool = True,
         d = dict(_kept(paths, "assemble", lambda: assemble(paths), everything=True))
         try:                                              # F5: the one count of what needs a person (World.needs)
             from .ui import model as UM
-            d["needs_you"] = len(UM.world(paths).needs)
+            d["needs_you"] = len(UM.world(paths).cards)
         except Exception:                                 # noqa: BLE001
             d["needs_you"] = None
         return 200, render(d, now, live, flash, flash_error, generating, runtime)

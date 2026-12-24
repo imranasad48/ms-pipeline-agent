@@ -306,6 +306,7 @@ class World:
         for n in self.needs:                               # the cause's address, from the one finding_state (4.1)
             if n.get("related"):
                 n["related"] = self.related_sentence(n["incident"])[1]
+        self.cards = self._cards()
         self.sources = self._sources()
         self.tables = self._tables()
         self.cleaned = self._cleaned()
@@ -336,7 +337,12 @@ class World:
         self.names = _safe(lambda: N.load(self.paths.manifests), N.Names())
 
     def source_name(self, sid: str) -> str:
-        return W.name(sid, self.names.name("source", sid))
+        """The source's friendly name; when a table is called the same, it says it is the source (X6)."""
+        name = W.name(sid, self.names.name("source", sid))
+        if not hasattr(self, "_table_names"):
+            self._table_names = {self.table_name(p.get("destination") or p["pipeline_id"]).lower() for p in self.pipelines
+                                 if not p.get("landing")} if hasattr(self, "pipelines") else set()
+        return f"{name} (source)" if name.lower() in self._table_names else name
 
     def table_name(self, table: str) -> str:
         return W.name(table, self.names.name("table", table))
@@ -484,11 +490,8 @@ class World:
                 "check_id": r.get("check_id") or "", "source_id": "", "pipeline_id": r.get("pipeline_id"), "period": r.get("period")}
             contain = str(r.get("decision") or "").upper().startswith("CONTAIN")
             out.append({"key": "proposal:" + r["proposal_id"], "kind": "set_aside_proposal" if contain else "fix",
-                        "title": ("A rule to set rows aside is ready for your approval" if contain
-                                  else "A fix is ready for your approval"),
-                        "text": f"{self.said(inc)} Found in {self.where(inc)}. "
-                                + ("I tested the rule in the test area: the good rows load and the others are kept for you."
-                                   if contain else "I tested a fix in the test area and it passed every check."),
+                        "title": P.fix_ready(inc, contain, self.where(inc), self.names)[0],
+                        "text": P.fix_ready(inc, contain, self.where(inc), self.names)[1],
                         "at": r.get("created_at") or seen_at(inc), "pipeline_id": r.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": r, "choices": [], "hold": None})
         held = {h.get("incident_id"): (pid, h) for pid, hs in (self.holds or {}).items() for h in hs}
@@ -525,17 +528,37 @@ class World:
             rel_said, rel_at = self.related_sentence(inc)
             if rel_said:                                   # a failed load caused by an open finding: said once
                 text += " " + rel_said
-            elif kind == "stuck" and str(inc.get("check_id") or "").startswith("run_health."):
-                # F3: what happens next, in plain words (run-health findings close when the condition is gone)
-                text += (" The system could not settle this by itself. It closes by itself once the table loads "
-                         "again as its schedule says; the evidence shows the last load and why it did not refresh.")
-            elif kind == "stuck":
-                text += " The system could not settle this by itself; the evidence shows what was found."
+            elif kind == "stuck":                          # what the agent found is never kept from the person (X6)
+                text += " " + P.not_settled(inc, *self.agent_said(inc))
             out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text, "related": rel_at,
                         "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": None,
                         "choices": choices, "hold": hold[1] if hold else None})
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
+        return out
+
+    def _cards(self) -> list:
+        """``needs`` as Home and Activity show and count them (brief X6): one bad file is ONE card that
+        lists its parts, however many checks and tables found something in it. Presentation only: every
+        finding, and every decision about it, is as it was. [{"key", "title", "text", "at", "parts": [need]}]."""
+        groups: dict = {}
+        for n in self.needs:
+            inc = self.related_finding(n["incident"]) or n["incident"]        # a failed load goes with its cause
+            sid, per = str(inc.get("source_id") or ""), str(inc.get("period") or "-")
+            one_file = sid and per not in ("", "-") and not sid.startswith(("table.", "airflow.", "warehouse.")) \
+                and P.kind_of(str(inc.get("check_id") or "")) != "person.report"
+            groups.setdefault((sid, per) if one_file else n["key"], []).append(n)
+        out = []
+        for key, parts in groups.items():
+            card = {"key": parts[0]["key"], "title": parts[0]["title"], "text": parts[0]["text"], "at": parts[0]["at"], "parts": parts}
+            if len(parts) > 1:
+                same = [n["title"] for n in parts]
+                for n in parts:                                   # two parts never read the same: each names its table
+                    if same.count(n["title"]) > 1:
+                        n["title"] += f" (for the table {self.table_name(self.pipeline_table(str(n['pipeline_id'] or '')))})"
+                card.update(title=f"{self.source_name(key[0])}, {W.period_word(key[1])}: one file, {len(parts)} things to decide",
+                            text="Everything below comes from this one delivered file.")
+            out.append(card)
         return out
 
     # ---- something a person sent back ("Treat this differently"), brief X1 F3
@@ -558,20 +581,41 @@ class World:
         iid, status = inc["incident_id"], str(inc.get("status") or "")
         said = str(back.get("instruction") or "").strip()
         # the person's words end the sentence when they end with a stop of their own
-        asked = f"You asked: “{said}”" + ("" if said[-1:] in ".!?" else ".")
+        asked = (f"You chose “{back['pressed']}”." if back.get("pressed") else
+                 f"You asked: “{said}”" + ("" if said[-1:] in ".!?" else "."))
         base = {"key": "incident:" + iid, "at": back.get("at") or seen_at(inc),
                 "pipeline_id": inc.get("pipeline_id"), "source_id": inc.get("source_id") or "", "incident": inc,
-                "proposal": None, "hold": None, "instruction": back.get("instruction") or ""}
+                "proposal": None, "hold": None, "instruction": back.get("pressed") or back.get("instruction") or ""}
         if status in ("heal_failed", "escalated"):
             why = self.trial_why(inc.get("proposal_id"), status)
             return {**base, "kind": "sent_back_ended", "choices": [("resolve", "sent_back"), ("treat", "sent_back")],
                     "title": f"What you asked for in {self.where(inc)} could not be offered as a change",
                     "text": f"{asked} {why} Nothing was changed. You can close this, or send it back with "
                             "different words."}
+        if status == "open" and int(inc.get("needs_human") or 0):        # the change it led to was rejected: nothing runs
+            return {**base, "kind": "sent_back_ended", "choices": [("resolve", "sent_back"), ("treat", "sent_back")],
+                    "title": f"You rejected the change for {self.where(inc)}: say what should happen instead",
+                    "text": f"{asked} The change that came of it was rejected, so nothing was changed and nothing is "
+                            "being worked on. You can close this, or send it back with different words."}
         return {**base, "kind": "sent_back", "choices": [],
                 "title": f"You sent back {self.where(inc)}: the system is working on it",
                 "text": f"{asked} It is writing a change and trying it in the test area; when it is ready you are "
                         "asked to approve it here. If no change can be made, this says why."}
+
+    def agent_said(self, inc: dict) -> tuple[str, str]:
+        """(what the healing agent found, why no fix is offered) of a finding it could not fix ("" each)."""
+        pid = str(inc.get("proposal_id") or "")
+        if not pid:
+            return "", ""
+        return self.diagnosis_of(pid), (self.trial_why(pid, str(inc.get("status") or ""))
+                                        if str(inc.get("status")) in ("heal_failed", "escalated") else "")
+
+    def diagnosis_of(self, proposal_id: str) -> str:
+        """What the agent found, in a sentence or two, for one proposal ("" when it said nothing)."""
+        from ...healing import diagnosis as D
+        b = Path(self.paths.proposals).parent
+        d = next((x for x in (b / proposal_id, b / "_archive" / proposal_id) if x.is_dir()), None)
+        return W.scrub(D.short(d)) if d else ""
 
     def trial_why(self, proposal_id, status: str = "") -> str:
         """Why a change could not be offered, in plain words, from what its trial recorded."""
@@ -713,20 +757,38 @@ class World:
         return out
 
     def business_groups(self) -> list:
-        """The open business alerts, one entry per business rule, the rule with the newest alert
-        first: [{"name", "open", "newest": [message]}]."""
+        """The open business alerts by kind (business.by_kind): [{"rule_id", "name", "open", "new",
+        "newest": [what it says], "at"}], the kinds with something new first."""
         from ... import business as B
-        groups = {}
-        for a in _safe(lambda: B.alerts(self.paths.incidents, status="open", limit=2000), []):
-            g = groups.setdefault(a.get("rule_id"), {"name": a.get("rule_name") or "A business alert", "open": 0,
-                                                     "newest": [], "at": str(a.get("raised_at") or "")})
-            g["open"] += 1
-            if len(g["newest"]) < 3:
-                g["newest"].append(str(a.get("message") or ""))
-        return sorted(groups.values(), key=lambda g: g["at"], reverse=True)
+        if getattr(self, "_biz", None) is None:
+            self._biz = [{**g, "newest": [self.alert_says(a) for a in g["newest"]]} for g in
+                         B.by_kind(_safe(lambda: B.alerts(self.paths.incidents, status="open", limit=10 ** 6), []))]
+        return self._biz
 
-    def set_aside_now(self) -> int:
-        return sum(int(q.get("rows") or 0) for q in self.sto.get("quarantine_now") or [])
+    def alert_says(self, a: dict) -> str:
+        """One business alert in its one wording (business.details)."""
+        from ... import business as B
+        rules = {r["id"]: r for r in _safe(lambda: B.load(self.root)["rules"], [])}
+        return B.details(a, rules.get(a.get("rule_id")), self.names)
+
+    def business_news(self) -> str:
+        """What happened in the business in the last days and is still open, for the headline: ""
+        when nothing did. What was already in the data when its rule was set up is not news."""
+        from ... import business as B
+        since = (self.now - dt.timedelta(days=RECENT_DAYS)).isoformat(timespec="seconds")
+        new = B.by_kind([a for a in _safe(lambda: B.alerts(self.paths.incidents, status="open", limit=10 ** 6), [])
+                         if not a.get("existing") and str(a.get("raised_at") or "") >= since])
+        if not new:
+            return ""
+        n = sum(g["new"] for g in new)
+        if n == 1:
+            return f"New in your business: {new[0]['name']}. {self.alert_says(new[0]['newest'][0])}"
+        return "New in your business: " + ", ".join(f"{g['name']} ({g['new']:,})" for g in new[:4]) + (
+            f" and {len(new) - 4} more kinds" if len(new) > 4 else "") + "."
+
+    def set_aside_now(self, pid: str = "") -> int:
+        return sum(int(q.get("rows") or 0) for q in self.sto.get("quarantine_now") or []
+                   if not pid or q.get("pipeline_id") == pid)
 
     # ------------------------------------------------------------------ how a table is built
     def built_from(self, pid: str) -> list:
@@ -795,25 +857,40 @@ class World:
         day = now.date()
         passed_today = sum(int(r.get("checks_total") or 0) - int(r.get("checks_failed") or 0) for r in runs
                            if (W.parse_time(r.get("started_at")) or dt.datetime.min).date() == day)
-        kinds = {}
-        failing = []
-        for t in self.tables:
+        quality = {**self.quality_of(), "passed_today": passed_today}
+        querying = self._querying()
+        return {"ingestion": ingestion, "storage": storage, "quality": quality, "querying": querying}
+
+    def quality_of(self, pid: str = "") -> dict:
+        """What the last load of every table (``pid``: of one pipeline's table) says of its data. A load that
+        failed, data that is held and a problem found in the newest data are never "every check passed"."""
+        tables = [t for t in self.tables if not pid or t["pipeline_id"] == pid]
+        kinds, failing = {}, []
+        for t in tables:
             for c in (t["run"] or {}).get("checks") or []:
-                k = check_kind(c.get("check_type"))
-                a = kinds.setdefault(k, [0, 0])
+                a = kinds.setdefault(check_kind(c.get("check_type")), [0, 0])
                 a[1] += 1
                 if c.get("passed"):
                     a[0] += 1
                 else:
                     failing.append((t["name"], c))
-        aside = self.set_aside_now()
-        quality = {"state": W.LOOK if failing else W.GOOD, "passed_today": passed_today, "waiting": len(self.needs),
-                   "set_aside": aside, "why": [f"a check of {n} failed at its last load" for n, _ in failing[:5]],
-                   "rows": [{"name": k, "passed": a[0], "total": a[1]} for k, a in
-                            sorted(kinds.items(), key=lambda kv: KIND_ORDER.index(kv[0]) if kv[0] in KIND_ORDER else 99)],
-                   "failing": failing}
-        querying = self._querying()
-        return {"ingestion": ingestion, "storage": storage, "quality": quality, "querying": querying}
+        mine = [i for i in self.open if not pid or i.get("pipeline_id") == pid]
+        failed = {i.get("pipeline_id") for i in mine if P.kind_of(i["check_id"]) == "run_health.airflow_run_failed"}
+        unchecked = [t for t in tables if t["state"] == W.ON_HOLD or t["pipeline_id"] in failed
+                     or str((t["run"] or {}).get("status")) == "failed"]
+        found = [i for i in mine if not int(i.get("backlog") or 0) and not str(i["check_id"]).startswith("run_health.")]
+        return {"state": W.LOOK if failing or unchecked or found else W.GOOD, "waiting": len(self.cards),
+                "set_aside": self.set_aside_now(pid),
+                "why": [f"a check of {n} failed at its last load" for n, _ in failing[:5]]
+                + [f"the newest data of {t['name']} is not loaded yet" for t in unchecked[:5]]
+                + [f"{P.name(i['check_id'])}: {self.where(i)}" for i in found[:5]],
+                "line": (f"{W.count(len(failing), 'check')} failed at the last load" if failing else
+                         f"{W.count(len(found), 'problem')} found in the newest data" if found else
+                         f"The newest load of {W.count(len(unchecked), 'table')} did not finish its checks" if unchecked else
+                         "Every check passed at the last load"),
+                "rows": [{"name": k, "passed": a[0], "total": a[1]} for k, a in
+                         sorted(kinds.items(), key=lambda kv: KIND_ORDER.index(kv[0]) if kv[0] in KIND_ORDER else 99)],
+                "failing": failing}
 
     @staticmethod
     def _ingestion_line(ing: dict) -> str:
@@ -949,6 +1026,10 @@ class World:
     def status_line(self, runtime: dict | None = None) -> dict:
         """{"healthy", "title", "text", "bad"}: see the top of this file for the rule."""
         out = self._status_line(runtime)
+        news = self.business_news()                       # what happened in the business reaches the headline (X6)
+        if news:
+            out = {**out, "text": f"{out['text']} {news}", "news": news,
+                   "title": "Your data is healthy, and something happened in your business" if out["healthy"] else out["title"]}
         note = self.restarted_note(runtime)
         if not self.not_watching(runtime):                # a part that is down while the checking goes on
             part = self.part_down(runtime, PART_DOWN_MINUTES)
@@ -961,7 +1042,7 @@ class World:
         ready-to-use table is fresh (brief X1, F5: never "healthy" while something is open)."""
         tables = self.tables
         bad = self.not_up_to_date()
-        n = len(self.needs)
+        n = len(self.cards)
         fresh = (f"{self.health['storage']['up_to_date']} of {len(tables)} tables are up to date." if tables else "")
         if bad:
             fresh += " " + ", ".join(f"{t['name']} is {t['state'].lower()}" for t in bad[:3]) + (

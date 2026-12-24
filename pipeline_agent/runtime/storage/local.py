@@ -17,7 +17,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from . import Capabilities, Changed, Storage
+from . import Capabilities, Changed, Storage, steps
 from . import types as T
 from . import watch as W
 
@@ -374,6 +374,21 @@ class LocalStorage(Storage):
         if got is None:
             return None
         return pd.DataFrame(got[1], columns=got[0])
+
+    def spread(self, table, n: int = 20):
+        if not TABLE_RE.match(table or ""):
+            return None
+
+        def q(con):
+            cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
+            if not cols:
+                return None
+            total = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+            return cols, [r for at in steps(total, n) for r in con.execute(f'SELECT * FROM "{table}" LIMIT 1 OFFSET {at}').fetchall()]
+        try:
+            return self._ro(q)
+        except FileNotFoundError:
+            return None
 
     def head(self, table, n: int = 20):
         if not TABLE_RE.match(table or ""):

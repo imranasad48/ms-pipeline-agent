@@ -32,6 +32,7 @@ from tests.dashboard.fake_airflow import FakeAirflow
 FIX = Path(__file__).parents[1] / "fixtures" / "bikeshare" / "runtime"
 RENAMED = "schema.renamed:fare_eur->fare"
 DAY = TEST_DAY.isoformat()
+SAID_DAY = f"{TEST_DAY.day} {TEST_DAY:%B %Y}"                    # as an email says it
 
 
 def alias_agent(settings, case):
@@ -171,7 +172,7 @@ def test_life_cycle_raise_group_heal_reject_recur_apply_verify_and_self_resolve(
     inc = s.inc()
     [p1] = [p for p in list_proposals(s.svc.settings) if p["status"] == "READY_FOR_APPROVAL"]
     assert (inc["status"], inc["proposal_id"]) == ("proposal_ready", p1["proposal_id"])
-    assert s.mails() == [f"[datAutonomic] FIX STAGED: trips {RENAMED} (rides {DAY})"]
+    assert s.mails() == [f"[datAutonomic] A fix is ready for your approval: A column was renamed: Rides, {SAID_DAY}"]
 
     # ---- reject: open, marked as needing a human; the unchanged file is never healed again
     s.client.post("/internal/proposals/reject", {"proposal_id": p1["proposal_id"], "reason": "wrong fix"})
@@ -190,7 +191,7 @@ def test_life_cycle_raise_group_heal_reject_recur_apply_verify_and_self_resolve(
     inc = s.inc()
     ready = [p for p in list_proposals(s.svc.settings) if p["status"] == "READY_FOR_APPROVAL"]
     assert [p["proposal_id"] for p in ready] == [inc["proposal_id"]] and inc["proposal_id"] != p1["proposal_id"]
-    assert s.mails()[-1] == f"[datAutonomic] FIX STAGED: trips {RENAMED} (rides {DAY}, occurrence 2)"
+    assert s.mails()[-1] == f"[datAutonomic] A fix is ready for your approval: A column was renamed: Rides, {SAID_DAY} (time 2)"
     assert len(s.mails()) == 2
 
     # ---- apply: a human approves; the incident is applied, not resolved, and a verify job is queued
@@ -300,7 +301,7 @@ def test_service_stopped_mid_heal_then_restarted_gives_one_proposal_and_one_aler
     [p] = list_proposals(s.svc.settings)
     assert p["status"] == "READY_FOR_APPROVAL" and len(list(s.ws.proposals_work.glob("p-*"))) == 1
     assert s.store.job(job["job_id"])["attempts"] == 1                  # the interrupted attempt was not counted
-    assert s.mails() == [f"[datAutonomic] FIX STAGED: trips {RENAMED} (rides {DAY})"]
+    assert s.mails() == [f"[datAutonomic] A fix is ready for your approval: A column was renamed: Rides, {SAID_DAY}"]
     s.stop()
     s.start()                                                           # another restart changes nothing
     assert s.work() == 0 and len(s.mails()) == 1 and len(list_proposals(s.svc.settings)) == 1
@@ -344,7 +345,7 @@ def test_a_fix_whose_pipeline_run_fails_is_reopened_and_needs_a_human(system):
     assert "verification failed" in inc["reason"] and "Airflow run" in inc["reason"]
     [vj] = s.store.jobs(kind="verify")
     assert vj["status"] == "failed" and vj["result"]["verified"] is False
-    assert s.mails()[-1] == f"[datAutonomic] NEEDS A HUMAN: trips {RENAMED} (rides {DAY})" and len(s.mails()) == 2
+    assert s.mails()[-1] == f"[datAutonomic] An approved fix did not work: A column was renamed: Rides, {SAID_DAY}" and len(s.mails()) == 2
     assert s.detect()["heal_jobs"] == 0 and s.work() == 0               # not healed again while unchanged
 
 
@@ -374,7 +375,7 @@ def test_missing_file_is_raised_when_the_clock_makes_it_due_and_never_healed(sys
     inc = s.inc("freshness.missing_file")
     assert (inc["severity"], inc["status"], inc["needs_human"]) == ("critical", "escalated", 1)
     assert s.work() == 0 and s.store.jobs(kind="heal") == []
-    assert s.mails() == [f"[datAutonomic] PIPELINE BROKE: trips freshness.missing_file (rides {DAY})"]
+    assert s.mails() == [f"[datAutonomic] A problem needs you: A file did not arrive: Rides, {SAID_DAY}"]
     assert s.client.get("/internal/status")["clock"]["as_of"] == "2027-04-27T12:00:00"
     s.world.write_rides(TEST_DAY)                                       # the file arrives
     assert s.detect()["resolved"] == 1

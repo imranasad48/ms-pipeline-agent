@@ -432,4 +432,5 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
             bits.append("No column names a row here, so a changed row counts as one removed and one added.")
     return {"test_rows": len(t[1]), "live_rows": len(lv[1]), "columns_added": added_cols,
             "columns_removed": removed_cols, "added": added, "removed": removed, "changed": changed, "same": same,
+            "columns_empty": [c for c in added_cols if t[1] and all(r[t[0].index(c)] is None for r in t[1])],
             "identical": identical, "text": " ".join(bits)}

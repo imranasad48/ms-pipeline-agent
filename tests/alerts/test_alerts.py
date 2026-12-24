@@ -58,6 +58,11 @@ def _worker(toy, heal_fn):
     return Worker(None, toy.store, toy.life, toy.settings, heal_fn=heal_fn, log=lambda *_: None)
 
 
+def _body(m) -> str:
+    """The text of an email, decoded as a mail program shows it."""
+    return m.get_payload(decode=True).decode()
+
+
 def _agent_heal(toy, agent):
     def heal(job, ids):
         case, verdict = run_heal(toy.settings, ids, agent_fn=agent)
@@ -72,10 +77,10 @@ def test_a_unhealable_critical_sends_one_broke_email(toy, mk):
     toy.life.apply_run_health("toy", [rh()])
     assert a.deliver_pending() == 2 and a.deliver_pending() == 0
     msgs = [_read(p) for p in _emls(mk.outbox)]
-    assert _subjects(mk.outbox) == ["[datAutonomic] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-08-14)",
-                                    "[datAutonomic] PIPELINE BROKE: toy run_health.table_empty (warehouse.toy -)"]
+    assert _subjects(mk.outbox) == ["[datAutonomic] A problem needs you: A file did not arrive: Toy csv, 14 August 2026",
+                                    "[datAutonomic] A problem needs you: A table is empty: Toy"]
     [inc] = toy.store.incidents("check_id=?", (MISSING,))
-    assert inc["incident_id"] in msgs[0].get_payload() + msgs[1].get_payload()
+    assert inc["incident_id"] in _body(msgs[0]) + _body(msgs[1])
 
 
 def test_one_group_one_alert_however_many_incidents(toy, mk):
@@ -86,8 +91,8 @@ def test_one_group_one_alert_however_many_incidents(toy, mk):
     assert len(out.raised) == 3 and len(out.groups) == 1
     assert a.deliver_pending() == 1
     [m] = [_read(p) for p in _emls(mk.outbox)]
-    assert " ".join(m["Subject"].split()) == "[datAutonomic] PIPELINE BROKE: toy 3 checks (toy_csv 2026-08-14)"
-    assert all(c in m.get_payload() for c in (MISSING, "freshness.late_file", "stale.identical_to_previous"))
+    assert " ".join(m["Subject"].split()) == "[datAutonomic] A problem needs you: 3 problems: Toy csv, 14 August 2026"
+    assert all(c in _body(m) for c in (MISSING, "freshness.late_file", "stale.identical_to_previous"))
 
 
 def test_b_ready_for_approval_email_has_diagnosis_proposal_and_link(toy, mk):
@@ -99,10 +104,10 @@ def test_b_ready_for_approval_email_has_diagnosis_proposal_and_link(toy, mk):
     assert a.deliver_pending() == 1 and a.deliver_pending() == 0
     [p] = _emls(mk.outbox)
     m = _read(p)
-    body = m.get_payload()
-    assert " ".join(m["Subject"].split()) == f"[datAutonomic] FIX STAGED: toy {RENAMED} (toy_csv 2026-08-14)"
+    body = _body(m)
+    assert " ".join(m["Subject"].split()) == "[datAutonomic] A fix is ready for your approval: A column was renamed: Toy csv, 14 August 2026"
     assert inc["proposal_id"] in body and "Vendor renamed amount to amt." in body
-    assert "http://dash.test:9/" in body and "toy" in body
+    assert f"http://dash.test:9/review/{inc['proposal_id']}" in body and "toy" in body
 
 
 def test_c_escalate_failed_validation_and_failed_each_email_once(toy, mk):
@@ -131,7 +136,7 @@ def test_c_escalate_failed_validation_and_failed_each_email_once(toy, mk):
         assert job["result"]["verdict"] == want, (period, job)
         assert a.deliver_pending() == 1 and a.deliver_pending() == 0
     msgs = [_read(p) for p in _emls(mk.outbox)]
-    assert len(msgs) == 3 and all(f"] {HUMAN}: toy" in m["Subject"] for m in msgs)
+    assert len(msgs) == 3 and all("] The system could not fix this by itself: A column was renamed: Toy csv" in " ".join(m["Subject"].split()) for m in msgs)
     toy.seen("toy_csv", period="2026-08-17")                           # a heal that only ever crashes: also once
     toy.detect(unit("toy_csv", "2026-08-17", findings=[finding(RENAMED, files=("crm/toy_2026-08-17.csv",))]))
     w = _worker(toy, lambda job, ids: (_ for _ in ()).throw(RuntimeError("boom")))
@@ -198,8 +203,7 @@ def test_a_new_occurrence_alerts_again_once(toy, mk):
     assert a.deliver_pending() == 1
     toy.detect(unit("toy_csv", sha="v2", findings=[finding(MISSING, "critical")]))    # changed, still failing
     assert a.deliver_pending() == 1 and a.deliver_pending() == 0
-    assert [s.rsplit("(", 1)[1] for s in _subjects(mk.outbox)] == ["toy_csv 2026-08-14)",
-                                                                   "toy_csv 2026-08-14, occurrence 2)"]
+    assert [s.rsplit(": ", 1)[1] for s in _subjects(mk.outbox)] == ["Toy csv, 14 August 2026", "Toy csv, 14 August 2026 (time 2)"]
 
 
 def test_backlog_guard_seeds_existing_incidents(toy, mk):
@@ -235,8 +239,8 @@ def test_each_source_period_alerts_on_its_own(toy, mk):
     toy.detect(unit("toy_csv", "2026-10-01", findings=[finding(MISSING, "critical", files=("crm/toy_2026-10-01.csv",))]),
                unit("toy_csv", findings=[finding(MISSING, "critical")]))
     assert a.deliver_pending() == 2
-    assert _subjects(mk.outbox) == ["[datAutonomic] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-08-14)",
-                                    "[datAutonomic] PIPELINE BROKE: toy freshness.missing_file (toy_csv 2026-10-01)"]
+    assert _subjects(mk.outbox) == ["[datAutonomic] A problem needs you: A file did not arrive: Toy csv, 1 October 2026",
+                                    "[datAutonomic] A problem needs you: A file did not arrive: Toy csv, 14 August 2026"]
 
 
 # ------------------------------------------------------------ backends
@@ -303,8 +307,8 @@ def test_pass_and_worker_decide_broke_and_staged(toy, mk):
     assert _worker(toy, lambda job, ids: (f"p-{ids[0]}", "READY_FOR_APPROVAL")).run_once()
     assert a.deliver_pending() == 2
     subjects = _subjects(mk.outbox)
-    assert any("PIPELINE BROKE: toy freshness.missing_file (toyb_csv 2026-08-14)" in s for s in subjects)
-    assert any(f"FIX STAGED: toy {RENAMED} (toy_csv 2026-01-01)" in s for s in subjects)
+    assert any("A problem needs you: A file did not arrive: Toyb csv, 14 August 2026" in s for s in subjects)
+    assert any("A fix is ready for your approval: A column was renamed: Toy csv, 1 January 2026" in s for s in subjects)
     assert len(subjects) == 2
 
 

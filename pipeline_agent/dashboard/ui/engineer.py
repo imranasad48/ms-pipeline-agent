@@ -126,7 +126,9 @@ def overview(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=N
              + K.tile("Business alerts", f"{biz:,}", "open", "biz" if biz else "", "/rules?tab=business")
              + K.tile("Pipelines", len(w.pipelines), " · ".join(x for x in ("all " + next(iter(kinds)) if len(kinds) == 1 else "",
                                                                          f"{held} held" if held else "") if x), "", "/pipelines")
-             + K.tile(f"Runs on {today:%-d %b}" if isinstance(w.now, W.RealTime) else "Runs today", len(runs), f"{ok} succeeded" + (f" · {len(runs) - ok} not" if len(runs) - ok else ""), "", "/health/storage")
+             + K.tile(f"Runs on {today:%-d %b}" if isinstance(w.now, W.RealTime) else "Runs today", len(runs), " · ".join(
+                 [f"{ok} succeeded"] + [f"{n} {word}" for st, word in (("failed", "failed"), ("held", "held back on purpose"), ("running", "running"))
+                                        if (n := sum(1 for r in runs if r.get("status") == st))]), "", "/health/storage")
              + "</div>")
     rows = [{"cells": [K.Raw(seen_when(i, w.now)), K.Raw(sev_chip(i.get("severity"))), seen(i), where(i),
                        K.Raw(K.status(*state_of(i)))], "href": f"/incidents?id={quote(i['incident_id'])}"}

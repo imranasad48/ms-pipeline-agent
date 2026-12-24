@@ -64,8 +64,9 @@ def records(paths, ws, proposal_id: str) -> dict:
     a, b = rows("the pipeline as it is"), rows("the proposed pipeline")
     if a != "?" and b != "?":
         out["trial"] = (a, b)
-    out["full_load_failed"] = any("could not be loaded from all the files" in ln or "full test load did not pass" in ln
-                                  for ln in lines)
+    # what stopped the load of all the files with the fix, as recorded (False: it did not fail)
+    out["full_load_failed"] = next((((re.search(r"\((.+)\)", ln) or [None, ""])[1]).rstrip(". ") or True for ln in lines
+                                    if "could not be loaded from all the files" in ln or "full test load did not pass" in ln), False)
     return out
 
 
@@ -329,8 +330,9 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
         if isinstance(p, dict) and p.get("why"):
             out.append(f"The column “{name}”: {W.scrub(p['why'])}.")
     if full_load_failed:
-        out.append("Loading all the files with the fix did not succeed in the test area. Approving tries that load "
-                   "again and refuses the change while it fails.")
+        why = W.scrub(full_load_failed) if isinstance(full_load_failed, str) else ""
+        out.append("Loading all the files with the fix did not succeed in the test area" + (f": {why}" if why else "")
+                   + ". Approving tries that load again and refuses the change while it fails.")
     return out
 
 
@@ -352,6 +354,11 @@ def compared(cmp: dict | None, table: str) -> list:
     plus, minus = cmp.get("columns_added") or [], cmp.get("columns_removed") or []
     if plus:
         out.append(("A new column" if len(plus) == 1 else "New columns") + f": {joined(plus)}.")
+    empty = [c for c in cmp.get("columns_empty") or [] if c in plus]
+    if empty:
+        out.append((f"{joined(empty)} would be empty in every row" if len(empty) == 1 else
+                    f"{joined(empty)} would each be empty in every row")
+                   + ": the files the table is built from today hold no value for " + ("it." if len(empty) == 1 else "them."))
     if minus:
         out.append(("A column that would disappear" if len(minus) == 1 else "Columns that would disappear")
                    + f": {joined(minus)}.")

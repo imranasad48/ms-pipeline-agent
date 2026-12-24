@@ -191,6 +191,18 @@ INTERNAL_PATTERNS = (
 )
 
 
+def period_word(period) -> str:
+    """A period as a person writes it: "14 August 2026", "14 August 2026, 10:00", else as it is."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})(?::?\d{2})?)?", str(period or ""))
+    if not m:
+        return str(period or "")
+    try:
+        d = dt.date(int(m[1]), int(m[2]), int(m[3]))
+    except ValueError:
+        return str(period)
+    return f"{d.day} {d:%B %Y}" + (f", {m[4]}:00" if m[4] else "")
+
+
 def scrub(text) -> str:
     """Words written for an engineer (an agent's diagnosis, a refusal's reason), made fit for the
     plain view: internal references are replaced by what they stand for, never shown."""

@@ -20,6 +20,12 @@ Each has a name, a plain-language message and a treatment (``record``: shown and
 digest; ``notify``: also emailed at once). Evaluation is deterministic SQL, read-only, on the
 tables the pipelines loaded. Matching rows are grouped into one alert per entity (the rule's
 ``per`` columns) and day, kept in the state store (table ``business_alerts``).
+
+What was in the data when a rule was first evaluated is listed as such and summarised once, by kind,
+in the next daily summary. Anything that appears after that reaches the person (``tell``): one email
+for each alert of a ``notify`` rule, one email together for the others of the same pass. An alert whose
+row is no longer in the data closes by itself and says so. ``details`` is the one wording of what,
+where, when and how much, on every page and in every email.
 """
 from __future__ import annotations
 
@@ -37,13 +43,18 @@ KINDS = ("limit", "later_than", "past_date")
 KIND_LABEL = {"limit": "a value beyond a limit", "later_than": "one time later than another",
               "past_date": "a date in the past while a condition holds"}
 TREATMENTS = ("record", "notify")
-TREATMENT_LABEL = {"record": "show it and put it in the daily digest", "notify": "email me at once"}
+TREATMENT_LABEL = {"record": "tell me of new ones together, and list them in the daily summary",
+                   "notify": "email me at once, one by one"}
+ITSELF = "the system"                      # who closed an alert whose row left the data
+MAX_ABOUT = 3                              # how many describing values of the row an alert carries
 OPS = {"is": "=", "is_not": "<>", "above": ">", "below": "<", "at_least": ">=", "at_most": "<="}
 UNARY = {"empty": "({c} IS NULL OR TRIM({c}) = '')", "present": "({c} IS NOT NULL AND TRIM({c}) <> '')"}
 ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 RULE_KEYS = {"id", "name", "kind", "table", "message", "treatment", "per", "date", "when",
              "column", "direction", "limit", "time", "reference", "allowance", "relative_to"}
 MAX_ALERTS_PER_RULE = 5000
+READS = re.compile(r"^[^\W\d_][^_]*[a-z]{3}")          # a value that reads as words, not as a code or a date
+
 
 class RuleError(ValueError):
     """A rule a person can fix: the message says what is wrong."""
@@ -241,8 +252,26 @@ def _value(text: str):
             return t
 
 
-def describe(rule: dict) -> str:
-    """What a rule watches, for a person."""
+def describe(rule: dict, words=None) -> str:
+    """What a rule watches, for a person. With ``words`` (names.Names) tables and columns are called by
+    their friendly names (the everyday pages); without, by their ids (the engineer's pages)."""
+    from .dashboard.ui import words as W
+    if words is not None:
+        def col(c, table):
+            return W.name(c, words.column("table", table, c))
+        named = {**rule, "table": W.name(rule["table"], words.name("table", rule["table"]))}
+        for k in ("column", "time"):
+            if rule.get(k):
+                named[k] = col(rule[k], rule["table"])
+        if rule.get("relative_to", "clock") != "clock":
+            named["relative_to"] = col(rule["relative_to"], rule["table"])
+        for k in ("limit", "reference"):
+            if (rule.get(k) or {}).get("column"):
+                t2 = rule[k].get("table")
+                named[k] = {**rule[k], "column": col(rule[k]["column"], t2 or rule["table"]),
+                            **({"table": W.name(t2, words.name("table", t2))} if t2 else {})}
+        named["when"] = [{**c, "column": col(c["column"], rule["table"])} for c in rule.get("when") or []]
+        return describe(named)
     t, when = rule["table"], ""
     if rule.get("when"):
         def one(c):
@@ -265,6 +294,54 @@ def describe(rule: dict) -> str:
                 + (f" by more than {duration(a)}" if a else "") + when)
     rel = "today (the workspace clock)" if rule.get("relative_to", "clock") == "clock" else rule["relative_to"]
     return f"{rule['column']} of {t} is before {rel}{when}"
+
+
+def _day(v) -> str:
+    """A date or a time as a person writes it ("" when it is neither)."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}).*)?", str(v or "").strip())
+    if not m:
+        return ""
+    try:
+        d = dt.date(int(m[1]), int(m[2]), int(m[3]))
+    except ValueError:
+        return ""
+    clock = f" {m[4]}:{m[5]}" if m[4] and (m[4], m[5]) != ("00", "00") else ""
+    return f"{d.day} {d:%B %Y}{clock}"
+
+
+def details(a: dict, rule: dict | None = None, words=None) -> str:
+    """What happened, where, when and how much: the one wording of a business alert, for every page
+    and every email. ``a``: an alert as stored; ``rule``: its rule (None once it was removed);
+    ``words``: names.Names."""
+    from .dashboard.ui import words as W
+
+    def col(c):
+        return W.name(c, words.column("table", a.get("table_name") or a.get("table") or "", c) if words else "")
+    ent, about = a.get("entity") or {}, a.get("about") or {}
+    where = [str(v) for v in about.values()]
+    where += [f"{col(k)} {v}" for k, v in ent.items() if not _day(v)]
+    days = [_day(v) for v in ent.values() if _day(v)]
+    if not days and a.get("day"):
+        days = [_day(a["day"]) or str(a["day"])]
+    worst, lim, kind, r = a.get("worst"), a.get("limit_value", a.get("limit")), a.get("kind") or (rule or {}).get("kind"), rule or {}
+    much = ""
+    if isinstance(worst, (int, float)):
+        if kind == "later_than":
+            much = f"{duration(worst)} late"
+        elif kind == "past_date":
+            much = f"{int(worst)} day{'s' if int(worst) != 1 else ''} past " + (col(r["column"]).lower() if r.get("column") else "its date")
+        else:
+            much = (f"{col(r['column'])} " if r.get("column") else "") + f"{worst:,.6g}"
+            if isinstance(lim, (int, float)):
+                lc = (r.get("limit") or {}).get("column")
+                much += f" ({W.name(lc, words.column('table', r['limit'].get('table') or r.get('table'), lc) if words else '').lower()} {lim:,.6g})" \
+                    if lc else f" (the limit is {lim:,.6g})"
+    if int(a.get("rows") or 1) > 1:
+        much += f", in {int(a['rows']):,} records"
+    place = ", ".join(x for x in where + days if x)
+    said = " ".join(str(a.get("message") or "").split())
+    more = ": ".join(x for x in (place, much) if x)
+    return f"{said} {more}." if more else said
 
 
 def duration(seconds: float) -> str:
@@ -361,8 +438,12 @@ def build_sql(rule: dict, schema: dict, as_of: dt.datetime) -> tuple[str, list]:
             args.append(c[op])
     per = [col(c, "grouping") for c in rule.get("per") or []]
     day = f"COALESCE(date({stamp}), '')" if stamp != "NULL" else "''"
+    told = {*(rule.get("per") or []), rule.get("column"), rule.get("time"), rule.get("date"), *(c["column"] for c in rule.get("when") or [])}
+    describing = [c for c in schema[t] if c not in told][:30] if per else []
     sel = ", ".join([*(per or ["''"]), f"{day} AS day", "COUNT(*) AS n", f"{worst} AS worst", f"{limit} AS lim",
-                     f"MIN({stamp}) AS first_at", f"MAX({stamp}) AS last_at"])
+                     f"MIN({stamp}) AS first_at", f"MAX({stamp}) AS last_at",
+                     *(f'CASE WHEN MIN(t."{c}") = MAX(t."{c}") AND COUNT(t."{c}") = COUNT(*) THEN MIN(t."{c}") END AS "about:{c}"'
+                       for c in describing)])
     sql = (f'SELECT {sel} FROM "{t}" t{join} WHERE ' + " AND ".join(where)
            + f" GROUP BY {', '.join([*(per or []), 'day'])} ORDER BY day, {', '.join(per) or 'day'} "
            f"LIMIT {MAX_ALERTS_PER_RULE + 1}")
@@ -374,11 +455,15 @@ def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = Non
     sql, args = build_sql(rule, schema or _schema(con), as_of)
     per = rule.get("per") or []
     out = []
-    for row in con.execute(sql, args):
+    cur = con.execute(sql, args)
+    named = [d[0].removeprefix("about:") for d in cur.description[max(len(per), 1) + 6:]]
+    for row in cur:
         ent = dict(zip(per, row[:len(per)])) if per else {}
-        day, n, worst, lim, first, last = row[max(len(per), 1):]
+        day, n, worst, lim, first, last, *rest = row[max(len(per), 1):]
+        # what the row says of itself in words (the room, the customer, the product): not codes or figures
+        about = {c: v for c, v in zip(named, rest) if isinstance(v, str) and READS.search(v) and len(v) <= 60}
         out.append({"entity": ent, "day": day or "", "rows": int(n), "worst": worst, "limit": lim,
-                    "first_at": first, "last_at": last})
+                    "first_at": first, "last_at": last, "about": dict(list(about.items())[:MAX_ABOUT])})
     return out
 
 
@@ -503,14 +588,18 @@ def text_for(rule: dict, m: dict) -> str:
 
 def sync(store, rules: list, found: dict, known_rules: set | None = None) -> dict:
     """Bring the alerts in line with what the rules match now. A new match is a new alert (marked
-    `existing` when its rule is evaluated for the first time: found in data already loaded). An
-    alert whose rows are no longer in the data stays (only a person closes it) and says so. A closed
-    alert stays closed while its rows stay; when they left the data and are in it again, the event
-    has happened again and the alert is raised again.
-    Returns {"raised": [alert, ...], "existing": n}."""
+    `existing` when its rule is evaluated for the first time: found in data already loaded). An open
+    alert whose rows are no longer in the data (or no longer covered, when the rule was changed) closes
+    by itself, with that reason. A closed alert stays closed while its rows stay; when they left the data
+    and are in it again, the event has happened again and the alert is raised again.
+    Returns {"raised": [alert, ...], "existing": n, "closed": n}."""
     now = _now()
-    raised, existing = [], 0
+    raised, existing, closed = [], 0, 0
     with store.tx() as con:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(business_alerts)")]
+        if "about_json" not in cols:                              # a store made before alerts said where
+            con.execute("ALTER TABLE business_alerts ADD COLUMN about_json TEXT NOT NULL DEFAULT ''")
+        shapes = json.loads(store.meta("business:shapes") or "{}")
         first_time = json.loads(store.meta("business:evaluated") or "[]")
         for rule in rules:
             ms = found.get(rule["id"])
@@ -523,47 +612,57 @@ def sync(store, rules: list, found: dict, known_rules: set | None = None) -> dic
             for m in ms[:MAX_ALERTS_PER_RULE]:
                 aid = alert_id(rule["id"], m["entity"], m["day"])
                 now_ids.add(aid)
-                msg = text_for(rule, m)
+                msg, about = text_for(rule, m), json.dumps(m.get("about") or {}, ensure_ascii=False)
+                told = {"alert_id": aid, "rule_id": rule["id"], "rule_name": rule["name"], "message": msg, "kind": rule["kind"],
+                        "treatment": rule["treatment"], "table": rule["table"], "entity": m["entity"], "about": m.get("about") or {},
+                        "day": m["day"], "rows": m["rows"], "worst": m["worst"], "limit": m["limit"]}
                 if aid in have and have[aid]["status"] == "closed" and not have[aid]["present"]:
                     # closed by a person, then no longer in the data, and now in the data again: the
                     # event has happened again. It is a new alert (told again), not the closed one
                     con.execute("UPDATE business_alerts SET rows=?, worst=?, limit_value=?, first_at=?, last_at=?, "
                                 "message=?, present=1, existing=0, status='open', raised_at=?, updated_at=?, rule_name=?, "
-                                "treatment=?, closed_at=NULL, closed_by=NULL, closed_via=NULL, note=NULL WHERE alert_id=?",
+                                "treatment=?, about_json=?, closed_at=NULL, closed_by=NULL, closed_via=NULL, note=NULL WHERE alert_id=?",
                                 (m["rows"], m["worst"], m["limit"], m["first_at"], m["last_at"], msg, now, now,
-                                 rule["name"], rule["treatment"], aid))
-                    raised.append({"alert_id": aid, "rule_id": rule["id"], "rule_name": rule["name"], "message": msg,
-                                   "treatment": rule["treatment"], "table": rule["table"], "entity": m["entity"],
-                                   "day": m["day"], "rows": m["rows"], "again_after": have[aid]["closed_at"] or now})
+                                 rule["name"], rule["treatment"], about, aid))
+                    raised.append({**told, "again_after": have[aid]["closed_at"] or now})
                     continue
                 if aid in have:
                     con.execute("UPDATE business_alerts SET rows=?, worst=?, limit_value=?, first_at=?, last_at=?, "
-                                "message=?, present=1, updated_at=?, rule_name=?, treatment=? WHERE alert_id=? AND "
-                                "(rows<>? OR present=0 OR message<>? OR rule_name<>? OR treatment<>?)",
+                                "message=?, present=1, updated_at=?, rule_name=?, treatment=?, about_json=? WHERE alert_id=? AND "
+                                "(rows<>? OR present=0 OR message<>? OR rule_name<>? OR treatment<>? OR about_json<>? OR worst IS NOT ?)",
                                 (m["rows"], m["worst"], m["limit"], m["first_at"], m["last_at"], msg, now, rule["name"],
-                                 rule["treatment"], aid, m["rows"], msg, rule["name"], rule["treatment"]))
+                                 rule["treatment"], about, aid, m["rows"], msg, rule["name"], rule["treatment"], about, m["worst"]))
                     continue
-                con.execute("INSERT INTO business_alerts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                con.execute("INSERT INTO business_alerts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (aid, rule["id"], rule["name"], rule["kind"], rule["table"],
                              json.dumps(m["entity"], default=str), m["day"], m["rows"], m["worst"], m["limit"],
                              m["first_at"], m["last_at"], msg, rule["treatment"], "open", int(is_first), 1, now, now,
-                             None, None, None, None))
+                             None, None, None, None, about))
                 if is_first:
                     existing += 1
                 else:
-                    raised.append({"alert_id": aid, "rule_id": rule["id"], "rule_name": rule["name"], "message": msg,
-                                   "treatment": rule["treatment"], "table": rule["table"], "entity": m["entity"],
-                                   "day": m["day"], "rows": m["rows"]})
-            gone = [a for a in have if a not in now_ids and have[a]["present"]]
-            con.executemany("UPDATE business_alerts SET present=0, updated_at=? WHERE alert_id=?", [(now, a) for a in gone])
+                    raised.append(told)
+            shape = hashlib.sha1(json.dumps({k: v for k, v in rule.items() if k not in ("name", "message", "treatment")},
+                                            sort_keys=True, default=str).encode()).hexdigest()[:12]
+            if len(ms) <= MAX_ALERTS_PER_RULE:                    # every match was looked at: the others are gone
+                changed = shapes.get(rule["id"], shape) != shape
+                why = ("The rule was changed and no longer covers this." if changed else
+                       "What it was about is no longer in the data.")
+                gone = [a for a in have if a not in now_ids and (have[a]["present"] or have[a]["status"] == "open")]
+                con.executemany("UPDATE business_alerts SET present=0, updated_at=? WHERE alert_id=?", [(now, a) for a in gone])
+                for a in gone:
+                    closed += con.execute("UPDATE business_alerts SET status='closed', closed_at=?, closed_by=?, closed_via='data', "
+                                          "note=? WHERE alert_id=? AND status='open'", (now, ITSELF, why, a)).rowcount
+            shapes[rule["id"]] = shape
             if rule["id"] not in first_time:
                 first_time.append(rule["id"])
     store.set_meta("business:evaluated", json.dumps(sorted(set(first_time))))
-    return {"raised": raised, "existing": existing}
+    store.set_meta("business:shapes", json.dumps(shapes, sort_keys=True))
+    return {"raised": raised, "existing": existing, "closed": closed}
 
 
 def alerts(incidents_db, status: str = "", rule_id: str = "", limit: int = 500) -> list:
-    """Business alerts, newest day first (read-only)."""
+    """Business alerts, the ones raised last first (read-only)."""
     from . import state as S
     where, args = [], []
     if status:
@@ -573,13 +672,73 @@ def alerts(incidents_db, status: str = "", rule_id: str = "", limit: int = 500) 
         where.append("rule_id=?")
         args.append(rule_id)
     rows = S.read_only(incidents_db, "SELECT * FROM business_alerts " + ("WHERE " + " AND ".join(where) if where else "")
-                       + " ORDER BY status='closed', day DESC, raised_at DESC LIMIT ?", (*args, limit))
+                       + " ORDER BY status='closed', raised_at DESC, day DESC, last_at DESC, entity_json DESC LIMIT ?", (*args, limit))
     for r in rows:
         try:
             r["entity"] = json.loads(r.get("entity_json") or "{}")
         except ValueError:
             r["entity"] = {}
+        try:
+            r["about"] = json.loads(r.get("about_json") or "{}")
+        except ValueError:
+            r["about"] = {}
     return rows
+
+
+def by_kind(items: list) -> list:
+    """Alerts one entry per rule, the rule with the newest first: [{"rule_id", "name", "open", "new",
+    "newest": [alert], "at"}] ("new": raised after its rule was first evaluated)."""
+    out: dict = {}
+    for a in items:
+        g = out.setdefault(a.get("rule_id"), {"rule_id": a.get("rule_id"), "name": a.get("rule_name") or "A business alert",
+                                              "open": 0, "new": 0, "newest": [], "at": ""})
+        g["open"] += 1
+        g["new"] += not a.get("existing")
+        g["at"] = max(g["at"], str(a.get("raised_at") or ""))
+        if len(g["newest"]) < 3:
+            g["newest"].append(a)
+    return sorted(out.values(), key=lambda g: (bool(g["new"]), g["at"]), reverse=True)
+
+
+TOLD_PER_KIND = 12
+
+
+def tell(store, raised: list, rules: list, words=None) -> int:
+    """New alerts reach the person (each decided once; the alerter delivers): an email for each alert of
+    a "notify" rule, one email together for the rest of the pass, by kind with counts. How many emails."""
+    if not raised:
+        return 0
+    rule = {r["id"]: r for r in rules}
+    n = 0
+
+    def add(key, **payload):
+        return store.add_alert_intent(f"notice:{key}", 1, "notice", "NOTICE", {
+            "trigger": "NOTICE", "did": "Nothing: this happened in the real world and is not a data error. The data was "
+            "loaded as delivered and nothing was changed.",
+            "can": "Look at it and close it when it has been dealt with.", **payload})
+    for a in [x for x in raised if x["treatment"] == "notify"]:
+        where = ", ".join([*map(str, a["about"].values()), *(f"{k} {v}" for k, v in a["entity"].items())][:3])
+        n += add(f"ba:{a['alert_id']}" + (f":{a['again_after']}" if a.get("again_after") else ""),
+                 why="a business rule you asked to be told about at once matched", title=f"Business alert: {a['rule_name']}",
+                 where=" ".join(x for x in (where, a["day"]) if x), seen=details(a, rule.get(a["rule_id"]), words),
+                 link=f"/activity?show=business&rule={a['rule_id']}")
+    rest = [x for x in raised if x["treatment"] != "notify"]
+    if rest:
+        kinds = by_kind([{**a, "existing": 0} for a in rest])
+        lines = []
+        for k in kinds:
+            mine = [a for a in rest if a["rule_id"] == k["rule_id"]]
+            lines += [f"{k['name']}: {details(a, rule.get(a['rule_id']), words)}" for a in mine[:TOLD_PER_KIND]]
+            if len(mine) > TOLD_PER_KIND:
+                lines.append(f"{k['name']}: and {len(mine) - TOLD_PER_KIND:,} more like these.")
+        said = ", ".join(f"{k['name']} ({k['open']:,})" for k in kinds)
+        one = rest[0]
+        key = hashlib.sha1(json.dumps(sorted(a["alert_id"] + str(a.get("again_after") or "") for a in rest)).encode()).hexdigest()[:14]
+        n += add(f"ba-new:{key}", why="something new happened in your business since the last look",
+                 title=f"New in your business: {said}" if len(rest) > 1 else f"New in your business: {one['rule_name']}",
+                 seen=said if len(rest) > 1 else details(one, rule.get(one["rule_id"]), words), lines=lines if len(rest) > 1 else [],
+                 link="/activity?show=business" + (f"&rule={kinds[0]['rule_id']}" if len(kinds) == 1 else ""))
+    return n
 
 
 def counts(incidents_db) -> dict:
@@ -605,24 +764,22 @@ def open_ids(store, rule_id: str = "") -> list:
     return [r["alert_id"] for r in store.query(sql, (rule_id,) if rule_id else ())]
 
 
-def run(store, workspace_root, warehouse, as_of: dt.datetime, notify=None, log=lambda *_: None) -> dict:
-    """Evaluate every rule on the loaded data and bring the alerts in line. ``notify(alert)`` is
-    called for each new alert of a rule whose treatment is "notify" (never for what was already in
-    the data when the rule was first evaluated)."""
+def run(store, workspace_root, warehouse, as_of: dt.datetime, log=lambda *_: None) -> dict:
+    """Evaluate every rule on the loaded data, bring the alerts in line, and tell the person of the new
+    ones (never of what was already in the data when a rule was first evaluated)."""
     try:
         rules = load(workspace_root)["rules"]
     except RuleError as ex:
         log(f"business rules: {ex}")
-        return {"raised": [], "existing": 0, "errors": {"rules": str(ex)}}
+        return {"raised": [], "existing": 0, "closed": 0, "errors": {"rules": str(ex)}}
     from .runtime import storage as ST
     if not rules or not ST.exists(warehouse):
-        return {"raised": [], "existing": 0, "errors": {}}
+        return {"raised": [], "existing": 0, "closed": 0, "errors": {}}
     found = evaluate(warehouse, rules, as_of)
     errors = {k: v["error"] for k, v in found.items() if isinstance(v, dict)}
     for k, v in errors.items():
         log(f"business rule {k} could not be evaluated: {v}")
     out = sync(store, rules, found)
-    for a in out["raised"]:
-        if a["treatment"] == "notify" and notify is not None:
-            notify(a)
+    from . import names as N
+    tell(store, out["raised"], rules, N.load(Path(workspace_root) / "contracts"))
     return {**out, "errors": errors}

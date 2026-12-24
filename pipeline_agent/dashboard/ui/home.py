@@ -34,12 +34,12 @@ def need_actions(n: dict, back: str) -> str:
     for action, case in n.get("choices") or []:
         f = {"incident_id": iid, "action": action}
         if (action, case) == ("load_column", "column"):
-            out.append(K.ask("Load it", f"I work out how to add <b>{col}</b> to the table, with the values exactly as "
-                             "delivered, and show you the change. Nothing is changed until you approve it.",
+            out.append(K.ask("Load it", K.Raw(f"I work out how to add <b>{col}</b> to the table, with the values exactly as "
+                             "delivered, and show you the change. Nothing is changed until you approve it."),
                              "/incident-action", f, back, "Yes, work out how to load it", primary=True))
         elif (action, case) == ("ignore_column", "column"):
-            out.append(K.ask("Ignore it", f"<b>{col}</b> is written down as known and is not loaded. Your tables stay "
-                             "as they are, and you are not asked about it again. Recorded with your name.",
+            out.append(K.ask("Ignore it", K.Raw(f"<b>{col}</b> is written down as known and is not loaded. Your tables stay "
+                             "as they are, and you are not asked about it again. Recorded with your name."),
                              "/incident-action", f, back, "Yes, ignore this column"))
         elif (action, case) == ("confirm", "set_aside"):
             out.append(K.ask("These rows are bad", "The rows stay out of the table and are kept for you to look at. "
@@ -202,9 +202,8 @@ def vitals(w: M.World) -> str:
         "ingestion": (ing["state"], ing["line"]),
         "storage": (sto["state"], (f'{sto["up_to_date"]} of {sto["tables"]} tables up to date'
                                    if not sto["why"] else sto["why"][0][:1].upper() + sto["why"][0][1:])),
-        "quality": (W.needs_word(len(w.needs)) if w.needs else qua["state"],
-                    "Every check passed at the last load" if not qua["failing"] else
-                    f'{W.count(len(qua["failing"]), "check")} failed at the last load'),
+        "quality": (W.needs_word(len(w.cards)) if w.cards else qua["state"],
+                    qua["line"]),
         "querying": (que["state"], que.get("line") or ""),
     }
     out = []
@@ -229,7 +228,9 @@ def hero(w: M.World, runtime: dict | None) -> str:
             left = (last + dt.timedelta(minutes=float(every)) - w.now).total_seconds()
             when += "<br>" + ("Next check in a moment" if left < 90 else "Next check in " + W.count(int(left // 60), "minute"))
     return (f'<section class="hero {st["tone"]}" id="top"><div class="in"><span class="badge">{K.icon({"ok": "ok", "warn": "warn", "bad": "stop"}[st["tone"]])}</span>'
-            f'<div><h1>{e(st["title"])}</h1><p>{e(st["text"])}</p></div><div class="when">{when}</div></div>'
+            f'<div><h1>{e(st["title"])}</h1><p>{e(st["text"])}'
+            + (' <a href="/activity?show=business">See it</a>' if st.get("news") else "") + f"</p></div>"
+            f'<div class="when">{when}</div></div>'
             f"{vitals(w)}</section>")
 
 
@@ -237,6 +238,16 @@ def need_row(n: dict, back: str) -> str:
     return (f'<div class="need" data-need="{e(n["key"])}"><span class="bar"></span><div class="grow">'
             f'<div class="ttl" style="font-weight:600">{e(n["title"])}</div>'
             f'<div class="muted" style="font-size:13.5px">{e(n["text"])}</div></div>{need_actions(n, back)}</div>')
+
+
+def card_row(c: dict, back: str) -> str:
+    """One card of "Needs you" (World.cards): one thing to decide, or one bad file with its parts."""
+    if len(c["parts"]) == 1:
+        return need_row(c["parts"][0], back)
+    return (f'<div class="need group" data-card="{e(c["key"])}"><span class="bar"></span><div class="grow">'
+            f'<div class="ttl" style="font-weight:600">{e(c["title"])}</div>'
+            f'<div class="muted" style="font-size:13.5px">{e(c["text"])}</div>'
+            + "".join(need_row(n, back) for n in c["parts"]) + "</div></div>")
 
 
 def working_row(x: dict) -> str:
@@ -294,8 +305,13 @@ def activity_card(w: M.World) -> str:
                              lead=f'<span class="tm">{e(K.short_day(at, w.now))}</span>'))
     groups = w.business_groups()
     biz = [K.row(g["name"], ("Latest: " + g["newest"][0]) if g["newest"] else "",
-                 K.chip(f'{g["open"]:,} open', "biz", dot=True), href="/activity?show=business")
+                 (K.chip(f'{g["new"]:,} new', "acc") if g["new"] else "") + K.chip(f'{g["open"]:,} open', "biz", dot=True),
+                 href=f"/activity?show=business&rule={quote(str(g['rule_id']))}")
            for g in groups[:ACTIVITY_ROWS]]
+    if len(groups) > ACTIVITY_ROWS:                      # never a cut list that does not say so
+        left = groups[ACTIVITY_ROWS:]
+        biz.append(K.row(f"{W.count(len(left), 'more kind')}: " + ", ".join(g["name"] for g in left), "",
+                         K.chip(f"{sum(g['open'] for g in left):,} open", "biz", dot=True), href="/activity?show=business"))
     n_open = sum(g["open"] for g in groups)
     tabs = ('<nav class="tabs">'
             f'<a href="/activity?show=handled" data-pane-tab data-follow="/activity?show=handled" class="on">Handled for you'
@@ -311,7 +327,7 @@ def activity_card(w: M.World) -> str:
 
 def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, runtime: dict | None = None) -> str:
     back = "/"
-    needs = w.needs
+    needs = w.cards
     need_card = ""
     from . import dashboardspage as DP
     low = DP.waiting(w.root)                   # brief X3: a dashboard draft waits at low priority, never amber
@@ -326,7 +342,7 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, ru
         chips = (K.chip(f"{len(needs)} waiting", "warn", dot=True) if needs else "") + (
             K.chip(f"{len(w.working)} being worked on", "", dot=True) if w.working else "") + (
             K.chip(f"{len(low)} low priority", "", dot=True) if low else "")
-        need_card = K.card("Needs you", "".join(need_row(n, back) for n in shown)
+        need_card = K.card("Needs you", "".join(card_row(c, back) for c in shown)
                            + "".join(working_row(x) for x in working) + drafting + "".join(DP.low_row(d) for d in low[:3]) + rest,
                            right=chips, hid="needs")
     rule = ""

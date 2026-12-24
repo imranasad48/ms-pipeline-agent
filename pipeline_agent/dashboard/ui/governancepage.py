@@ -241,7 +241,7 @@ def business_tab(w: M.World, query: dict, eng: bool) -> str:
         name = r.get("name") or r.get("id")
         g = groups.get(name)
         end = K.chip(f'{g["open"]:,} open', "biz", dot=True) if g else K.chip("Nothing open", "ok", dot=True)
-        items.append(K.row(name, B.describe(r), end, href="/business"))
+        items.append(K.row(name, "You are told when " + B.describe(r, w.names) + ".", end, href="/business"))
     lead = ('<div class="bd"><p class="muted">Things that happen in the business, such as an order delivered late. The '
             "system tells you; it never changes the data because of them.</p>"
             '<div class="acts" style="margin-top:10px"><a class="btn" href="/business">Add or change a business rule</a>'

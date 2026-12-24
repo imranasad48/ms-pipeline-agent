@@ -1055,7 +1055,8 @@ class Lifecycle:
             f"Load the new column `{col}` of source `{inc['source_id']}`: declare it in the contract, carry it "
             "through the pipeline and add it to the destination table with the values exactly as delivered. Files "
             "delivered before the column appeared do not have it: for their rows the column is empty, and that must "
-            "not be raised as a missing column. Change nothing else about the table.", decided)
+            "not be raised as a missing column. Change nothing else about the table.", decided,
+            pressed=f"Load it (the new column {col})")
 
     def column_ignored(self, incident_id: str, decided: dict | None = None, detail: str = "") -> dict:
         """"Ignore it" was carried out (healing/column.py recorded the column in the contract as
@@ -1145,11 +1146,13 @@ class Lifecycle:
                 self.store.note(parts[1], self._said("seen and acknowledged by", decided))
         return n
 
-    def treat_differently(self, incident_id: str, instruction: str, decided: dict | None = None) -> dict:
+    def treat_differently(self, incident_id: str, instruction: str, decided: dict | None = None,
+                          pressed: str = "") -> dict:
         """A person does not agree with how the system handled something it ended or only recorded
         by itself: they say what they want instead. A new occurrence of the incident goes to the
         agent with that instruction and ends in a normal proposal (or an escalation that says why it
-        cannot be done). From then on only a person closes it."""
+        cannot be done). From then on only a person closes it. ``pressed``: the button's own words,
+        when the instruction was written by the system for that button and not typed by the person."""
         from .feed import is_quiet
         inc = self._mine(incident_id)
         text = " ".join(str(instruction or "").split())
@@ -1157,7 +1160,8 @@ class Lifecycle:
             raise ValueError("say what you want instead: the instruction is what the agent works from")
         mine = (self.owned(inc) or {}).get("why")
         if not (is_quiet(inc) or (inc["status"] in (S.OPEN, S.ESCALATED) and mine in ("ask", "block"))
-                or (inc["status"] in (S.ESCALATED, S.HEAL_FAILED) and mine == "instruction")):
+                or (inc["status"] in (S.ESCALATED, S.HEAL_FAILED) and mine == "instruction")
+                or (inc["status"] == S.OPEN and mine == "instruction" and int(inc.get("needs_human") or 0))):   # its change was rejected
             raise ValueError(f"{incident_id} was not handled automatically (it is {inc['status']}): use the "
                              "decision that is offered for it")
         if inc["check_id"].startswith(NEVER_HEALED):
@@ -1170,7 +1174,7 @@ class Lifecycle:
                                   accepted_fingerprint=None, resolved_at=None, proposal_id=None, group_id=None,
                                   group_occurrence=None, severity="warn" if inc["severity"] == "info" else inc["severity"])
             cur = self.store.incident(incident_id)
-            self._own(cur, "instruction", decided, instruction=text)
+            self._own(cur, "instruction", decided, instruction=text, **({"pressed": pressed} if pressed else {}))
             gid, occ = self.store.bump_group(cur["source_id"], cur["period"])
             self.store.update_incident(incident_id, group_id=gid, group_occurrence=occ)
             jid = self.store.enqueue(

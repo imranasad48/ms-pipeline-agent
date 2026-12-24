@@ -124,7 +124,7 @@ CREATE TABLE IF NOT EXISTS business_alerts (
     worst REAL, limit_value REAL, first_at TEXT, last_at TEXT, message TEXT NOT NULL,
     treatment TEXT NOT NULL, status TEXT NOT NULL, existing INTEGER NOT NULL DEFAULT 0,
     present INTEGER NOT NULL DEFAULT 1, raised_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-    closed_at TEXT, closed_by TEXT, closed_via TEXT, note TEXT);
+    closed_at TEXT, closed_by TEXT, closed_via TEXT, note TEXT, about_json TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS business_alerts_status ON business_alerts (status, rule_id);
 """
 

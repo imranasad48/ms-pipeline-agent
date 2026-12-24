@@ -323,7 +323,7 @@ def test_a_backlog_incident_is_healed_only_when_a_person_chooses_heal_this(tmp_p
         inc = s.inc(RENAMED)
         assert (inc["status"], inc["backlog"]) == ("proposal_ready", 0)
         assert any(e["reason"].startswith("heal this: chosen by") for e in s.store.events(inc["incident_id"]))
-        assert any("FIX STAGED" in m for m in s.mails()), s.mails()        # alerted like any other heal
+        assert any("A fix is ready for your approval" in m for m in s.mails()), s.mails()        # alerted like any other heal
         with pytest.raises(Exception, match="not a backlog incident"):
             s.client.post("/internal/incidents/action", {"action": "heal_this", "incident_id": inc["incident_id"]})
     finally:

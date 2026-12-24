@@ -16,7 +16,6 @@ raises into the caller.
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 from pipeline_agent.healing.proposals import proposal_dir
@@ -28,18 +27,13 @@ from .mailer import FileMailer, build_message, select_backend
 
 
 def diagnosis_summary(settings: Settings, proposal_id: str, limit: int = 600) -> str:
-    """First prose paragraph of the proposal's Diagnosis section (what the agent said went wrong)."""
+    """What the agent said it found, as the pages say it (healing/diagnosis.py); "" when it said nothing."""
+    from pipeline_agent.dashboard.ui.words import scrub
+    from pipeline_agent.healing import diagnosis as D
     try:
-        text = (proposal_dir(settings, proposal_id) / "proposal.md").read_text()
-    except (OSError, SystemExit):
-        return "(no diagnosis available)"
-    m = re.search(r"^## Diagnosis\s*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-    for para in re.split(r"\n\s*\n", m.group(1) if m else ""):
-        para = " ".join(ln.strip() for ln in para.splitlines()
-                        if ln.strip() and not ln.lstrip().startswith("#"))
-        if para:
-            return para if len(para) <= limit else para[:limit].rsplit(" ", 1)[0] + " ..."
-    return "(no diagnosis available)"
+        return scrub(D.short(proposal_dir(settings, proposal_id), limit))
+    except SystemExit:
+        return ""
 
 
 def for_workspace(ws, settings, store=None, env=None) -> "Alerter":
@@ -109,9 +103,11 @@ class Alerter:
         return True
 
     @staticmethod
-    def _lines(incs: list) -> str:
-        return "".join(f"  - {i['pipeline_id']} / {i['source_id']}  {i['check_id']}  ({i['severity']})\n"
-                       f"    incident {i['incident_id']}\n" for i in incs)
+    def _ids(incs: list, heals: list) -> str:
+        """The ids behind an email, for whoever looks it up: the last lines, never the message itself."""
+        lines = [f"  {i['pipeline_id']} / {i['source_id']}, {i['check_id']} ({i['severity']}), incident {i['incident_id']}" for i in incs]
+        lines += [f"  proposal {h['proposal_id']} ({h.get('verdict')})" for h in heals if h.get("proposal_id")]
+        return "\nFor engineers:\n" + "\n".join(lines) + "\n"
 
     def compose(self, intent: dict) -> tuple[str, str, str | None]:
         """(subject, body, first proposal id) for one alert intent."""
@@ -120,40 +116,59 @@ class Alerter:
             return self.compose_notice(p)
         if intent["trigger"] == "DIGEST":                # the daily digest: its text was fixed when it was decided
             return str(p.get("subject") or "[datAutonomic] Daily digest"), str(p.get("body") or ""), None
-        incs = p.get("incidents") or []
-        trigger, stage = intent["trigger"], intent["stage"]
-        pipes = sorted({i["pipeline_id"] for i in incs})
-        first = incs[0] if incs else {"source_id": "?", "period": "?", "check_id": "?"}
-        checks = sorted({i["check_id"] for i in incs})
-        what = checks[0] if len(checks) == 1 else f"{len(checks)} checks"
-        occ = f", occurrence {intent['occurrence']}" if intent["occurrence"] > 1 else ""
-        subject = (f"[datAutonomic] {trigger}: {' '.join(pipes) or '?'} {what} "
-                   f"({first['source_id']} {first['period']}{occ})")
-        head = (f"Source   : {first['source_id']}\nPeriod   : {first['period']}\n"
-                f"Group    : {intent['group_id']} (occurrence {intent['occurrence']})\n"
-                f"Incidents:\n{self._lines(incs)}")
-        heals = p.get("heals") or []
+        from pipeline_agent import names as N, plain as P
+        from pipeline_agent.dashboard.ui import words as W
+        trigger, stage, heals = intent["trigger"], intent["stage"], p.get("heals") or []
+        words = N.load(self.s.contracts_dir) if self.s.contracts_dir else None
+        # the finding as it is on record now: what was seen is said from its evidence, as Home says it
+        incs = [{**(self.store.incident(i["incident_id"]) or {}), **i} for i in p.get("incidents") or []]
+        first = incs[0] if incs else {"source_id": "", "period": "-", "check_id": ""}
+
+        def where(i):
+            sid = str(i.get("source_id") or "")
+            if sid.startswith(("airflow.", "warehouse.")) or not sid:              # about a table, not a file
+                table = str(i.get("pipeline_id") or "")
+                try:
+                    from pipeline_agent.healing import triage as T
+                    table = T.destination(self.s.live_path(f"contracts/{table}.yaml"))[0] or table
+                except Exception:                                      # noqa: BLE001  (then it is called by its pipeline)
+                    pass
+                return W.name(table, words.name("table", table) if words else "")
+            return P.where({**i, "period": "-"}, words) if sid.startswith("table.") else W.name(sid, words.name("source", sid) if words else "")
+        period = W.period_word(first["period"]) if first["period"] not in (None, "", "-") else ""
+        checks = list(dict.fromkeys(i["check_id"] for i in incs))
+        what = P.name(checks[0]) if len(checks) == 1 else f"{len(checks)} problems"
+        about = f"{what}: {where(first)}" + (f", {period}" if period else "") + (
+            f" (time {intent['occurrence']})" if intent["occurrence"] > 1 else "")
         pid = next((h.get("proposal_id") for h in heals if h.get("proposal_id")), None) or p.get("proposal_id")
-        heal_text = ""
-        for h in heals:
-            heal_text += (f"\nPipeline : {h.get('pipeline_id')}\nResult   : {h.get('verdict')}\n"
-                          f"Proposal : {h.get('proposal_id') or '-'}\n"
-                          + (f"Diagnosis: {diagnosis_summary(self.s, h['proposal_id'])}\n" if h.get("proposal_id")
-                             else f"Error    : {h.get('error') or '-'}\n"))
-        if stage == "raised":
-            body = ("A critical problem was detected that the system will NOT heal automatically.\n\n"
-                    f"{head}\nOpen the dashboard: {self.dashboard}/\n")
-        elif trigger == STAGED:
-            body = ("A fix is staged and waiting for your approval. Nothing has been applied.\n\n"
-                    f"{head}{heal_text}\nReview and Approve/Reject: {self.dashboard}/\n")
+        contain = any(str(h.get("verdict") or "").upper().startswith("CONTAIN") for h in heals)
+        lines, seen_ = [], set()
+        for i in incs:
+            said = f"{P.said(i, where(i), words)} Found in {where(i)}" + (
+                f", {W.period_word(i['period'])}" if i.get("period") not in (None, "", "-") else "") + "."
+            if said not in seen_:
+                seen_.add(said)
+                lines.append(said if len(checks) == 1 else f"{P.name(i['check_id'])}: {said}")
+        found = [d for d in dict.fromkeys(diagnosis_summary(self.s, h["proposal_id"]) for h in heals if h.get("proposal_id")) if d]
+        page = f"/review/{pid}" if trigger == STAGED and pid else f"/evidence/{first.get('incident_id')}" if first.get("incident_id") else "/"
+        if trigger == STAGED:
+            head, _ = P.fix_ready(first, contain, where(first), words)
+            tail = [P.fix_ready(first, contain, where(first), words)[1].rsplit(". ", 1)[-1],
+                    "Nothing is changed until you approve it."]
+            ask = "Review it, then approve or reject it"
+        elif stage == "raised":
+            head, ask = "A problem needs you", "See what was found and what you can do"
+            tail = ["This kind of problem is not repaired automatically. " + P.goes_away(first)]
         elif stage == "verified":
-            body = ("An approved fix did not verify: the pipeline run or the re-evaluated periods are not clean. "
-                    f"A human is needed.\n\n{head}\nProposal : {pid or '-'}\nDetail   : {p.get('detail', '')}\n\n"
-                    f"Details: {self.dashboard}/governance\n")
+            head, ask = "An approved fix did not work", "See what was found and what you can do"
+            tail = ["The fix you approved was installed, but the check after it is not clean, so this stays open and needs you."
+                    + (f" {W.scrub(p['detail'])}" if p.get("detail") else "")]
         else:
-            body = ("The agent could not produce an approvable fix for every pipeline of this group. "
-                    f"A human is needed.\n\n{head}{heal_text}\nDetails: {self.dashboard}/governance\n")
-        return subject, body, pid
+            head, ask = "The system could not fix this by itself", "See what was found and what you can do"
+            tail = ["No fix could be proven, so nothing was changed.", P.CAN_DO]
+        body = [*lines, *(["", "What the system found: " + "\n".join(found)] if found else []), "", *tail, "",
+                f"{ask}: {self.dashboard}{page}"]
+        return f"[datAutonomic] {head}: {about}", "\n".join(body) + "\n" + self._ids(incs, heals), pid
 
     def compose_notice(self, p: dict) -> tuple[str, str, None]:
         """A plain-language notice (lifecycle.notify): what was seen, what the system did, what it

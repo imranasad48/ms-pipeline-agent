@@ -79,7 +79,7 @@ def test_a_digest_on_demand_says_everything_once_in_plain_language_with_links(sy
     assert "A ride longer than two hours: Bike " in d and "was out for 300 minutes" in d
     assert "3 by the rule" in d and "/quarantine/trips" in d
     assert "Stray spaces around values" in d and "Your treatment policy says this kind of finding is only recorded." in d
-    assert "http://localhost:" in d and "/business" in d and "/evidence/inc_" in d and "/incident/inc_" in d
+    assert "http://localhost:" in d and "/activity?show=business" in d and "/evidence/inc_" in d and "/incident/inc_" in d
     for internal in ("heal_queued", "needs_human", "value_range.", "hygiene.", "schema.new_column", "resolved"):
         assert internal not in d
     out = s.svc.send_digest()                                    # again at once: nothing is listed twice
@@ -106,7 +106,7 @@ def test_the_scheduled_digest_goes_out_once_a_day_at_the_workspaces_time_and_not
     assert D.tick(s.ws, s.store, "http://dash", nxt.replace(hour=20)) is None
     s.svc.deliver_alerts()
     s.svc.deliver_alerts()
-    assert len(_digests(s)) == 1 and "http://dash/business" in _digests(s)[0]
+    assert len(_digests(s)) == 1 and "http://dash/activity?show=business" in _digests(s)[0]
     s.ws.cfg.setdefault("alerts", {})["digest_time"] = "off"
     assert D.digest_time(s.ws) is None and not D.due(s.ws, s.store, nxt + dt.timedelta(days=1))
 

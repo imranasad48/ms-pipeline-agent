@@ -370,12 +370,12 @@ CELL_MAX = 60
 
 
 def preview_rows(w: M.World, table: str, n: int = PREVIEW_ROWS):
-    """(columns, rows) of the first ``n`` rows of a live table, or (None, why). Read with the
+    """(columns, rows) of ``n`` rows taken evenly through a live table, or (None, why). Read with the
     storage's row listing: a LIMIT on this computer, BigQuery's row-listing API (no query is run,
     nothing is billed)."""
     from ...runtime.storage import workspace as SW
     try:
-        got = SW.live(w.ws).head(table, n) if w.ws is not None else None
+        got = SW.live(w.ws).spread(table, n) if w.ws is not None else None
     except Exception as ex:                                            # noqa: BLE001
         return None, f"The rows could not be read just now ({type(ex).__name__})."
     if got is None:
@@ -418,7 +418,7 @@ def preview_section(w: M.World, t: dict, eng: bool, base: str, query: dict | Non
                    if at + PREVIEW_COLS < len(cols) else "")
             nav = (f'<div class="listline bt"><span>Columns {at + 1}–{at + len(part)} of {len(cols)}</span>'
                    f'<span class="sp"></span>{prev}{nxt}</div>')
-    sub = (f"The first {W.count(PREVIEW_ROWS, 'row')} as stored, read without running a query" if got and got[1] else "")
+    sub = (f"{W.count(len(got[1]), 'row')} taken evenly through the table, read without running a query" if got and got[1] else "")
     return K.section("Preview rows", f'<div style="border-top:1px solid var(--line)">{nav}{inner}</div>', sub=sub,
                      open_=True, hid="preview", right=K.btn("Hide", base, ghost=True, sm=True))
 

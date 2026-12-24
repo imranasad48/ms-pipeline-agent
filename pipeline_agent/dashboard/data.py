@@ -282,6 +282,7 @@ _SECTION = re.compile(r"^## (.+)$", re.M)
 
 def load_proposal_detail(index_path: Path, proposal_id: str) -> dict:
     """Diagnosis / diff / validation table of one proposal, cut out of its proposal.md."""
+    from ..healing import diagnosis as D
     out = {"diagnosis": "", "diff": "", "validation": "", "header": "", "redefined": {}}
     for base in (Path(index_path).parent, Path(index_path).parent / "_archive"):
         f = base / proposal_id / "proposal.md"
@@ -294,16 +295,11 @@ def load_proposal_detail(index_path: Path, proposal_id: str) -> dict:
         out["redefined"] = json.loads((f.parent / "redefined.json").read_text())
     except (OSError, ValueError):
         pass
-    parts = _SECTION.split(text)          # [preamble, title1, body1, title2, body2, ...]
-    out["header"] = parts[0]
-    for title, body in zip(parts[1::2], parts[2::2]):
-        if title.startswith("Diagnosis"):
-            out["diagnosis"] = body.strip()
-        elif title.startswith("Proposed change"):
-            m = re.search(r"```diff\n(.*?)```", body, re.S)
-            out["diff"] = m.group(1).rstrip() if m else ""
-        elif title.startswith("Validation"):
-            out["validation"] = body.strip()
+    out["header"] = _SECTION.split(text)[0]
+    out["diagnosis"] = D.section(text, "Diagnosis")       # whole: the agent's text has headings of its own
+    m = re.search(r"```diff\n(.*?)```", D.section(text, "Proposed change"), re.S)
+    out["diff"] = m.group(1).rstrip() if m else ""
+    out["validation"] = D.section(text, "Validation")
     return out
 
 

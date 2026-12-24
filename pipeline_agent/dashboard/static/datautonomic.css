@@ -281,7 +281,7 @@ form.inl{display:inline-flex;margin:0}
 .acts{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
 details.ask{display:inline-block;position:relative}
 details.ask>summary{list-style:none}
-details.ask[open]>summary{background:var(--surface-2);border-color:var(--line-2)}
+details.ask[open]>summary:not(.primary):not(.danger){background:var(--surface-2);border-color:var(--line-2)}
 .askbox{margin-top:8px;padding:14px;border:1px solid var(--line-2);border-radius:var(--r);background:var(--surface);box-shadow:var(--pop);
   width:min(440px,calc(100vw - 40px));display:flex;flex-direction:column;gap:10px;font-size:13.5px;color:var(--ink);white-space:normal}
 .askbox form{display:flex;flex-direction:column;gap:10px;margin:0}
@@ -652,3 +652,7 @@ pre.prompt{margin:0;padding:10px 12px;border-left:3px solid var(--line-2);backgr
   .row.dash .end{align-items:flex-start;width:100%}
   .row.dash .acts{justify-content:flex-start}
 }
+
+/* one bad file is one card with its parts (X6) */
+.need.group{align-items:stretch} .need.group .need{padding:12px 0} .need.group .need:first-of-type{margin-top:8px} .need.group .need .bar{display:none}
+#preview,#dash,#query,#record,#decide{scroll-margin-top:76px}

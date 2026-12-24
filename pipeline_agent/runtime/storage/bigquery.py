@@ -53,7 +53,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import ALL, Capabilities, Changed, Storage, StorageUnavailable, run_statements
+from . import ALL, Capabilities, Changed, Storage, StorageUnavailable, run_statements, steps
 from . import types as T
 from . import watch as W
 from .local import BUILD_SUFFIX, PERIOD_DDL, LocalStorage, build_and_swap, record_periods, take_periods
@@ -349,9 +349,9 @@ class GoogleApi:
         for r in self.client.list_rows(self.ref.table(name), page_size=50_000):
             yield tuple(r.values())
 
-    def head(self, name: str, n: int) -> list:
+    def head(self, name: str, n: int, start: int = 0) -> list:
         """The first ``n`` rows (the row-listing API, tabledata.list: no query is run, nothing billed)."""
-        return [tuple(r.values()) for r in self.client.list_rows(self.ref.table(name), max_results=int(n))]
+        return [tuple(r.values()) for r in self.client.list_rows(self.ref.table(name), max_results=int(n), start_index=int(start) or None)]
 
     def delete_table(self, name: str) -> None:
         self.client.delete_table(self.ref.table(name), not_found_ok=True)
@@ -1013,6 +1013,16 @@ class BigQueryStorage(Storage):
             cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
             return (cols, con.execute(f'SELECT * FROM "{table}"').fetchall()) if cols else None
         return self.copy.read(q, timeout_s=120)
+
+    def spread(self, table, n: int = 20):
+        info = self.api.get_table(self._name(table))
+        if info is None:
+            return None
+        ks = [T.KIND_OF_BIGQUERY.get(t, "string") for _, t in info["schema"]]
+        # a few rows at each of five places (tabledata.list: no query, nothing billed)
+        places = steps(int(info.get("rows") or 0), 5 if int(info.get("rows") or 0) > n else 1)
+        raw = [r for at in places for r in self.api.head(self._name(table), max(1, n // len(places)), at)] if places else []
+        return [c for c, _ in info["schema"]], [tuple(T.from_warehouse(v, k) for v, k in zip(rec, ks)) for rec in raw]
 
     def head(self, table, n: int = 20):
         info = self.api.get_table(self._name(table))

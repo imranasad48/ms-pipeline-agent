@@ -336,6 +336,11 @@ class Storage:
         query (the Data page's "Preview rows", brief X2)."""
         raise NotImplementedError
 
+    def spread(self, table: str, n: int = 20) -> tuple | None:
+        """(columns, ``n`` rows) taken at even steps through a live table, as stored, so a table kept in the order
+        of one column does not show one value of it only (X6). Never a paid query."""
+        return self.head(table, n)
+
     def rows(self, table: str) -> tuple | None:
         """(columns, rows) of a table as a reader sees it (canonical values); None if absent."""
         def q(con):
@@ -461,6 +466,12 @@ class Storage:
 
 
 LAYERS = ("raw", "cleaned", "ready")
+
+
+def steps(total: int, n: int) -> list:
+    """At most ``n`` row numbers at even steps through ``total`` rows, the first one included."""
+    n = min(int(n), int(total))
+    return [i * int(total) // n for i in range(n)] if n > 0 else []
 
 
 def layer_file(file, layer: str) -> Path:

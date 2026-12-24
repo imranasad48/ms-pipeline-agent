@@ -379,13 +379,16 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     named = [c for c in (form.get("confirm_check") or []) if c]
                     files = apply_proposal(settings, pid, channel="dashboard", confirm_redefined=named,
                                            lifecycle=lifecycle)
-                    return self._redirect(f"Applied {pid}: {', '.join(files)}. "
-                                          "Incident -> applied; it is being verified (pipeline run, periods re-evaluated).")
+                    table = self._table_of(pid)
+                    return self._redirect(f"Approved. The change to {table} is installed and the table is being loaded with it now. "
+                                          "It is closed when that load shows that what was seen is gone. "
+                                          "Recorded with your name.")
                 reason = (form.get("reason") or [""])[0].strip()
                 if not reason:
                     return self._redirect("A rejection reason is required.", True)
                 reject_proposal(settings, pid, reason, channel="dashboard", lifecycle=lifecycle)
-                self._redirect(f"Rejected {pid}. The incident stays open and needs a human.")
+                self._redirect("Rejected. Nothing was changed. What was seen stays open: say what should happen instead, "
+                               "or close it. Recorded with your name.")
             except SystemExit as ex:               # healing code signals refusals this way
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
@@ -839,6 +842,16 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             except (SystemExit, KeyError, ValueError) as ex:
                 return self._redirect(f"Not done: {ex}", True, to=back)
 
+        def _table_of(self, proposal_id: str) -> str:
+            """The friendly name of the table a proposal is about ("the table" when it is not known)."""
+            try:
+                from ..healing.proposals import _read_index
+                from .ui import model as UM
+                w = UM.world(paths)
+                return w.table_name(w.pipeline_table(str((_read_index(settings).get(proposal_id) or {})["pipeline_id"])))
+            except Exception:                                          # noqa: BLE001
+                return "the table"
+
         def _incident_post(self, form: dict):
             """A person's decision about an incident, or a report of one (lifecycle.py)."""
             def f(k):
@@ -860,9 +873,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     out = incident_action(settings, lifecycle, action, iid, note=f("note"), channel="dashboard")
                 else:
                     return self._redirect("No life cycle in this process: use `pa heal`.", True)
-                said = {"heal_this": f"{iid} is queued for healing.",
-                        "confirm": f"{iid}: the rows stay set aside; the incident is closed.",
-                        "release": f"{iid}: the rule was removed; the rows load with the pipeline's next run.",
+                said = {"heal_this": "The system is looking into it. You are asked before anything is changed.",
+                        "confirm": "The rows stay out of the table and this is closed.",
+                        "release": "The rule was removed: the rows load with the table's next load.",
                         "load_column": "The system is working out how to add the column; the change will be shown "
                                        "to you for approval.",
                         "ignore_column": f"The column {out.get('column', '')} is recorded as known and not loaded; "
@@ -871,8 +884,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                          + (f" (run {out['run_id']})." if out.get("run_id") else " at the pipeline's next run."),
                         "meant_table": f"Recorded as made on purpose. The next full load of {out.get('pipeline_id', '')} "
                                        "replaces the change with what its sources give.",
-                        "resolve": f"{iid} is closed.",
-                        "close": f"{iid} is closed with your note; nothing was changed."}.get(action, f"{iid}: {out.get('status', 'done')}")
+                        "resolve": "It is closed.",
+                        "close": "It is closed with your note; nothing was changed."}.get(action, f"{iid}: {out.get('status', 'done')}")
                 return self._redirect(said + " The decision is recorded.")
             except (SystemExit, KeyError, ValueError) as ex:
                 return self._redirect(f"Refused: {ex}", True)

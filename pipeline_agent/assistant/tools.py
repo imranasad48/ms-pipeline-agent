@@ -48,7 +48,7 @@ def _table(w, t: dict) -> dict:
 def overview(w: M.World) -> dict:
     """What Home says: the headline, what needs the person, the four vitals."""
     h = w.health
-    return {"needs_you": len(w.needs), "tables": len(w.tables), "sources": len(w.sources),
+    return {"needs_you": len(w.cards), "tables": len(w.tables), "sources": len(w.sources),
             "vitals": {k: {"state": v.get("state"), **({"line": v["line"]} if v.get("line") else {})} for k, v in h.items()},
             "files_due_today": h["ingestion"].get("expected"), "files_on_time_today": h["ingestion"].get("on_time"),
             "tables_up_to_date": h["storage"]["up_to_date"],
@@ -212,7 +212,7 @@ def business(w: M.World) -> dict:
     per = {}
     for a in B.alerts(w.paths.incidents, status="open", limit=100000):
         per[a["rule_id"]] = per.get(a["rule_id"], 0) + 1
-    return {"rules": [{"rule_id": r["id"], "name": r["name"], "condition": B.describe(r), "how_told": B.TREATMENT_LABEL[r["treatment"]],
+    return {"rules": [{"rule_id": r["id"], "name": r["name"], "condition": B.describe(r, w.names), "how_told": B.TREATMENT_LABEL[r["treatment"]],
                        "open_alerts": per.get(r["id"], 0), "page": f"/rules?tab=business&s=alerts&rule={quote(r['id'])}"} for r in rules],
             "open_alerts": sum(per.values()), "page": "/rules?tab=business"}
 

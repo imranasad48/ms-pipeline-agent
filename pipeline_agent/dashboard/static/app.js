@@ -44,6 +44,22 @@ document.addEventListener('input',function(ev){var f=ev.target.closest('form[dat
 document.addEventListener('submit',function(ev){var f=ev.target.closest('form[data-filter]');if(f){ev.preventDefault();filt(f)}});
 // a button that removes or discards something asks first (the page still works without it)
 document.addEventListener('submit',function(ev){var b=ev.submitter;if(b&&b.hasAttribute('data-confirm')&&!confirm(b.getAttribute('data-confirm')))ev.preventDefault()});
+// a decision that takes a while says that it is working (X6): the pressed button, and a line when it is long
+document.addEventListener('submit',function(ev){
+  var f=ev.target,b=ev.submitter;
+  if(ev.defaultPrevented||(f.getAttribute('method')||'').toLowerCase()!=='post'||!b||b.value==='csv'||f.target==='_blank')return;
+  setTimeout(function(){
+    if(ev.defaultPrevented)return;
+    b.setAttribute('data-was',b.textContent);b.textContent='Working…';b.disabled=true;b.setAttribute('aria-busy','true');
+    f._slow=setTimeout(function(){var p=document.createElement('p');p.className='faint';p.setAttribute('role','status');
+      p.setAttribute('data-working','');
+      p.textContent='This is still running: a change is tried on all your data first, which can take a few minutes. You can open another page meanwhile; it goes on.';
+      (b.closest('form')||f).appendChild(p)},3000);
+  },0);
+});
+window.addEventListener('pageshow',function(ev){if(!ev.persisted)return;qa('button[data-was]').forEach(function(b){
+  b.textContent=b.getAttribute('data-was');b.removeAttribute('data-was');b.disabled=false;b.removeAttribute('aria-busy')});
+  qa('p[data-working]').forEach(function(p){p.parentNode.removeChild(p)})});
 function sortBy(th){
   var table=th.closest('table'),tb=q('tbody',table),i=Array.prototype.indexOf.call(th.parentNode.children,th);
   var dir=th.getAttribute('data-dir')==='asc'?'desc':'asc';qa('th',table).forEach(function(x){x.removeAttribute('data-dir')});th.setAttribute('data-dir',dir);

@@ -96,7 +96,7 @@ def _page_figures(w) -> dict:
     h = w.health
     return {"tables": h["storage"]["tables"], "up_to_date": h["storage"]["up_to_date"],
             "files_due": h["ingestion"].get("expected"), "on_time": h["ingestion"].get("on_time"),
-            "needs": len(w.needs), "behind": {t["name"].lower() for t in w.not_up_to_date()},
+            "needs": len(w.cards), "behind": {t["name"].lower() for t in w.not_up_to_date()},
             "names": {t["name"].lower(): t for t in w.tables}}
 
 

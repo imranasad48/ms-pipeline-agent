@@ -26,7 +26,9 @@ from . import state as S
 
 DIGEST = "DIGEST"
 DEFAULT_TIME = "08:00"
-MAX_LISTED = 12
+MAX_LISTED = 12                            # kinds in one section
+MORE = {"waiting": "/activity?show=needs", "business": "/activity?show=business",
+        "set_aside": "/activity?show=handled", "handled": "/activity?show=handled"}
 
 SCHEMA = ("CREATE TABLE IF NOT EXISTS digest_items (key TEXT PRIMARY KEY, digest TEXT NOT NULL, at TEXT NOT NULL)")
 
@@ -55,11 +57,11 @@ def collect(ws, store) -> dict:
     sent = _sent(store)
     out = {k: {"new": [], "earlier": 0} for k in ("handled", "set_aside", "business", "waiting")}
 
-    def add(section, key, text, link):
+    def add(section, key, text, link, kind=""):
         if key in sent:
             out[section]["earlier"] += 1
         else:
-            out[section]["new"].append({"key": key, "text": text, "link": link})
+            out[section]["new"].append({"key": key, "text": text, "link": link, "kind": kind or text})
     from . import names as N
     words = N.load(ws.contracts)
 
@@ -67,15 +69,17 @@ def collect(ws, store) -> dict:
         return words.name(kind, ident) or ident
     for x in F.entries(ws.incidents_db, ws.warehouse, limit=5000, names=words):
         if x["type"] == "quarantine":
-            add("set_aside", x["key"], f"{x['seen']} {x['effect']}", x["link"])
+            add("set_aside", x["key"], f"{x['seen']} {x['effect']}", x["link"], str(x.get("title") or ""))
         else:
             where = ", ".join(v for v in (x["pipeline_id"], called("source", x["source_id"]), x["period"]) if v and v != "-")
-            add("handled", x["key"], f"{x['title']} ({where}). {x['seen']} {x['why']} {x['effect']}", x["link"])
-    for a in B.alerts(ws.incidents_db, status="open", limit=100000):
-        add("business", f"ba:{a['alert_id']}", f"{a['rule_name']}: {a['message']}", "/business")
+            add("handled", x["key"], f"{x['title']} ({where}). {x['seen']} {x['why']} {x['effect']}", x["link"], str(x.get("title") or ""))
     from .dashboard.data import Paths
     from .dashboard.ui import model as M
-    for n in M.World(Paths.from_workspace(ws)).needs:     # the one definition of "needs you" (brief X1, F5)
+    world = M.World(Paths.from_workspace(ws))
+    for a in B.alerts(ws.incidents_db, status="open", limit=10 ** 6):
+        add("business", f"ba:{a['alert_id']}", f"{a['rule_name']}: {world.alert_says(a)}", f"/activity?show=business&rule={a['rule_id']}",
+            a["rule_name"] + (" (in the data already when it was first looked at)" if a.get("existing") else ""))
+    for n in world.needs:     # the one definition of "needs you" (brief X1, F5)
         inc, prop = n.get("incident") or {}, n.get("proposal") or {}
         if prop:
             key, link = f"wait:{prop['proposal_id']}", f"/review/{prop['proposal_id']}"
@@ -107,11 +111,15 @@ def compose(sections: dict, dashboard: str, name: str, day: str) -> tuple[str, s
         lines += [title.upper(), lead]
         if not sec["new"]:
             lines.append("  Nothing new since the last digest.")
-        for it in sec["new"][:MAX_LISTED]:
-            lines += [f"  - {it['text']}", f"    {dashboard}{it['link']}"]
-        if len(sec["new"]) > MAX_LISTED:
-            more = {"waiting": "/incidents", "business": "/business", "set_aside": "/handled", "handled": "/handled"}[key]
-            lines.append(f"  ... and {len(sec['new']) - MAX_LISTED:,} more: {dashboard}{more}")
+        kinds: dict = {}
+        for it in sec["new"]:                                # by kind, with counts; one of a kind in full
+            kinds.setdefault(it["text"] if key == "waiting" else it.get("kind") or it["text"], []).append(it)
+        for kind, its in list(kinds.items())[:MAX_LISTED]:
+            lines += [f"  - {its[0]['text']}" if len(its) == 1 else f"  - {kind} ({len(its):,}). The latest: {its[0]['text']}",
+                      f"    {dashboard}{its[0]['link'] if len(its) == 1 or key == 'business' else MORE[key]}"]
+        if len(kinds) > MAX_LISTED:
+            left = list(kinds.values())[MAX_LISTED:]
+            lines.append(f"  ... and {sum(map(len, left)):,} more, of {_count(len(left), 'other kind')}: {dashboard}{MORE[key]}")
         if sec["earlier"] and key in ("waiting", "business"):
             lines.append(f"  {sec['earlier']:,} more from earlier digests "
                          + ("are still waiting for you." if key == "waiting" else "are still open."))

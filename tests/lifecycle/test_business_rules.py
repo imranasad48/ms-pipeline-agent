@@ -168,18 +168,14 @@ def test_what_is_already_in_the_data_is_listed_without_email_and_a_new_event_is_
     assert len(s.store.incidents("1=1")) >= n_inc
 
 
-def test_only_a_person_closes_a_business_alert_and_it_stays_closed(system):
+def test_a_person_closes_a_business_alert_and_it_stays_closed(system):
     s = system
     B.add_rule(s.ws.root, LATE, s.ws.warehouse, NOW, ME)
     s.work()
     [a] = B.alerts(s.ws.incidents_db)
-    con = sqlite3.connect(s.ws.warehouse)                         # the row goes away: the alert does not close itself
-    con.execute("UPDATE returns SET returned_at=due_at WHERE ride_ref='R2'")
-    con.commit()
-    con.close()
     s.svc.business_tick(force=True)
     [a] = B.alerts(s.ws.incidents_db)
-    assert (a["status"], a["present"]) == ("open", 0)
+    assert (a["status"], a["present"]) == ("open", 1)             # while its row is in the data only a person closes it
     assert "1 business alert closed" in _post(s, "/business/close", alert_id=a["alert_id"], note="customer refunded")
     [a] = B.alerts(s.ws.incidents_db)
     assert (a["status"], a["note"], a["closed_via"]) == ("closed", "customer refunded", "dashboard") and a["closed_by"]

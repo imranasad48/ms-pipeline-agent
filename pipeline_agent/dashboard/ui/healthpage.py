@@ -81,12 +81,18 @@ def ingestion(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
             elif sl["state"] in ("late", "missing", "incomplete"):
                 late[i] += 1
     h = w.health["ingestion"]
+    if scope.source or scope.pipeline:                        # one source or table is chosen: the counts are its own (X6)
+        today = [sl for s in d["sources"] for sl in s.get("slots") or []
+                 if str(sl.get("day")) == scope.clock_now.date().isoformat() and sl.get("state") != "not due"]
+        n_of = lambda *st: sum(1 for sl in today if sl["state"] in st)                             # noqa: E731
+        h = {**h, "expected": len(today), "on_time": n_of("on time"), "late": n_of("late", "missing", "incomplete"),
+             "arriving": n_of("still arriving")}
     t = d["totals"]
     bad_range = t[HD.LATE] + t[HD.MISSING] + t[HD.INCOMPLETE]
     show = (query.get("state") or [""])[0] if isinstance(query.get("state"), list) else (query.get("state") or "")
     here = "/health/ingestion"
     tiles = K.tiles(K.tile("Files expected today", h["expected"],
-                           f"{h['arriving']} still to come" if h["arriving"] else "every source", "", K.url(here, query, state=None, offset=None),
+                           f"{h['arriving']} still to come" if h["arriving"] else "" if scope.source or scope.pipeline else "every source", "", K.url(here, query, state=None, offset=None),
                            not show),
                     K.tile("Arrived on time", h["on_time"], "", "ok" if h["expected"] and h["on_time"] == h["expected"] else "",
                            K.url(here, query, state="ontime", offset=None), show == "ontime"),
@@ -118,12 +124,14 @@ def ingestion(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     if (query.get("part") or [""])[0] == "health-list":
         return tiles, charts, lst
     # D7/D17: Sources is a section that opens (open when a count box or filter chose some of them)
-    n_src = len(d["sources"])
+    # a source whose newest file is still to come is not judged yet: it is neither on time nor late
+    n_src = sum(1 for s in d["sources"] if (s.get("latest") or {}).get("state") != "still arriving")
     n_ok = sum(1 for s in d["sources"] if ((s.get("latest") or {}).get("state") or ("available" if s.get("files") else "missing"))
                in ("on time", "available"))
     chosen = bool(show) or bool((query.get("source") or [""])[0])
     sources = K.section("Sources", f'<div style="border-top:1px solid var(--line)">{lst}</div>',
-                        right=K.status(f"{n_ok} of {n_src} on time", "ok" if n_ok == n_src else "warn"),
+                        right=K.status(f"{n_ok} of {n_src} on time" + (f" · {len(d['sources']) - n_src} still to come" if len(d["sources"]) > n_src else ""),
+                                         "ok" if n_ok == n_src else "warn"),
                         open_=chosen, hid="sources")
     eng_detail = ""
     if eng:
@@ -223,6 +231,10 @@ def storage(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     st = HD.storage(w.paths, scope)
     runs = HD.runs(w.paths, scope)["rows"]
     h = w.health["storage"]
+    chosen = [t for t in w.tables if not scope.pipeline or t["pipeline_id"] == scope.pipeline]
+    if scope.pipeline:                                        # the counts of the chosen table (X6)
+        h = {**h, "tables": len(chosen), "up_to_date": sum(1 for t in chosen if t["state"] == W.FRESH),
+             "held": len((w.holds or {}).get(scope.pipeline) or []), "why": [t for t in chosen if t in w.not_up_to_date()]}
     from .. import health as HE
     cloud = HE._cloud_bytes(w.paths)
     size = (W.size(cloud["held"]) if cloud else W.size(st["bytes"]) if st.get("exists") else "not recorded yet")
@@ -261,7 +273,7 @@ def storage(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
                   empty_text="No table has been loaded yet.") + "</div>")
               + "</div>")
     rows = []
-    for t in sorted(w.tables, key=lambda t: t["state"] == W.FRESH):
+    for t in sorted(chosen, key=lambda t: t["state"] == W.FRESH):
         tone = "ok" if t["state"] == W.FRESH else "mut" if t["state"] in (W.NOT_LOADED, W.BUILDING) else "warn"
         if (show == "fresh" and tone != "ok") or (show == "attention" and (tone == "ok" or t["state"] == W.BUILDING)):
             continue
@@ -278,13 +290,16 @@ def storage(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
 
 def quality(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
     q = HD.quality(w.paths, scope)
-    h = w.health["quality"]
+    h, needs = w.health["quality"], w.cards
+    if scope.pipeline:                                        # the checks of the chosen table (X6)
+        h = w.quality_of(scope.pipeline)
+        needs = [c for c in w.cards if any(n["pipeline_id"] == scope.pipeline for n in c["parts"])]
     passed = sum(r["passed"] for r in h["rows"])
     total = sum(r["total"] for r in h["rows"])
     tiles = K.tiles(K.tile("Checks at the last load", f"{passed} of {total}" if total else "none yet",
                            "all passed" if total and passed == total else (f"{total - passed} failed" if total else ""),
                            "ok" if total and passed == total else ("bad" if total else "")),
-                    K.tile("Needs you", len(w.needs), "", "warn" if w.needs else "",
+                    K.tile("Needs you", len(needs), "", "warn" if needs else "",
                            "/incidents" if eng else "/activity?show=needs"),
                     K.tile("Rows set aside", f"{h['set_aside']:,}", "kept, not deleted" if h["set_aside"] else "", "warn" if h["set_aside"] else "",
                            ("/rules?tab=policy" if eng else "/governance#set-aside") if h["set_aside"] else ""),
@@ -339,7 +354,7 @@ def querying(w: M.World, scope, query, eng: bool, sql: str = "", result=None) ->
     tiles = K.tiles(K.tile("Questions asked", t["queries"], f"in {scope.days or 'all'} days, in the query box", "",
                            "#health-list" if t["queries"] else ""),
                     K.tile("Free query allowance used", share or "not recorded yet", "this month" if share else ""),
-                    K.tile("How fast tables answer", "Not measured yet", "no dashboard tool is connected", "mut"),
+                    K.tile("How fast tables answer", "Not measured", "neither here nor in Grafana", "mut"),
                     K.tile("The system's own counts", f"{t.get('system', 0):,}", "not listed below"))
     box = (f'<form method="post" action="/health/query" class="vstack" style="gap:10px">{K.hidden({"back": "/health/querying"})}'
            f'<textarea class="ta mono" name="sql" rows="4" spellcheck="false" placeholder="SELECT ... FROM ... LIMIT 100" required>'
@@ -407,8 +422,8 @@ def render(w: M.World, eng: bool, runtime: dict | None = None, key: str = "inges
     for k in KEYS:
         st = h[k]["state"]
         word, tone = st, _tone(st)
-        if k == "quality" and w.needs:
-            word, tone = W.needs_word(len(w.needs)), "warn"
+        if k == "quality" and w.cards:
+            word, tone = W.needs_word(len(w.cards)), "warn"
         sel = ' style="border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)"' if k == key else ""
         cards.append(f'<a class="tile" href="{e(K.url("/health/" + k, query, offset=None, source=None, pipeline=None))}"{sel}'
                      f'{" aria-current=page" if k == key else ""}><span class="l" style="font-weight:600;color:var(--ink);'
@@ -440,4 +455,4 @@ def render(w: M.World, eng: bool, runtime: dict | None = None, key: str = "inges
     means = K.section("What these mean", f'<div class="bd prose"><p>{e(MEANS[key])}</p></div>', hid="means")
     body = K.head("Health", "Four questions about your data, checked every few minutes.") + summary + filt + dash + means
     here = K.url(f"/health/{key}" if key != "ingestion" else "/health", query, offset=None)
-    return K.shell(key.capitalize(), "health", body, eng, K.Ctx.of(w, here, runtime), crumb=[("Health", "/health")])
+    return K.shell(key.capitalize(), "health", body, eng, K.Ctx.of(w, here, runtime), crumb=None if key == "ingestion" else [("Health", "/health")])

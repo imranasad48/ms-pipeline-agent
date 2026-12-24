@@ -15,7 +15,7 @@ KINDS = {
     "freshness.late_file": ("A file arrived late", "The file for this period arrived later than its schedule allows."),
     "freshness.incomplete_file": ("A file is incomplete", "The file for this period is incomplete."),
     "freshness.empty_file": ("A file is empty", "The file for this period holds no records."),
-    "freshness.truncated_file": ("A file is cut off", "The file for this period ends in the middle of a record."),
+    "freshness.truncated_file": ("A file is cut off", "The file for this period is not whole: some of it is missing."),
     "freshness.unreadable_file": ("A file cannot be read", "The file for this period cannot be read."),
     "freshness.silence": ("A source went silent", "Nothing has arrived from this source for longer than its schedule allows."),
     "stale.identical_to_previous": ("The same data was sent again", "The file for this period is identical to the previous period's."),
@@ -146,6 +146,13 @@ def seen(inc: dict, names=None) -> str:
         col = f"{column_word(inc, child, names)}, looked up in {names.name('source', src) or src.replace('_', ' ')}"
     else:
         col = column_label(inc, col, names) if col and "->" not in col else col   # "a->b.c" points to, not a rename
+    if k == "freshness.truncated_file":                      # two situations, each told as it is (X6, fault 17)
+        said_ = " ".join(str((x or {}).get("detail") or "") for x in (obs.get("per_file") or {}).values() if isinstance(x, dict))
+        n = re.search(r"declared record count (\d+) != (\d+) records", said_)
+        if n:
+            text = f"The file for this period says it holds {int(n[1]):,} records, and it holds {int(n[2]):,}."
+        elif said_:
+            text = "The file for this period ends in the middle of a record."
     text = text.replace(" ({col})", f" ({col})" if col else "").replace(": {col}", f": {col}" if col else "")
     text = text.replace("{col}", col or "a column")
     if k == "duplicates.key" and isinstance(obs.get("rows_that_differ"), int) and obs["rows_that_differ"]:
@@ -347,6 +354,28 @@ def said(inc: dict, table: str | None = None, names=None) -> str:
     happened, never by the warehouse's own error text (that is for engineers)."""
     f = load_failure(inc, table)
     return f["what"] if f else seen(inc, names)
+
+
+def fix_ready(inc: dict, contain: bool, where: str, names=None) -> tuple[str, str]:
+    """(title, text) of a change that waits for approval: Home's card and the email."""
+    return ("A rule to set rows aside is ready for your approval" if contain else "A fix is ready for your approval",
+            f"{said(inc, where, names)} Found in {where}. "
+            + ("I tested the rule in the test area: the good rows load and the others are kept for you." if contain else
+               "I tested a fix in the test area and it passed every check."))
+
+
+def not_settled(inc: dict, found: str = "", tried: str = "") -> str:
+    """What is said when the system could not settle something by itself: what the agent found, why no
+    fix is offered, and what a person can do. Home's card, the evidence page and the email."""
+    if str(inc.get("check_id") or "").startswith("run_health."):
+        return ("The system could not settle this by itself. It closes by itself once the table loads again as its "
+                "schedule says; the evidence shows the last load and why it did not refresh.")
+    return " ".join(x for x in ("The system could not settle this by itself.", tried, f"What it found: {found}" if found else "",
+                                CAN_DO) if x)
+
+
+CAN_DO = ("You can send it back with your own words, close it with a note, or correct it at the source: when a "
+          "corrected file arrives it closes by itself.")
 
 
 def where(inc: dict, names=None) -> str:

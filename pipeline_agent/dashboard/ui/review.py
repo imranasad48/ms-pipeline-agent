@@ -77,6 +77,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
     seen = U.card("What was seen", f"<p>{e(P.seen(inc, w.names))}</p>"
                   + f'<p class="sm-note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ". "
                   + e(seen_line(inc, w.now)) + "</p>"
+                  + (f'<p><b>What the system found:</b> {e(found)}</p>' if (found := w.diagnosis_of(r["proposal_id"])) else "")
                   + U.for_engineers(f'<p>The agent\'s diagnosis, as written:</p><div class="md">{_md(r.get("diagnosis"))}</div>'
                                     if r.get("diagnosis") else "", eng, "For engineers: the diagnosis"))
     what = f["changes"]
@@ -215,6 +216,11 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
         facts[1:1] = P.outside_facts(inc, lambda t: W.when(t, w.now))
     if fail:
         facts.append(("What it means for the data", fail["means"]))
+    agent, tried = w.agent_said(inc)                # the agent's diagnosis is for the person too (X6, fault 22)
+    if agent:
+        facts.append(("What the system found", agent))
+    if tried and inc.get("status") != "resolved":
+        facts.append(("Why no fix is offered", tried))
     if why:
         facts += [("Why nothing more was done", why)] + ([] if fail else [("What it means for the data", effect)])
     stopped = ""
@@ -283,7 +289,8 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     fs = w.finding_state(inc)                 # the one definition Home uses (brief X4, 4.1)
     if fs["review"] and f'/review/{quote(fs["review"])}' not in acts:
         acts = f'<a class="btn primary" href="/review/{quote(fs["review"])}">See the review</a>' + acts
-    todo = U.card("What happens next", f'<p>{e(fs["next"])}</p>'
+    can = f"<p>{e(P.CAN_DO)}</p>" if tried and inc.get("status") != "resolved" else ""
+    todo = U.card("What happens next", f'<p>{e(fs["next"])}</p>{can}'
                   + (f'<div class="acts">{acts}</div>' if acts else ""))
     body = (U.heading(P.name(inc["check_id"]), f"Found in {w.where(inc)}. {seen_line(inc, w.now)}") + summary + todo + tri + evidence + history
             + engineer)
