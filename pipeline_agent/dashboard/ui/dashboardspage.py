@@ -300,7 +300,7 @@ def _chart_card(w: M.World, doc: dict, ch: dict, names: dict, eng: bool, catalog
     cols = ck.get("columns") or []
     g_head, m_head = F.headings(ch, catalog or _catalog_of(w))
     labels = {"group": g_head or "Group", "value": m_head}
-    rows = [[F.number(v, m.get("kind")) if c == "value" else _cell(v) for c, v in zip(cols, r)]
+    rows = [[F.number(v, m.get("kind")) if c == "value" else _cell(F.category(v)) for c, v in zip(cols, r)]
             for r in (ck.get("first_rows") or [])]
     right = tuple(i for i, c in enumerate(cols) if c == "value")
     first = K.table([labels.get(c, c) for c in cols], rows, "No rows.", right=right) if rows else K.empty("No rows.")
@@ -329,8 +329,36 @@ def _chart_card(w: M.World, doc: dict, ch: dict, names: dict, eng: bool, catalog
     return (f'<section class="card chartdef" data-chart="{e(ch.get("id") or "")}"><div class="hd"><h2>{e(ch.get("title") or "")}</h2>'
             f'<span class="sp"></span>{K.chip(KIND_WORDS.get(ch.get("kind"), ""))}{tag}</div><div class="bd vstack" style="gap:10px">'
             f'<p>{e(ch.get("sentence") or "")}</p>'
+            + (f'<p data-cut>It shows only {e(F.cut(ch))}.</p>' if F.cut(ch) else "") +
             f'<p class="faint" style="font-size:13px">Shows {e(MEASURE_WORDS.get(m.get("kind"), ""))} · reads {e(", ".join(reads))}</p>'
             f'{first}{more}{fold}</div></section>')
+
+
+def chart_lines(doc: dict) -> str:
+    """One line per chart: its title, what it is, whether it is cut at its limit, and its check status."""
+    from ...dashboards import fmt as F
+    rows = []
+    for ch in doc.get("charts") or []:
+        res = (ch.get("checks") or {}).get("results") or []
+        ok = sum(1 for r in res if r.get("passed")) if res else len(CK.CHECKS)
+        cut = F.cut(ch)
+        rows.append(f'<div class="row" data-line="{e(ch.get("id") or "")}"><div class="grow"><span class="ttl">{e(ch.get("title") or "")}</span> '
+                    f'<span class="sub">{e(KIND_WORDS.get(ch.get("kind"), ""))}'
+                    + (f' · shows only {e(cut)}' if cut else "") + "</span></div>"
+                    f'<div class="end">{K.status("All checks passed" if ok == len(CK.CHECKS) else f"Passed {ok} of {len(CK.CHECKS)} checks", "ok" if ok == len(CK.CHECKS) else "warn")}</div></div>')
+    return K.card("Charts", f'<div class="rows">{"".join(rows)}</div>', right=K.chip(W.count(len(rows), "chart")), hid="lines")
+
+
+def versions_card(w: M.World, doc: dict) -> str:
+    """Every version of a dashboard, the newest first: what was asked, by whom, when."""
+    said = [{"at": doc.get("made_at"), "by": doc.get("made_by"), "request": doc.get("request")}]
+    said += [r for r in list(doc.get("revisions") or []) + list(doc.get("history") or []) if isinstance(r, dict)]
+    said = [said[0]] + sorted(said[1:], key=lambda r: str(r.get("at") or ""))
+    rows = "".join(f'<div class="row" data-v="{n}"><div class="grow"><div class="ttl">Version {n}{" · in use" if n == len(said) else ""}</div>'
+                   f'<div class="sub">{"Asked" if n == 1 else "Changed because"}: “{e(r.get("request") or "")}”</div></div>'
+                   f'<div class="end faint" style="font-size:13px">{e(_who(r.get("by")))}, {e(K.when(r.get("at"), w.now))}</div></div>'
+                   for n, r in reversed(list(enumerate(said, 1))))
+    return K.card("Versions", f'<div class="rows">{rows}</div>', hid="versions")
 
 
 def _catalog_of(w: M.World) -> dict:
@@ -430,15 +458,23 @@ def render_one(w: M.World, did: str, eng: bool, flash: str = "", err: bool = Fal
                         '<p class="faint" style="font-size:13px">The change is drafted and shown to you; the live '
                         'dashboard stays as it is until you accept it.</p>')
                      + "</form>", pad=True, hid="change")
-    summary = K.card("", f'<div class="bd vstack" style="gap:10px"><p>{e(doc.get("sentence") or "")}</p>{version}'
+    waits = next((d for d in waiting(w.root) if d.get("replaces") == did), None) if live else None
+    if waits:                                      # a new draft of this one: that is where its rows are judged
+        notes += K.note(K.Raw(f'A change of this dashboard is drafted and waits for you: <a href="/dashboards/{quote(waits["id"])}">'
+                              'Review it</a>.'), "acc")
+    summary = K.card("", f'<div class="bd vstack" style="gap:10px"><p>{e(doc.get("sentence") or "")}</p>{"" if live else version}'
                      f'<p class="faint" style="font-size:13px">{e(intro)}</p>'
-                     "<p class=\"faint\" style=\"font-size:13px\">The charts are drawn in Grafana; here you see what each "
-                     "one shows and its first rows.</p>"
+                     + ("" if live else "<p class=\"faint\" style=\"font-size:13px\">The charts are drawn in Grafana; here you see what each "
+                     "one shows and its first rows.</p>") +
                      f'<div class="acts" style="display:flex;gap:8px;flex-wrap:wrap">{acts}</div></div>', hid="decide")
     chip = K.status("Being revised", "acc") if busy else state_chip(doc)
     eng_rec = engineer_record(w, doc) if eng else ""
-    body = (K.head(doc.get("title") or "Dashboard", "", chip) + notes + box + summary + checks_card(doc)
-            + f'<div class="vstack" style="gap:16px" id="charts">{charts}</div>' + eng_rec)
+    detail = checks_card(doc) + f'<div class="vstack" style="gap:16px" id="charts">{charts}</div>'
+    if live:                                       # short: Grafana is where it is read; the rows wait in a fold
+        detail = (chart_lines(doc) + versions_card(w, doc)
+                  + K.section("The first rows and the checks of each chart", f'<div class="bd vstack" style="gap:16px">{detail}</div>',
+                              hid="previews"))
+    body = K.head(doc.get("title") or "Dashboard", "", chip) + notes + box + summary + detail + eng_rec
     return K.shell(doc.get("title") or "Dashboard", "dashboards", body, eng, K.Ctx.of(w, f"/dashboards/{quote(did)}", runtime),
                    crumb=[("Dashboards", "/dashboards")], flash=flash, flash_error=err, refresh=bool(busy))
 

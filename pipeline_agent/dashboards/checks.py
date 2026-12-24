@@ -173,7 +173,7 @@ def try_dashboard(doc: dict, catalog: dict, live, label: str = "dashboards") -> 
         r = run(ch, catalog, live, label=label, drafting=True)
         ch["checks"] = {"passed": r["passed"], "results": r["checks"], "sql": r["sql"], "params": r["params"],
                         "tables": r["tables"], "bytes_scanned": r["bytes_scanned"], "bytes_billed": r["bytes_billed"],
-                        "first_rows": r["rows"][:8], "columns": r["columns"], "rows": len(r["rows"]),
+                        "first_rows": r["rows"][:8], "columns": r["columns"], "rows": len(r["rows"]), "groups": r["groups"],
                         "seconds": r["seconds"],
                         # the first and last day a chart over time shows (Grafana's default time range)
                         "span": ([str(r["rows"][0][0]), str(r["rows"][-1][0])]

@@ -41,6 +41,7 @@ A chart:
             {"kind": "share", "where": {"column", "op", "value"}}   (the % of rows meeting the condition),
  "group": {"by": "time", "column": a time column, "grain": "day"|"week"|"month"} |
           {"by": "category", "column": a text column, "top": N (optional, at most 50)}   (optional),
+          leave "top" out to show every group (up to 500 rows): a list the person asked for in full has no "top"
  "filters": [{"column", "op", "value"}] (optional, at most 5),
  "kind": "number" (not grouped) | "line" (grouped by time) | "bars" (grouped) | "table" (grouped)}
 "op" is one of: = != > >= < <= "is empty" "is not empty".
@@ -53,6 +54,8 @@ GOOD DASHBOARDS
 - Start with one to three single numbers that answer the question at a glance, then a line over time,
   then the breakdown that explains it (bars by category, top N), then a table if detail helps.
 - Prefer the grain that gives 10 to 60 points over the data's dates. Use top N for many categories.
+- Group by a NAME, not a code: when `table` gives a column "named_by", group by the column it names.
+- A chart cut at its top N says so in its sentence.
 - Words: plain, short, no jargon, no ids in titles or sentences.
 """
 

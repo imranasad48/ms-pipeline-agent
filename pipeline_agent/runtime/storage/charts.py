@@ -33,6 +33,7 @@ MEASURES = ("count", "count_distinct", "sum", "avg", "min", "max", "share")
 NUMERIC_MEASURES = ("sum", "avg")
 OPS = {"=": "=", "!=": "<>", ">": ">", ">=": ">=", "<": "<", "<=": "<=", "is empty": "IS NULL", "is not empty": "IS NOT NULL"}
 GRAINS = ("day", "week", "month")
+VERSION = 2                                        # raised when a definition's numbers can come out differently (kept rows are read again)
 ROW_LIMIT = 500                                    # a chart never has more rows than this
 TOP_LIMIT = 50
 
@@ -61,7 +62,8 @@ class ChartError(ValueError):
     """A chart that cannot be made into a statement (the reason, in plain words)."""
 
 
-OFFSET = r"[0-9]:[0-9][0-9].*(Z|[+-][0-9][0-9]:?[0-9][0-9])$"          # a time that says its offset
+# a time that says its offset (no dot in it: the storage reads what stands between backticks as a table's name)
+OFFSET = r"[0-9]:[0-9][0-9][^ ]*(Z|[+-][0-9][0-9]:?[0-9][0-9])$"
 ZONE = re.compile(r"^[A-Za-z][A-Za-z0-9_+/-]{0,60}$")                   # an IANA name; anything else is UTC
 
 

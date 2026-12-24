@@ -193,7 +193,7 @@ def test_accept_change_and_remove_are_the_person_s_and_go_in_the_decision_record
     assert ch["replaces"] == d["id"] and json.loads((GF.dashboards_dir(s.ws.root) / f"{d['id']}.json").read_text()) == g
     post(s, f"/dashboards/{ch['id']}/accept")
     g2 = json.loads((GF.dashboards_dir(s.ws.root) / f"{d['id']}.json").read_text())
-    assert [p["title"] for p in g2["panels"]] == ["Fares", "Trips a day", "Busiest docks"]
+    assert [p["title"] for p in g2["panels"]] == ["Fares", "Trips a day", "Busiest docks (5 largest)"]      # a cut chart says so (X6)
     assert GF.published(s.ws.root) == [d["id"]] and D.load(s.ws.root, ch["id"]) is None
     # the table page names the dashboards that read the table (from their definitions)
     HD.clear_cache()

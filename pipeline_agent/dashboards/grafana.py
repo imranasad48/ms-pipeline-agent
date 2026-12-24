@@ -177,6 +177,21 @@ def _panel_target(doc: dict, ch: dict, catalog: dict) -> dict:
             "filters": [], "computed_columns": []}
 
 
+def _largest(ch: dict) -> str:
+    """"20 largest" for a chart that shows only its largest groups and does not say so in its title."""
+    from . import fmt as F
+    n = int((ch.get("checks") or {}).get("rows") or 0)
+    return f"{n:,} largest" if F.cut(ch) and str(n) not in str(ch.get("title") or "") else ""
+
+
+def _day_format(ch: dict) -> list:
+    """A day, a week or a month in a table or under a bar is written as one, never with "00:00:00"."""
+    g = ch.get("group") or {}
+    if g.get("by") != "time":
+        return []
+    return [{"id": "unit", "value": "time:MMM YYYY" if g.get("grain") == "month" else "time:D MMM YYYY"}]
+
+
 def _group_label(ch: dict, catalog: dict) -> str:
     from . import fmt as F
     return F.group_heading(ch, catalog)
@@ -202,6 +217,28 @@ def number_rows(n: int) -> list:
     return [base + (1 if i < extra else 0) for i in range(k)]
 
 
+BAR_PX = {12: 560, 24: 1180}                       # what the bars of a half and a full panel have, in a common window
+CHAR_PX = 7.5
+
+
+def bar_style(ch: dict, width: int) -> dict:
+    """How bars are drawn so that no name and no figure lies over another: upright while every name and
+    figure fits above and below its own bar, else lying down, one line each, as high as its bars need."""
+    from . import fmt as F
+    ck = ch.get("checks") or {}
+    n = int(ck.get("rows") or 0)
+    first = ck.get("first_rows") or []
+    kind = (ch.get("measure") or {}).get("kind")
+    big = max([abs(float(r[1])) for r in first if len(r) > 1 and isinstance(r[1], (int, float))] or [0])
+    whole = big >= 1000 and kind in ("sum", "avg", "min", "max")            # decimals of a thousand say nothing on a bar
+    time = (ch.get("group") or {}).get("by") == "time"
+    names = [str(F.category(r[0]) or "") for r in first if r]
+    figs = [F.number(round(r[1]) if whole and isinstance(r[1], float) else r[1], kind) for r in first if len(r) > 1]
+    longest = max([len(x) for x in names + figs] or [10]) + (3 if n > len(first) else 0)
+    upright = time or n <= 1 or longest * CHAR_PX + 8 <= BAR_PX[width] / n
+    return {"upright": upright, "whole": whole, "longest": max([len(x) for x in figs] or [0]), "big": big, "rows": n, "height": CHART_H if upright else max(CHART_H, min(22, 3 + n))}
+
+
 def table_height(rows: int) -> int:
     return max(6, min(14, 3 + int(rows or 0)))
 
@@ -222,9 +259,11 @@ def layout(charts: list) -> list:
     pairs = [c for c in charts if c["kind"] in ("line", "bars")]
     for k in range(0, len(pairs), 2):
         two = pairs[k:k + 2]
+        w = 12 if len(two) == 2 else 24
+        h = max([CHART_H] + [bar_style(c, w)["height"] for c in two if c["kind"] == "bars"])
         for j, ch in enumerate(two):
-            out.append((ch, {"x": 12 * j, "y": y, "w": 12 if len(two) == 2 else 24, "h": CHART_H}))
-        y += CHART_H
+            out.append((ch, {"x": 12 * j, "y": y, "w": w, "h": h}))
+        y += h
     for ch in [c for c in charts if c["kind"] not in ("number", "line", "bars")]:
         h = table_height((ch.get("checks") or {}).get("rows") or 0)
         out.append((ch, {"x": 0, "y": y, "w": 24, "h": h}))
@@ -257,7 +296,8 @@ def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:
     kind = {"number": "stat", "line": "timeseries", "bars": "barchart", "table": "table"}[ch["kind"]]
     measure = (ch.get("measure") or {}).get("kind")
     g_head, m_head = F.headings(ch, catalog)
-    p = {"id": pid, "type": kind, "title": ch["title"], "description": f"{ch['sentence']} {_reads(ch, catalog)}",
+    p = {"id": pid, "type": kind, "title": ch["title"] + (f" ({_largest(ch)})" if _largest(ch) else ""),
+         "description": f"{ch['sentence']} {_reads(ch, catalog)}" + (f" It shows only {F.cut(ch)}." if F.cut(ch) else ""),
          "gridPos": pos, "datasource": {"type": PLUGIN, "uid": DATASOURCE_UID}, "targets": [_panel_target(doc, ch, catalog)],
          "fieldConfig": {"defaults": {"color": {"mode": "fixed", "fixedColor": COBALT}, **F.grafana_field(measure)},
                          "overrides": []}}
@@ -272,20 +312,29 @@ def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:
                         "tooltip": {"mode": "single"}}
     elif kind == "barchart":
         room = BAR_LABELS_FULL if pos["w"] == 24 else BAR_LABELS_HALF
+        style = bar_style(ch, pos["w"])
+        if style["whole"]:
+            p["fieldConfig"]["defaults"]["decimals"] = 0
+        if _day_format(ch):
+            p["fieldConfig"]["overrides"] = [{"matcher": {"id": "byName", "options": g_head}, "properties": _day_format(ch)}]
         p["fieldConfig"]["defaults"]["custom"] = {"axisLabel": m_head}
-        p["options"] = {"xField": "group", "orientation": "auto", "showValue": "always" if rows <= room else "never",
+        if not style["upright"] and style["big"]:           # room after the longest bar for its own figure
+            room_px = style["longest"] * CHAR_PX + 12
+            p["fieldConfig"]["defaults"]["custom"]["axisSoftMax"] = round(style["big"] * (1 + room_px / (BAR_PX[pos["w"]] * 0.55)), 2)
+        p["options"] = {"xField": g_head, "orientation": "vertical" if style["upright"] else "horizontal",
+                        "showValue": "always" if rows <= (room if style["upright"] else BAR_LABELS_FULL) else "never",
                         "text": {"valueSize": 12}, "barWidth": 0.7,
                         "legend": {"showLegend": False, "displayMode": "list", "placement": "bottom"},
-                        "tooltip": {"mode": "single"}, "xTickLabelRotation": 0 if rows <= 6 else -30,
+                        "tooltip": {"mode": "single"}, "xTickLabelRotation": -30 if style["upright"] and _day_format(ch) and rows > 6 else 0,
                         "xTickLabelSpacing": 0}
     else:
         p["fieldConfig"]["defaults"]["custom"] = {"align": "auto", "cellOptions": {"type": "auto"}}
         if g_head:
             p["fieldConfig"]["overrides"] = [
                 {"matcher": {"id": "byName", "options": g_head},
-                 "properties": [{"id": "custom.minWidth", "value": 220}, {"id": "custom.align", "value": "left"}]},
+                 "properties": [{"id": "custom.minWidth", "value": 220}, {"id": "custom.align", "value": "left"}, *_day_format(ch)]},
                 {"matcher": {"id": "byName", "options": m_head},
-                 "properties": [{"id": "custom.width", "value": 200}, {"id": "custom.align", "value": "right"}]}]
+                 "properties": [{"id": "custom.width", "value": max(200, 9 * len(m_head) + 40)}, {"id": "custom.align", "value": "right"}]}]
             # brief X4, 1.5: the name column first. The columns are declared in that order, but Infinity's
             # backend parser does not keep it (seen in Grafana 12.4.3: Count before Dock); Grafana's own
             # "organize" step puts them in order

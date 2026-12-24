@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 
 WHOLE_MEASURES = ("count", "count_distinct")
 GRAIN_WORDS = {"day": "Day", "week": "Week", "month": "Month"}
@@ -74,6 +75,34 @@ def _col_name(chart: dict, catalog: dict, ref: str) -> str:
     return str(info.get("name") or col.replace("_", " ").strip().capitalize() or col)
 
 
+def _in_a_sentence(name: str) -> str:
+    """A column's name after another word: its first letter small, its units and initials as they are
+    ("Highest temperature (C)" -> "highest temperature (C)", "SKU" stays "SKU")."""
+    first = name.split(" ", 1)[0]
+    return name if len(first) > 1 and first.isupper() else name[:1].lower() + name[1:]
+
+
+SAYS_IT = {"max": ("highest", "largest", "maximum", "max", "latest"), "min": ("lowest", "smallest", "minimum", "min", "earliest"),
+           "avg": ("average", "mean", "avg"), "sum": ("total",), "count_distinct": ()}
+PLAIN_VALUE = re.compile(r"^[a-z]+(?:_[a-z]+)*$")
+
+
+def category(v):
+    """A category as a person reads it: "goods_receipt" -> "Goods receipt"; a code or a name as it is."""
+    return v.replace("_", " ").capitalize() if isinstance(v, str) and PLAIN_VALUE.match(v) else v
+
+
+def cut(chart: dict) -> str:
+    """"the 20 largest of 37" when a chart shows only its largest groups, "" when it shows them all. A chart
+    drawn up before the number of groups was kept says it when it is as long as its limit."""
+    top = (chart.get("group") or {}).get("top")
+    ck = chart.get("checks") or {}
+    rows, groups = int(ck.get("rows") or 0), ck.get("groups")
+    if not top or not rows or (groups is not None and int(groups) <= rows) or (groups is None and rows < int(top)):
+        return ""
+    return f"the {rows:,} largest" + (f" of {int(groups):,}" if groups else "")
+
+
 def group_heading(chart: dict, catalog: dict) -> str:
     g = chart.get("group") or {}
     if g.get("by") == "time":
@@ -91,11 +120,14 @@ def measure_heading(chart: dict, catalog: dict) -> str:
         return "Count"
     if k == "share":
         return "Share"
-    col = _col_name(chart, catalog, m.get("column")).lower() if m.get("column") else ""
+    name = _col_name(chart, catalog, m.get("column")) if m.get("column") else ""
+    if name and name.split(" ", 1)[0].lower() in SAYS_IT.get(k, ()) and not m.get("times"):
+        return name                                                 # "Highest temperature (C)", not "Largest highest …"
+    col = _in_a_sentence(name)
     lead = {"count_distinct": "Different", "sum": "Total", "avg": "Average", "min": "Smallest",
             "max": "Largest"}.get(k, "")
     if m.get("times"):
-        col += " × " + _col_name(chart, catalog, m["times"]).lower()
+        col += " × " + _in_a_sentence(_col_name(chart, catalog, m["times"]))
     return f"{lead} {col}".strip() or str(chart.get("title") or "")
 
 

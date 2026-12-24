@@ -11,6 +11,8 @@ never writes a file, never decides whether a chart is shown (checks.py does, aga
 """
 from __future__ import annotations
 
+import re
+
 from . import checks as CK
 from . import definition as D
 
@@ -35,12 +37,22 @@ def tables(c: Context) -> dict:
                       "text": "group by category, count distinct values, a share of rows meeting a condition"}}
 
 
+CODE = re.compile(r"_(?:id|code|no|ref|key)$")
+
+
+def named_by(columns) -> dict:
+    """{a code's column: the column of the same table that names it}: warehouse_id -> warehouse_name."""
+    have = set(columns)
+    return {c: CODE.sub("_name", c) for c in have if CODE.search(c) and CODE.sub("_name", c) in have}
+
+
 def table(c: Context, table: str) -> dict:
     info = c.catalog["tables"].get(table) or next((v for v in c.catalog["tables"].values()
                                                     if v["name"].lower() == str(table).lower()), None)
     if info is None:
         return {"error": f"no ready table called {table!r}", "known": list(c.catalog["tables"])}
     tid = next(k for k, v in c.catalog["tables"].items() if v is info)
+    named = named_by(info["columns"])
     cols = {}
     try:
         head = c.live.head(tid, SAMPLE_ROWS)
@@ -54,7 +66,7 @@ def table(c: Context, table: str) -> dict:
         vals = [x for x in samples.get(k, []) if x not in (None, "")]
         distinct = sorted({str(x) for x in vals})
         cols[k] = {"name": v["name"], "kind": v["kind"], "values_seen": distinct[:8],
-                   "empty_in_first_rows": len(samples.get(k, [])) - len(vals)}
+                   "empty_in_first_rows": len(samples.get(k, [])) - len(vals), **({"named_by": named[k]} if k in named else {})}
     prof = {}
     try:
         prof = (c.w.profiles.get(tid) or {}) if hasattr(c.w, "profiles") else {}
