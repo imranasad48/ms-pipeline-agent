@@ -306,7 +306,6 @@ class World:
         for n in self.needs:                               # the cause's address, from the one finding_state (4.1)
             if n.get("related"):
                 n["related"] = self.related_sentence(n["incident"])[1]
-        self.cards = self._cards()
         self.sources = self._sources()
         self.tables = self._tables()
         self.cleaned = self._cleaned()
@@ -537,12 +536,22 @@ class World:
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
         return out
 
+    @property
+    def cards(self) -> list:
+        """``_cards`` of ``needs`` as it is now: one count can never be of an older list than the other."""
+        if getattr(self, "_cards_of", None) is None or self._cards_of[0] is not self.needs:
+            self._cards_of = (self.needs, self._cards())
+        return self._cards_of[1]
+
     def _cards(self) -> list:
         """``needs`` as Home and Activity show and count them (brief X6): one bad file is ONE card that
         lists its parts, however many checks and tables found something in it. Presentation only: every
         finding, and every decision about it, is as it was. [{"key", "title", "text", "at", "parts": [need]}]."""
         groups: dict = {}
         for n in self.needs:
+            if not n.get("incident"):                                         # a decision about no finding: a card of its own
+                groups[n.get("key") or f"need-{len(groups)}"] = [n]
+                continue
             inc = self.related_finding(n["incident"]) or n["incident"]        # a failed load goes with its cause
             sid, per = str(inc.get("source_id") or ""), str(inc.get("period") or "-")
             one_file = sid and per not in ("", "-") and not sid.startswith(("table.", "airflow.", "warehouse.")) \
@@ -550,7 +559,7 @@ class World:
             groups.setdefault((sid, per) if one_file else n["key"], []).append(n)
         out = []
         for key, parts in groups.items():
-            card = {"key": parts[0]["key"], "title": parts[0]["title"], "text": parts[0]["text"], "at": parts[0]["at"], "parts": parts}
+            card = {**{k: parts[0].get(k) for k in ("key", "title", "text", "at")}, "parts": parts}
             if len(parts) > 1:
                 same = [n["title"] for n in parts]
                 for n in parts:                                   # two parts never read the same: each names its table

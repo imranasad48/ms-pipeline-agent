@@ -672,7 +672,7 @@ def alerts(incidents_db, status: str = "", rule_id: str = "", limit: int = 500) 
         where.append("rule_id=?")
         args.append(rule_id)
     rows = S.read_only(incidents_db, "SELECT * FROM business_alerts " + ("WHERE " + " AND ".join(where) if where else "")
-                       + " ORDER BY status='closed', raised_at DESC, day DESC, last_at DESC, entity_json DESC LIMIT ?", (*args, limit))
+                       + " ORDER BY status='closed', raised_at DESC, existing, day DESC, last_at DESC, entity_json DESC LIMIT ?", (*args, limit))
     for r in rows:
         try:
             r["entity"] = json.loads(r.get("entity_json") or "{}")
