@@ -189,7 +189,7 @@ def leave_setup_page(paths, eng: bool, action: str, fields: dict) -> str:
     ws = WS.load(paths.root)
     name = W.name(ws.name)
     try:
-        left = RM.discard_plan(ws.root)["left"]
+        left = RM.discard_plan(ws.root, running_ok=True)["left"]          # it is the one that runs; stopped first
         cannot = ""
     except RM.RemoveRefused as ex:
         left, cannot = [], str(ex)

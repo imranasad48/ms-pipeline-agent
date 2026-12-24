@@ -206,3 +206,34 @@ def test_the_setup_is_discarded_only_once_the_other_workspace_runs(tmp_path, mon
     record()
     assert SW.main() == 0 and not a.root.exists() and b.root.exists()
     assert {x["key"]: x["state"] for x in SW.read()["steps"]}["discard"] == "done"
+
+
+def test_the_setup_that_is_running_can_be_discarded_when_it_is_left(two, monkeypatch):
+    """Seen on "Setup trial": the setup being left always runs, and the page said it cannot be discarded for that."""
+    from pipeline_agent import service as SV
+    s, key = two, WL.key_of(two.other.root)
+    monkeypatch.setattr(SV, "service_state", lambda ws, *a, **k: {"pid": 1, "port": 1} if ws.name == s.ws.name else None)
+    page = s.post("/switch", to=key)
+    assert "Discard it</button>" in page and "cannot be discarded" not in page
+    with pytest.raises(RM.RemoveRefused, match="running"):
+        RM.discard(s.ws.root, log=lambda *_: None)                  # carried out only once it is stopped
+
+
+def test_a_switch_ends_when_the_service_sees_its_scheduler(tmp_path, monkeypatch, no_docker):
+    """Seen when Hand test was opened again: Home said "stopped checking" for the first half minute."""
+    from pipeline_agent import bringup as BU
+    from pipeline_agent import cli
+    from pipeline_agent.airflow import compose
+    from pipeline_agent.setup import flow as SF
+    b = _unfinished(tmp_path, tmp_path / "db", "b_one")
+    asked = []
+
+    def status(ws, timeout=20):
+        asked.append(1)
+        return {"parts": {"airflow_poller": {"error": "connection refused" if len(asked) < 3 else "", "last_ok_at": "2026-01-01T00:00:00" if len(asked) >= 3 else None}}}
+    monkeypatch.setattr(SF, "pending", lambda ws: False)
+    monkeypatch.setattr(compose, "up", lambda ws, log=print: True)
+    monkeypatch.setattr(cli, "_enable_system_dag", lambda ws: None)
+    monkeypatch.setattr(BU, "_status", status)
+    monkeypatch.setattr(SW, "LOOK_S", 0.01)
+    assert SW._start_scheduler(str(b.root)) == "" and len(asked) == 3

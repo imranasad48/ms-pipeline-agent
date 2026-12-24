@@ -159,7 +159,7 @@ def start(from_root, to_root, port: int, discard: bool = False) -> dict:
     if discard:
         from .remove import RemoveRefused, discard_plan
         try:
-            discard_plan(a.root)
+            discard_plan(a.root, running_ok=True)                 # stopped by the switch, before it is removed
         except RemoveRefused as ex:
             raise ValueError(str(ex)) from None
     from .dashboard.ui import words as WD
@@ -389,7 +389,24 @@ def _start_scheduler(root: str) -> str:
     if not compose.up(ws, log=_say):
         return "Airflow did not start"
     _enable_system_dag(ws)
+    _seen(ws)
     return ""
+
+
+SEEN_S, LOOK_S = 45, 1.0
+
+
+def _seen(ws) -> bool:
+    """Wait until the service has reached its scheduler: opened before that, Home said "The system has stopped
+    checking" until the next look. Not reached in time: the switch still ends, and Home says what is wrong."""
+    from .bringup import _status
+    end = time.monotonic() + SEEN_S
+    while time.monotonic() < end:
+        ap = ((_status(ws) or {}).get("parts") or {}).get("airflow_poller") or {}
+        if ap.get("last_ok_at") and not ap.get("error"):
+            return True
+        time.sleep(LOOK_S)
+    return False
 
 
 def _start(root: str, port: int, holder: "_Holder", doc: dict | None = None) -> tuple[str, str]:

@@ -865,7 +865,8 @@ class Service:
         CN.refresh_query_use(self.ws)                      # what queries cost this month (the Storage card)
         return keep.tick(self.ws, self.airflow, log=self.log, held=H.read(self.life.holds_path))
 
-    def _every(self, name: str, seconds: float, fn, first: float = 0.0) -> None:
+    def _every(self, name: str, seconds, fn, first: float = 0.0) -> None:
+        """Run ``fn`` again and again; ``seconds`` between two rounds (a number, or what gives it after each)."""
         def loop():
             self._stop.wait(first)
             while not self._stop.is_set():
@@ -874,7 +875,7 @@ class Service:
                 except Exception as ex:                               # noqa: BLE001  (a part never ends the service)
                     self.log(f"{name}: {type(ex).__name__}: {ex}")
                 self.beats[name] = time.time()
-                self._stop.wait(seconds)
+                self._stop.wait(seconds() if callable(seconds) else seconds)
         self.beats.setdefault(name, time.time())
         threading.Thread(target=loop, name=name, daemon=True).start()
 
@@ -895,7 +896,8 @@ class Service:
             internal_api.ensure(self.ws, self.port)
         if background:
             self.worker.start()
-            self._every("airflow-poller", float(self.ws.airflow.get("poll_seconds", 30)), self.poll_airflow)
+            poll = float(self.ws.airflow.get("poll_seconds", 30))      # until it has answered once: looked for more often
+            self._every("airflow-poller", lambda: poll if self.poller.get("last_ok_at") else min(poll, 5.0), self.poll_airflow)
             threading.Thread(target=self._watch_loop, name="file-watcher", daemon=True).start()
             self._every("alerts", float(self.ws.alerts.get("scan_seconds") or 30), self.deliver_alerts, first=2.0)
             self._every("storage-keeper", float((self.ws.cfg.get("storage") or {}).get("keep_seconds") or 300),

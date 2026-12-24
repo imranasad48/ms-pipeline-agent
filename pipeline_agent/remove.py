@@ -76,8 +76,9 @@ def find(name: str) -> dict:
     return hits[0]
 
 
-def plan(name: str, delete_files: bool = False, protected_ok: bool = False) -> dict:
-    """What removing the workspace ``name`` would do; RemoveRefused says why it may not."""
+def plan(name: str, delete_files: bool = False, protected_ok: bool = False, running_ok: bool = False) -> dict:
+    """What removing the workspace ``name`` would do; RemoveRefused says why it may not. ``running_ok``: only
+    asked what it would do (it is stopped before it is carried out)."""
     from . import workspaces as WL
     from .airflow.compose import project_name
     from .service import service_state
@@ -96,12 +97,12 @@ def plan(name: str, delete_files: bool = False, protected_ok: bool = False) -> d
     if ws.name in PROTECTED and not protected_ok:
         raise RemoveRefused(f"{ws.name} is the real workspace and is never removed by this command "
                             f"(a second flag, {PROTECTED_FLAG}, would be needed)")
-    if service_state(ws):
+    if not running_ok and service_state(ws):
         raise RemoveRefused(f"{ws.name} is running: stop it first (pa down), then remove it")
     project = project_name(ws)
     parts = docker_parts(project)
     running = [n for n, st in parts["containers"] if st in ("running", "restarting", "paused")]
-    if running:
+    if running and not running_ok:
         raise RemoveRefused(f"{ws.name}'s Airflow is running ({', '.join(running)}): stop it first (pa down)")
     data_root = Path(ws.data_root).resolve()
     files = []
@@ -145,7 +146,7 @@ OWN = ("workspace.yaml", "thresholds.yaml", ".gitignore", ".git", ".DS_Store", "
        "state", "warehouse", "detection.yaml", "evaluation")
 
 
-def discard_plan(root) -> dict:
+def discard_plan(root, running_ok: bool = False) -> dict:
     """What discarding an unfinished setup removes (brief X7): the workspace whole, with its Docker parts and
     its place in the menu, and never the data folder, wherever that is. RemoveRefused: why it may not."""
     from . import workspace as W
@@ -153,7 +154,7 @@ def discard_plan(root) -> dict:
     ws = W.load(root)
     if not unfinished(ws):
         raise RemoveRefused(f"{ws.name} has tables: only a setup that is not finished can be discarded")
-    p = plan(str(Path(root).resolve()))
+    p = plan(str(Path(root).resolve()), running_ok=running_ok)
     here, data = Path(ws.root).resolve(), Path(ws.data_root).resolve()
     if here == data or _inside(here, data) and here.name in OWN:
         raise RemoveRefused("its folder is its data folder")
