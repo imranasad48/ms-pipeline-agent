@@ -905,6 +905,7 @@ class Service:
             self.watchdog = Watchdog(self.port, self._unanswering, log=self.log)
             threading.Thread(target=self.watchdog.run, args=(self._stop,), name="watchdog", daemon=True).start()
             threading.Thread(target=self._warm_pages, name="page-warmup", daemon=True).start()
+            threading.Thread(target=self.redraw_dashboards, name="dashboards", daemon=True).start()
         else:
             self.worker.recover()
         info = {"pid": os.getpid(), "port": self.port, "workspace": str(self.ws.root), "started_at": self.started_at}
@@ -926,6 +927,15 @@ class Service:
             from .setup.flow import Setup
             self._setup = Setup(self.ws, jobs=self.jobs, service=self, agent_argv=self.setup_agent_argv)
         return self._setup
+
+    def redraw_dashboards(self) -> int:
+        """The live dashboards' Grafana files as this version draws them (what they show does not change)."""
+        try:
+            from .dashboards import agent as DA
+            return DA.republish_all(self.ws.root)
+        except Exception as ex:                                        # noqa: BLE001
+            self.log(f"dashboards: not drawn again ({type(ex).__name__}: {ex})")
+            return 0
 
     def _warm_pages(self):
         """Read what the pages show once, in the background, so the first person to open a page does

@@ -282,3 +282,41 @@ def test_the_catalog_is_worked_out_once_until_the_records_change(system, monkeyp
     assert len(built) == 2
     DC.for_world(World("10:00"), lambda: None)                 # the table loaded again: worked out again
     assert len(built) == 3
+
+
+def test_a_live_dashboard_is_drawn_again_when_the_system_starts(system, agent, monkeypatch):
+    """Brief X6 stage 5: a dashboard accepted earlier kept its old drawing after an update (nothing ever
+    called what draws it again)."""
+    s = system
+    agent(s, [{"title": "Trips", "sentence": "How the trips go.", "charts": [FARE, DAY]}])
+    AG.start_draft(s.ws.root, "How are the trips going?", "Ada")
+    _wait(s)
+    d = _draft(s)
+    post(s, f"/dashboards/{d['id']}/accept")
+    f = GF.dashboards_dir(s.ws.root) / f"{d['id']}.json"
+    now = f.read_text()
+    f.write_text("{}")
+    from pipeline_agent import service as SV
+    started = []
+
+    class Only(SV.threading.Thread):                                 # the start's other parts are not what is asked here
+        def start(self):
+            started.append(self.name)
+            if self.name == "dashboards":
+                super().start()
+    fresh = SV.Service(s.ws, 0, log=lambda *a: None)
+    monkeypatch.setattr(fresh.worker, "start", lambda: None)
+    monkeypatch.setattr(fresh, "_every", lambda *a, **k: None)
+    monkeypatch.setattr(SV, "threading", type("T", (), {**vars(SV.threading), "Thread": Only}))
+    fresh.start()
+    fresh._stop.set()
+    fresh.srv.server_close()
+    assert "dashboards" in started
+    end = time.time() + 30
+    while f.read_text() != now and time.time() < end:
+        time.sleep(0.1)
+    assert f.read_text() == now
+    # tables that cannot be read now: the file it has stays
+    f.write_text("{}")
+    monkeypatch.setattr(AG, "context", lambda root: type("C", (), {"catalog": {"tables": {}, "links": []}})())
+    assert s.svc.redraw_dashboards() == 0 and f.read_text() == "{}"

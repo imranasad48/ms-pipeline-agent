@@ -367,15 +367,25 @@ def remove(root, did: str, who: str) -> None:
 
 
 def republish_all(root) -> int:
-    """Write every live dashboard's Grafana file again (after `pa up`, or when the files were lost).
-    Only what a person accepted is written; nothing a person made in Grafana is touched."""
+    """Write every live dashboard's Grafana file again (after `pa up`, or when the files were lost), so
+    that a dashboard accepted earlier is drawn as this version of the system draws it. Only what a person
+    accepted is written; nothing a person made in Grafana is touched. A dashboard whose tables cannot be
+    read now keeps the file it has. No query is run."""
     from . import grafana as GF
     n = 0
     ctx = None
     for d in D.all_(root):
-        if d.get("status") == "live":
-            ctx = ctx or context(root)
-            GF.publish(root, d, _grafana_json(root, d, ctx))
+        if d.get("status") != "live":
+            continue
+        ctx = ctx or context(root)
+        if not D.tables_read(d) <= set(ctx.catalog["tables"]):
+            continue
+        try:
+            drawn = _grafana_json(root, d, ctx)
+        except Exception:                                              # noqa: BLE001  (one dashboard does not stop the others)
+            continue
+        if (D.load(root, d["id"]) or {}).get("status") == "live":      # not removed meanwhile
+            GF.publish(root, d, drawn)
             n += 1
     return n
 
