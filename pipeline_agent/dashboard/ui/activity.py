@@ -50,6 +50,8 @@ def entries(w: M.World) -> list:
         add(x["at"], "loads", x["tag"], x["title"], x["text"])
         if x.get("n"):
             out[-1]["n"] = x["n"]
+        if x.get("raw"):
+            out[-1]["raw"] = x["raw"]
     for x in business_entries(w):
         add(x["at"], "business", x["tag"], x["title"], x["text"], x["actions"])
     for r in w.d.get("audit") or []:
@@ -193,7 +195,7 @@ def load_entries(w: M.World) -> list:
                                    if again else "A later load reads the same files.")})
         elif r.get("status") == "failed":
             out.append({"at": t, "tag": "Load failed", "title": f"A run of {name} failed", "quiet": False,
-                        "text": "The table keeps what the run before left." + (f" {W.scrub(str(r['error']))[:200]}" if r.get("error") else "")})
+                        "text": f"The table keeps what the run before left. {P.run_failed(err)}", "raw": err})
         elif r.get("status") != "succeeded":
             continue
         elif r.get("plan_kind") == "none":
@@ -261,7 +263,7 @@ def _sub(text: str, n: int = 140) -> str:
     return cut + "…"
 
 
-def _shape(w: M.World, x: dict) -> dict:
+def _shape(w: M.World, x: dict, eng: bool = False) -> dict:
     """Title, one short line under it, and the detail shown when the line is opened."""
     if x["group"] == "needs":
         n = x.get("need") or {}
@@ -275,6 +277,8 @@ def _shape(w: M.World, x: dict) -> dict:
         x["sub"] = _sub(x["text"])
     else:
         x["sub"] = _sub(x["text"], 200)
+        if x.get("raw") and eng:                              # the error as recorded: for engineers only (X7)
+            x["detail"] = f'<p class="muted">{e(x["text"])}</p>' + U.for_engineers(f"<p><code>{e(x['raw'])}</code></p>", eng)
     return x
 
 
@@ -299,7 +303,7 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
         if d != prev:
             items.append(f'<div class="day">{e(d)}</div>')
             prev = d
-        items.append(_row(_shape(w, x), w.now))
+        items.append(_row(_shape(w, x, eng), w.now))
     lst = business_list(w, query) if show == "business" else K.listing("activity-list", items, len(listed), off, here, query, "Nothing here",
                     f"Nothing of this kind happened in the last {DAYS} days.", count=len(shown))
     if (query.get("part") or [""])[0] == "activity-list":

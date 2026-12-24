@@ -158,7 +158,9 @@ def _panel_target(doc: dict, ch: dict, catalog: dict) -> dict:
     cols = []
     if g:
         cols.append({"selector": "at" if timeish else "group", "text": g_head, "type": "timestamp" if timeish else "string"})
-    cols.append({"selector": "value", "text": m_head if g else (ch.get("title") or m_head), "type": "number"})
+    shortened = _shortened(ch)
+    cols.append({"selector": "short" if shortened else "value", "text": m_head if g else (ch.get("title") or m_head),
+                 "type": "string" if shortened else "number"})
     params = []
     if timeish:
         params = [{"key": "from", "value": "${__from:date:YYYY-MM-DD}"}, {"key": "to", "value": "${__to:date:YYYY-MM-DD}"}]
@@ -167,6 +169,13 @@ def _panel_target(doc: dict, ch: dict, catalog: dict) -> dict:
             "url": f"/reporting/dashboards/{doc['id']}/charts/{ch['id']}",
             "url_options": {"method": "GET", "data": "", "params": params}, "root_selector": "data", "columns": cols,
             "filters": [], "computed_columns": []}
+
+
+def _shortened(ch: dict) -> bool:
+    """A single number too long for its panel is written short there ("15.85 billion PKR"); the app keeps it whole."""
+    from . import fmt as F
+    first = (ch.get("checks") or {}).get("first_rows") or []
+    return ch.get("kind") == "number" and any(F.too_long(r[-1], (ch.get("measure") or {}).get("kind")) for r in first if r)
 
 
 def _largest(ch: dict) -> str:
@@ -210,7 +219,8 @@ def number_rows(n: int) -> list:
 
 
 BAR_PX = {12: 560, 24: 1180}                       # what the bars of a half and a full panel have, in a common window
-CHAR_PX = 7.5
+VALUE_PX = 14                                      # the figures on bars (brief X7: at 12 they were read as too small)
+CHAR_PX = 8.6
 
 
 def axis_end(end: float, half: float) -> float:
@@ -328,6 +338,9 @@ def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:
     if kind == "stat":
         p["options"] = {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False}, "colorMode": "value",
                         "graphMode": "none", "textMode": "value", "justifyMode": "auto"}
+        if _shortened(ch):
+            p["options"]["reduceOptions"]["fields"] = "/.*/"          # words are shown too, not only numbers
+            p["description"] += " The whole figure is on its page in datAutonomic."
     elif kind == "timeseries":
         p["fieldConfig"]["defaults"]["custom"] = {"drawStyle": "line", "lineWidth": 2, "fillOpacity": 8, "showPoints": "auto",
                                                   "spanNulls": False, "axisLabel": m_head}
@@ -348,7 +361,7 @@ def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:
                 style["big"] * (1 + room_px / plot), (style["longest"] + 1) * CHAR_PX / 2 / plot), 2)
         p["options"] = {"xField": g_head, "orientation": "vertical" if style["upright"] else "horizontal",
                         "showValue": "always" if rows <= (room if style["upright"] else BAR_LABELS_FULL) else "never",
-                        "text": {"valueSize": 12}, "barWidth": 0.7,
+                        "text": {"valueSize": VALUE_PX}, "barWidth": 0.7,
                         "legend": {"showLegend": False, "displayMode": "list", "placement": "bottom"},
                         "tooltip": {"mode": "single"}, "xTickLabelRotation": -30 if style["upright"] and _day_format(ch) and rows > 6 else 0,
                         "xTickLabelSpacing": 0}

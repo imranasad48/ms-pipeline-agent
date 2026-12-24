@@ -15,6 +15,8 @@ tools/ui_proof.py and tools/ui_clickthrough.py.
     hollow        a row with a tall empty band between two of its own lines (a part that grew empty)
     broken_words  a word broken in the middle onto two lines ("Confirme / d"; brief X3, 1.6)
     dangling      a label that ends without its value ("ready since", "Owner:" with nothing after)
+    internal      an everyday page that shows an exception's name or the system's own words (brief X7, 4.1):
+                  "SourceError: ...", "triage: the unpatched pipeline ..."
 
 ``LAYOUT_JS`` returns {kind: [...]}; ``faults(result, width)`` gives the list a run fails on.
 """
@@ -24,9 +26,18 @@ LAYOUT_JS = r"""(width) => {
   const vw = document.documentElement.clientWidth;
   const out = {sideways: Math.max(0, document.documentElement.scrollWidth - vw), cut: [], wide_tables: [], wide_boxes: [],
                wrapped: [], stacked: [], overlap: [], blank: [], unstyled: [], uneven: [], hollow: [], off_screen: [],
-               broken_words: [], dangling: []};
+               broken_words: [], dangling: [], internal: []};
   const probe = document.createElement('button'); document.body.appendChild(probe);
   const ua = getComputedStyle(probe); const uaBg = ua.backgroundColor, uaBorder = ua.borderTopStyle + ua.borderTopColor; probe.remove();
+  // the everyday view only: the engineer view may show what was recorded; a person's own words are theirs
+  if (document.body.dataset.view !== 'engineer') {
+    const raw = /\b[A-Z][A-Za-z]*(?:Error|Exception)\b|\b[Tt]riage\b|\bunpatched\b|\bheal job\b|\bapprovable\b|\bcounterfactual\b|\(columns: |\bTraceback\b|\b(?:FAILED_VALIDATION|READY_FOR_APPROVAL)\b/;
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const p = n.parentElement;
+      if (!p || p.closest('script, style, textarea, [data-own-words]') || !raw.test(n.nodeValue)) continue;
+      out.internal.push({text: n.nodeValue.trim().slice(0, 120)}) }
+  }
   const seen = new Set();
   function where(el){ let s = el.tagName.toLowerCase(); if (el.id) s += '#' + el.id;
     if (el.className && typeof el.className === 'string') s += '.' + el.className.trim().split(/\s+/).slice(0,2).join('.'); return s }
@@ -186,7 +197,7 @@ LAYOUT_JS = r"""(width) => {
 }"""
 
 FAULT_KINDS = ("cut", "wide_tables", "wide_boxes", "wrapped", "stacked", "overlap", "blank", "unstyled", "uneven",
-               "hollow", "broken_words", "dangling")
+               "hollow", "broken_words", "dangling", "internal")
 
 
 def faults(res: dict) -> list:

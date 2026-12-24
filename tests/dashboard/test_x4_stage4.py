@@ -241,8 +241,8 @@ def test_an_escalated_finding_has_no_review_address_and_its_cause_link_goes_to_i
 
 def test_the_healing_events_of_a_finding_are_said_in_plain_words():
     from pipeline_agent.dashboard.ui.review import _event
-    assert _event({"reason": "heal job j-20261221-231644-da2977 queued"}) == "The system began working on a fix."
-    assert _event({"reason": "heal job j-1 (attempt 1 of 2)"}) == "The system is working on a fix (try 1 of 2)."
+    assert _event({"reason": "heal job j-20261221-231644-da2977 queued"}) == "The system began looking into it."          # it may need none (X7)
+    assert _event({"reason": "heal job j-1 (attempt 1 of 2)"}) == "The system looks into it (try 1 of 2)."
     said = _event({"reason": "the healing agent escalated: a human must decide (p-6d94235a-20261221231729)"})
     assert said == "The system could not make a fix it is allowed to stage: a person must decide."
     for raw, words in (("a fix is staged for approval (p-1)", "A fix was ready for your approval."),

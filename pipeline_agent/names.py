@@ -310,6 +310,29 @@ def _clean(doc: dict) -> dict:
     return out
 
 
+def table_called(ws, pipeline_id: str) -> str:
+    """What the table of a pipeline is called: the workspace's name for it, on every page (brief X7: the
+    switching screen made "Stock count check" of the pipeline's id where the workspace says "Weekly count check")."""
+    from .contracts import shared as SH
+    from .dashboard.ui import words as W
+    table = str(pipeline_id)
+    try:
+        table = str((SH.load(Path(ws.contracts) / f"{pipeline_id}.yaml").get("destination") or {}).get("table") or table)
+    except Exception:                                      # noqa: BLE001  (no contract: the id is all there is)
+        pass
+    return W.name(table, load(ws.contracts).name("table", table))
+
+
+def only_missing(doc: dict, current: dict) -> dict:
+    """Of the proposed names, those of what has no name yet: a name a person confirmed is never offered again."""
+    out: dict = {}
+    for section in ("sources", "tables"):
+        for ident, entry in ((doc or {}).get(section) or {}).items():
+            if not (((current or {}).get(section) or {}).get(ident) or {}).get("name"):
+                out.setdefault(section, {})[ident] = entry
+    return out
+
+
 def merged(old: dict, new: dict) -> dict:
     """``old`` with everything ``new`` says put over it (an entry or column ``new`` does not name
     keeps its words)."""

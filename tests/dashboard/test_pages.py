@@ -193,14 +193,18 @@ def test_reject_without_reason_still_refused_and_textarea_required(live):  # noq
     assert re.search(r'<textarea class="ta" name="reason"[^>]*required', _req(port, "GET", f"/review/{pid}")[2])
 
 
-def test_refresh_script_pauses_for_input_and_keeps_scroll(live):  # noqa: F811
+def test_refresh_script_keeps_input_and_scroll(live):  # noqa: F811
+    """The one refresh script is in app.js (X7): it keeps what is typed or open (it no longer has to pause
+    for it) and the place read at; only pages that say so ([data-live]) are refreshed. Its behaviour in a
+    browser: tests/dashboard/test_x7_fresh.py."""
     _, _, port = live
     html = _req(port, "GET", "/overview")[2]
-    js = html.split("<script>", 1)[1].split("</script>", 1)[0]
-    assert "activeElement" in js and ".value" in js and "details[open]" in js    # pause conditions
-    assert "scrollTo" in js and "location.reload" not in js and "http-equiv" not in html
+    js = _req(port, "GET", "/static/app.js")[2].split("A page keeps itself current", 1)[1]
+    assert "activeElement" in js and ".value" in js and "details[open]" in js and "document.hidden" in js
+    assert "scrollTo" in js and "location.reload" not in js and "http-equiv" not in html and "data-live" in html
     for path in ("/pipelines", "/incidents", "/proposals", "/rules?tab=audit", "/system"):
-        assert "<script>" not in _req(port, "GET", path)[2]          # app.js only: no page refreshes itself
+        page = _req(port, "GET", path)[2]
+        assert "<script>" not in page and "data-live" not in page          # these show only their frame anew
 
 
 # ------------------------------------------------------------------ formatting

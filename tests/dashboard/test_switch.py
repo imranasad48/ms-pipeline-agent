@@ -163,7 +163,7 @@ def test_the_wait_names_each_load_and_what_is_left_and_the_estimate_follows_the_
     [x] = SW.waiting_for(a, [load], now + dt.timedelta(minutes=5))
     assert "longer than usual" in switchpage._waiting([x])
     [x] = SW.waiting_for(a, [{"pipeline": "never_ran", "started": None}], now)
-    assert x["left_s"] is None and "nothing is known" in switchpage._waiting([x])
+    assert x["left_s"] is None and "no estimate yet" in switchpage._waiting([x])
     html = switchpage.lines(_waiting_doc())
     assert "Deliveries by route" in html and "about 3 min left" in html and "about 15 s" not in html
 

@@ -143,3 +143,11 @@ def test_the_commands_it_leaves_to_run_by_hand_can_be_pasted_for_a_name_with_spa
     left = RM.plan("Polish trial", delete_files=False)["left"]
     how = next(x[2] for x in left if x[0] == "Keychain entry (email password)")
     assert shlex.split(how)[-2:] == ["-a", "Polish trial:smtp"]
+
+
+@pytest.mark.parametrize("typed,code", [("Setup look", 0), ("setup_look", 0), ("setup look", 0), ("Setup", 1), ("", 1)])
+def test_the_name_shown_and_the_folder_s_name_are_both_accepted(tmp_path, monkeypatch, capsys, docker, typed, code):
+    """Brief X7, 4.6: it was found as "Setup look" and then only took "setup_look"."""
+    _ws(tmp_path, "setup_look")
+    got, out = _remove(monkeypatch, capsys, "Setup look", typed)
+    assert got == code and ("not removed" in out) == bool(code)

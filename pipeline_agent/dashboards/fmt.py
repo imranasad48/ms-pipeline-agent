@@ -58,6 +58,39 @@ def number(v, measure_kind: str | None = None) -> str:
     return _trim(f"{x:,.2f}")
 
 
+SHORT_OVER = 12                                    # a single number written longer than this gets no readable size in its panel
+SCALES = ((1e12, "trillion"), (1e9, "billion"), (1e6, "million"), (1e3, "thousand"))
+CURRENCIES = frozenset("AED AUD BDT BRL CAD CHF CNY CZK DKK EGP EUR GBP HKD HUF IDR ILS INR JPY KES KRW KWD LKR MAD MXN MYR NGN NOK "
+                       "NPR NZD OMR PHP PKR PLN QAR RON RUB SAR SEK SGD THB TND TRY TWD TZS UAH UGX USD VND ZAR".split())
+
+
+def currency(chart: dict, catalog: dict | None = None) -> str:
+    """The currency a chart's figure is in, when the chart's words or its column's name or meaning say one."""
+    col = str((chart.get("measure") or {}).get("column") or "")
+    info = ((((catalog or {}).get("tables") or {}).get(chart.get("table")) or {}).get("columns") or {}).get(col) or {}
+    for text in (chart.get("title"), chart.get("sentence"), info.get("name"), info.get("meaning"), col.upper().replace("_", " ")):
+        found = {w for w in re.findall(r"\b[A-Z]{3}\b", str(text or "")) if w in CURRENCIES}
+        if len(found) == 1:
+            return found.pop()
+    return ""
+
+
+def short(v, unit: str = "") -> str:
+    """A long figure as a person says it: 15,853,420,133.25 -> "15.85 billion PKR"."""
+    x = _as_float(v)
+    if x is None or math.isnan(x) or math.isinf(x):
+        return number(v)
+    for size, word in SCALES:
+        if abs(x) >= size * 0.99995:
+            return " ".join(p for p in (_trim(f"{x / size:,.2f}"), word, unit) if p)
+    return " ".join(p for p in (number(x), unit) if p)
+
+
+def too_long(v, measure_kind: str | None = None) -> bool:
+    """Is a single number, written whole, too long to be read in its panel?"""
+    return _as_float(v) is not None and measure_kind != "share" and len(number(v, measure_kind)) > SHORT_OVER
+
+
 def grafana_field(measure_kind: str | None) -> dict:
     """Grafana's unit and decimals for a measure: the same rule as ``number``."""
     if measure_kind == "share":

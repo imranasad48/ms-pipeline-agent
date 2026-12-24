@@ -81,6 +81,7 @@ def plan(name: str, delete_files: bool = False, protected_ok: bool = False) -> d
     from . import workspaces as WL
     from .airflow.compose import project_name
     from .service import service_state
+    from .dashboard.ui import words as WD
     entry = find(name)
     root = Path(entry["root"])
     try:
@@ -90,7 +91,7 @@ def plan(name: str, delete_files: bool = False, protected_ok: bool = False) -> d
         ws = None
         why = str(ex)
     if ws is None:
-        return {"name": entry.get("name") or root.name, "root": str(root), "missing": why, "project": "",
+        return {"name": entry.get("name") or root.name, "called": WD.name(entry.get("name") or root.name), "root": str(root), "missing": why, "project": "",
                 "containers": [], "volumes": [], "files": [], "left": [], "data_root": ""}
     if ws.name in PROTECTED and not protected_ok:
         raise RemoveRefused(f"{ws.name} is the real workspace and is never removed by this command "
@@ -133,7 +134,7 @@ def plan(name: str, delete_files: bool = False, protected_ok: bool = False) -> d
                  f"security delete-generic-password -s pipeline-agent -a {shlex.quote(ws.name + ':smtp')}"))   # pasted as it is
     if not delete_files:
         left.append(("Files", f"the folder {root} and the data root {data_root}", "pa workspaces remove … --delete-files"))
-    return {"name": ws.name, "root": str(root), "project": project, "containers": [n for n, _ in parts["containers"]],
+    return {"name": ws.name, "called": WD.name(ws.name), "root": str(root), "project": project, "containers": [n for n, _ in parts["containers"]],
             "volumes": parts["volumes"], "docker_error": parts["error"], "files": files, "left": left,
             "data_root": str(data_root), "missing": ""}
 

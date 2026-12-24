@@ -154,44 +154,10 @@ def seen_line(inc: dict, now) -> str:
     return f"Seen {at}" + (f" (first seen {W.when(first, now)})" if first else "") + "."
 
 
-EVENT_WORDS = ((r"^raised$", "Found."),
-               (r"^policy: this check is not healed automatically$", "Your rules say this kind of problem is not fixed "
-                                                                       "automatically: it is recorded for you."),
-               (r"^the condition is gone: ", "It went away: "),
-               (r"^reopened: the condition returned$", "It came back."),
-               (r"^policy: this check is not healed automatically \(triage could not show that nothing needs to "
-                r"change\)$", "Your rules say this kind of problem is not fixed automatically, and the system could "
-                               "not show that nothing needs to change: it is recorded for you."),
-               (r"^policy: ", "Your rules: "),
-               # the healing job's own records (the job id is scrubbed to "the job"): X4, 7c
-               (r"^heal job (?:the job|\S+) queued$", "The system began working on a fix."),
-               (r"^heal job (?:the job|\S+) \(attempt (\d+) of (\d+)\)$", r"The system is working on a fix (try \1 of \2)."),
-               (r"^the healing agent escalated: a human must decide.*$",
-                "The system could not make a fix it is allowed to stage: a person must decide."),
-               (r"^heal job (?:the job|\S+) queued with the person's instruction.*$",
-                "The system began working on a fix, with your instruction."),
-               (r"^triage job (?:the job|\S+) queued \(no agent: policy\)$",
-                "The system checked whether anything needs to change (your rules: without the agent)."),
-               (r"^found when the source was first evaluated \(backlog\)$",
-                "Found when the system first looked at this source: it was already in the data."),
-               (r'^the load of (\S+) is held until this incident resolves or a person chooses "load anyway"$',
-                r"The load of \1 is held until this is settled or you choose “Load anyway”."),
-               (r"^a fix is staged for approval.*$", "A fix was ready for your approval."),
-               (r"^proposal (?:the proposal|\S+) approved and installed$", "The fix was approved and installed."),
-               (r"^proposal (?:the proposal|\S+) rejected.*$", "The fix was rejected."),
-               (r"^verify job (?:the job|\S+)$", "The system began checking the approved fix with a new load."),
-               (r"^fix verified: .*$", "The fix was verified: the table loaded with it, and what was seen is no "
-                                       "longer found."),
-               (r"^verification failed: .*$", "The approved fix did not pass its check on the next load."))
-
-
-def _event(x: dict) -> str:
-    """One recorded event of a finding, in words."""
-    text = W.scrub(x.get("reason") or str(x.get("to_status") or "").replace("_", " "))
-    for pattern, words in EVENT_WORDS:
-        if re.search(pattern, text):
-            return re.sub(pattern, words, text, count=1)
-    return text
+def _event(x: dict, w: M.World | None = None) -> str:
+    """One recorded event of a finding, in words (plain.EVENTS)."""
+    raw = x.get("reason") or str(x.get("to_status") or "").replace("_", " ")
+    return W.scrub(P.event(raw, (lambda pid: w.table_name(w.pipeline_table(pid))) if w is not None else (lambda pid: pid)))
 
 
 def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_error: bool = False) -> str | None:
@@ -260,7 +226,7 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
                 f'<details open><summary>What was found</summary><pre class="diff">{e(W.scrub(_pretty(ev.get("observed"))))}</pre></details>')
     events = read_only(w.paths.incidents, "SELECT * FROM events WHERE incident_id=? ORDER BY id", (iid,))
     history = U.card("Everything that happened", U.table(
-        ["When", "What happened"], [[W.when(x["at"], w.now), _event(x)]
+        ["When", "What happened"], [[W.when(x["at"], w.now), _event(x, w)]
                                     for x in events], empty="Nothing is recorded.", widths=("24%", "76%")))
     ids = (f'<p>Incident <a href="/incident/{quote(iid)}"><code>{e(iid)}</code></a>, check '
            f'<code>{e(inc["check_id"])}</code>, status <code>{e(str(inc.get("status")))}</code>'
@@ -272,6 +238,8 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
             f", last changed by job <code>{e(str(by.get('job_id')))}</code> of <code>{e(str(by.get('user')))}</code>"
             if by else "") + ".</p>"
     raw = (f'<p>The error as the load recorded it:</p><pre class="diff">{e(fail["raw"])}</pre>' if fail and fail["raw"] else "")
+    raw += "<p>What happened, as the system recorded it:</p><ul>" + "".join(
+        f'<li>{e(W.when(x["at"], w.now))}: <code>{e(str(x.get("reason") or x.get("to_status") or ""))}</code></li>' for x in events) + "</ul>"
     # one block for engineers, at the end (brief X2): ids, the error as recorded, what the check compared
     engineer = U.for_engineers(ids + raw + compared, eng)
     # what a person can do here, and what would close it by itself (brief X2, stage 1 item 4)

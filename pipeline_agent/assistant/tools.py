@@ -92,7 +92,7 @@ def table(w: M.World, table: str) -> dict:
     cols = [c if isinstance(c, str) else c[0] for c in st.get("columns") or []]     # what the table page lists
     if cols:
         out["columns"] = [{"column": c, "name": w.column_name("table", t["table"], c)} for c in cols][:80]
-    out["today"] = today(w)
+    out["workspace_day"] = today(w)
     out["needs_you"] = len(w.needs_for(pid=t["pipeline_id"]))
     out["build"] = _build(w, t)
     out["data_text"] = {"what_was_asked_for": t["brief"], "note": "written when the table was made; how it is built is under build"}
@@ -156,7 +156,7 @@ def measure(w: M.World, table: str = "", measure: dict | None = None, filters: l
     r = CK.run(chart, cat, live, label="assistant")
     kind = chart["measure"].get("kind")
     head = {"what": fmt.measure_heading(chart, cat), "table": tid, "table_name": known[tid]["name"], "filters": chart["filters"],
-            "covers": _covers(chart, cat), "today": cat["today"], "page": f"/data/{quote(tid)}"}
+            "covers": _covers(chart, cat), "workspace_day": cat["today"], "page": f"/data/{quote(tid)}"}
     said = lambda v: {"value": fmt.number(v, kind), **({"rounded": f"{float(v):,.0f}"} if isinstance(v, float) and kind != "share" else {})}  # noqa: E731
     if not r["passed"]:
         failed = next((c["id"] for c in r["checks"] if not c["passed"]), "")

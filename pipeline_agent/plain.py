@@ -220,6 +220,96 @@ STEPS = {"extract": "reading the delivered files", "transform": "building the ta
          "validate": "checking the table", "load": "loading the table"}
 
 
+def because(err: str) -> tuple | None:
+    """(what happened, what more it means) of a load's recorded error, in plain words; None: not a known kind."""
+    import re
+    for pattern, why, more in FAILED_BECAUSE:
+        if re.search(pattern, err or "", re.I):
+            return why, more
+    if re.search(BUILD_ERROR, err or ""):
+        return "The steps that build the table stopped with an error.", "The next load stops the same way until the steps are corrected."
+    return None
+
+
+def run_failed(err: str) -> str:
+    """Why a run failed, for an everyday page: never the recorded error itself."""
+    import re
+    if re.search(r"checks? failed|validation", err or "", re.I):
+        return "Its checks found a problem in the new data, so nothing was loaded."
+    known = because(err)
+    return " ".join(known) if known else "It stopped with an error the system does not know how to put in plain words. The next load tries again."
+
+
+# What the system recorded about a finding, as a person reads it: (pattern on the record, words). A name in
+# <load> is the table of a pipeline. The record itself is shown for engineers. The first that matches wins.
+_WHO = r"(?P<who>.+?)"
+EVENTS = (
+    (r"^raised$", "Found."),
+    (r"^found when the source was first evaluated \(backlog\)$",
+     "Found when the system first looked at this source: it was already in the data."),
+    (r"^policy: this check is not healed automatically \(triage could not show that nothing needs to change\)$",
+     "Your rules say this kind of problem is not fixed automatically, and the system could not show that nothing needs to "
+     "change: it is recorded for you."),
+    (r"^policy: this check is not healed automatically$",
+     "Your rules say this kind of problem is not fixed automatically: it is recorded for you."),
+    (r"^policy: the load of this source period is held; .*$", "The load that needs this file is held, so nothing is changed meanwhile."),
+    (r"^policy: ", "Your rules: "),
+    (r"^the condition is gone; .*$|^the condition is gone: .*it was waiting for a person's decision.*$",
+     "It went away while it waited for a decision: what was seen is no longer in the data."),
+    (r"^the condition is gone: ", "It went away: "),
+    (r"^reopened: the condition returned$", "It came back."),
+    (r"^new occurrence: .*$", "It was seen again, in newer data."),
+    # the healing job's own records: it begins by checking whether anything needs to change, so nothing here
+    # says that a fix is being made (brief X7: "working on a fix" stood on a finding that needed none)
+    (r"^heal job \S.* queued with the person's instruction.*$", "The system began looking into it, with your instruction."),
+    (r"^heal job \S.* queued$", "The system began looking into it."),
+    (r"^heal job \S.* \(attempt (\d+) of (\d+)\)$", r"The system looks into it (try \1 of \2)."),
+    (r"^triage job \S.* queued \(no agent: policy\)$",
+     "The system checked whether anything needs to change (your rules: without the agent)."),
+    (r"^no change needed \(the agent .*$|^no change needed \(no change needed.*$",
+     "Checked: nothing needed to change. The table passes every check as it is."),
+    (r"^no change needed.*$|^checked: loading this data as delivered .* gives exactly the same table.*$",
+     "Checked: nothing needed to change. The table comes out the same with and without what was seen."),
+    (r"^checked: it could not be shown that the load is unaffected.*$",
+     "Checked: the system could not show that nothing needs to change."),
+    (r"^the healing agent escalated: a human must decide.*$",
+     "The system could not make a fix it is allowed to stage: a person must decide."),
+    (r"^the heal did not produce an approvable fix.*$",
+     "The fix the system made did not pass its checks, so it was not offered to you."),
+    (r"^waiting for a person: your treatment policy .*$", "It waits for you: your rules say to ask first."),
+    (r"^waiting for a person: .*the loads of this table are held.*$", "It waits for you; the loads of this table are held until you decide."),
+    (r"^waiting for a person.*$", "It waits for you."),
+    (r'^the load of (?P<load>\S+) is held until this incident resolves or a person chooses "load anyway"$',
+     r"The load of \g<load> is held until this is settled or you choose “Load anyway”."),
+    (r"^load anyway: a person released the hold on (?P<load>\S+) \(by (?P<who>.+?) via \w+\)$", r"\g<who> chose “Load anyway” for \g<load>."),
+    (r"^load started: .*$", "The load was started."),
+    (r"^a fix is staged for approval.*$", "A fix was ready for your approval."),
+    (r"^proposal \S.* approved and installed$", "The fix was approved and installed."),
+    (r"^proposal \S.* rejected.*$", "The fix was rejected."),
+    (r"^verify job \S.*$", "The system began checking the approved fix with a new load."),
+    (r"^fix verified: .*$", "The fix was verified: the table loaded with it, and what was seen is no longer found."),
+    (r"^verification failed: .*$", "The approved fix did not pass its check on the next load."),
+    (r"^treat this differently: asked by (?P<who>.+?) via \w+: ", r"\g<who> asked for something else: "),
+    (r"^reported by a person: the agent recommends no change.*$",
+     "The system recommends no change. A person reported it, so only a person closes it."),
+    (r"^seen and acknowledged by (?P<who>.+?) via \w+$", r"\g<who> marked it as seen."),
+    (r"^closed by (?P<who>.+?) via \w+: ", r"\g<who> closed it: "),
+    (r"^the column (?P<c>.+?) is known and not loaded: decided by (?P<who>.+?) via .*$", r"\g<who> decided that the column \g<c> is not loaded."))
+
+
+def event(text: str, table=lambda pid: pid) -> str:
+    """One recorded event of a finding, in words. ``table``: a pipeline's id -> what its table is called."""
+    import re
+    text = str(text or "").strip()
+    for pattern, words in EVENTS:
+        m = re.search(pattern, text, re.S)
+        if m:
+            said = re.sub(pattern, words, text, count=1, flags=re.S)
+            load = m.groupdict().get("load")
+            return said.replace(load, table(load)) if load else said
+    return text
+
+
 def load_failure(inc: dict, table: str | None = None) -> dict | None:
     """A failed load, in plain words, for the everyday pages: {"what": what happened, "means":
     what it means for the data, "checks": the ids of the checks that stopped it ([] when none),
@@ -254,14 +344,10 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
     if m:
         step, err = m.group(1), m.group(2)
         step = {"reading the sources": STEPS["extract"]}.get(step, step)
-        for pattern, why, more in FAILED_BECAUSE:
-            if re.search(pattern, err, re.I):
-                return {"what": f"The load of {table} failed while {step}. {why}", "means": unchanged + " " + more,
-                        "checks": [], "raw": raw}
-        if re.search(BUILD_ERROR, err):
-            return {"what": f"The load of {table} failed while {step}. The steps that build the table stopped with "
-                            "an error.", "means": unchanged + " The next load stops the same way until the steps are "
-                            "corrected.", "checks": [], "raw": raw}
+        known = because(err)
+        if known:
+            return {"what": f"The load of {table} failed while {step}. {known[0]}", "means": unchanged + " " + known[1],
+                    "checks": [], "raw": raw}
         return {"what": f"The load of {table} failed while {step}, with an error the system does not know how to "
                         "put in plain words.", "means": unchanged + " The next load tries again.", "checks": [], "raw": raw}
     tasks = [str(t) for t in obs.get("failed_tasks") or []]

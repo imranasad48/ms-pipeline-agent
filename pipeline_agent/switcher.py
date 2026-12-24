@@ -299,7 +299,7 @@ def usual_load(ws, pid: str) -> float | None:
 def waiting_for(ws, loads: list, now: dt.datetime | None = None) -> list:
     """What the page says of each load the switch waits for: its name, how long it has run, and how long is
     left when such a load takes as long as usual (None: not known; below zero: longer than usual)."""
-    from .dashboard.ui import words as WD
+    from .names import table_called
     now = now or dt.datetime.now(dt.timezone.utc)
     out = []
     for x in loads:
@@ -310,7 +310,7 @@ def waiting_for(ws, loads: list, now: dt.datetime | None = None) -> list:
         except (TypeError, ValueError):
             pass
         u = x["usual"] if "usual" in x else usual_load(ws, x["pipeline"])
-        out.append({"name": WD.name(x["pipeline"]), "for_s": since, "usual_s": u, "left_s": None if u is None else u - (since or 0)})
+        out.append({"name": table_called(ws, x["pipeline"]), "for_s": since, "usual_s": u, "left_s": None if u is None else u - (since or 0)})
     return out
 
 
@@ -335,7 +335,8 @@ def _stop(root: str, doc: dict | None = None, wait_s: float = 600) -> str:
         if not busy_:
             break
         if time.monotonic() > end:
-            return f"{_counted(len(busy_), 'load', 'is', 'are')} still running after {_count(round(wait_s / 60), 'minute')} ({', '.join(busy_)}); nothing was stopped"
+            from .names import table_called
+            return f"{_counted(len(busy_), 'load', 'is', 'are')} still running after {_count(round(wait_s / 60), 'minute')} ({', '.join(table_called(ws, x) for x in busy_)}); nothing was stopped"
         if doc is not None:
             for x in loads:
                 if x["pipeline"] not in known:

@@ -38,7 +38,7 @@ def _waiting(items: list) -> str:
     out = []
     for x in items or []:
         left = x.get("left_s")
-        said = ("nothing is known of how long it takes" if left is None else
+        said = ("no estimate yet" if left is None else
                 f"about {_took(left)} left" if left >= 5 else f"longer than usual (usually {_took(x['usual_s'])})" if left < -15 else "nearly done")
         run = f"loading for {_took(x['for_s'])}, " if x.get("for_s") is not None else "about to start, "
         out.append(f'<div class="ln" data-load style="padding-left:28px"><span>{e(x["name"])}</span>'

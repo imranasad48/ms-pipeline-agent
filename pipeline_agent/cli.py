@@ -160,10 +160,10 @@ def cmd_workspaces(a) -> int:
         print(RM.describe(plan))
         print()
         try:
-            typed = input(f"Type the workspace's name ({plan['name']}) to remove it: ")
+            typed = input(f"Type the workspace's name ({plan['called']}) to remove it: ")
         except EOFError:
             typed = ""
-        if typed.strip() != plan["name"]:
+        if typed.strip().lower() not in {plan["name"].lower(), plan["called"].lower()}:
             print("not removed: the name typed is not the workspace's name")
             return 1
         out = RM.carry_out(plan)
@@ -855,6 +855,8 @@ def cmd_names(a) -> int:
         if not res["doc"]:
             print(f"no proposal: {res['error']}")
             return 1
+        if a.missing:
+            res["doc"] = N.only_missing(res["doc"], N.load(ws.contracts).doc())
         Path(a.out).expanduser().write_text(_yaml.safe_dump(res["doc"], sort_keys=False, allow_unicode=True, width=200))
         n = N.counts(res["doc"])
         print(f"proposed: names for {n['sources']} source(s), {n['tables']} table(s), {n['columns']} column(s) -> {a.out}")
@@ -1245,6 +1247,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("names", help="friendly names and meanings of sources, tables and columns (words only)")
     p.add_argument("action", choices=["show", "validate", "apply", "propose"], nargs="?", default="show")
     p.add_argument("--out", help="propose: where the setup agent's proposal is written (nothing is applied)")
+    p.add_argument("--missing", action="store_true", help="propose: only for what has no name yet")
     p.add_argument("--file", help="apply: a names file (sources/tables: name, meaning, row, columns)")
     p.add_argument("--replace", action="store_true", help="apply: the file is the whole set (default: put over what is there)")
     p.add_argument("--verbose", action="store_true")

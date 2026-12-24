@@ -57,11 +57,27 @@ READS = re.compile(r"^[^\W\d_][^_]*[a-z]{3}")          # a value that reads as w
 
 
 # a column that says how a thing stands or how it is counted, not which thing it is or where
-_NOT_WHERE = {"status", "state", "priority", "level", "unit", "uom", "currency", "country", "result", "method", "flag", "phase", "stage"}
+_NOT_WHERE = {"status", "state", "priority", "level", "unit", "uom", "currency", "country", "result", "method", "flag", "phase", "stage",
+              "note", "notes", "comment", "comments", "remark", "remarks", "description", "instruction", "instructions",
+              "requirement", "requirements", "condition", "conditions"}
+# a column that names a place; a person who took part; a party to the deal
+_PLACE = {"warehouse", "zone", "room", "location", "site", "store", "shop", "branch", "depot", "dock", "station", "city", "region",
+          "area", "address", "vehicle", "building", "floor", "plant", "office", "facility", "hub", "place", "hall", "district"}
+_PERSON = {"contact", "person", "buyer", "driver", "manager", "operator", "user", "agent", "by", "owner", "employee", "staff",
+           "phone", "email", "approver", "clerk", "picker"}
+_PARTY = {"customer", "client", "supplier", "vendor", "carrier", "company", "manufacturer", "partner"}
 
 
 def _says_where(column: str) -> bool:
     return not _NOT_WHERE & set(re.split(r"[^a-z0-9]+", str(column).lower()))
+
+
+def _tells(column: str) -> int:
+    """What a describing column is about: 0 the thing itself, 1 the place, 2 a party to it, 9 nothing to say here."""
+    words = set(re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(column)).lower()))
+    if words & (_NOT_WHERE | _PERSON):
+        return 9
+    return 1 if words & _PLACE else 2 if words & _PARTY else 0
 
 
 class RuleError(ValueError):
@@ -327,8 +343,17 @@ def details(a: dict, rule: dict | None = None, words=None) -> str:
         return W.name(c, words.column("table", a.get("table_name") or a.get("table") or "", c) if words else "")
     ent, about = a.get("entity") or {}, a.get("about") or {}
     said = " ".join(str(a.get("message") or "").split())
-    where = [str(v) for c, v in about.items() if _says_where(c) and str(v) not in said]
-    where += [f"{col(k)} {v}" for k, v in ent.items() if not _day(v) and not re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", said)]
+    # what it is about, one place by its name (not its code too), the date, the measured value (brief X7, 4.2)
+    def first(kind):
+        return next((str(v) for c, v in about.items() if _tells(c) == kind), "")
+    place, thing = first(1), first(0) or first(2)
+    ids = [(k, v) for k, v in ent.items() if not _day(v) and v not in (None, "")]
+    own = [(k, v) for k, v in ids if _tells(k) != 1 and str(v) != thing][:2]
+    if not place:                                          # no name of the place is known: its own code, once
+        own += [(k, v) for k, v in ids if _tells(k) == 1][:1]
+    own = [f"{col(k)} {v}" for k, v in own if not re.search(rf"(?<!\w){re.escape(str(v))}(?!\w)", said)]
+    where = [x for x in (thing, *own, place) if thing] or [place, *own]
+    where = [x for x in where if x and x not in said]
     days = [_day(v) for v in ent.values() if _day(v)]
     if not days and a.get("day"):
         days = [_day(a["day"]) or str(a["day"])]
@@ -485,6 +510,10 @@ def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = Non
         about = {c: v for c, v in about.items()              # each thing once: a city the customer's name says already
                  if not any(k != c and v.lower() in w.lower() and (len(w) > len(v) or list(about).index(k) < list(about).index(c))
                             for k, w in about.items())}
+        about = {c: v for c, v in sorted(about.items(), key=lambda x: _tells(x[0])) if _tells(c) < 9}
+        if len([c for c in about if _tells(c) == 0]) > 1:    # one thing, so that the place is not cut off
+            keep = next(c for c in about if _tells(c) == 0)
+            about = {c: v for c, v in about.items() if _tells(c) or c == keep}
         out.append({"entity": ent, "day": day or "", "rows": int(n), "worst": worst, "limit": lim,
                     "first_at": first, "last_at": last, "about": dict(list(about.items())[:MAX_ABOUT])})
     return out

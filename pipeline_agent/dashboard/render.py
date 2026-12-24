@@ -21,32 +21,6 @@ from .layout import (Links, Raw, a, code, diff_files, diff_html, fmt_int, fmt_ts
 
 LIVE_REGION = "live-region"
 
-REFRESH_JS = """<script>(function(){
-var ID='live-region',EVERY=30000;
-function busy(){
- if(document.hidden)return true;
- var f=document.activeElement;
- if(f&&/^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName))return true;
- var t=document.querySelectorAll('textarea,input[type=text],input[type=search],input:not([type])');
- for(var i=0;i<t.length;i++)if(t[i].value)return true;
- return !!document.querySelector('#'+ID+' details[open]');
-}
-function later(){setTimeout(tick,EVERY)}
-function tick(){
- if(busy())return later();
- fetch(location.href,{cache:'no-store'}).then(function(r){return r.ok?r.text():null}).then(function(html){
-  if(!html||busy())return;
-  var doc=new DOMParser().parseFromString(html,'text/html');
-  var fresh=doc.getElementById(ID),cur=document.getElementById(ID);
-  if(fresh&&cur&&fresh.innerHTML!==cur.innerHTML){var x=window.scrollX,y=window.scrollY;cur.innerHTML=fresh.innerHTML;window.scrollTo(x,y)}
-  var g=doc.getElementById('generated-at'),gc=document.getElementById('generated-at');
-  if(g&&gc)gc.textContent=g.textContent;
- }).catch(function(){}).then(later);
-}
-later();
-})();</script>"""
-
-
 def redefined_names(red: dict) -> list:
     """Names of the checks a proposal redefined (healing/redefined.py), in the order shown."""
     from pipeline_agent.healing.redefined import names
@@ -382,6 +356,6 @@ def render(d: dict, now: dt.datetime | None = None, live: bool = False, flash: s
 
     body = heading("Overview", "What needs a decision now, then the state of every pipeline.") \
         + f'<div id="{LIVE_REGION}">' + "\n".join(s) + "</div>"
-    return page("Overview", "overview", body, links, now, head_extra=REFRESH_JS if live else "",
+    return page("Overview", "overview", body, links, now, head_extra="",
                 foot_note="content updates every 30 s, paused while you type" if live else "")
 

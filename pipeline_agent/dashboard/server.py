@@ -68,6 +68,10 @@ _JOB = re.compile(r"^/jobs/([^/]+)(/poll|/cancel)?$")
 _ORCH = re.compile(r"^/pipeline/([a-z][a-z0-9_]{1,47})/(orchestrate|replace|remove)$")
 
 
+# what a person reads when a button failed in a way nobody foresaw; the error itself is in the service's log
+NOT_DONE = ("That did not work, because of an error on the system's side. What it was is written in the service's log. "
+            "Please try once more.")
+
 def _pipeline_ids(paths: Paths) -> set:
     import yaml
     out = set()
@@ -399,7 +403,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             except SystemExit as ex:               # healing code signals refusals this way
                 self._redirect(f"Refused: {ex}", True)
             except Exception as ex:
-                self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+                self.log_error("POST %s failed: %s: %s", self.path, type(ex).__name__, ex)
+                self._redirect(NOT_DONE, True)
 
         # ---------------------------------------------------------- the assistant (brief X2, stage 3)
         def _asst_get(self, path: str, q: dict, eng: bool):
@@ -429,7 +434,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     out = AR.confirm(paths, form, who, service=service, jobs=jobs)
             except Exception as ex:                                        # noqa: BLE001
                 self.log_error("POST %s failed: %s: %s", self.path, type(ex).__name__, ex)
-                out = {"c": AR.conv_of((form.get("c") or [""])[0]), "error": f"It could not be done ({type(ex).__name__})."}
+                out = {"c": AR.conv_of((form.get("c") or [""])[0]), "error": NOT_DONE}
             if "application/json" in (self.headers.get("Accept") or ""):
                 if out.get("error") and "html" not in out:
                     out["html"] = AR.body(paths, out["c"])
@@ -731,7 +736,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             except DA.DraftError as ex:
                 return self._redirect(str(ex), True, to="/dashboards")
             except Exception as ex:                                   # noqa: BLE001
-                return self._redirect(f"Not done: {type(ex).__name__}: {str(ex)[:200]}", True, to="/dashboards")
+                self.log_error("POST %s failed: %s: %s", self.path, type(ex).__name__, ex)
+                return self._redirect(NOT_DONE, True, to="/dashboards")
 
         def _timezone_post(self, form: dict):
             """The workspace's time zone (Settings > People, brief X4, 3.5): checked, written to
@@ -906,7 +912,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             except (SystemExit, KeyError, ValueError) as ex:
                 return self._redirect(f"Refused: {ex}", True)
             except Exception as ex:                                   # noqa: BLE001
-                return self._redirect(f"Error: {type(ex).__name__}: {ex}", True)
+                self.log_error("POST %s failed: %s: %s", self.path, type(ex).__name__, ex)
+                return self._redirect(NOT_DONE, True)
 
         def _query(self, form: dict):
             """The read-only query box (dashboard/query.py): run, log, answer as a page or as CSV."""

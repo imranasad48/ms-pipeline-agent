@@ -186,6 +186,8 @@ INTERNAL_PATTERNS = (
     r"\b(?:validation|decision|case|baseline|redefined|preview_compare)\.json\b|\bdiff\.patch\b|\bproposal\.md\b",
     r"\bTARGET\b|\bREGRESSION\b|\bUNMASKED FAILURE\b|\bscope artifact\b|\bREDEFINED by\b",   # the verdict's notes
     r"\{\s*&quot;\w+&quot;\s*:|\{\s*\"\w+\"\s*:",                 # raw JSON
+    # an exception's name, and words of the system's own making (brief X7, 4.1)
+    r"\b[A-Z][A-Za-z]*(?:Error|Exception)\b", r"\b[Tt]riage\b|\bunpatched\b|\bheal job\b|\bapprovable\b|\bcounterfactual\b|\(columns: ",
     r"\bquotaExceeded\b|\brateLimitExceeded\b|\baccessDenied\b|\bForbidden: 40\d\b|\bErrno\b|Traceback",
     r"https?://(?!localhost\b|127\.0\.0\.1\b)[\w.-]+\.\w+/\S*",  # a link out of this dashboard (an error's help page)
 )

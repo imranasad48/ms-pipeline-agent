@@ -103,6 +103,10 @@ def chart_rows(root, live, catalog: dict, did: str, cid: str, rng: tuple | None 
     elif "group" in cols:
         for d in data:
             d["group"] = F.category(d["group"])                    # what Grafana shows; ``rows`` keeps the value itself
+    if ch.get("kind") == "number":                               # what Grafana shows where the whole figure has no room
+        kind, unit = (ch.get("measure") or {}).get("kind"), F.currency(ch, catalog)
+        for d in data:
+            d["short"] = F.short(d.get("value"), unit) if F.too_long(d.get("value"), kind) else F.number(d.get("value"), kind)
     out = {"dashboard": did, "chart": cid, "title": ch.get("title"), "kind": ch.get("kind"), "columns": cols,
            "rows": r["rows"], "data": data, "cached": False, "timezone": tz or "UTC",
            "as_of": dt.datetime.now().isoformat(timespec="seconds"), "range": list(rng) if rng else None,
