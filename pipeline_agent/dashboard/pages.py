@@ -212,8 +212,9 @@ def triage_card(records: list[dict]) -> str:
         return ""
     rows = []
     for r in records:
-        cmp_ = r.get("comparison") or {}
-        proof = (f'{fmt_int(cmp_.get("rows_a"))} = {_count(cmp_.get("rows_b") or 0, "row")} of '
+        whole = r.get("whole_table") or {}
+        cmp_ = {"table": (r.get("comparison") or {}).get("table", ""), **whole} if whole.get("rows_a") is not None else r.get("comparison") or {}
+        proof = ("the whole table: " if whole.get("rows_a") is not None else "the file: ") * bool(cmp_) + (f'{fmt_int(cmp_.get("rows_a"))} = {_count(cmp_.get("rows_b") or 0, "row")} of '
                  f'{cmp_.get("table", "")}, identical' if cmp_.get("equal") else
                  (_count(cmp_.get("only_in_a") or 0, "row") + (" differs" if cmp_.get("only_in_a") == 1 else " differ") if cmp_ else ""))
         rows.append([r.get("period", ""), code(r.get("incident_id", "")), r.get("pipeline_id", ""),

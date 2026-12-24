@@ -239,12 +239,10 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     tri = ""
     recs = _triage(w.paths, iid)
     if recs:
-        cmp_ = recs[0].get("comparison") or {}
+        proofs = P.triage_proofs(recs[0], w.table_name(w.pipeline_table(str(inc.get("pipeline_id") or ""))))
         tri = U.card("The check the system ran", f'<p>{e(P.triage_words(recs[0]))}</p>'
-                     + U.for_engineers(f'<p>{e(str(recs[0].get("why") or ""))}</p>', eng)
-                     + (f'<p class="sm-note">Loaded as delivered: {W.count(cmp_.get("rows_a") or 0, "row")}. With what was seen taken out: '
-                        f'{W.count(cmp_.get("rows_b") or 0, "row")}. The two tables are {"identical" if cmp_.get("equal") else "different"}.</p>'
-                        if cmp_ else ""))
+                     + "".join(f'<div class="setting"><div><b>{e(k)}</b><div class="sm-note">{e(v)}</div></div></div>' for k, v in proofs)
+                     + U.for_engineers(f'<p>{e(str(recs[0].get("why") or ""))}</p>', eng))
     ev = F.evidence(inc)
     # a real file has a name with an ending; the system's own markers for "a load" or "a table" are not files
     real = [Path(str(f)).name for f in (ev.get("affected_files") or []) if ":" not in str(f) and "." in Path(str(f)).name]

@@ -160,6 +160,9 @@ def triage(settings, case, baseline: dict, run_pipeline, same_so_far=None) -> di
         same_so_far()
     whole = whole_table(settings, case, plan_path, table, ignore, run_pipeline)
     rec["whole_table"] = whole
+    used = in_use(settings, case, table, ignore) if whole["ok"] else None
+    if used is not None:
+        rec["in_use"] = used
     if not whole["ok"]:
         return {**rec, "why": whole["why"]}
     return {**rec, "outcome": "no_change", "checks_passed": len(baseline["pipeline"]),
@@ -189,6 +192,21 @@ def whole_table(settings, case, plan_path, table: str, ignore, run_pipeline) -> 
             "why": "the whole table is the same" if cmp_["equal"] else
             "the whole table differs from what the pipeline builds without the deviation: the damage reaches the "
             f"table ({cmp_.get('only_in_b', 0)} row(s) are missing or changed)"}
+
+
+def in_use(settings, case, table: str, ignore) -> dict | None:
+    """How the whole table, rebuilt from all the files as delivered, compares with the table in use
+    (brief X7, 1.1). Shown beside the proof and never part of it: a load that is held or still to
+    come leaves the table in use behind the files. None when there is no live storage to read."""
+    from ..runtime.storage import open_storage
+    from ..runtime.storage import workspace as SW
+    try:
+        got = SW.compare(open_storage(_trial(settings, case.work, "whole_as_delivered")), open_storage(settings.warehouse_db),
+                         table, ignore)
+    except Exception as ex:                                       # noqa: BLE001  (evidence, not a gate)
+        print(f"[triage] the table in use could not be read: {type(ex).__name__}: {str(ex)[:200]}")
+        return None
+    return {k: got.get(k) for k in ("test_rows", "live_rows", "added", "removed", "changed", "same", "identical")}
 
 
 # ------------------------------------------------------------------ a finding on the destination

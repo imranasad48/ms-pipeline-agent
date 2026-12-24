@@ -130,12 +130,10 @@ def render_incident(paths: Paths, iid: str, pipelines: list, now=None, live: boo
     tri = ""
     if triage:
         r = triage[0]
-        cmp_ = r.get("comparison") or {}
         tri = ('<section class="card"><h2>The check the system ran</h2>'
                f'<p>{e(str(r.get("why") or ""))}</p>'
-               + (f'<p class="muted">Table {e(str(cmp_.get("table", "")))}: {_count(cmp_.get("rows_a"), 'row')} loaded as '
-                  f'delivered, {cmp_.get("rows_b")} with the deviation taken out; '
-                  f'{"identical" if cmp_.get("equal") else "different"}.</p>' if cmp_ else "") + "</section>")
+               + "".join(f'<p class="muted"><b>{e(k)}.</b> {e(v)}</p>' for k, v in
+                         P.triage_proofs(r, str((r.get("comparison") or {}).get("table") or "the table"))) + "</section>")
     evidence = ('<section class="card"><h2>Evidence</h2>'
                 f'<h3>Files</h3><p>{", ".join(str(code(f)) for f in (ev.get("affected_files") or [])) or "none"}</p>'
                 f'<details><summary>What was expected</summary><pre class="diff">{e(_pretty(ev.get("expected")))}</pre></details>'

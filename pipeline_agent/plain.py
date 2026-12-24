@@ -525,3 +525,42 @@ def triage_words(rec: dict) -> str:
         return "Your table is exactly the same with and without what was seen: it does not reach your table."
     why = str((rec or {}).get("why") or "")
     return next((said for start, said in TRIAGE_WORDS if why.startswith(start)), TRIAGE_FALLBACK)
+
+
+def triage_proofs(rec: dict, table: str) -> list:
+    """[(label, sentence)]: what the check of a finding compared, each comparison with its own
+    numbers (brief X7, 1.1: the file's 69 rows stood under a sentence about the whole table)."""
+    from .dashboard.ui.words import count
+    rec = rec or {}
+
+    def two(c: dict) -> str:
+        a, b = int(c.get("rows_a") or 0), int(c.get("rows_b") or 0)
+        return (f"Loaded as delivered: {count(a, 'row')}. With what was seen taken out: {count(b, 'row')}. "
+                + ("The two are exactly the same." if c.get("equal") else
+                   f"The two differ: {count(int(c.get('only_in_a') or 0), 'row')} only as delivered, "
+                   f"{count(int(c.get('only_in_b') or 0), 'row')} only without it." if "only_in_a" in c else "The two differ."))
+    one, whole, used = rec.get("comparison") or {}, rec.get("whole_table") or {}, rec.get("in_use") or {}
+    if not one:
+        return []
+    out = [("The affected file", two(one))]
+    label = "The whole table, from all the files"
+    if not whole:
+        return out + ([(label, "It was not compared.")] if one.get("equal") else [])
+    if whole.get("rows_a") is None:
+        return out + [(label, "It could not be built from all the files, so it was not compared.")]
+    out.append((label, two(whole)))
+    if not whole.get("ok"):
+        return out
+    label = "Compared with the table in use"
+    if not used:
+        return out + [(label, "This was not compared when the check ran.")]
+    if used.get("live_rows") is None:
+        return out + [(label, f"{table} was not in use yet when the check ran.")]
+    a, b = int(used.get("test_rows") or 0), int(used["live_rows"])
+    said = f"Rebuilt from all the files, {table} has {count(a, 'row')}; the table in use had {count(b, 'row')} when the check ran. "
+    if used.get("identical"):
+        return out + [(label, said + "The two hold exactly the same rows.")]
+    more = [f"{count(int(used.get(k) or 0), 'row')} {words}" for k, words in (
+        ("added", "not yet in the table in use"), ("removed", "only in the table in use"), ("changed", "with other values")) if used.get(k)]
+    return out + [(label, said + ("They differ: " + ", ".join(more) + ". " if more else "They differ in their columns. ")
+                   + "The next load of all the files brings the table in use up to date.")]
