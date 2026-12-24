@@ -507,12 +507,15 @@ def test_the_understood_blocks_have_no_gutter_and_the_preview_has_the_page_width
     try:
         pg = b.new_page(viewport={"width": 1440, "height": 900})
         pg.goto(f"{s.base}/setup")
-        # what was understood: its sentences start where its name starts, on the card's own background
+        # what was understood is one line (brief X7, 3.2): the name starts where its heading does, its sentence follows
+        # right after it on the same line, on the card's own background
         gap = pg.evaluate("""() => { const u = document.querySelector('#setup-understood .srcs tbody td');
             const b = u.querySelector('b').getBoundingClientRect(), t = u.querySelector('.sub');
-            return [t.getBoundingClientRect().left - b.left, getComputedStyle(t).backgroundColor,
-                    getComputedStyle(u.closest('.card')).backgroundColor] }""")
-        assert abs(gap[0]) < 2 and gap[1] in ("rgba(0, 0, 0, 0)", gap[2]), gap
+            const h = document.createRange(); h.selectNodeContents(document.querySelector('#setup-understood .srcs thead th'));
+            const r = t.getBoundingClientRect(), one = Math.abs((r.top + r.bottom) / 2 - (b.top + b.bottom) / 2);
+            return [b.left - h.getBoundingClientRect().left, getComputedStyle(t).backgroundColor,
+                    getComputedStyle(u.closest('.card')).backgroundColor, r.left - b.right, one] }""")
+        assert abs(gap[0]) < 2 and gap[1] in ("rgba(0, 0, 0, 0)", gap[2]) and 0 <= gap[3] < 16 and gap[4] < 4, gap
         # the panel of a source: real rows, each value on one line
         pg.click("#setup-understood .srcs tbody tr")
         pg.wait_for_selector("#source-panel .t.peek td")

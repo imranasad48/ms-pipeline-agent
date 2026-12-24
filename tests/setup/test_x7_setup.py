@@ -266,3 +266,20 @@ def test_the_progress_page_does_not_say_a_discarded_setup_is_kept():
     assert "Trial keeps its data" in SP.render(doc)
     page = SP.render({**doc, "discard": True})
     assert "keeps its data" not in page and "Trial is removed once Other runs" in page and "data folder is not touched" in page
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("open_", [False, True])
+def test_screen_two_passes_the_layout_check_at_both_widths(s, chrome, width, open_):  # noqa: F811
+    """Found late in the brief: on a phone the one-line descriptions ran off their card, and in the panel a date
+    broke in two. tools/ui_checks.py sees such things; this screen is now put to it, closed and open."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    from ui_checks import LAYOUT_JS, faults
+    pg = chrome.new_page(viewport={"width": width, "height": 900})
+    pg.goto(s.base + "/setup" + (f"?source={RIDES.replace('*', '%2A')}" if open_ else ""))
+    assert faults(pg.evaluate(LAYOUT_JS, width)) == []
+    if open_:
+        assert pg.locator("#source-panel textarea").first.is_visible()
+    pg.close()
