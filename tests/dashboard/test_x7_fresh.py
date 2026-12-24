@@ -185,3 +185,14 @@ def test_a_tab_nobody_looks_at_asks_nothing(system, tab):
     tab.evaluate("Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'))")
     tab.wait_for_load_state("networkidle")
     assert "/fresh" in tab.asked
+
+
+def test_a_checking_tool_s_mark_stays_on_a_control_through_a_refresh(system, tab):
+    """Seen on supply_chain: tools/ui_clickthrough.py marks each control (data-ct); a refresh between the mark
+    and the press took it off, and the press waited 5 s for a control that was there."""
+    tab.goto(f"http://127.0.0.1:{system.port}/")
+    tab.evaluate("document.querySelectorAll('a').forEach((x,i)=>x.setAttribute('data-ct',i))")
+    n = tab.locator("main a[data-ct]").count()
+    found(system)
+    tab.turn()
+    assert n and tab.locator("main a[data-ct]").count() >= n

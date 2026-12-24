@@ -356,7 +356,7 @@ if(document.readyState!=='loading')all();else document.addEventListener('DOMCont
     if(name==='open')return o.tagName==='DETAILS';
     if(name==='class'||name==='hidden')return o.hasAttribute('data-pane')||o.hasAttribute('data-pane-tab');
     if(name==='href')return (o.hasAttribute('data-follow')&&!o.hasAttribute('data-pane-tab'))||o.hasAttribute('data-more');
-    return name==='data-grown'}
+    return name==='data-grown'||name==='data-ct'}             /* data-ct: the mark of tools/ui_clickthrough.py */
   function patch(o,n){
     if(o.isEqualNode(n))return;
     if(o.nodeType!==1){if(o.nodeValue!==n.nodeValue)o.nodeValue=n.nodeValue;return}
