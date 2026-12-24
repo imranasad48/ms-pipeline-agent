@@ -405,7 +405,10 @@ def inject(t: str, source: str = "") -> str:
     return "\n".join(out)
 
 
-def restore() -> str:
+def restore(others: bool = False) -> str:
+    """Put back what inject changed, then prove the whole data root is what it was. ``others``: the person
+    knows the other files that changed meanwhile (a workspace whose files keep arriving): the proof is then
+    about the files of this fault, and the others are named and left as they are."""
     ws = _ws()
     act = _active(ws)
     if not act:
@@ -422,14 +425,21 @@ def restore() -> str:
             lines.append(f"  removed    {rec['file']}")
     before = json.loads((st_dir / "snapshot.json").read_text())
     diff = differences({k: list(v) for k, v in before.items()}, {k: list(v) for k, v in snapshot(ws).items()})
-    if diff:
+    mine = {r["file"] for r in act["files"]}
+    known = [x for x in diff if x.split(": ")[0] not in mine] if others else []
+    if len(known) < len(diff):
         return "\n".join([f"restored {act['type']}, but the data root is NOT what it was before the injection:",
-                          *("  " + x for x in diff[:40]), f"the saved originals stay in {st_dir}"])
+                          *("  " + x for x in diff[:40]), f"the saved originals stay in {st_dir}",
+                          "if these files changed for another reason (a new file arrived, a corrected one was put in place), end "
+                          "this with: pa evaluation demo restore --others-changed"])
     with open(Path(ws.state) / "demo_history.jsonl", "a") as f:
         f.write(json.dumps({"type": act["type"], "injected_at": act["at"], "files": len(act["files"]),
                             "restored_at": dt.datetime.now().isoformat(timespec="seconds")}) + "\n")
     shutil.rmtree(st_dir)
     return "\n".join([f"restored {act['type']}: {len(act['files'])} file(s)", *lines,
+                      (f"verified: the {len(mine)} file(s) of this fault are identical (size, time, content) to their state before "
+                       f"the injection; {len(known)} other file(s) changed meanwhile and were left as they are: " + "; ".join(known[:10]))
+                      if known else
                       f"verified: all {len(before)} files of {root} are identical (size, time, content) to their "
                       "state before the injection",
                       "the next detection pass sees the restored files and resolves what the injection raised; a "

@@ -106,3 +106,16 @@ def test_an_unknown_type_or_a_type_without_a_case_is_refused(home):
     for t in ("nope", "t_unseen"):
         with pytest.raises(SystemExit, match="no case"):
             demo.inject(t)
+
+
+def test_a_file_that_arrived_meanwhile_does_not_keep_a_fault_open_for_ever(home):
+    """Brief X6: files keep arriving in a workspace. The person ends the fault knowing which others changed;
+    the files of the fault itself are proven all the same."""
+    s, rel, _ = home
+    demo.inject("t_damaged")
+    new = s.world.root / "arrived.txt"
+    new.write_text("x")
+    assert "--others-changed" in demo.restore()
+    text = demo.restore(others=True)
+    assert "verified" in text and "arrived.txt: was not there" in text and new.exists()
+    assert demo.restore() == "demo: nothing is injected"

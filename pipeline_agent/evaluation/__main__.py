@@ -65,6 +65,8 @@ def main(argv=None) -> int:
                         "removed once it is judged, and the rest when the report is written)")
     p = sub.add_parser("demo", help="put one evaluated case into the current workspace's data root, and take it out")
     p.add_argument("action", choices=["list", "inject", "restore", "sweep"])
+    p.add_argument("--others-changed", action="store_true",
+                   help="restore: other files of the data folder changed meanwhile for another reason; leave them as they are")
     p.add_argument("type", nargs="?", help="the failure type to inject")
     p.add_argument("--source", default="", help="inject: make the fault in this source (a workspace's own cases)")
     p.add_argument("--types", default="all", help="sweep: comma list of types (default: every type of the demo list)")
@@ -119,7 +121,7 @@ def main(argv=None) -> int:
             from . import sweep
             print(sweep.run(a.type or a.types, a.out, a.max_agent_runs, reason=a.reason))
             return 0
-        print({"list": demo.list_cases, "restore": demo.restore}[a.action]() if a.action != "inject"
+        print({"list": demo.list_cases, "restore": lambda: demo.restore(others=a.others_changed)}[a.action]() if a.action != "inject"
               else demo.inject(a.type, a.source))
     elif a.cmd == "business":
         from .business_arm import run
