@@ -77,7 +77,7 @@ class Service:
         self.watcher = R.Watcher(ws, quiet_s=float(det.get("coalesce_seconds", 3)),
                                  max_wait_s=float(det.get("max_wait_seconds", 30)), log=log)
         self.triggers: list = []                     # the detection runs started because files became ready
-        self.loads: list = []                        # the pipeline runs started because their files arrived
+        self.loads: list = self._saved_loads()                        # the pipeline runs started because their files arrived
         self._trig_lock = threading.Lock()
         self._not_again: dict = {}                   # pipeline -> (run, why) last said not to be started again
         self.arrivals_deciding = 0                   # detection reports applied whose loads are not started yet
@@ -616,6 +616,16 @@ class Service:
             if all((had.get(s) or {}).get(rel) == sha for s, per in files.items() for rel, sha in per.items()):
                 return r["run_id"]
         return None
+
+    def _saved_loads(self) -> list:
+        """The loads the service before this one started: a file corrected while no service ran still differs
+        from what the latest run read (brief X6: its failed load stayed on record until its schedule)."""
+        try:
+            got = json.loads((self.ws.state / "internal" / "loads.json").read_text())["loads"]
+            return [{k: (dt.datetime.fromisoformat(v).timestamp() if k.endswith("_at") and isinstance(v, str) else v)
+                     for k, v in r.items()} for r in got if isinstance(r, dict)][-100:]
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
 
     def _save_loads(self) -> None:
         def iso(t):

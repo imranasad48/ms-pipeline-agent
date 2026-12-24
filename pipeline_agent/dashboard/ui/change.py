@@ -266,8 +266,12 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
 
         def n(x):
             return "could not load them" if x is None else "loaded " + W.count(x, "row")
-        out.append(f"On a copy of the files where this was seen, the pipeline as it is {n(a)}; "
-                   f"with the fix it {n(b)}.")
+        if a is None and b is None:
+            out.append("On a copy of only the files where this was seen, neither the pipeline as it is nor the one with the fix can "
+                       "finish a load" + (": some checks need the rest of the files." if (v or {}).get("excused") else "."))
+        else:
+            out.append(f"On a copy of the files where this was seen, the pipeline as it is {n(a)}; "
+                       f"with the fix it {n(b)}.")
     if not v:
         return out or ["No test result is recorded."]
     before, after = v.get("before") or {}, v.get("after") or {}

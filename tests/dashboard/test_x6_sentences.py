@@ -190,3 +190,9 @@ def test_a_finding_about_how_a_table_is_built_is_named_by_the_table():
     assert W.name("pipeline.stock_by_batch") == "Stock by batch"
     n = N.Names()
     assert W.name("pipeline.stock_by_batch", n.name("source", "pipeline.stock_by_batch")) == "Stock by batch"
+
+
+def test_a_trial_that_loads_neither_way_says_so_once_and_why():
+    said = C.tested({"excused": ["validate:a"], "before": {}, "after": {}}, (None, None), str, {}, False)[0]
+    assert "neither the pipeline as it is nor the one with the fix" in said and "need the rest of the files" in said
+    assert "with the fix it loaded 5 rows" in C.tested(None, (None, 5), str, {}, False)[0]
