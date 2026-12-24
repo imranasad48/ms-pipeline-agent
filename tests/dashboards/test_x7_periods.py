@@ -14,6 +14,7 @@ from pipeline_agent.dashboards import definition as D
 from pipeline_agent.dashboards import grafana as GF
 from pipeline_agent.dashboards import periods as PD
 from pipeline_agent.dashboards import serve as DS
+from tests.dashboard.test_ui import system  # noqa: F401
 from tests.dashboards.test_charts import LTC, STAMP
 from tests.storage.conftest import fake_project, make_storage  # noqa: F401
 
@@ -157,3 +158,31 @@ def test_grafana_says_it_in_one_line_under_the_chart():
     line = next(p for p in got["panels"] if p["type"] == "timeseries")
     assert text["gridPos"]["x"] == line["gridPos"]["x"] and text["gridPos"]["y"] == line["gridPos"]["y"] + line["gridPos"]["h"]
     assert "does not cover whole" in text["options"]["content"] and "\n" not in text["options"]["content"]
+
+
+def test_a_restart_never_draws_an_accepted_dashboard_anew(system, monkeypatch):  # noqa: F811
+    """Seen on Hand test: a service start with a newer renderer changed what the owner had accepted."""
+    from pipeline_agent.dashboards import grafana as GF
+    root = system.ws.root
+    AG_doc = {"id": "rides-1", "title": "Rides", "sentence": "s", "status": "draft", "charts": []}
+    D.save(root, AG_doc)
+    monkeypatch.setattr(GF, "render", lambda doc, *a, **k: {"uid": doc["id"], "drawn": "one", "links": []})
+    AG.accept(root, "rides-1", "Ada")
+    f = GF.dashboards_dir(root) / "rides-1.json"
+    was = f.read_text()
+    monkeypatch.setattr(GF, "render", lambda doc, *a, **k: {"uid": doc["id"], "drawn": "two", "links": []})
+    AG.republish_all(root)
+    assert f.read_text() == was
+    f.unlink()                                                      # lost: put back as it was accepted
+    AG.republish_all(root)
+    assert f.read_text() == was
+
+
+def test_the_line_under_a_chart_has_room_and_the_row_stays_level():
+    """Seen in Grafana: one unit cut the text in half, and the neighbour's next panel slid up beside it."""
+    wk = {"by": "time", "column": "d", "grain": "week", "whole": True}
+    charts = [{"id": "a", "kind": "line", "group": wk}, {"id": "b", "kind": "bars", "group": {"by": "category", "column": "c"}},
+              {"id": "c", "kind": "bars", "group": {"by": "category", "column": "c"}}]
+    a, b, c = [pos for _, pos in GF.layout(charts)]
+    assert GF.NOTE_H >= 2 and a["h"] + GF.NOTE_H == b["h"] and c["y"] == a["y"] + b["h"]
+    assert GF._note(charts[0], 100, a)["gridPos"] == {"x": 0, "y": a["y"] + a["h"], "w": 12, "h": GF.NOTE_H}

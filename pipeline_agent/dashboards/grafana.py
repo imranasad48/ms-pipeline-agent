@@ -260,7 +260,7 @@ def table_height(rows: int) -> int:
     return max(6, min(14, 3 + int(rows or 0)))
 
 
-NOTE_H = 1                                         # the one line under a chart over time
+NOTE_H = 2                                         # the one line under a chart over time (at 1 its text was cut in half)
 
 
 def _whole(ch: dict) -> bool:
@@ -268,7 +268,7 @@ def _whole(ch: dict) -> bool:
 
 
 def _note(ch: dict, pid: int, pos: dict) -> dict:
-    """The line under a chart over time: which periods it leaves out (a text panel, one row high)."""
+    """The line under a chart over time: which periods it leaves out (a text panel, NOTE_H high)."""
     return {"id": pid, "type": "text", "title": "", "transparent": True,
             "gridPos": {"x": pos["x"], "y": pos["y"] + pos["h"], "w": pos["w"], "h": NOTE_H},
             "options": {"mode": "markdown", "content": always((ch.get("group") or {}).get("grain") or "day")}}
@@ -292,9 +292,10 @@ def layout(charts: list) -> list:
         two = pairs[k:k + 2]
         w = 12 if len(two) == 2 else 24
         h = max([CHART_H] + [bar_style(c, w)["height"] for c in two if c["kind"] == "bars"])
-        for j, ch in enumerate(two):
-            out.append((ch, {"x": 12 * j, "y": y, "w": w, "h": h}))
-        y += h + (NOTE_H if any(_whole(c) for c in two) else 0)
+        note = NOTE_H if any(_whole(c) for c in two) else 0
+        for j, ch in enumerate(two):                # beside a chart with its line, one without is as high as both: the row stays level
+            out.append((ch, {"x": 12 * j, "y": y, "w": w, "h": h if _whole(ch) else h + note}))
+        y += h + note
     for ch in [c for c in charts if c["kind"] not in ("number", "line", "bars")]:
         h = table_height((ch.get("checks") or {}).get("rows") or 0)
         out.append((ch, {"x": 0, "y": y, "w": 24, "h": h}))

@@ -318,7 +318,8 @@ def test_a_live_dashboard_is_drawn_again_when_the_system_starts(system, agent, m
     while f.read_text() != now and time.time() < end:
         time.sleep(0.1)
     assert f.read_text() == now
-    # tables that cannot be read now: the file it has stays
+    # neither the file nor the drawing as accepted (X7), and tables that cannot be read now: the file it has stays
+    AG._drawn(s.ws.root, d["id"]).unlink()
     f.write_text("{}")
     monkeypatch.setattr(AG, "context", lambda root: type("C", (), {"catalog": {"tables": {}, "links": []}})())
     assert s.svc.redraw_dashboards() == 0 and f.read_text() == "{}"

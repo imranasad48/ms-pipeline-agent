@@ -331,13 +331,13 @@ def accept(root, did: str, who: str, ctx=None) -> dict:
                "dropped": doc.get("dropped") or [], "changed_by": who, "changed_at": at,
                "history": list(live.get("history") or []) + [{"at": at, "by": who, "request": doc.get("request"),
                                                              "draft": did}]}
-        GF.publish(root, new, _grafana_json(root, new, ctx))
+        _publish(root, new, _grafana_json(root, new, ctx))
         D.save(root, new)
         D.path_of(root, did).unlink()
         D.record(root, {"kind": "changed", "dashboard": target, "title": new["title"], "by": who, "draft": did})
         return new
     doc = {**doc, "status": "live", "accepted_by": who, "accepted_at": at}
-    GF.publish(root, doc, _grafana_json(root, doc, ctx))
+    _publish(root, doc, _grafana_json(root, doc, ctx))
     D.save(root, doc)
     D.record(root, {"kind": "accepted", "dashboard": did, "title": doc["title"], "by": who})
     return doc
@@ -359,6 +359,7 @@ def remove(root, did: str, who: str) -> None:
     if doc is None or doc.get("status") != "live":
         raise DraftError("There is no live dashboard with this address.")
     GF.unpublish(root, did)
+    _drawn(root, did).unlink(missing_ok=True)
     D.remove(root, did)
     for d in D.all_(root):                              # a waiting change of it has nothing left to change
         if d.get("status") == "draft" and d.get("replaces") == did:
@@ -366,26 +367,50 @@ def remove(root, did: str, who: str) -> None:
     D.record(root, {"kind": "removed", "dashboard": did, "title": doc.get("title"), "by": who})
 
 
-def republish_all(root) -> int:
-    """Write every live dashboard's Grafana file again (after `pa up`, or when the files were lost), so
-    that a dashboard accepted earlier is drawn as this version of the system draws it. Only what a person
-    accepted is written; nothing a person made in Grafana is touched. A dashboard whose tables cannot be
-    read now keeps the file it has. No query is run."""
+def _drawn(root, did: str) -> Path:
+    return D.folder(root) / "drawn" / f"{did}.json"
+
+
+def _publish(root, doc: dict, drawn: dict) -> None:
+    """Write an accepted dashboard for Grafana, and keep the drawing as it was accepted."""
     from . import grafana as GF
-    n = 0
-    ctx = None
+    GF.publish(root, doc, drawn)
+    p = _drawn(root, doc["id"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(drawn, ensure_ascii=False, sort_keys=True))
+
+
+def republish_all(root) -> int:
+    """After `pa up`: every live dashboard has its Grafana file, drawn as it was when a person accepted it. A
+    newer version of the system that would draw it otherwise changes nothing here: that comes as a draft to
+    accept (brief X7; a restart used to draw accepted dashboards anew, unasked). Only a lost file is written
+    again, and the address of this app in its link is kept right. Nothing a person made in Grafana is touched.
+    No query is run. Returns how many files were written."""
+    from . import grafana as GF
+    from .. import workspace as W
+    n, ctx = 0, None
     for d in D.all_(root):
         if d.get("status") != "live":
             continue
-        ctx = ctx or context(root)
-        if not D.tables_read(d) <= set(ctx.catalog["tables"]):
-            continue
+        have = None
+        for f in (GF.dashboards_dir(root) / f"{d['id']}.json", _drawn(root, d["id"])):
+            try:
+                have = have or json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
         try:
-            drawn = _grafana_json(root, d, ctx)
+            if not have:                                  # neither is there: drawn from what was accepted
+                ctx = ctx or context(root)
+                if not D.tables_read(d) <= set(ctx.catalog["tables"]):
+                    continue
+                have = _grafana_json(root, d, ctx)
         except Exception:                                              # noqa: BLE001  (one dashboard does not stop the others)
             continue
+        for ln in have.get("links") or []:
+            if ln.get("title") == "Open in datAutonomic":
+                ln["url"] = f"http://localhost:{W.load(root).dashboard_port}/dashboards/{d['id']}"
         if (D.load(root, d["id"]) or {}).get("status") == "live":      # not removed meanwhile
-            GF.publish(root, d, drawn)
+            _publish(root, d, have)
             n += 1
     return n
 

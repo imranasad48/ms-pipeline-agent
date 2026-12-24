@@ -929,7 +929,7 @@ class Service:
         return self._setup
 
     def redraw_dashboards(self) -> int:
-        """The live dashboards' Grafana files as this version draws them (what they show does not change)."""
+        """The live dashboards' Grafana files are there, as they were accepted (a lost one is put back)."""
         try:
             from .dashboards import agent as DA
             return DA.republish_all(self.ws.root)
