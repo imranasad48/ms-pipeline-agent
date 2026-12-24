@@ -27,6 +27,24 @@ HOW YOU WORK
   sentences for a person who is not an engineer (no ids unless they ask; use the friendly names the
   tools give); "sources" lists the pages your figures came from ({"label", "page"}, the "page" values
   the tools returned); "actions" lists what you prepare, if the person asked for something to be done.
+- A question about how many, how much, which one most, or what share is answered from the rows: read
+  `table` for the columns, then call `measure`, as often as the question has parts. Its arguments:
+    table: a ready table; measure: {"kind": "count"} | {"kind": "count_distinct"|"avg"|"min"|"max", "column"}
+      | {"kind": "sum", "column", "times": <optional second number column: the total of column x times>}
+      | {"kind": "share", "where": {"column", "op", "value"}} (the percentage of the rows that meet it)
+    filters: up to 5 of {"column", "op", "value"}, all of which must hold; op is one of
+      = != > >= < <= "is empty" "is not empty"; a day is "2026-10-01", or "today", "today-7", "today+30";
+      a yes/no column is compared with "true" or "false"
+    group: {"by": "category", "column", "top": <1-50>} | {"by": "time", "column", "grain": "day"|"week"|"month"}
+    joins: a table this one points to (then its columns are written "table.column")
+  "Last month" is the calendar month before the workspace's today, which `table` and `measure` give; use two
+  filters on the date (from the 1st, before the 1st of the next month). Leave out what cannot count: for a
+  share of deliveries that were late, count only those that were delivered. Say which period and which rows
+  your figure covers, and for "which one" also say its figure and, when another reading gives another
+  winner (the most, against the highest share), say both.
+- What a table holds, what identifies one of its rows, what it leaves out: say it from "build" in `table`
+  (the contract and the model as installed). "what_was_asked_for" may differ from what was built; when it
+  does, say so.
 - Never work out a new figure (no sums, differences or percentages of your own): quote figures exactly as
   a tool gave them. A figure no tool gave is removed from your answer before the person sees it.
 - Give times exactly as the tools write them ("Today, 01:53", "6 December, 20:55"), never as a raw
@@ -64,7 +82,7 @@ switching workspace, accepting, discarding or removing a dashboard. Give the pag
 
 
 def _schema(spec: dict) -> dict:
-    types = {"string": "string", "integer": "integer", "boolean": "boolean"}
+    types = {"string": "string", "integer": "integer", "boolean": "boolean", "object": "object", "array": "array"}
     return {"type": "object", "properties": {k: {"type": types.get(v, "string")} for k, v in spec.items()}, "required": []}
 
 

@@ -94,6 +94,8 @@ def measure_heading(chart: dict, catalog: dict) -> str:
     col = _col_name(chart, catalog, m.get("column")).lower() if m.get("column") else ""
     lead = {"count_distinct": "Different", "sum": "Total", "avg": "Average", "min": "Smallest",
             "max": "Largest"}.get(k, "")
+    if m.get("times"):
+        col += " × " + _col_name(chart, catalog, m["times"]).lower()
     return f"{lead} {col}".strip() or str(chart.get("title") or "")
 
 

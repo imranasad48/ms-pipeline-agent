@@ -97,7 +97,7 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
     """Every check, in order; the chart's rows when they all pass. ``drafting``: a chart being drawn
     up now (it may not write today's date as a fixed one)."""
     out = {"passed": False, "checks": [], "columns": [], "rows": [], "sql": "", "params": [], "tables": [],
-           "bytes_scanned": 0, "bytes_billed": 0, "reason": "", "seconds": 0.0}
+           "bytes_scanned": 0, "bytes_billed": 0, "reason": "", "seconds": 0.0, "groups": None, "total": None}
     started = time.monotonic()
 
     def done(cid, ok, detail=""):
@@ -152,6 +152,7 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
         done("filled", False, f"its checks could not run: {type(ex).__name__}: {str(ex)[:200]}")
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
+    out["total"], out["groups"] = total[0], int(_num(groups[0]) or 0) if groups else None      # over every group, no top N
     if not done("filled", (_num(base[1]) or 0) > 0, _count(int(_num(base[1]) or 0), "value") + " to measure"):
         out["seconds"] = round(time.monotonic() - started, 2)
         return out

@@ -18,7 +18,7 @@ is taken from the catalog of the live ready tables and quoted, never from the de
                                                     # column's non-empty values
 
 ``catalog``: {"tables": {table: {"name", "rows", "columns": {column: {"name", "kind"}}}},
-"links": [{"from", "column", "to", "to_column"}], "today": "YYYY-MM-DD"}. ``today``: the workspace's
+"links": [{"from", "column", "to", "to_column"}], "today": "YYYY-MM-DD", "timezone": <IANA name>}. ``today``: the workspace's
 day (clock.py), which "today", "today-7" or "today+30" in a filter on a time column stands for: it is
 worked out each time a chart is read, never when it was drawn up. ``kind``: number, time, text (what a column can
 be used for), worked out by dashboards/catalog.py.
@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 MEASURES = ("count", "count_distinct", "sum", "avg", "min", "max", "share")
 NUMERIC_MEASURES = ("sum", "avg")
@@ -37,6 +37,7 @@ ROW_LIMIT = 500                                    # a chart never has more rows
 TOP_LIMIT = 50
 
 
+DAY = re.compile(r"^\s*\d{4}-\d{2}-\d{2}\s*$")
 TODAY = re.compile(r"^\s*today\s*(?:([+-])\s*(\d{1,4})\s*(?:days?|d)?)?\s*$", re.I)
 
 
@@ -60,6 +61,23 @@ class ChartError(ValueError):
     """A chart that cannot be made into a statement (the reason, in plain words)."""
 
 
+OFFSET = r"[0-9]:[0-9][0-9].*(Z|[+-][0-9][0-9]:?[0-9][0-9])$"          # a time that says its offset
+ZONE = re.compile(r"^[A-Za-z][A-Za-z0-9_+/-]{0,60}$")                   # an IANA name; anything else is UTC
+
+
+def pa_day(value, zone: str) -> str | None:
+    """The day (YYYY-MM-DD) of a time kept as text, in ``zone``: what the local file's charts call, and
+    what BigQuery works out with DATE(…, zone)."""
+    from zoneinfo import ZoneInfo
+    if value is None:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(str(value).strip())
+    except ValueError:
+        return None
+    return (t.astimezone(ZoneInfo(zone)) if t.tzinfo else t).date().isoformat()
+
+
 @dataclass
 class Engine:
     """Where a chart's statement runs: ``dialect`` "sqlite" or "bigquery", and how a live ready
@@ -68,6 +86,7 @@ class Engine:
     project: str = ""
     dataset: str = ""
     prefix: str = ""
+    zone: str = "UTC"                              # the workspace's time zone (the catalog's "timezone")
 
     def table(self, t: str) -> str:
         if self.dialect == "bigquery":
@@ -82,25 +101,31 @@ class Engine:
     def param(self, i: int) -> str:
         return f"@p{i}" if self.dialect == "bigquery" else f":p{i}"      # named: the order in the text does not matter
 
-    def as_time(self, expr: str, kind: str) -> str:
-        """A time column as a timestamp the engine can bucket (text holding ISO times included)."""
+    def _day(self, expr: str, kind: str) -> str:
+        """The calendar day a time falls on IN THE WORKSPACE'S ZONE. An instant (a timestamp, or text with
+        an offset, "…T02:00:00+05:00") is read in that zone; a time without an offset is already local.
+        Read in UTC, a delivery at two in the morning counted for the day before (brief X6)."""
+        zone = self.zone if ZONE.match(self.zone or "") else "UTC"
         if self.dialect == "bigquery":
-            return expr if kind in ("timestamp", "datetime", "date") else f"SAFE_CAST({expr} AS TIMESTAMP)"
-        return expr
+            if kind == "date":
+                return expr
+            if kind == "datetime":
+                return f"DATE({expr})"
+            if kind == "timestamp":
+                return f"DATE({expr}, '{zone}')"
+            return f"DATE(SAFE_CAST({expr} AS TIMESTAMP), IF(REGEXP_CONTAINS({expr}, r'{OFFSET}'), '{zone}', 'UTC'))"
+        return f"pa_day({expr}, '{zone}')"
 
     def bucket(self, expr: str, grain: str, kind: str) -> str:
+        d = self._day(expr, kind)
         if self.dialect == "bigquery":
-            d = f"DATE({self.as_time(expr, kind)})" if kind != "date" else expr
             return {"day": f"CAST({d} AS STRING)", "week": f"CAST(DATE_TRUNC({d}, WEEK(MONDAY)) AS STRING)",
                     "month": f"CAST(DATE_TRUNC({d}, MONTH) AS STRING)"}[grain]
-        return {"day": f"date({expr})", "week": f"date({expr}, 'weekday 0', '-6 days')",
-                "month": f"strftime('%Y-%m-01', {expr})"}[grain]
+        return {"day": d, "week": f"date({d}, 'weekday 0', '-6 days')", "month": f"strftime('%Y-%m-01', {d})"}[grain]
 
     def day_of(self, expr: str, kind: str) -> str:
         """The calendar day of a time column, as text YYYY-MM-DD (for a time range)."""
-        if self.dialect == "bigquery":
-            return f"CAST(DATE({self.as_time(expr, kind)}) AS STRING)" if kind != "date" else f"CAST({expr} AS STRING)"
-        return f"date({expr})"
+        return f"CAST({self._day(expr, kind)} AS STRING)" if self.dialect == "bigquery" else self._day(expr, kind)
 
 
 @dataclass
@@ -143,6 +168,7 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
     """The chart's statement and the statements its checks run. ``day_range``: (first, last) day,
     "YYYY-MM-DD", applied to the chart's time grouping (a chart grouped by time only)."""
     tables = catalog["tables"]
+    engine = replace(engine, zone=str(catalog.get("timezone") or "UTC"))
     base = chart.get("table")
     if base not in tables:
         raise ChartError(f"{base!r} is not a ready table of this workspace")
@@ -165,7 +191,7 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
             return f"{expr} {OPS[op]} {p(val)}"
         if info["kind"] == "time":
             day = day_value(val, catalog.get("today"))
-            if day is not None or engine.dialect == "bigquery":
+            if day is not None or engine.dialect == "bigquery" or DAY.match(str(val)):
                 return f"{engine.day_of(expr, info.get('type', ''))} {OPS[op]} {p(day or str(val))}"
         return f"CAST({expr} AS {'STRING' if engine.dialect == 'bigquery' else 'TEXT'}) {OPS[op]} {p(str(val))}"
 
@@ -217,6 +243,13 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
                 kind in ("min", "max") and info["kind"] == "time"):
             raise ChartError(f"the {kind} of {c!r} needs a number column")
         expr = engine.col(alias, c)
+        if m.get("times"):                         # a total of one number times another (a price difference, a quantity)
+            if kind != "sum":
+                raise ChartError("only a sum multiplies its column by another")
+            a2, _, c2, i2 = _resolve(m["times"], chart, catalog)
+            if i2["kind"] != "number":
+                raise ChartError(f"{c2!r} is not a number column, so nothing can be multiplied by it")
+            expr = f"{expr} * {engine.col(a2, c2)}"
         mcol = expr
         value = {"count_distinct": f"COUNT(DISTINCT {expr})", "sum": f"SUM({expr})", "avg": f"AVG({expr})",
                  "min": f"MIN({expr})", "max": f"MAX({expr})"}[kind]

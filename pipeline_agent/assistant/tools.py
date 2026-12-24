@@ -10,6 +10,7 @@ is data: it is returned under "data_text" keys and the agent is told never to fo
 from __future__ import annotations
 
 import datetime as dt
+import re
 from urllib.parse import quote
 
 from .. import plain as P
@@ -91,9 +92,83 @@ def table(w: M.World, table: str) -> dict:
     cols = [c if isinstance(c, str) else c[0] for c in st.get("columns") or []]     # what the table page lists
     if cols:
         out["columns"] = [{"column": c, "name": w.column_name("table", t["table"], c)} for c in cols][:80]
+    out["today"] = today(w)
     out["needs_you"] = len(w.needs_for(pid=t["pipeline_id"]))
-    out["data_text"] = {"description": t["brief"]}
+    out["build"] = _build(w, t)
+    out["data_text"] = {"what_was_asked_for": t["brief"], "note": "written when the table was made; how it is built is under build"}
     return out
+
+
+MODEL_TEXT = 9000
+
+
+def _build(w: M.World, t: dict) -> dict:
+    """How a table is REALLY built: its contract and its model as installed now, never a description (X6)."""
+    pid = t["pipeline_id"]
+    c = w.contracts.get(pid) or {}
+    checks = [x for x in c.get("checks") or [] if isinstance(x, dict)]
+    one = [list((x.get("params") or {}).get("columns") or []) for x in checks if x.get("type") == "unique"]
+    folder = w.root / "pipelines" / pid
+    files = [f for f in (folder / "models" / f"{t['table']}.sql", folder / "pipeline.py") if f.is_file()]
+    model = files[0].read_text()[:MODEL_TEXT] if files else ""
+    return {"version": c.get("version"), "one_row_is_identified_by": [{"columns": k, "names": [w.column_name("table", t["table"], x) for x in k]}
+                                                                     for k in one] or "no check says what identifies a row",
+            "sources": [{"source": w.source_name(str(s.get("id"))), "records_identified_by": s.get("unique") or []}
+                        for s in c.get("sources") or [] if isinstance(s, dict)],
+            "checks": [{"check": x.get("id"), "type": x.get("type"), "params": x.get("params"),
+                        "description": x.get("description")} for x in checks][:60],
+            "model": model, "note": "the contract and the model as installed: this is what is true of the table"}
+
+
+def _covers(chart: dict, cat: dict) -> str:
+    """The rows a figure covers, in words: each condition with its column's name; a day as the last day it takes in."""
+    from ..dashboards import fmt
+    from ..runtime.storage.charts import day_value
+    out = []
+    for f in chart["filters"]:
+        if not isinstance(f, dict):
+            continue
+        op, v = str(f.get("op")), f.get("value")
+        day = day_value(v, cat.get("today")) or str(v)
+        if op in ("<", ">") and re.fullmatch(r"\d{4}-\d\d-\d\d", day):      # before 1 November is up to 31 October
+            day = (dt.date.fromisoformat(day) + dt.timedelta(days=-1 if op == "<" else 1)).isoformat()
+            op = {"<": "up to and including", ">": "from"}[op]
+        else:
+            op = {">=": "from" if re.fullmatch(r"\d{4}-\d\d-\d\d", day) else ">="}.get(op, op)
+        out.append(f"{fmt._col_name(chart, cat, f.get('column'))} {op}" + ("" if op.startswith("is") else f" {day}"))
+    return "; ".join(out) or "every row of the table"
+
+
+def measure(w: M.World, table: str = "", measure: dict | None = None, filters: list | None = None, group: dict | None = None,
+            joins: list | None = None) -> dict:
+    """One figure, or one per group, worked out from a ready table. The definition is a chart's, compiled and
+    checked by the dashboards' own code (runtime/storage/charts.py, dashboards/checks.py): one read-only
+    SELECT, a dry run first, 100 MB, 500 rows. The agent never writes SQL."""
+    from ..dashboards import catalog as DC, checks as CK, fmt
+    from ..runtime.storage import workspace as SW
+    live, cat = DC.for_world(w, lambda: SW.live(w.ws))
+    known = {k: v for k, v in cat["tables"].items()}
+    tid = table if table in known else next((k for k, v in known.items() if v["name"].lower() == str(table).lower()), table)
+    if tid not in known:
+        return {"error": f"no ready table called {table!r}", "known": list(known)}
+    chart = {"title": "a question", "sentence": "a question", "table": tid, "joins": list(joins or []), "measure": dict(measure or {}),
+             "filters": list(filters or []), "kind": "table" if group else "number", **({"group": dict(group)} if group else {})}
+    r = CK.run(chart, cat, live, label="assistant")
+    kind = chart["measure"].get("kind")
+    head = {"what": fmt.measure_heading(chart, cat), "table": tid, "table_name": known[tid]["name"], "filters": chart["filters"],
+            "covers": _covers(chart, cat), "today": cat["today"], "page": f"/data/{quote(tid)}"}
+    said = lambda v: {"value": fmt.number(v, kind), **({"rounded": f"{float(v):,.0f}"} if isinstance(v, float) and kind != "share" else {})}  # noqa: E731
+    if not r["passed"]:
+        failed = next((c["id"] for c in r["checks"] if not c["passed"]), "")
+        if failed == "filled" or (failed == "runs" and group and not r["rows"] and r["reason"].endswith("no row")):
+            return {**head, "answer": "0" if kind in ("count", "count_distinct") else "nothing to measure",
+                    "note": "no row of the table meets these conditions"}
+        return {**head, "error": r["reason"], "columns": {c: i["kind"] for c, i in known[tid]["columns"].items()}}
+    if not group:
+        return {**head, "answer": said(r["rows"][0][0])}
+    return {**head, "grouped_by": fmt.group_heading(chart, cat), "groups_in_all": r["groups"], "total_of_all_groups": said(r["total"]),
+            "rows": [{"group": g, **said(v)} for g, v in r["rows"]],
+            **({"cut": f"the {len(r['rows'])} largest of {r['groups']} groups"} if r["groups"] and r["groups"] > len(r["rows"]) else {})}
 
 
 def sources(w: M.World) -> dict:
@@ -286,7 +361,12 @@ TOOLS = {
     "overview": (overview, "What Home says: what needs the person, the four vitals, today's date on the workspace clock.", {}),
     "needs_you": (needs_you, "Every decision the person owes now.", {}),
     "tables": (tables, "Every ready-to-use table: state, rows, when new rows were last loaded, sources.", {}),
-    "table": (table, "One table in detail (by its table id or its name).", {"table": "string"}),
+    "table": (table, "One table in detail (by its table id or its name): its columns, and how it is really built (the "
+                     "contract and the model as installed: what identifies a row, what is left out, every check).", {"table": "string"}),
+    "measure": (measure, "A MEASURED ANSWER from the rows of a ready table: how many, which share, a total, an average, the "
+                         "smallest or largest, for all rows that meet the filters or per group. You describe it; the system "
+                         "writes, checks and runs the query (read only).",
+                {"table": "string", "measure": "object", "filters": "array", "group": "object", "joins": "array"}),
     "sources": (sources, "Every source that comes in: schedule, state, files on time, last arrival.", {}),
     "incidents": (incidents, "Findings the checks raised; state open (default), resolved or all; optionally one table.",
                   {"state": "string", "table": "string", "limit": "integer"}),

@@ -59,3 +59,27 @@ def test_the_drafter_is_told_the_workspaces_day():
                                        ("2026-03-01", None), ("yesterday", None), (None, None)])
 def test_the_words_for_a_day(said, day):
     assert C.day_value(said, "2026-03-01") == day
+
+
+def test_the_day_of_a_time_is_the_workspaces_day_whether_its_offset_is_written_or_not(make_storage):  # noqa: F811
+    """A delivery at 02:00 in Karachi is that day's, not the day before's (UTC): the assistant's October had
+    1,350 deliveries where the data has 1,352."""
+    import pandas as pd
+    st = make_storage()
+    times = ["2026-10-01T02:00:00+05:00", "2026-10-31T23:30:00+05:00", "2026-11-01T01:00:00+05:00", "2026-09-30T23:00:00+05:00",
+             "2026-10-05T02:00:00", "2026-09-30T21:00:00Z", "2026-10-07", None]
+    st.replace_table("drops", pd.DataFrame({"id": [str(i) for i in range(len(times))], "at": times,
+                                            "loaded_at": ["2026-11-11T09:00:00+00:00"] * len(times)}), load_time_column="loaded_at")
+    cat = {"tables": {"drops": {"name": "Drops", "rows": len(times), "columns": {
+        "id": {"name": "Id", "kind": "text", "type": "string"}, "at": {"name": "At", "kind": "time", "type": "text"}}}},
+        "links": [], "today": "2026-11-11", "timezone": "Asia/Karachi"}
+    ch = {"title": "t", "sentence": "s", "table": "drops", "measure": {"kind": "count"}, "kind": "number"}
+    october = [{"column": "at", "op": ">=", "value": "2026-10-01"}, {"column": "at", "op": "<=", "value": "2026-10-31"}]
+    r = CK.run({**ch, "filters": october}, cat, st)
+    assert r["rows"] == [[5]], r["reason"]
+    r = CK.run({**ch, "kind": "bars", "group": {"by": "time", "column": "at", "grain": "month"},
+                "filters": [{"column": "at", "op": "is not empty"}]}, cat, st)
+    assert r["rows"] == [["2026-09-01", 1], ["2026-10-01", 5], ["2026-11-01", 1]], r["reason"]
+    r = CK.run({**ch, "filters": october}, {**cat, "timezone": "UTC"}, st)
+    assert r["rows"] == [[4]]                            # in UTC: 31 October 18:30 and 20:00, and the two without an offset
+    assert CK.run({**ch, "filters": october}, {**cat, "timezone": "x'); DROP"}, st)["rows"] == [[4]]      # not a zone: UTC

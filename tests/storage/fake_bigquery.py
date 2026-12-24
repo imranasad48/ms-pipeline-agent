@@ -13,6 +13,8 @@ import datetime as dt
 import itertools
 import time
 
+from pipeline_agent.runtime.storage.charts import pa_day
+
 SANDBOX_DAYS = 60
 DAY_MS = 86_400_000
 
@@ -248,12 +250,15 @@ class FakeApi:
         q = re.sub(r"`[^`.]+\.[^`.]+\.([^`]+)`", lambda m: '"' + m.group(1) + '"', sql)
         q = re.sub(r"(\w+)\.`([^`]+)`", lambda m: f'{m.group(1)}."{m.group(2)}"', q)
         q = re.sub(r"@(p\d+)", r":\1", q)
-        q = re.sub(r"SAFE_CAST\(([^()]*) AS TIMESTAMP\)", r"\1", q)
+        # the day of a time in a zone: BigQuery's DATE(instant, zone), here the function that says the same
+        q = re.sub(r"DATE\(SAFE_CAST\(([^()]*) AS TIMESTAMP\), IF\(REGEXP_CONTAINS\(\1, r'[^']*'\), '([^']*)', 'UTC'\)\)", r"pa_day(\1, '\2')", q)
+        q = re.sub(r"\bDATE\(([^(),]*), '([^']*)'\)", r"pa_day(\1, '\2')", q)
         arg = r"((?:[^(),]|\([^()]*\))+)"
         q = re.sub(r"DATE_TRUNC\(" + arg + r", WEEK\(MONDAY\)\)", r"date(\1, 'weekday 0', '-6 days')", q)
         q = re.sub(r"DATE_TRUNC\(" + arg + r", MONTH\)", r"strftime('%Y-%m-01', \1)", q)
         q = q.replace(" AS STRING)", " AS TEXT)")
         con = sqlite3.connect(":memory:")
+        con.create_function("pa_day", 2, pa_day)
         try:
             for n in tables:
                 t = self._live(n)

@@ -91,7 +91,8 @@ def test_every_tool_only_reads_and_none_opens_the_answer_key(asst):
     before = _digest(s.root)
     iid = w.incidents[0]["incident_id"]
     for name, (_, _, spec) in TL.TOOLS.items():
-        args = {"incident_id": iid} if "incident_id" in spec else {"table": w.tables[0]["table"]} if name == "table" else {}
+        args = {"incident_id": iid} if "incident_id" in spec else {"table": w.tables[0]["table"]} if name == "table" else (
+            {"table": "trips", "measure": {"kind": "count"}} if name == "measure" else {})
         if "proposal_id" in spec:                                       # nothing waits here: it says so (see below)
             assert "error" in TL.run(w, name, {"proposal_id": "p-00000000-20260101000000"})
             continue

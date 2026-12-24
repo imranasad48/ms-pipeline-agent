@@ -37,6 +37,7 @@ A chart:
  "joins": [table ids the table points to, from `links`] (optional; a joined column is "<table>.<column>"),
  "measure": {"kind": "count"} | {"kind": "count_distinct", "column"} |
             {"kind": "sum"|"avg"|"min"|"max", "column": a number column (min/max also a time column)} |
+            {"kind": "sum", "column", "times": a second number column}   (the total of one times the other) |
             {"kind": "share", "where": {"column", "op", "value"}}   (the % of rows meeting the condition),
  "group": {"by": "time", "column": a time column, "grain": "day"|"week"|"month"} |
           {"by": "category", "column": a text column, "top": N (optional, at most 50)}   (optional),

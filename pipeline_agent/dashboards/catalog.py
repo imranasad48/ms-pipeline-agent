@@ -122,4 +122,5 @@ def build(w, live) -> dict:
         a, b = x["from"]["table"], x["to"]["table"]
         if a in tables and b in tables and x.get("col") in tables[a]["columns"] and x.get("tocol") in tables[b]["columns"]:
             links.append({"from": a, "column": x["col"], "to": b, "to_column": x["tocol"], "why": x.get("why") or ""})
-    return {"tables": tables, "links": links, "today": day_of(w)}
+    return {"tables": tables, "links": links, "today": day_of(w),
+            "timezone": str(getattr(getattr(w, "ws", None), "timezone", "") or "UTC")}

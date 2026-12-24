@@ -96,6 +96,8 @@ def independent(ch: dict) -> list:
             w = m["where"]
             return 100.0 * (g[w["column"]] == w["value"]).sum() / len(g)
         col = g[m["column"]]
+        if m.get("times"):
+            col = col * g[m["times"]]
         return {"count_distinct": col.nunique, "sum": col.sum, "avg": col.mean, "min": col.min, "max": col.max}[k]()
     g = ch.get("group")
     if not g:
@@ -128,6 +130,8 @@ CHARTS = [
     chart(measure={"kind": "count"}, group={"by": "category", "column": "stations.city"}, joins=["stations"],
           kind="bars"),
     chart(measure={"kind": "sum", "column": "minutes"}, filters=[{"column": "station_id", "op": "=", "value": "s1"}]),
+    chart(measure={"kind": "sum", "column": "minutes", "times": "minutes"}, group={"by": "category", "column": "station_id"},
+          kind="bars"),
 ]
 
 

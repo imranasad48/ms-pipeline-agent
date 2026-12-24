@@ -13,6 +13,7 @@ SQL (runtime/storage/charts.py turns it into one SELECT):
      "joins": [<a reference table the table's checks point to>],          optional
      "measure": {"kind": count | count_distinct | sum | avg | min | max | share,
                  "column": <column>,                not for count or share
+                 "times": <a second number column>,       optional, sum only: the total of column x times
                  "where": {"column", "op", "value"}},                      share only
      "group": {"by": "time", "column", "grain": day | week | month}
             | {"by": "category", "column", "top": N},                      optional
@@ -52,7 +53,7 @@ SCHEMA = {
                 "sentence": {"type": "string", "maxLength": MAX_TEXT}, "table": {"type": "string"},
                 "joins": {"type": "array", "items": {"type": "string"}},
                 "measure": {"type": "object", "required": ["kind"], "properties": {
-                    "kind": {"enum": list(MEASURES)}, "column": {"type": "string"},
+                    "kind": {"enum": list(MEASURES)}, "column": {"type": "string"}, "times": {"type": "string"},
                     "where": {"type": "object", "properties": {"column": {"type": "string"}, "op": {"enum": list(OPS)},
                                                                "value": {}}}}},
                 "group": {"type": "object", "properties": {"by": {"enum": ["time", "category"]}, "column": {"type": "string"},
@@ -131,6 +132,10 @@ def chart_errors(chart: dict, catalog: dict) -> list:
                     float(w.get("value"))
                 except (TypeError, ValueError):
                     out.append(f"the share compares the number column {w.get('column')!r} with {w.get('value')!r}")
+    if m.get("times"):
+        if k != "sum":
+            out.append("only a sum multiplies its column by another")
+        col(m.get("times"), ("number",), "column it is multiplied by")
     g = chart.get("group")
     if g:
         if g.get("by") == "time":
