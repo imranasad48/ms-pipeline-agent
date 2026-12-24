@@ -514,7 +514,8 @@ details.grp-more>summary{list-style:none} details.grp-more[open]>summary{display
 .hm.fit .x.on{display:flex;justify-content:center;white-space:nowrap}
 .hm.fit .x.on:last-child{justify-content:flex-end}
 .hm.fit .x.on:nth-child(2){justify-content:flex-start}
-@media (max-width:900px){.hm.fit{--labw:84px;gap:1px} .hm.fit .x.on{font-size:9.5px}}
+@media (max-width:900px){.hm.fit{--labw:92px;gap:1px} .hm.fit .x.on{font-size:9.5px}}
+@media (max-width:900px){.hm.fit .lab{padding-right:4px}}
 /* a row of buttons that stays on one line; a button's words never wrap (brief X2) */
 .bt{display:flex;gap:8px;flex-wrap:wrap;align-items:center} .bt.nowrap{flex-wrap:nowrap}
 .btn{white-space:nowrap}
