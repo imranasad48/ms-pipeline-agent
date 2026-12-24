@@ -119,6 +119,8 @@ CURRENT = _cv.ContextVar("pa_current_paths", default=None)
 # what the running service says of itself for the request being answered (ui/serve.py sets it): every
 # page's frame shows "Checked ... ago" from it, not only the pages that are handed it (brief X2)
 RUNTIME = _cv.ContextVar("pa_current_runtime", default=None)
+# what the page being made shows beside the World (model.beside), taken before it is made
+BESIDE = _cv.ContextVar("pa_current_beside", default=None)
 
 
 class Ctx:
@@ -127,7 +129,8 @@ class Ctx:
     person (the one count: World.needs)."""
 
     def __init__(self, name="", storage="", tables=0, needs=0, replay_day=None, checked_at=None,
-                 next_check_s=None, user="", workspaces=(), here="/", stopped=False):
+                 next_check_s=None, user="", workspaces=(), here="/", stopped=False, version=""):
+        self.version = version
         self.name, self.storage, self.tables, self.needs = name, storage, tables, needs
         self.replay_day, self.checked_at, self.next_check_s = replay_day, checked_at, next_check_s
         self.user, self.workspaces, self.here, self.stopped = user, list(workspaces), here, stopped
@@ -158,7 +161,8 @@ class Ctx:
             others = []
         return cls(name=name, storage=storage, tables=len(getattr(w, "tables", []) or []), needs=len(w.cards),
                    replay_day=replay, checked_at=checked, next_check_s=nxt, user=getattr(ws, "user", "") or "",
-                   workspaces=others, here=here, stopped=bool(w.not_watching(runtime)) if runtime else False)
+                   workspaces=others, here=here, stopped=bool(w.not_watching(runtime)) if runtime else False,
+                   version=_version(w))
 
 
     @classmethod
@@ -178,6 +182,27 @@ class Ctx:
         except (Exception, SystemExit):                     # noqa: BLE001  (the frame never fails a page;
             # workspace.WorkspaceError is a SystemExit)
             return cls(here=here)
+
+
+def _version(w) -> str:
+    """What this page was made from, as one word (model.version); "" when it cannot be said."""
+    from . import model as M
+    seen = getattr(w, "_inputs", None)
+    return M.version(seen, BESIDE.get()) if seen is not None and BESIDE.get() is not None else ""
+
+
+def checked_words(t: dt.datetime | None) -> str:
+    return f"Checked {ago(t)}" if t is not None else ""
+
+
+def asset(name: str) -> str:
+    """The address of a file of the page's look or behaviour, with when it was last changed: a browser
+    keeps it for an hour, and after an update it would run the old one under the new pages."""
+    from pathlib import Path
+    try:
+        return f"/static/{name}?v={int((Path(__file__).resolve().parent.parent / 'static' / name).stat().st_mtime)}"
+    except OSError:
+        return f"/static/{name}"
 
 
 def initials(name: str) -> str:
@@ -273,7 +298,7 @@ def shell(title: str, active: str, body: str, eng: bool, ctx: Ctx, crumb: list |
     if ctx.stopped:
         pills += '<span class="pill"><span class="dot bad"></span>Stopped checking</span>'
     elif ctx.checked_at is not None:
-        pills += f'<span class="pill"><span class="dot ok live"></span>Checked {e(ago(ctx.checked_at))}</span>'
+        pills += f'<span class="pill"><span class="dot ok live"></span><span data-checked>{e(checked_words(ctx.checked_at))}</span></span>'
     bell = (f'<a class="iconbtn" href="{"/incidents" if eng else "/activity?show=needs"}" aria-label="What needs you">'
             f'{icon("bell")}{f"<span class=n>{ctx.needs}</span>" if ctx.needs else ""}</a>')
     cta = ""                                       # "New pipeline" lives on the Pipelines page only (brief X2)
@@ -281,18 +306,17 @@ def shell(title: str, active: str, body: str, eng: bool, ctx: Ctx, crumb: list |
     top = (f'<header class="top"><span class="sp"></span>'
            f'{pills}{cta}{AP.ask_button(here)}{bell}</header>')
     note_ = (f'<div class="note {"warn" if flash_error else "acc"}" role="status" id="flash">{e(flash)}</div>' if flash else "")
-    from ..render import REFRESH_JS
     full = APP if active == "home" and not eng else f"{title} · {APP}"
-    main = f'<main class="page">{parent_}{note_}' + (f'<div id="live-region" style="display:contents">{body}</div>' if refresh else body) + "</main>"
+    main = f'<main class="page">{parent_}{note_}' + (f'<div id="live-region" style="display:contents" data-live>{body}</div>' if refresh else body) + "</main>"
     return ("<!doctype html>"
             f'<html lang="en" data-mode="{"dark" if eng else "light"}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f"<title>{e(full)}</title>"
             '<link rel="icon" href="/static/logo-mark.svg" type="image/svg+xml">'
             '<link rel="preload" href="/static/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>'
-            '<link rel="stylesheet" href="/static/datautonomic.css">'
-            f'<script src="/static/app.js" defer></script>{REFRESH_JS if refresh else ""}{head_extra}</head>'
-            f'<body data-view="{"engineer" if eng else "plain"}"><div class="app{" with-asst" if asst_open else ""}">{side}'
+            f'<link rel="stylesheet" href="{asset("datautonomic.css")}">'
+            f'<script src="{asset("app.js")}" defer></script>{head_extra}</head>'
+            f'<body data-view="{"engineer" if eng else "plain"}" data-version="{e(ctx.version)}"><div class="app{" with-asst" if asst_open else ""}">{side}'
             f'<div class="main">{top}{main}</div>{AP.aside(*asst_open) if asst_open else AP.aside(back=here)}</div></body></html>')
 
 

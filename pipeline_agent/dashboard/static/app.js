@@ -26,6 +26,7 @@ function more(a){
     if(target.tagName==='TBODY'){var tb=q('tbody',t);if(tb){while(tb.firstChild)target.appendChild(tb.firstChild)}}
     else{while(t.firstChild)target.appendChild(t.firstChild)}
     if(nb){box.parentNode.replaceChild(nb,box)}else{box.parentNode.removeChild(box)}
+    list.setAttribute('data-grown','');                      /* a page that updates itself keeps these rows (X7) */
   }).catch(function(){location.href=a.href});
 }
 var timer=null;
@@ -314,4 +315,97 @@ if(document.readyState!=='loading')all();else document.addEventListener('DOMCont
         flush();setTimeout(function(){location.reload()},150)})();
     }).catch(tick)},4000)})();
 })();
+})();
+
+/* A page keeps itself current (brief X7, part 2). Every 10 seconds it asks /fresh, which answers in a few
+   milliseconds, whether what it was made from has changed; only then it reads itself again and changes the
+   parts that differ. Nothing is reloaded: what a person typed, ticked, opened or loaded more of stays, and so
+   does the place they are at. A hidden tab asks nothing. Pages that do not update themselves (no [data-live])
+   take only the bell, the counts and "Checked ... ago". */
+(function(){
+  var EVERY=10000,region=document.querySelector('[data-live]'),body=document.body,at=0,timer=null,left=false,asking=false;
+  if(!window.fetch||!window.DOMParser||!document.querySelector('.app')||!body.hasAttribute('data-version'))return;
+  var seen=body.getAttribute('data-version');
+  function qa(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
+  function txt(n,s){var x=n.querySelector(s);return x?x.textContent.trim():''}
+  function typed(x){                                           /* a field the person changed or is in */
+    if(x===document.activeElement&&/^(INPUT|TEXTAREA|SELECT)$/.test(x.tagName))return true;
+    if(x.tagName==='TEXTAREA')return x.value!==x.defaultValue;
+    if(x.tagName==='SELECT')return Array.prototype.some.call(x.options,function(o){return o.selected!==o.defaultSelected})&&Array.prototype.some.call(x.options,function(o){return o.defaultSelected});
+    if(x.tagName==='INPUT')return /^(checkbox|radio)$/.test(x.type)?x.checked!==x.defaultChecked:x.type!=='hidden'&&x.value!==x.defaultValue;
+    return false}
+  function held(n){return n.nodeType===1&&(typed(n)||n.getAttribute('aria-busy')==='true'||qa('input,textarea,select',n).some(typed)||!!n.querySelector('[aria-busy=true]'))}
+  function opened(n){return n.nodeType===1&&n.tagName==='DETAILS'&&n.open&&!n.classList.contains('sect')}
+  var NAMES=['id','data-need','data-card','data-low','data-working','data-dashboard','data-line','data-chart','data-v','data-href','data-check'];
+  function key(n){                                             /* which thing this part of the page is about */
+    if(n.nodeType!==1)return '#'+n.nodeType;
+    for(var i=0;i<NAMES.length;i++){var v=n.getAttribute(NAMES[i]);if(v)return n.tagName+NAMES[i]+v}
+    if(n.tagName==='DETAILS'){var s=n.querySelector('summary');return 'D'+(s?txt(s,'.tm')+'|'+(txt(s,'.ttl')||s.textContent.trim()):'')}
+    if(n.classList.contains('row'))return 'R'+(n.getAttribute('href')||'')+txt(n,'.tm')+'|'+txt(n,'.ttl');
+    if(n.classList.contains('card'))return 'C'+txt(n,'h2');
+    if(n.classList.contains('day'))return 'B'+n.textContent;
+    if(n.tagName==='FORM')return 'F'+n.getAttribute('action')+qa('input[type=hidden]',n).map(function(x){return x.name==='back'?'':x.value}).join('|');
+    return n.tagName}
+  function mine(o,name){                                       /* what the person or this script set on it */
+    if(name==='open')return o.tagName==='DETAILS';
+    if(name==='class'||name==='hidden')return o.hasAttribute('data-pane')||o.hasAttribute('data-pane-tab');
+    if(name==='href')return (o.hasAttribute('data-follow')&&!o.hasAttribute('data-pane-tab'))||o.hasAttribute('data-more');
+    return name==='data-grown'}
+  function patch(o,n){
+    if(o.isEqualNode(n))return;
+    if(o.nodeType!==1){if(o.nodeValue!==n.nodeValue)o.nodeValue=n.nodeValue;return}
+    if(o.tagName==='CANVAS'||typed(o))return;
+    if(o.tagName==='FORM'&&held(o)){left=true;return}           /* a form somebody is filling in stays as it is */
+    Array.prototype.slice.call(n.attributes).forEach(function(a){if(!mine(o,a.name)&&o.getAttribute(a.name)!==a.value)o.setAttribute(a.name,a.value)});
+    Array.prototype.slice.call(o.attributes).forEach(function(a){if(!mine(o,a.name)&&!n.hasAttribute(a.name))o.removeAttribute(a.name)});
+    var have={},kids=Array.prototype.slice.call(o.childNodes),plan=[];
+    kids.forEach(function(x){var k=key(x);(have[k]=have[k]||[]).push(x)});
+    Array.prototype.slice.call(n.childNodes).forEach(function(x){var q=have[key(x)];plan.push([q&&q.length?q.shift():null,x])});
+    Object.keys(have).forEach(function(k){have[k].forEach(function(x){
+      if(x.id==='flash')return;                                /* what the last button said stays until the page is left */
+      if(held(x)||opened(x)||(x.nodeType===1&&qa('details[open]:not(.sect)',x).length)){left=true;return}
+      o.removeChild(x)})});
+    var here=o.firstChild;
+    plan.forEach(function(p){
+      while(here&&here!==p[0]&&!plan.some(function(q){return q[0]===here}))here=here.nextSibling;    /* one kept back */
+      if(!p[0]){o.insertBefore(document.importNode(p[1],true),here);return}
+      if(p[0]===here)here=here.nextSibling;else o.insertBefore(p[0],here);
+      patch(p[0],p[1])})}
+  function frame(doc){                                         /* the bell, the counts and the pill of every page */
+    qa('.nav a').forEach(function(a){var n=doc.querySelector('.nav a[href="'+a.getAttribute('href')+'"]');if(!n)return;
+      var x=a.querySelector('.ct'),y=n.querySelector('.ct');
+      if(x&&!y)x.parentNode.removeChild(x);else if(y&&!x)a.appendChild(document.importNode(y,true));else if(x&&y&&x.textContent!==y.textContent)x.textContent=y.textContent});
+    var o=document.querySelector('.top'),n=doc.querySelector('.top');if(o&&n)patch(o,n)}
+  function address(){                                          /* this page, with as many rows as the person has loaded */
+    var u=new URL(location.href),g=document.querySelector('[data-list][data-grown]');u.hash='';
+    if(g){var c=qa('.rows > *',g).filter(function(x){return !x.classList.contains('day')}).length;
+      if(c>200)u.searchParams.set('all','1');else u.searchParams.set('limit',String(c))}
+    return u.toString()}
+  function anchor(){                                           /* what is at the top of the window stays there */
+    if(!region||window.scrollY<4)return null;
+    var x=qa('.card,.need,.row,.day,.setting,p,tr',region).filter(function(e){var r=e.getBoundingClientRect();return r.height&&r.top>=60&&r.top<innerHeight})[0];
+    return x?[x,x.getBoundingClientRect().top]:null}
+  function read(v){
+    return fetch(region?address():'/fresh/frame',{cache:'no-store',headers:{'X-Refresh':'1'}}).then(function(r){return r.ok&&!r.redirected?r.text():null}).then(function(html){
+      if(!html)return;
+      var doc=new DOMParser().parseFromString(html,'text/html'),n=doc.querySelector('[data-live]');
+      frame(doc);
+      if(region&&n){left=false;var a=anchor(),y=window.scrollY;patch(region,n);
+        if(a&&a[0].isConnected){var d=a[0].getBoundingClientRect().top-a[1];if(Math.abs(d)>1)window.scrollBy(0,d)}
+        else if(window.scrollY!==y)window.scrollTo(0,y)}
+      seen=doc.body.getAttribute('data-version')||v;body.setAttribute('data-version',seen);body.setAttribute('data-updated',String(Date.now()))})}
+  function tick(){
+    clearTimeout(timer);
+    if(document.hidden||asking)return;                         /* asked again when the tab is looked at */
+    if(document.querySelector('main [aria-busy=true]'))return later();
+    asking=true;at=Date.now();
+    fetch('/fresh',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(d){
+      if(!d)return;
+      var p=document.querySelector('[data-checked]'),turned=p&&d.checked&&p.textContent!==d.checked;
+      if(turned)p.textContent=d.checked;
+      if(d.v!==seen||left||(turned&&region))return read(d.v)
+    }).catch(function(){}).then(function(){asking=false;later()})}
+  function later(){clearTimeout(timer);timer=setTimeout(tick,EVERY)}
+  document.addEventListener('visibilitychange',function(){if(!document.hidden){if(Date.now()-at>=EVERY)tick();else later()}});
+  later();
 })();

@@ -179,7 +179,7 @@ def render(w: M.World, eng: bool, flash: str = "", err: bool = False, runtime=No
     body = (K.head("Dashboards", "Pages of charts about your data, in Grafana. You ask; the system drafts; you decide.")
             + (_eng_tabs("list") if eng else "") + failed + body_list + where)
     return K.shell("Dashboards", "dashboards", body, eng, K.Ctx.of(w, "/dashboards", runtime), flash=flash,
-                   flash_error=err, refresh=bool(busy))
+                   flash_error=err, refresh=True)
 
 
 def _eng_tabs(on: str) -> str:
@@ -494,7 +494,7 @@ def render_one(w: M.World, did: str, eng: bool, flash: str = "", err: bool = Fal
                               hid="previews"))
     body = K.head(doc.get("title") or "Dashboard", "", chip) + notes + box + summary + detail + eng_rec
     return K.shell(doc.get("title") or "Dashboard", "dashboards", body, eng, K.Ctx.of(w, f"/dashboards/{quote(did)}", runtime),
-                   crumb=[("Dashboards", "/dashboards")], flash=flash, flash_error=err, refresh=bool(busy))
+                   crumb=[("Dashboards", "/dashboards")], flash=flash, flash_error=err, refresh=True)
 
 
 def engineer_record(w: M.World, doc: dict) -> str:

@@ -222,6 +222,10 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             if url.path == "/said":                      # what the last button said, for a program that pressed it
                 kept = FL.take(self.headers.get("Cookie")) or ("", False)
                 return self._send(200, json.dumps({"msg": kept[0], "err": kept[1]}).encode(), "application/json; charset=utf-8")
+            if url.path == "/fresh":                     # brief X7: is what a page shows still what is on record?
+                from .ui import kit as _K2, model as _M, words as _W
+                det = (service.checked() if service is not None else {}).get("detection") or {}
+                return self._json(200, {"v": _M.version_now(paths), "checked": _K2.checked_words(_W.parse_time(det.get("last_pass_at")))})
             if url.path.startswith("/static/"):          # the design system, the font, Chart.js: files of the package
                 return self._static(url.path[len("/static/"):])
             q = urllib.parse.parse_qs(url.query)
@@ -236,13 +240,16 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(303, b"", headers=[("Location", back), ("Set-Cookie", UF.cookie_for(on))])
             from .ui import frame as UF, serve as UI
             eng = UF.engineer_on(self.headers.get("Cookie"))
-            kept = FL.take(self.headers.get("Cookie")) if not url.path.endswith(("/poll", "/status", "/body")) else None
+            quiet = url.path.endswith(("/poll", "/status", "/body")) or self.headers.get("X-Refresh")   # a page asking for itself
+            kept = FL.take(self.headers.get("Cookie")) if not quiet else None
             if kept:                                     # what the button just pressed did: shown once
                 q["msg"] = [kept[0]]
                 if kept[1]:
                     q["err"] = ["1"]
             if url.path in ("/switching", "/switch/status", "/workspaces/add"):    # D11
                 return self._switch_get(url.path, q, eng)
+            if url.path == "/fresh/frame":
+                return self._send(200, UI.frame_page(paths, eng, service.checked() if service is not None else None).encode())
             if url.path in ("/assistant", "/assistant/body"):                 # brief X2, stage 3
                 return self._asst_get(url.path, q, eng)
             if url.path.startswith("/classic/"):     # the older technical pages, unlinked, as tools read them

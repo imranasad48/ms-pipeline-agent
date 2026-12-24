@@ -331,7 +331,7 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
     body = (K.head("Activity", f"What happened to your data in the last {DAYS} days, newest first; its loads for the last {M.RECENT_DAYS}. What waits for you is always here.")
             + f'<div class="cols" style="align-items:start">{main}{side}</div>')
     return K.shell("Activity", "activity", body, eng, K.Ctx.of(w, K.url(here, query, offset=None), runtime),
-                   flash=flash, flash_error=flash_error)
+                   flash=flash, flash_error=flash_error, refresh=True)
 
 
 def _digest_words(w: M.World) -> str:

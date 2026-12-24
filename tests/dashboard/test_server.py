@@ -64,7 +64,9 @@ def test_page_shows_ready_card_with_buttons_diff_validation_and_refresh(live):
     status, _, html = _req(port, "GET", "/overview")                   # the engineer Overview lists it
     assert status == 200
     assert "Proposals awaiting approval" in html and pid in html and f"/review/{pid}" in html
-    assert 'id="live-region"' in html and "DOMParser" in html and "location.reload" not in html
+    assert 'id="live-region"' in html and "data-live" in html and "location.reload" not in html
+    js = _req(port, "GET", "/static/app.js")[2].split("A page keeps itself current", 1)[1]        # the script every page has (X7)
+    assert "DOMParser" in js and "location.reload" not in js
     status, _, html = _req(port, "GET", f"/review/{pid}", headers=ENG)  # and it is decided on its page
     assert status == 200
     assert 'action="/approve"' in html and 'action="/reject"' in html

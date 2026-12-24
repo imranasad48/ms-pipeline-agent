@@ -199,6 +199,25 @@ def inputs(paths: Paths) -> tuple:
     return tuple(out)
 
 
+def beside(paths: Paths) -> int:
+    """What pages show that no World holds: the dashboards (drafts, the one being made, the record) and the
+    evidence of the checks the system ran."""
+    root = Path(paths.root) if paths.root else None
+    return folders_key(root / "dashboards" if root else None, Path(paths.proposals).parent / "_triage" if paths.proposals else None)
+
+
+def version(seen, other: int) -> str:
+    """One word for what a page was made from (brief X7, part 2): a page carries it, and asks the service
+    every few seconds whether it is still the one (``version_now``)."""
+    return f"{hash((seen, other)) & 0xffffffffffffffff:x}" if seen is not None else ""
+
+
+def version_now(paths: Paths) -> str:
+    """The same word for what is on record now. File times and one small read of the incident store
+    (3 ms on 1,600 alerts): no gathering, no warehouse."""
+    return version(inputs(paths), beside(paths))
+
+
 def _store(key, w, gen: int) -> None:
     with HD._cache_lock:
         if gen != HD.GENERATION[0]:                       # a button was pressed meanwhile: not kept

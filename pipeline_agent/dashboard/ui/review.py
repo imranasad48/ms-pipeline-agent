@@ -62,7 +62,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                           + (f" by {row['decided_by']}" if row.get("human_decision") else "") + ".")
                 + U.card("Nothing to decide", '<p class="empty">You can find it in the decision record under '
                          '<a href="/governance#record">Governance</a>.</p>'))
-        return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now,
+        return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now, refresh=True,
                   crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
     f = review_facts(w, proposal_id, n)
     r, inc, pid, table, contain, pending = f["proposal"], f["incident"], f["pipeline_id"], f["table"], f["contain"], f["pending"]
@@ -139,7 +139,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
     body = (U.heading("A rule to set rows aside, for your approval" if contain else "A fix, for your approval",
                       f"{P.name(inc.get('check_id') or '')} in {w.where(inc)}.")
             + seen + change + tested + compared + decide + engineer)
-    return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now,
+    return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now, refresh=True,
                   crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
 
 
@@ -295,5 +295,5 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     # its own buttons (close with a note, load anyway, ...) bring the person back here: what happened is said
     # here (X4, 7e: the click-through found no message after such a press)
     return U.page("Evidence", "activity", body, eng, f"/evidence/{quote(iid)}", flash=flash, flash_error=flash_error,
-                  now=w.now,
+                  now=w.now, refresh=True,
                   crumb=[("Incidents", "/incidents")] if eng else [("Activity", "/activity")])

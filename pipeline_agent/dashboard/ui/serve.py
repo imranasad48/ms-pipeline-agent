@@ -92,6 +92,7 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
     old address, or None when the address is not one."""
     K.CURRENT.set(paths)
     K.RUNTIME.set(runtime)
+    K.BESIDE.set(M.beside(paths))                        # taken before the page is made: a change meanwhile is seen next time
     p = path.rstrip("/") or "/"
     if p == "/index.html":
         p = "/"
@@ -169,6 +170,15 @@ def dress(page: str, eng: bool, here: str) -> str:
     if a < 0 or b < a:
         return page
     return page[:a] + U.topbar("", eng, here) + page[b + len(TOPBAR_CLOSE):]
+
+
+def frame_page(paths, eng: bool, runtime=None) -> str:
+    """The frame alone, with nothing in it: what a page that does not update itself takes the bell, the
+    counts and the "Checked ... ago" pill from (static/app.js, brief X7)."""
+    K.CURRENT.set(paths)
+    K.RUNTIME.set(runtime)
+    K.BESIDE.set(M.beside(paths))
+    return K.shell("", "", "", eng, K.Ctx.light(paths, "/"))
 
 
 def add_workspace_page(paths, eng: bool, msg: str = "", err: bool = False) -> str:

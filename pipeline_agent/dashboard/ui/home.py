@@ -222,10 +222,10 @@ def hero(w: M.World, runtime: dict | None) -> str:
     last = W.parse_time(det.get("last_pass_at"))
     when = ""
     if last is not None:
-        when = f"Checked {K.ago(last, w.now)}"
+        when = f"Checked {K.ago(last)}"                    # now, not when the records were read: the pill above says the same
         every = det.get("interval_minutes")
         if every and st["tone"] != "bad":
-            left = (last + dt.timedelta(minutes=float(every)) - w.now).total_seconds()
+            left = (last + dt.timedelta(minutes=float(every)) - dt.datetime.now()).total_seconds()
             when += "<br>" + ("Next check in a moment" if left < 90 else "Next check in " + W.count(int(left // 60), "minute"))
     return (f'<section class="hero {st["tone"]}" id="top"><div class="in"><span class="badge">{K.icon({"ok": "ok", "warn": "warn", "bad": "stop"}[st["tone"]])}</span>'
             f'<div><h1>{e(st["title"])}</h1><p>{e(st["text"])}'
