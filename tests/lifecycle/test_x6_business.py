@@ -123,3 +123,10 @@ def test_a_rule_is_described_with_friendly_names_on_the_everyday_pages():
     w = N.Names({"tables": {"rooms": {"name": "Cold rooms", "columns": {"highest": {"name": "Highest temperature"}}}}})
     assert B.describe(ROOM, w) == "Highest temperature of Cold rooms is above 8"
     assert B.describe(ROOM) == "highest of rooms is above 8"
+
+
+def test_a_kind_of_place_is_said_with_the_place_itself():
+    row = {"location_type": "warehouse_zone", "location_id": "WH-01-Z2", "customer_name": "City Hospital"}
+    assert B._said("location_type", row["location_type"], row) == "Warehouse zone WH-01-Z2"
+    assert B._said("customer_name", "City Hospital", row) == "City Hospital"
+    assert B._said("location_type", "warehouse_zone", {}) == "Warehouse zone"

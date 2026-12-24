@@ -133,8 +133,6 @@ class Pipeline:
         loc = C.for_run(C.resolve(locations), run_id)
         raw = self.contract(loc)
         table = raw["destination"]["table"]
-        from ..clock import day_of_run
-        self._day = day_of_run(loc)                         # what sources.today says
         if self.SUCCEEDED_RUN_ENDS_QUIETLY and (M.run_status(loc.warehouse, self.id, run_id) or "") == "succeeded":
             # brief X4, 5.2: Airflow runs a task a second time after the run already succeeded (it lost
             # the task's heartbeat, e.g. while the computer slept). The run is done: its work folder is
@@ -162,6 +160,8 @@ class Pipeline:
         else:
             M.update_run(loc.warehouse, self.id, run_id, phase=phase)
         try:
+            from ..clock import day_of_run
+            self._day = day_of_run(loc)                     # what sources.today says; not known: this run's own failure
             step = {"extract": self._extract, "transform": self._transform_phase,
                     "validate": self._validate, "load": self._load}[phase]
             from .. import timeline as TL

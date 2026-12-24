@@ -450,6 +450,16 @@ def build_sql(rule: dict, schema: dict, as_of: dt.datetime) -> tuple[str, list]:
     return sql, args
 
 
+def _said(column: str, value: str, row: dict) -> str:
+    """A describing value as a person reads it: "warehouse_zone" is a kind of place, so it is said with the
+    place itself when the row names it (location_type with location_id): "Warehouse zone WH-01-Z2"."""
+    from .dashboards.fmt import category
+    said = category(value)
+    stem = re.sub(r"_(?:type|kind|category)$", "", column)
+    which = "" if stem == column else next((row[c] for c in (f"{stem}_name", stem, f"{stem}_id", f"{stem}_code") if row.get(c)), "")
+    return f"{said} {which}" if which else said
+
+
 def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = None) -> list:
     """The matches of one rule, grouped: [{entity: {col: value}, day, rows, worst, limit, first_at, last_at}]."""
     sql, args = build_sql(rule, schema or _schema(con), as_of)
@@ -461,7 +471,8 @@ def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = Non
         ent = dict(zip(per, row[:len(per)])) if per else {}
         day, n, worst, lim, first, last, *rest = row[max(len(per), 1):]
         # what the row says of itself in words (the room, the customer, the product): not codes or figures
-        about = {c: v for c, v in zip(named, rest) if isinstance(v, str) and READS.search(v) and len(v) <= 60}
+        vals = {c: v for c, v in zip(named, rest) if isinstance(v, str) and v.strip() and len(v) <= 60}
+        about = {c: _said(c, v, vals) for c, v in vals.items() if READS.search(v)}
         out.append({"entity": ent, "day": day or "", "rows": int(n), "worst": worst, "limit": lim,
                     "first_at": first, "last_at": last, "about": dict(list(about.items())[:MAX_ABOUT])})
     return out
