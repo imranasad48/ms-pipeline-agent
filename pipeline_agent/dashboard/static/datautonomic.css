@@ -654,5 +654,5 @@ pre.prompt{margin:0;padding:10px 12px;border-left:3px solid var(--line-2);backgr
 }
 
 /* one bad file is one card with its parts (X6) */
-.need.group{align-items:stretch} .need.group .need{padding:12px 0} .need.group .need:first-of-type{margin-top:8px} .need.group .need .bar{display:none}
+.need.group{align-items:stretch} .need.group .need{padding:12px 0} .need.group .muted+.need{margin-top:10px} .need.group .need .bar{display:none}
 #preview,#dash,#query,#record,#decide{scroll-margin-top:76px}

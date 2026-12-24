@@ -129,7 +129,7 @@ def business_list(w: M.World, query: dict) -> str:
             end = K.chip("Open", "biz", dot=True) if a["status"] == "open" else K.chip("Closed")
             body = f'<p class="muted">{e(w.alert_says(a))}</p>' + (
                 f"<p>{e(_closed_words(a))}</p>" if a["status"] == "closed" else _close(a, K.url("/activity", query, offset=None)))
-            sub = (_closed_words(a) if a["status"] == "closed" else "Already in your data when it was first looked at" if a.get("existing")
+            sub = (_closed_words(a) if a["status"] == "closed" else "It was in your data already at the first look" if a.get("existing")
                    else f"New, {K.when(t, w.now)}")
             items.append(K.openrow(w.alert_says(a), sub, end, body))
         name = every[0].get("rule_name") if every else "This kind"
