@@ -140,3 +140,82 @@ def test_a_second_switch_waits_for_the_first(monkeypatch, tmp_path):
     SW.write({**_doc(), "pid": os.getpid()})                       # this process: alive, not done
     with pytest.raises(ValueError, match="already in progress"):
         SW.start(a.root, b.root, 8099)
+
+
+# ------------------------------------------------------------------ brief X6, stage 6 (fault 13)
+def _waiting_doc(**kw):
+    import os
+    doc = _doc(states=["run", "todo", "todo", "todo"], can_cancel=True, pid=os.getpid(), **kw)
+    doc["steps"][0].update(label="Waiting for 1 load of Supply chain to finish", waiting=[
+        {"name": "Deliveries by route", "for_s": 100.0, "usual_s": 280.0, "left_s": 180.0}])
+    return doc
+
+
+def test_the_wait_names_each_load_and_what_is_left_and_the_estimate_follows_the_clock(tmp_path):
+    import datetime as dt
+    a = _ws(tmp_path, "alpha")
+    now = dt.datetime(2026, 12, 24, 10, 0, tzinfo=dt.timezone.utc)
+    load = {"pipeline": "daily_orders", "started": "2026-12-24T09:58:00+00:00", "usual": 300.0}
+    [x] = SW.waiting_for(a, [load], now)
+    assert x["name"] == "Daily orders" and x["for_s"] == 120 and x["left_s"] == 180
+    [x] = SW.waiting_for(a, [load], now + dt.timedelta(minutes=2))
+    assert x["left_s"] == 60                                        # it goes down as the load goes on
+    [x] = SW.waiting_for(a, [load], now + dt.timedelta(minutes=5))
+    assert "longer than usual" in switchpage._waiting([x])
+    [x] = SW.waiting_for(a, [{"pipeline": "never_ran", "started": None}], now)
+    assert x["left_s"] is None and "nothing is known" in switchpage._waiting([x])
+    html = switchpage.lines(_waiting_doc())
+    assert "Deliveries by route" in html and "about 3 min left" in html and "about 15 s" not in html
+
+
+def test_what_a_load_usually_takes_comes_from_its_own_loads(tmp_path):
+    from pipeline_agent.runtime import metadata as M
+    a = _ws(tmp_path, "alpha")
+    assert SW.usual_load(a, "orders") is None
+    a.warehouse.parent.mkdir(parents=True, exist_ok=True)
+    for i, (sec, st) in enumerate([(10, "success"), (30, "success"), (20, "success"), (900, "failed")]):
+        M.start_run(a.warehouse, "orders", f"r{i}", contract_version=1, origin="t", table="orders")
+        M.update_run(a.warehouse, "orders", f"r{i}", status=st, started_at=f"2026-12-24T0{i}:00:00+00:00",
+                     finished_at=f"2026-12-24T0{i}:{sec // 60:02d}:{sec % 60:02d}+00:00")
+    assert SW.usual_load(a, "orders") == 20
+
+
+def test_a_switch_can_be_cancelled_while_it_waits_and_nothing_was_stopped(tmp_path, monkeypatch):
+    a, b = _ws(tmp_path, "alpha"), _ws(tmp_path, "beta")
+    SW.write({**_doc(states=["todo"] * 4), "port": _free_port(), "from_root": str(a.root), "to_root": str(b.root), "home": str(b.root)})
+    stopped = []
+    monkeypatch.setattr(SW, "loads_now", lambda ws: [{"pipeline": "orders", "started": None}])
+    monkeypatch.setattr("pipeline_agent.airflow.compose.stop", lambda *x, **k: stopped.append(x) or True)
+    monkeypatch.setattr(SW.time, "sleep", lambda s: SW.cancel() if (SW.read() or {}).get("can_cancel") else None)
+    assert SW.main() == 0
+    doc = SW.read()
+    assert doc["done"] and doc["cancelled"] and doc["home"] == str(a.root) and not doc["error"] and not stopped
+    assert "nothing was stopped" in switchpage.lines(doc) and SW.busy() is None and not SW.cancel_file().exists()
+
+
+def test_cancelling_is_refused_once_something_is_being_stopped(live):  # noqa: F811
+    _, _, port = live
+    SW.write({**_waiting_doc(), "can_cancel": False})
+    assert "being stopped already" in SW.cancel() and not SW.cancel_file().exists()
+    SW.write(_waiting_doc())
+    status, loc, _ = _req(port, "POST", "/switch/cancel", {})
+    assert status == 303 and loc.startswith("/switching") and SW.cancel_file().exists()
+    SW.cancel_file().unlink()
+
+
+def test_it_is_said_beforehand_that_opening_a_workspace_runs_its_overdue_loads(tmp_path):
+    a, b = _ws(tmp_path, "alpha"), _ws(tmp_path, "beta")
+    WL.add(a.root, a.name)
+    WL.add(b.root, b.name)
+    _, pop = K._switcher(K.Ctx(name="Alpha", workspaces=WL.listed(a.root)))
+    assert "loads that came due while it was closed" in pop
+    page = switchpage.render(_waiting_doc())
+    assert "loads that came due while it was closed" in page and 'action="/switch/cancel"' in page
+    assert 'id="cancel" hidden' in switchpage.render(_doc())
+
+
+def test_the_next_estimate_is_what_the_last_switches_took(tmp_path):
+    assert SW.usual("service", "/b") == SW.EXPECT["service"]
+    for s in (20, 40, 30):
+        SW._remember("/b", "service", s)
+    assert SW.usual("service", "/b") == 30 and SW.usual("service", "/c") == SW.EXPECT["service"]

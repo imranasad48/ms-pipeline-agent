@@ -17,6 +17,12 @@ should show is known: the check that raised the incident and the way the inciden
   sweep    every type in turn through the running workspace, watched as a person watches it
            (sweep.py).
 
+A workspace the evaluation knows nothing about (its sources are not the evaluated ones, or there is no
+evaluation at all) gets its cases from its OWN sources instead (faults.py, brief X6): which kinds of
+fault fit which source, why the others do not, and the damaged file made from the workspace's own. What
+was changed, row by row, is the case's answer key: it is written outside the workspace and the data
+root (``answer_key``), under a restricted name, and nothing but a scorer opens it.
+
 One injection at a time. Nothing here opens the answer key: the selection (`cases.json`) and the
 results table are the only evaluation outputs read, and restricted names in the data root are
 recorded by size and time only, never opened.
@@ -78,6 +84,52 @@ def cases() -> tuple[dict, dict, Path]:
     d = latest_results(kinds)
     rows = {r["type"]: r for r in csv.DictReader(open(d / "table.csv", newline=""))}
     return json.loads((d / "cases.json").read_text()), rows, d
+
+
+def evaluated(ws) -> tuple | None:
+    """``cases()`` when the evaluation's cases are about sources this workspace has, else None: then the
+    cases are made from the workspace's own sources."""
+    if S.RESULTS_DIR is None:
+        return None
+    try:
+        got = cases()
+    except (SystemExit, OSError, ValueError):
+        return None
+    known = set(_specs(ws))
+    return got if any(c.get("source_id") in known for c in got[0].values()) else None
+
+
+def own_cases(ws) -> tuple:
+    """(case per type, row per type, None) in the same shape, from the workspace's own sources."""
+    from .. import treatment as T
+    from . import faults as F
+    pol = T.load(ws.root)
+    cs, rows = {}, {}
+    for x in F.plan(ws):
+        cs[x.type], rows[x.type] = _own(x, pol)
+    return cs, rows, None
+
+
+def _own(x, pol) -> tuple:
+    from .. import treatment as T
+    if not x.applies:
+        return {"type": x.type, "mode": None, "why": x.why, "says": x.says, "own": True}, {}
+    event = not x.sees
+    c = {"type": x.type, "mode": "synthetic" if event else "detected", "source_id": x.source_id, "target": x.file, "own": True,
+         "business_date": x.day, "says": x.says, "sees": list(x.sees)}
+    if event:
+        c["synthetic"] = {"pipeline_id": x.pipeline_id, "source_id": x.source_id, "report": "a real event, reported by the demonstration"}
+    how = "your business rule tells you" if event else T.LABEL[pol.decide(x.sees[0], x.source_id).treatment]
+    return c, {"type": x.type, "case": f"{x.pipeline_id} <- {x.source_id}, {x.period}", "detected_as": " or ".join(s.rstrip(".") for s in x.sees),
+               "outcome": f"own case: {how}", "business_alerts": "1" if event else ""}
+
+
+def answer_key(ws, at: str) -> Path:
+    """Where a case's answer key is written: beside the evaluation when there is one, else in the program's
+    own folder of this computer. Never in the workspace, whose files the agents may read, nor the data root."""
+    from .. import workspaces as WL
+    home = Path(S.HOME) if S.HOME is not None else WL.home()
+    return home / "answer_keys" / ws.name / f"error_manifest_{at.replace(':', '')}.json"
 
 
 def _specs(ws) -> dict:
@@ -178,9 +230,12 @@ def _pipeline(row: dict) -> str:
 
 def list_cases() -> str:
     from .scorer import load_mapping
-    cs, rows, d = cases()
-    mapping = load_mapping()
     ws = _ws()
+    got = evaluated(ws)
+    if got is None:
+        return _list_own(ws)
+    cs, rows, d = got
+    mapping = load_mapping()
     act = _active(ws)
     out = [f"cases and outcomes of {d}", ""]
     w = max(len(t) for t in cs)
@@ -201,6 +256,24 @@ def list_cases() -> str:
     return "\n".join(out)
 
 
+def _list_own(ws) -> str:
+    cs, rows, _ = own_cases(ws)
+    fit = [t for t in cs if cs[t]["mode"]]
+    w = max(len(t) for t in cs)
+    src = max([len(cs[t]["source_id"]) for t in fit] or [6])
+    out = [f"{len(fit)} of {len(cs)} kinds of fault fit the sources of {ws.name}; each is made from the workspace's own file", ""]
+    for t in fit:
+        out.append(f"{t:<{w}}  {cs[t]['source_id']:<{src}}  {_period(cs[t], rows[t]):<14} {cs[t]['target']}")
+        out.append(f"{'':<{w}}  {cs[t]['says']}; seen by {rows[t]['detected_as'] or 'no check: a business rule'}; then: "
+                   f"{rows[t]['outcome'].split(': ', 1)[-1]}")
+    if len(fit) < len(cs):
+        out += ["", "do not apply here:"]
+        out += [f"{t:<{w}}  {cs[t]['why']}" for t in cs if t not in fit]
+    act = _active(ws)
+    return "\n".join(out + ["", f"injected now: {act['type']} (since {act['at']}); `pa evaluation demo restore` takes it out" if act
+                            else "nothing is injected now"])
+
+
 def _clock_note(ws, c: dict, row: dict) -> list:
     """What the workspace clock has to say for the case to be judged at all."""
     from .. import clock as CK
@@ -211,6 +284,8 @@ def _clock_note(ws, c: dict, row: dict) -> list:
     tol = getattr(spec, "lateness_tolerance_hours", None)
     need = dt.datetime.combine(day + dt.timedelta(days=2), dt.time(0)) + dt.timedelta(hours=float(tol or 0))
     timed = str(row.get("detected_as", "")).startswith(("freshness.", "ordering.", "stale."))
+    if c.get("own"):
+        return []                                       # made from a file that is due by the workspace's clock already
     if now >= need:
         if timed:
             return [f"  clock: this case is judged against the workspace clock ({now.isoformat(sep=' ', timespec='seconds')}"
@@ -220,7 +295,7 @@ def _clock_note(ws, c: dict, row: dict) -> list:
             f" Run:  pa clock set {need.isoformat(timespec='seconds')}"]
 
 
-def inject(t: str) -> str:
+def inject(t: str, source: str = "") -> str:
     from ..readiness import workspace_settle
     from .scorer import load_mapping
     ws = _ws()
@@ -228,16 +303,32 @@ def inject(t: str) -> str:
     if act:
         raise SystemExit(f"demo: {act['type']} was injected at {act['at']} and is not restored; "
                          "run `pa evaluation demo restore` first")
-    cs, rows, d = cases()
-    if t not in cs or not cs[t].get("mode"):
-        raise SystemExit(f"demo: no case for {t!r}; `pa evaluation demo list` shows the types")
-    c, row = cs[t], rows.get(t, {})
-    sdata, files = case_files(ws, c, load_mapping(), S.DEFAULT_SEED)
-    if not sdata.is_dir():
-        raise SystemExit(f"demo: scenario {sdata} is not built; run `pa evaluation build --types {t}`")
     root = Path(ws.data_root)
     st_dir = _state(ws)
-    shutil.rmtree(st_dir, ignore_errors=True)
+    got = None if source else evaluated(ws)
+    key = None
+    if got is None:                                     # made from the workspace's own sources
+        from .. import treatment as T
+        from . import faults as F
+        if t not in F.TYPES:
+            raise SystemExit(f"demo: no case for {t!r}; `pa evaluation demo list` shows the types")
+        shutil.rmtree(st_dir, ignore_errors=True)
+        sdata = st_dir / "made"
+        sdata.mkdir(parents=True)
+        case = F.make(ws, t, sdata, source)
+        if not case.applies:
+            shutil.rmtree(st_dir, ignore_errors=True)
+            raise SystemExit(f"demo: {t} does not apply here: {case.why}")
+        (c, row), files, d, key = _own(case, T.load(ws.root)), [case.file], "own sources", case.key
+    else:
+        cs, rows, d = got
+        if t not in cs or not cs[t].get("mode"):
+            raise SystemExit(f"demo: no case for {t!r}; `pa evaluation demo list` shows the types")
+        c, row = cs[t], rows.get(t, {})
+        sdata, files = case_files(ws, c, load_mapping(), S.DEFAULT_SEED)
+        if not sdata.is_dir():
+            raise SystemExit(f"demo: scenario {sdata} is not built; run `pa evaluation build --types {t}`")
+        shutil.rmtree(st_dir, ignore_errors=True)
     (st_dir / "originals").mkdir(parents=True)
     (st_dir / "snapshot.json").write_text(json.dumps(snapshot(ws)))
     done, lines = [], []
@@ -272,10 +363,24 @@ def inject(t: str) -> str:
         done.append(rec)
         (st_dir / "active.json").write_text(json.dumps(doc, indent=1))
     (st_dir / "active.json").write_text(json.dumps(doc, indent=1))
+    if key is not None:
+        shutil.rmtree(st_dir / "made", ignore_errors=True)
+        kf = answer_key(ws, doc["at"])
+        kf.parent.mkdir(parents=True, exist_ok=True)
+        kf.write_text(json.dumps({"workspace": ws.name, "type": t, "at": doc["at"], "source": c["source_id"], **key}, indent=1, default=str))
     settle = workspace_settle(ws)
     out = [f"injected {t} into {root}  ({len(done)} file(s) changed; originals saved in {st_dir})", *lines, "",
            "what to watch for"]
-    if c["mode"] == "synthetic":
+    if key is not None and c["mode"] == "synthetic":
+        out.append("  no check should fire: this is a real event in correct data. Your business rule raises an alert once the "
+                   "data is loaded; Home, Activity and the email say it")
+    elif key is not None:
+        out.append(f"  what it is:  {c['says']}")
+        out.append(f"  detection:   {row['detected_as']} on {c['source_id']}, period {_period(c, row)}"
+                   f" (a detection run starts about {settle:.0f} s after the file stops changing)")
+        out.append(f"  pipeline:    {_pipeline(row)}")
+        out.append(f"  then:        {row['outcome'].split(': ', 1)[-1]} (your treatment policy)")
+    elif c["mode"] == "synthetic":
         out.append("  no check should fire: this is a real event in correct data. In the evaluation a person "
                    "reports it;")
         out.append(f"  the report ended as: {row.get('outcome', '?')}")

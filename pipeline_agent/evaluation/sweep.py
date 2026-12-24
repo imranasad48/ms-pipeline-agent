@@ -325,13 +325,20 @@ class Dash:
     def incident(self, iid: str) -> dict:
         return incident_page(self.get(f"/incident/{urllib.parse.quote(iid)}"))
 
+    def check_of(self, iid: str) -> str:
+        """The check that raised a finding, as its technical page names it ("" when it names none)."""
+        page = self.get(f"/incident/{urllib.parse.quote(iid)}") if iid else ""
+        return next((c for c in _codes(page) if re.fullmatch(r"[a-z_]+\.[a-z_]+(?::.*)?", c)), "")
+
 
 # ------------------------------------------------------------------ expectations, fixed before any run
 def expectation(label: str) -> dict:
     """What an outcome label of the demo list means for what is watched."""
     label = " ".join(str(label).split())
     held = label.endswith("load held")
-    if label.startswith("asks a person"):
+    if label.startswith("own case"):                    # no evaluated outcome: seen, told as promised, and clean again
+        kind = "OWN"
+    elif label.startswith("asks a person"):
         kind = "ASK"
     elif "ready for approval" in label:
         kind = "READY"
@@ -346,7 +353,7 @@ def expectation(label: str) -> dict:
     else:
         kind = "OTHER"
     return {"label": label, "kind": kind, "held": held,
-            "agent": kind in ("READY", "AGENT") or (kind == "NO_CHANGE" and "(agent)" in label)}
+            "agent": kind in ("READY", "AGENT") or (kind == "OWN" and "work out a fix" in label) or (kind == "NO_CHANGE" and "(agent)" in label)}
 
 
 def expected_email(exp: dict, severities: list) -> str | None:
@@ -393,14 +400,27 @@ class Sweep:
         self.screenshots, self.quiet_email_wait_s, self.run_wait_s = screenshots, quiet_email_wait_s, run_wait_s
         self.dash = Dash(base_url or f"http://127.0.0.1:{ws.dashboard_port}")
         self.ledger = Ledger(ws.alerts_db)                # the alert log `pa alerts list` prints
-        self.cases, self.rows, self.results_dir = demo.cases()
+        got = demo.evaluated(ws)
+        self.own = got is None                            # the workspace's own cases (faults.py): no evaluated outcome
+        self.cases, self.rows, self.results_dir = got or demo.own_cases(ws)
         (self.out / "screenshots").mkdir(parents=True, exist_ok=True)
 
     # -- the alert log
     def emails(self, known: set) -> list:
         return [{"key": r["key"], "trigger": r["trigger"], "subject": r["subject"] or "", "sent_at": r["sent_at"],
-                 "backend": r["backend"], "outcome": r["outcome"]}
+                 "backend": r["backend"], "outcome": r["outcome"], "group": r["group_id"] or ""}
                 for r in self.ledger.rows() if r["key"] not in known]
+
+    def about(self, e: dict, source: str, period: str = "") -> bool:
+        """Is this email about a finding of this source (and period)? Its subject is a plain sentence with
+        no internal name, so what it is about is what its findings are about."""
+        import sqlite3
+        con = sqlite3.connect(f"file:{self.ws.incidents_db}?mode=ro", uri=True, timeout=10)
+        try:
+            of = con.execute("SELECT source_id, period FROM incidents WHERE group_id=?", (e["group"],)).fetchall()
+        finally:
+            con.close()
+        return any(s == source and (not period or p == period) for s, p in of)
 
     def email_keys(self) -> set:
         return {r["key"] for r in self.ledger.rows(include_seeded=True)}
@@ -410,8 +430,8 @@ class Sweep:
         c, row = self.cases[t], self.rows.get(t, {})
         pid = demo._pipeline(row) or (c.get("synthetic") or {}).get("pipeline_id", "")
         sev = []
-        plan = self.results_dir / "cases" / t / "plan.json"          # the evaluated case's own findings
-        if plan.is_file():
+        plan = self.results_dir / "cases" / t / "plan.json" if self.results_dir else None      # the evaluated case's own findings
+        if plan and plan.is_file():
             doc = json.loads(plan.read_text())
             ids = set(doc.get("incident_ids") or [])
             sev = sorted({i["severity"] for i in doc.get("all_incidents") or [] if i["incident_id"] in ids})
@@ -849,7 +869,11 @@ class Sweep:
                 self.log(f"    load: {rec['load']['state']}")
                 shot = {"/": "/", "/incidents": "/incidents", "/handled": "/handled?show=all"}.get(last["page"], "/incidents")
                 rec["screenshot"] = self.screenshot(shot, name)
-                self._emails(tg, exp, base, rec, expected_email(exp, tg["severities"]))
+                rec["checks"] = sorted({str(r.get("check") or "") for r in last["rows"]} | {self.dash.check_of(x["incident"]) for x in last["feed"]} - {""})
+                if exp["kind"] == "OWN":                      # the email its own outcome promises
+                    self._emails(tg, exp, base, rec, expected_email(expectation(rec["observed"]), sorted({r["severity"] for r in last["rows"]})))
+                else:
+                    self._emails(tg, exp, base, rec, expected_email(exp, tg["severities"]))
                 if last.get("ask") and {"load_column", "ignore_column"} <= set(last["ask"]["actions"]):
                     self._load_it(tg, base, rec, last["ask"]["incident"], name)
             else:
@@ -919,7 +943,7 @@ class Sweep:
 
     def _emails(self, tg: dict, exp: dict, base: dict, rec: dict, want: str | None) -> None:
         def about(e):
-            return tg["source"] in e["subject"] and tg["period"] in e["subject"]
+            return self.about(e, tg["source"], tg["period"])
 
         def arrived():
             got = [e for e in self.emails(base["emails"]) if e["trigger"] == want and about(e) and e["outcome"] != "pending"]
@@ -960,10 +984,10 @@ class Sweep:
                            screenshot=self.screenshot("/", name + "_load_it"))
 
                 def mail():
-                    return [e for e in self.emails(known) if e["trigger"] == STAGED and tg["source"] in e["subject"]
+                    return [e for e in self.emails(known) if e["trigger"] == STAGED and self.about(e, tg["source"])
                             and e["outcome"] != "pending"] or None
                 self.wait_for(mail, self.email_wait_s, "the FIX STAGED email of the load-it proposal")
-                staged = [e for e in self.emails(known) if tg["source"] in e["subject"] and tg["period"] in e["subject"]
+                staged = [e for e in self.emails(known) if self.about(e, tg["source"], tg["period"])
                           and e["trigger"] in (STAGED, HUMAN, BROKE)]
                 doc["email_seen"] = [f"{e['trigger']} ({e['outcome']})" for e in staged]
                 doc["email_ok"] = [e["trigger"] for e in staged] == [STAGED] and staged[0]["outcome"] == "sent"
@@ -1085,7 +1109,13 @@ class Sweep:
 
     def _judge(self, tg: dict, exp: dict, rec: dict) -> None:
         why = rec["why_failed"]
-        if rec["observed"] != exp["label"]:
+        if exp["kind"] == "OWN":
+            sees = self.cases[rec["type"]].get("sees") or []
+            if rec.get("outcome_s") is None:
+                why.append(f"no outcome: {rec['observed']}")
+            elif sees and not any(c.startswith(tuple(sees)) for c in rec.get("checks") or []):
+                why.append(f"expected a finding of {' or '.join(sees)}, saw {', '.join(rec.get('checks') or []) or 'none'}")
+        elif rec["observed"] != exp["label"]:
             why.append(f"outcome: expected “{exp['label']}”, saw “{rec['observed']}”")
         if not (rec.get("page") and rec.get("text")):
             why.append("not visible to a person on a page with a plain-language text")
@@ -1234,7 +1264,7 @@ def run(types: str = "all", out: Path | None = None, max_agent_runs: int | None 
     ws = W.resolve()
     if service_state(ws) is None:
         raise SystemExit("sweep: the workspace is not running; start it with `pa up --detach`")
-    out = Path(out) if out else S.require("RESULTS_DIR") / "live_sweep"
+    out = Path(out) if out else (S.RESULTS_DIR / "live_sweep" if S.RESULTS_DIR else Path(ws.state) / "live_sweep")
     sw = Sweep(ws, out, log=log, max_agent_runs=max_agent_runs, reason=reason)
     order = [t for t in sw.cases if sw.cases[t].get("mode")]
     chosen = order if types in ("", "all") else [t.strip() for t in types.split(",") if t.strip()]

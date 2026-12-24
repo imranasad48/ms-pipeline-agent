@@ -301,7 +301,7 @@ def test_dashboard_card_shows_redefined_checks_first_and_approve_needs_each_name
             assert status == 303 and "err=1" in loc and "second confirmation" in loc and "minutes_not_negative" in loc
             assert list_proposals(s)[0]["status"] == V.READY
         status, loc = _post(port, "/approve", {**base, "confirm_check": ["minutes_not_negative"]})
-        assert status == 303 and "err=1" not in loc and loc.startswith("/?msg=Applied")
+        assert status == 303 and "err=1" not in loc and loc.startswith("/?msg=Approved. The change to Trips is installed")
         assert list_proposals(s)[0]["status"] == "APPLIED"
     finally:
         srv.shutdown()

@@ -127,8 +127,10 @@ def plan_file(case) -> Path:
     return path
 
 
-def triage(settings, case, baseline: dict, run_pipeline) -> dict:
-    """The triage record of one case (written to the case and to the triage folder)."""
+def triage(settings, case, baseline: dict, run_pipeline, same_so_far=None) -> dict:
+    """The triage record of one case (written to the case and to the triage folder). ``same_so_far``: called
+    when the trial slice is the same and only the whole table is left to compare (a load started ahead that is
+    then unlikely to be needed is ended there, not left running beside the two loads of the whole table)."""
     incs = case.targets or [case.incident]
     rec = {"outcome": "not_triaged", "incident_ids": [i["incident_id"] for i in incs],
            "findings": [{"incident_id": i["incident_id"], "check_id": i["check_id"], "rule": rule_of(i),
@@ -154,6 +156,8 @@ def triage(settings, case, baseline: dict, run_pipeline) -> dict:
                               "the damage reaches the table"}
     if settings.data_root is None or not Path(settings.data_root).is_dir():
         return {**rec, "why": "the whole table could not be compared: there is no data root"}
+    if same_so_far is not None:
+        same_so_far()
     whole = whole_table(settings, case, plan_path, table, ignore, run_pipeline)
     rec["whole_table"] = whole
     if not whole["ok"]:

@@ -77,7 +77,7 @@ def test_approve_applies_and_starts_verification_of_the_incident(live):
     live_pipeline = toy.repo / "dags/toy/pipeline.py"
     before = live_pipeline.read_text()
     status, loc, _ = _req(port, "POST", "/approve", {"proposal_id": pid, "confirm": "apply"})
-    assert status == 303 and loc.startswith("/?msg=Applied")
+    assert status == 303 and loc.startswith("/?msg=Approved. The change to Toy is installed")
     assert live_pipeline.read_text() != before                       # the patch landed
     assert {p["proposal_id"]: p["status"] for p in list_proposals(toy.settings)}[pid] == "APPLIED"
     assert _inc_status(toy, "inc_aaaa1111") == "applied"             # not resolved: verified first

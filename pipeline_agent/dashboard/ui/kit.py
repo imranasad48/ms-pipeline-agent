@@ -223,7 +223,8 @@ def _switcher(ctx: Ctx) -> str:
            f'<a class="it" href="/workspaces/add" style="color:inherit;text-decoration:none">{icon("plus")}'
            '<div style="font-weight:550">Add workspace</div></a>'
            '<div class="faint" style="font-size:12px;padding:4px 10px 8px">One workspace runs at a time on this computer. '
-           'Switching takes about a minute.</div></div>')
+           'Switching takes about a minute, longer when a load is running. Opening a workspace also runs the loads that came due '
+           'while it was closed.</div></div>')
     button = (f'<button class="ws" type="button" data-switch aria-haspopup="menu" title="{e(ctx.name)}: {e(sub)}"><span class="av">{e(initials(ctx.name))}</span>'
               f'<span><div class="nm">{e(ctx.name)}</div><div class="sub">{e(sub)}</div></span>{icon("updown")}</button>')
     return button, pop

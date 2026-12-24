@@ -707,7 +707,8 @@ class Service:
         write_snapshot(dags, self.ws.airflow_snapshot)
         self.poller.update(last_ok_at=dt.datetime.now().isoformat(timespec="seconds"), error="",
                            dags={d: {"paused": bool(i.get("paused")), "active": bool(i.get("active", True)),
-                                     "last_run_state": i.get("last_run_state"), "last_run_id": i.get("last_run_id")}
+                                     "last_run_state": i.get("last_run_state"), "last_run_id": i.get("last_run_id"),
+                                     "last_run_start": i.get("last_run_start")}
                                  for d, i in sorted(dags.items())})
         cfg = C.load_config(workspace=self.ws)
         ctx = context_for(self.ws, cfg)

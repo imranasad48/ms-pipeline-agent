@@ -323,7 +323,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._gen_post(form)
             if self.path == "/health/query":
                 return self._query(form)
-            if self.path in ("/switch", "/workspaces/add"):
+            if self.path in ("/switch", "/switch/cancel", "/workspaces/add"):
                 return self._switch_post(form)
             if self.path in ("/assistant/ask", "/assistant/confirm"):
                 return self._asst_post(form)
@@ -475,6 +475,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
             def refuse(msg):
                 return self._send(303, b"", headers=[("Location", back), ("Set-Cookie", FL.put(msg, True))])
+            if self.path == "/switch/cancel":
+                why = SW.cancel()
+                return self._send(303, b"", headers=[("Location", "/switching"), *([("Set-Cookie", FL.put(why, True))] if why else [])])
             if service is None or paths.root is None:
                 return refuse("Switching needs the running service (pa up). From a terminal: pa down here, "
                               "then pa up --detach in the other workspace's folder.")

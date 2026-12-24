@@ -66,6 +66,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("demo", help="put one evaluated case into the current workspace's data root, and take it out")
     p.add_argument("action", choices=["list", "inject", "restore", "sweep"])
     p.add_argument("type", nargs="?", help="the failure type to inject")
+    p.add_argument("--source", default="", help="inject: make the fault in this source (a workspace's own cases)")
     p.add_argument("--types", default="all", help="sweep: comma list of types (default: every type of the demo list)")
     p.add_argument("--out", type=Path, default=None, help="sweep: results here (default: results/live_sweep)")
     p.add_argument("--reason", default=None, help="sweep: the reason recorded with every rejection (default: live sweep)")
@@ -81,7 +82,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.home or S.HOME is None:
         S.configure(a.home)
-    S.require("HOME")
+    if a.cmd != "demo":                                 # the demonstration also works where nothing was evaluated
+        S.require("HOME")
 
     if a.cmd == "build":
         from .builder import build_scenario
@@ -118,7 +120,7 @@ def main(argv=None) -> int:
             print(sweep.run(a.type or a.types, a.out, a.max_agent_runs, reason=a.reason))
             return 0
         print({"list": demo.list_cases, "restore": demo.restore}[a.action]() if a.action != "inject"
-              else demo.inject(a.type))
+              else demo.inject(a.type, a.source))
     elif a.cmd == "business":
         from .business_arm import run
         from .scorer import load_mapping

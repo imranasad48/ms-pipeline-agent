@@ -24,6 +24,28 @@ def _secs(a, b=None) -> float | None:
         return None
 
 
+def _took(s: float) -> str:
+    """Seconds as a person says them: "40 s", "3 min", "1 h 5 min"."""
+    s = max(0, round(s))
+    if s < 90:
+        return f"{s} s"
+    m = round(s / 60)
+    return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min"
+
+
+def _waiting(items: list) -> str:
+    """Each load the switch waits for: what it is, how long it has run, what is left as far as is known."""
+    out = []
+    for x in items or []:
+        left = x.get("left_s")
+        said = ("nothing is known of how long it takes" if left is None else
+                f"about {_took(left)} left" if left >= 5 else f"longer than usual (usually {_took(x['usual_s'])})" if left < -15 else "nearly done")
+        run = f"loading for {_took(x['for_s'])}, " if x.get("for_s") is not None else "about to start, "
+        out.append(f'<div class="ln" data-load style="padding-left:28px"><span>{e(x["name"])}</span>'
+                   f'<span class="faint" style="margin-left:auto">{e(run + said)}</span></div>')
+    return "".join(out)
+
+
 def lines(doc: dict) -> str:
     from ...switcher import EXPECT
     out = []
@@ -35,9 +57,13 @@ def lines(doc: dict) -> str:
                        + (f'<span class="faint" style="margin-left:auto">{took:.0f} s</span>' if took is not None and st == "done" else "")
                        + "</div>")
         elif st == "run":
-            exp = EXPECT.get(s["key"])
+            exp = round(s.get("usual_s") or EXPECT.get(s["key"]) or 0)
+            so_far = _secs(s.get("started")) or 0
+            if s.get("waiting"):                                # what it is really waiting for, each load with its own estimate
+                out.append(f'<div class="ln"><span class="spin"></span>{e(s["label"])}</div>' + _waiting(s["waiting"]))
+                continue
             out.append(f'<div class="ln"><span class="spin"></span>{e(s["label"])}'
-                       + (f'<span class="faint" style="margin-left:auto">about {exp} s</span>' if exp and exp >= 10 else "")
+                       + (f'<span class="faint" style="margin-left:auto">{_took(so_far)} so far, usually about {exp} s</span>' if exp and exp >= 10 else "")
                        + "</div>")
         elif st == "fail":
             out.append(f'<div class="ln" style="color:var(--bad)"><span class="dot bad"></span>{e(s["label"])}: did not work</div>')
@@ -49,10 +75,17 @@ def lines(doc: dict) -> str:
 def pct(doc: dict) -> int:
     from ...switcher import EXPECT
     steps = doc.get("steps") or []
-    total = sum(EXPECT.get(s["key"], 10) for s in steps) or 1
+
+    def usual(s):
+        """What a step takes: stopping also waits for the loads that run, as long as they are expected to."""
+        base = s.get("usual_s") or EXPECT.get(s["key"], 10)
+        if not s.get("waiting"):
+            return base
+        return base + (_secs(s.get("started")) or 0) + max([max(0.0, x.get("left_s") or 30.0) for x in s["waiting"]])
+    total = sum(usual(s) for s in steps) or 1
     got = 0.0
     for s in steps:
-        exp = EXPECT.get(s["key"], 10)
+        exp = usual(s)
         if s.get("state") in ("done", "skip", "fail"):
             got += exp
         elif s.get("state") == "run":
@@ -64,7 +97,8 @@ def status(doc: dict | None, served_by: str, workspace: str = "") -> dict:
     """What the page asks for: who answers, the steps as html, how far, and where Home is."""
     doc = doc or {}
     return {"served_by": served_by, "workspace": workspace, "done": bool(doc.get("done")), "error": doc.get("error") or "",
-            "home": doc.get("home") or "", "html": lines(doc), "pct": pct(doc), "reverted": bool(doc.get("reverted"))}
+            "home": doc.get("home") or "", "html": lines(doc), "pct": pct(doc), "reverted": bool(doc.get("reverted")),
+            "can_cancel": bool(doc.get("can_cancel")) and not doc.get("done"), "cancelled": bool(doc.get("cancelled"))}
 
 
 JS = """<script>
@@ -72,9 +106,10 @@ JS = """<script>
 var box=document.getElementById('steps'),bar=document.getElementById('bar'),err=document.getElementById('err');
 function tick(){fetch('/switch/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(s){
   box.innerHTML=s.html;bar.style.width=s.pct+'%';
+  document.getElementById('cancel').hidden=!s.can_cancel;
   if(s.error){err.hidden=false;err.querySelector('span').textContent=s.error}
   if(s.done&&s.served_by==='service'&&s.workspace===s.home){
-    if(!s.error){location.href='/';return}
+    if(!s.error&&!s.cancelled){location.href='/';return}
     document.getElementById('home').hidden=false;return}
   setTimeout(tick,1500)}).catch(function(){setTimeout(tick,1500)})}
 setTimeout(tick,800);
@@ -93,10 +128,15 @@ def render(doc: dict) -> str:
             '<span class="word">dat<b>A</b>utonomic</span></div>'
             f'<div><h1 style="font-size:26px;font-weight:650;letter-spacing:-.03em">{e(title)}</h1>'
             '<p class="muted" style="margin-top:6px">One workspace runs at a time on this computer. '
-            'This takes about a minute.</p></div>'
+            'This takes about a minute, and longer when a load is running: it is let finish first.</p></div>'
             f'<div class="card"><div class="bd" id="steps" style="display:flex;flex-direction:column;gap:14px">{lines(doc)}</div>'
             f'<div class="ft"><div class="meter" style="flex:1"><i id="bar" style="width:{pct(doc)}%"></i></div></div></div>'
             '<div class="note bad" id="err" hidden><b>It did not work.</b> <span></span></div>'
             '<p id="home" hidden><a class="btn primary" href="/">Open Home</a></p>'
+            f'<form method="post" action="/switch/cancel" id="cancel"{"" if doc.get("can_cancel") and not doc.get("done") else " hidden"}>'
+            '<button class="btn" type="submit">Cancel the switch</button> '
+            f'<span class="faint" style="font-size:12.5px">Nothing has been stopped yet; {e(frm)} goes on.</span></form>'
+            f'<p class="faint" style="font-size:12.5px">Opening {e(to)} also runs the loads that came due while it was closed. '
+            'Switching back waits until they are done.</p>'
             f'<p class="faint" style="font-size:12.5px">You can leave this page open. {e(frm)} keeps its data and its history; '
             'it is only stopped.</p></div></div>' + JS + "</body></html>")

@@ -363,3 +363,21 @@ def test_a_table_other_than_the_cases_own_that_changed_is_not_clean(live):
         assert sw.tables_changed(base) == ["trips"] and reads == ["trips"]
     finally:
         kind.fetch, kind.info = fetch, info
+
+
+def test_the_sweep_runs_on_the_workspaces_own_cases_when_no_evaluation_is_about_it(live, monkeypatch, tmp_path):
+    """Brief X6, stage 6: no evaluated outcome is known, so a case passes when the check that should see the
+    fault did, the outcome was final, its email was the promised one, and the workspace is as before."""
+    s, sw, _ = live
+    monkeypatch.setattr(demo, "evaluated", lambda ws: None)
+    own = SW.Sweep(s.ws, tmp_path / "own", log=lambda *_: None, poll_s=0.2, visible_timeout_s=30, outcome_timeout_s=60,
+                   agent_timeout_s=60, clean_timeout_s=60, email_wait_s=10, quiet_email_wait_s=1, run_wait_s=1,
+                   base_url=f"http://127.0.0.1:{s.svc.port}", screenshots=False)
+    before = demo.snapshot(s.ws)
+    rec = own.run_case("timing_missing_file", 1)
+    assert own.own and rec["checks"] == ["freshness.missing_file"], rec
+    assert rec["pass"] and rec["why_failed"] == [], rec
+    assert rec["restore"]["verified"] and rec["restore"]["clean"] and demo.snapshot(s.ws) == before
+    monkeypatch.setitem(own.cases["timing_missing_file"], "sees", ["schema.renamed"])      # another check than promised
+    rec = own.run_case("timing_missing_file", 2)
+    assert not rec["pass"] and "expected a finding of schema.renamed" in rec["why_failed"][0]

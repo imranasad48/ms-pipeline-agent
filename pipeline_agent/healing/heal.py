@@ -638,7 +638,8 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         if reported or not case.runtime:
             return False
         with TL.span("heal: triage") as note:
-            triaged["rec"] = T.triage(settings, case, {"pipeline": res["results"]}, ahead.run)
+            triaged["rec"] = T.triage(settings, case, {"pipeline": res["results"]}, ahead.run,
+                                       same_so_far=lambda: ahead.drop("control"))
             note["outcome"] = triaged["rec"]["outcome"]
         ahead.drop("counterfactual")                # not asked for (the unpatched run did not pass): ended
         return (triaged["rec"]["outcome"] == "no_change" and not instructed) or not agent

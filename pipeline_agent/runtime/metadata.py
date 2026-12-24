@@ -299,6 +299,21 @@ def latest_run(db: Path, pid: str) -> dict | None:
     return run_of(db, pid, None)
 
 
+def run_times(db: Path, pid: str, limit: int = 10) -> list:
+    """How long the last loads of a pipeline that succeeded took, in seconds, newest first."""
+    st = storage(db)
+    if not st.exists():
+        return []
+
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_pa_runs'").fetchone():
+            return []
+        return con.execute("SELECT started_at, finished_at FROM _pa_runs WHERE pipeline_id=? AND status='success' AND finished_at IS NOT NULL "
+                           "ORDER BY started_at DESC, rowid DESC LIMIT ?", (pid, int(limit))).fetchall()
+    t = dt.datetime.fromisoformat
+    return [(t(b) - t(a)).total_seconds() for a, b in st.read(q, timeout_s=10)]
+
+
 def run_of(db: Path, pid: str, run_id: str | None) -> dict | None:
     """One run of a pipeline (the latest when ``run_id`` is None) with its sources, files and checks."""
     st = storage(db)

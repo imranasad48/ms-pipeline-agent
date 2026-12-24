@@ -422,7 +422,7 @@ def test_the_incidents_page_offers_each_decision_and_the_dashboard_carries_it_ou
     assert "Report an incident no check raised" in html and 'action="/report-incident"' in html
     assert ">contained, pending confirmation<" in route(paths, "/health/quality")[1]     # its own outcome
     assert "Refused" in post("/incident-action", action="release", incident_id=inc["incident_id"])   # no statement
-    assert "the rows stay set aside" in post("/incident-action", action="confirm", incident_id=inc["incident_id"],
+    assert "The rows stay out of the table and this is closed" in post("/incident-action", action="confirm", incident_id=inc["incident_id"],
                                              note="till misconfigured")
     done = s.store.incident(inc["incident_id"])
     assert (done["status"], done["resolution"]) == ("resolved", "contained_confirmed") and "via dashboard" in done["reason"]
