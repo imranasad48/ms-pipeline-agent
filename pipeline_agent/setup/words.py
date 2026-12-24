@@ -51,6 +51,13 @@ def context(ws, profile: bool = True) -> dict:
     return ctx
 
 
+def unnamed(ws) -> list:
+    """The sources and tables of the workspace's contracts that have no friendly name yet."""
+    have = N.load(ws.contracts).doc()
+    return [ident for section in ("sources", "tables") for ident in N.declared(ws.contracts)[section]
+            if not ((have.get(section) or {}).get(ident) or {}).get("name")]
+
+
 def propose(ws, argv: list | None = None, profile: bool = True) -> dict:
     """{"ok", "doc" (a names document that is valid for the workspace), "dropped", "missing" (what
     has no name yet), "error", "dir", "seconds"}."""

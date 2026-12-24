@@ -847,6 +847,9 @@ def cmd_names(a) -> int:
         if not a.out:
             print("give where to write the proposal: pa names propose --out <names.yaml>")
             return 2
+        if a.missing and not SW.unnamed(ws):
+            print("every source and table has a name already; nothing to propose, and no session was started")
+            return 0
         print("the setup agent is reading the contracts and the sources (one session, a few minutes) ...", flush=True)
         res = SW.propose(ws)
         print(f"session: {res['dir']}  ({res['seconds']:.0f} s)")

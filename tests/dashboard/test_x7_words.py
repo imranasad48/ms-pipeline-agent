@@ -3,6 +3,7 @@ place, the date and the measure, and one table has one name on every page."""
 from __future__ import annotations
 
 import datetime as dt
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -147,3 +148,32 @@ def test_a_single_number_too_long_for_its_panel_is_said_short_there():
     assert (col["selector"], col["type"]) == ("short", "string") and p["options"]["reduceOptions"]["fields"] == "/.*/"
     small = GF._panel({"id": "d"}, {**ch, "checks": {"first_rows": [[3758]], "rows": 1}}, {}, 1, {"x": 0, "y": 0, "w": 8, "h": 4})
     assert small["targets"][0]["columns"][0]["selector"] == "value"
+
+
+def test_no_session_is_started_when_everything_has_a_name(tmp_path, capsys, monkeypatch):
+    """Seen on Hand test: `pa names propose --missing` ran an agent although nothing was missing."""
+    from pipeline_agent import cli
+    from pipeline_agent.setup import words as SWO
+    (tmp_path / "d").mkdir()
+    ws = W.init(tmp_path / "w", tmp_path / "d", name="w", git=False)
+    (ws.contracts / "one.yaml").write_text("pipeline_id: one\ndestination: {table: count_check}\n")
+    (ws.contracts / "shared").mkdir(exist_ok=True)
+    monkeypatch.setattr(SWO, "propose", lambda *a, **k: pytest.fail("a session was started"))
+    monkeypatch.chdir(ws.root)
+    N.path(ws.contracts).write_text("tables: {}\n")
+    assert SWO.unnamed(ws) == ["count_check"]
+    N.path(ws.contracts).write_text("tables:\n  count_check: {name: Weekly count check}\n")
+    assert SWO.unnamed(ws) == []
+    assert cli.main(["names", "propose", "--missing", "--out", str(tmp_path / "n.yaml")]) == 0
+    assert "nothing to propose" in capsys.readouterr().out
+
+
+def test_a_changed_type_is_said_without_the_storage_s_words():
+    """Seen on Hand test's review page: “int64” becomes “string”; system qty in ranges: removed."""
+    from pipeline_agent.dashboard.ui import change as CH
+    from pipeline_agent.dashboard.ui import words as WO
+    got = CH.differences({"expected_schema": {"system_qty": "int64", "day": "date"}, "ranges": {"system_qty": {"min": 0}}},
+                         {"expected_schema": {"system_qty": "string", "day": "date"}, "ranges": {}})
+    assert got == ["“System qty” is expected as text, not as a whole number", "the usual range of “System qty” is no longer checked"]
+    assert WO.scrub("so the int64 declaration read every value as empty") == "so the whole-number declaration read every value as empty"
+    assert any(re.search(p, "an int64") for p in WO.INTERNAL_PATTERNS)

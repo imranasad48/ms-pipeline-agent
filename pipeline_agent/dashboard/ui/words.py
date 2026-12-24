@@ -188,6 +188,7 @@ INTERNAL_PATTERNS = (
     r"\{\s*&quot;\w+&quot;\s*:|\{\s*\"\w+\"\s*:",                 # raw JSON
     # an exception's name, and words of the system's own making (brief X7, 4.1)
     r"\b[A-Z][A-Za-z]*(?:Error|Exception)\b", r"\b[Tt]riage\b|\bunpatched\b|\bheal job\b|\bapprovable\b|\bcounterfactual\b|\(columns: ",
+    r"\b(?:int64|int32|bigint|float64|varchar|datetime64)\b",
     r"\bquotaExceeded\b|\brateLimitExceeded\b|\baccessDenied\b|\bForbidden: 40\d\b|\bErrno\b|Traceback",
     r"https?://(?!localhost\b|127\.0\.0\.1\b)[\w.-]+\.\w+/\S*",  # a link out of this dashboard (an error's help page)
 )
@@ -203,6 +204,14 @@ def period_word(period) -> str:
     except ValueError:
         return str(period)
     return f"{d.day} {d:%B %Y}" + (f", {m[4]}:00" if m[4] else "")
+
+
+# a storage type, as a person says it (an everyday page never shows "int64")
+TYPES = {"int64": "a whole number", "int32": "a whole number", "integer": "a whole number", "bigint": "a whole number",
+         "float64": "a number", "float": "a number", "double": "a number", "numeric": "a number", "string": "text",
+         "varchar": "text", "date": "a date", "timestamp": "a date and time", "datetime": "a date and time",
+         "bool": "yes or no", "boolean": "yes or no"}
+_CODED = r"\b(?:int64|int32|bigint|float64|varchar|datetime64)\b"    # the ones that are never a word of the language
 
 
 def scrub(text) -> str:
@@ -223,5 +232,6 @@ def scrub(text) -> str:
     s = re.sub(r"\b((?:freshness|schema|nulls|value_range|referential|duplicates|hygiene|series|ordering|stale|"
                r"run_health|warehouse|person)\.[a-z_]+)\b", lambda m: P.name(m.group(1)).lower(), s)
     s = re.sub(r"(?<![\w.])/(?:Users|home|private|tmp|var)/[\w./-]*?([\w.-]+)(?=[\s\"'`),;:]|$)", r"\1", s)
+    s = re.sub(_CODED, lambda m: re.sub("^an? ", "", TYPES.get(m.group(0), "date and time")).replace(" ", "-", 1), s)
     s = s.replace("${DATA_ROOT}/", "").replace("${DATA_ROOT}", "")
     return re.sub(r"[ \t]{2,}", " ", s).replace(" .", ".").replace(" ,", ",").strip()

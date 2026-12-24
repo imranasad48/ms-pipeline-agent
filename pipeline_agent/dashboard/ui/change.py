@@ -146,6 +146,20 @@ SETTING = {"min": "the lowest allowed value", "max": "the highest allowed value"
            "optional_columns": "the columns that may be absent"}
 
 
+def _type(v) -> str:
+    """A declared type, as a person says it."""
+    return W.TYPES.get(str(v).strip().lower(), "")
+
+
+def _of_column(path: str, col: str, x, y) -> str:
+    """A column's declared type or usual range that changed, in a sentence; "" when it is something else."""
+    if path == SETTING["expected_schema"] and _type(x) and _type(y):
+        return f"“{W.name(col)}” is expected as {_type(y)}, not as {_type(x)}"
+    if path == "ranges" and y is None:
+        return f"the usual range of “{W.name(col)}” is no longer checked"
+    return ""
+
+
 def differences(before: dict | None, after: dict | None, path: str = "") -> list:
     """What differs between two definitions, as short sentences."""
     out = []
@@ -160,6 +174,10 @@ def differences(before: dict | None, after: dict | None, path: str = "") -> list
                        if o not in ((x or {}).get(col) or [] if isinstance(x, dict) else [])]
                 if new:
                     out.append(f"{_value(new)} is accepted as another name for “{col}”")
+            continue
+        said = _of_column(path, k, x, y)
+        if said:
+            out.append(said)
             continue
         inner = k in ("params", "parameters")          # a check's settings: said by their own names
         word = SETTING.get(k) or W.name(k).lower()
