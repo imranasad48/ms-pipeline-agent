@@ -264,7 +264,9 @@ def _post(port, path, body):
     r = c.getresponse()
     r.read()
     c.close()
-    return r.status, urllib.parse.unquote_plus(r.getheader("Location") or "")
+    from pipeline_agent.dashboard.flash import cookie_of
+    from tests.web import told
+    return r.status, told(r.getheader("Location") or "", cookie_of(r.headers))
 
 
 def test_dashboard_card_shows_redefined_checks_first_and_approve_needs_each_named(tmp_path):

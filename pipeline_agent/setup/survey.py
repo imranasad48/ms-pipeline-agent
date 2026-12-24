@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 from ..contracts import periods as P
 from ..profiling import profile as PR
 from ..profiling.catalog import SQLITE_EXT, build_catalog
@@ -82,8 +84,12 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> 
     """{"sources": [catalog entry + words], "unreadable": [{"what", "files", "why"}], "covered": [...]}.
     A source is one the system can read and schedule; everything else under the folder is listed in
     ``unreadable`` with the reason. ``covered``: sources a pipeline of the workspace reads already."""
+    from ..contracts import kinds as K
     root = Path(data_root)
     catalog = build_catalog(root, Path(contracts_dir), restricted)
+    lands = {p.stem for p in Path(contracts_dir).glob("*.yaml")
+             if "landing:" in p.read_text() and K.is_landing(yaml.safe_load(p.read_text()))} \
+        if Path(contracts_dir).is_dir() else set()       # landed is not "a table is built from it"
     if only:
         catalog = [c for c in catalog if (c.get("file") or "") == only]
     sources, unreadable, covered = [], [], []
@@ -113,7 +119,7 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> 
         entry = {"key": c["key"], "id": c["suggest"], "kind": c["kind"], "format": fmt,
                  "format_words": FORMAT_WORDS[fmt], "files": c.get("count") or 1,
                  "cadence": c.get("cadence_hint") or "static", "date_range": c.get("date_range"),
-                 "covered_by": list(c.get("covered_by") or [])}
+                 "covered_by": [p for p in c.get("covered_by") or [] if p not in lands]}
         (covered if entry["covered_by"] else sources).append(entry)
     if len(sources) > MAX_SOURCES:
         extra = sources[MAX_SOURCES:]

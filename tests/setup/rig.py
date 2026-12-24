@@ -4,7 +4,9 @@ to loaded tables, on local storage, with no network."""
 from __future__ import annotations
 
 import datetime as dt
+import html
 import json
+import re
 import shutil
 import sys
 import threading
@@ -127,12 +129,16 @@ class Fresh:
     def post(self, url: str, /, **fields) -> str:
         """Send a form as the page does; follow the redirect; the page that is then shown."""
         data = urllib.parse.urlencode(fields, doseq=True).encode()
-        with urllib.request.urlopen(urllib.request.Request(self.base + url, data=data), timeout=600) as r:
-            self.last_url = r.geturl()
-            return r.read().decode()
+        jar = urllib.request.HTTPCookieProcessor()
+        with urllib.request.build_opener(jar).open(urllib.request.Request(self.base + url, data=data), timeout=600) as r:
+            assert "msg=" not in r.geturl()
+            self.last_page = r.read().decode()
+            return self.last_page
 
     def flash(self) -> str:
-        return urllib.parse.parse_qs(urllib.parse.urlparse(self.last_url).query).get("msg", [""])[0]
+        """What the page says the button did."""
+        m = re.search(r'id="flash">(.*?)</div>', self.last_page, re.S)
+        return html.unescape(re.sub(r"<[^>]+>", "", m.group(1))) if m else ""
 
     # ------------------------------------------------------------ the conversation, step by step
     def doc(self) -> dict:
@@ -157,7 +163,7 @@ class Fresh:
     def build(self, **fields) -> dict:
         """Press "Build my pipelines" and let the service's worker run the jobs to their end."""
         form = {"decisions": "1", "late": "1h", "twice": "propose", "new_column": "ask", "told_at_once": "1",
-                "told_summary": "1", "summary_time": "08:00", "alert_long_ride": "1", **fields}
+                "told_summary": "1", "summary_time": "08:00", "alerts_shown": "1", "alert_long_ride": "1", **fields}
         form = {k: v for k, v in form.items() if v is not None}
         self.flow.background = True
         self.post("/setup/build", **form)

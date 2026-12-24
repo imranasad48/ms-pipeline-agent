@@ -266,13 +266,14 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
         p = id_problem(cfg, pid)
         if p:
             errors.append(p)
+    landing = str((form.get("landing") or [""])[0] or "")         # written by fixed rules (setup/landing.py)
     raw = [s for s in (form.get("source") or []) if s]
     if not raw and kind == "replace" and pid:
         raw = [k for k, s in catalog.items() if pid in s["covered_by"]]
     sources = list(dict.fromkeys(raw))
     if not sources:
         errors.append("Select at least one source.")
-    elif len(sources) > MAX_SOURCES:
+    elif len(sources) > MAX_SOURCES and not landing:
         errors.append(f"Select at most {MAX_SOURCES} sources.")
     unknown = [s for s in sources if s not in catalog]
     if unknown:
@@ -321,7 +322,7 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
     elif pipeline_kind == "dbt" and not errors:
         errors += dbt_problems(cfg)
     return {"kind": kind, "sources": sources, "pipeline_id": pid, "prompt": prompt,
-            "pipeline_kind": pipeline_kind, "convert": convert, "reuse": reuse or None, "back": back,
+            "pipeline_kind": pipeline_kind, "convert": convert, "reuse": reuse or None, "back": back, "landing": landing or None,
             "covered": sorted({x for s in picked for x in s["covered_by"]} - {pid}),
             "previous_source_ids": prev.get("source_ids") or [], "previous_table": prev.get("table"),
             "source_info": picked}, errors
@@ -576,6 +577,7 @@ class JobManager:
             req, errors = validate_request(self.cfg, form, kind)
             if errors:
                 raise Refused(errors)
+            from ..setup.landing import argv as landing_argv
             job_id = self._new_id()
             d = Path(self.cfg.jobs_dir) / job_id
             d.mkdir(parents=True)
@@ -591,7 +593,8 @@ class JobManager:
                    "installed": False, "restored": [], "checks": [], "pid": None, "warnings": [],
                    "time_limit_s": self.cfg.time_limit_s,
                    "data_root": str(self.cfg.data_root), "warehouse": str(self.cfg.warehouse),
-                   "command": (self.cfg.job_argv(d) if not req.get("reuse") else
+                   "command": (landing_argv(self.cfg.python, req["landing"], d) if req.get("landing") else
+                               self.cfg.job_argv(d) if not req.get("reuse") else
                                [self.cfg.python, "-m", "pipeline_agent.generation", "reuse",
                                 "--from", str(Path(req["reuse"]).resolve()), "--job-dir", str(d.resolve())]),
                    "reused": req.get("reuse"), **self._airflow_fields(job_id)}
@@ -890,6 +893,11 @@ class JobManager:
             self._log(job_id, "installed into the workspace: " + ", ".join(written))
             self._update(job_id, status="orchestrating")
             status, error, warnings = self._airflow_run(job_id, pid, table, deadline, prove_first=True)
+            if status == "succeeded":                          # what it is called, for people (no data changes)
+                said = G.save_words(jd, root, table, {"decided_by": job.get("actor") or "", "decided_via": job.get("channel") or "",
+                                                       "decided_at": now_iso()})
+                if said:
+                    self._log(job_id, said)
         except Exception as ex:                                    # never leave a job "running"
             error = f"internal error: {type(ex).__name__}: {ex}"
         finally:

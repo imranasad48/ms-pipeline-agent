@@ -23,7 +23,7 @@ ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "sources",
             "references", "steps", "validation_checks", "destination", "build", "change_log",
-            "orchestration", "quarantine", "optional_columns", "ignored_columns", "kind", "models"}
+            "orchestration", "quarantine", "optional_columns", "ignored_columns", "kind", "models", "landing"}
 KINDS = ("python", "dbt")                      # contracts/kinds.py
 MODEL_LAYERS = ("cleaned", "ready")
 QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded")
@@ -492,6 +492,8 @@ def _kind(e: _Errors, raw: dict, runtime: bool) -> None:
             e.at("kind", "only for runtime contracts (with `orchestration`)")
         if kind not in KINDS:
             e.at("kind", f"must be one of {', '.join(KINDS)} (python is the default)")
+    if "landing" in raw and (kind != "dbt" or raw["landing"] is not True):
+        e.at("landing", "must be true, and only for a dbt pipeline: the pipeline only lands and watches its sources")
     if kind == "dbt":
         d = raw.get("destination")
         if isinstance(d, dict) and d.get("mode", "full_refresh") != "full_refresh":

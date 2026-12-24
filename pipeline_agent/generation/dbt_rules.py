@@ -116,7 +116,7 @@ def file_set(staging: Path, pid: str) -> tuple:
     if not any(re.fullmatch(re.escape(base) + r"models/[A-Za-z0-9_]+\.sql", r) for r in found):
         errors.append(f"missing {base}models/<table>.sql (the model of the destination table)")
     for rel in found:
-        if rel in (f"contracts/{pid}.yaml", base + "pipeline.py", f"contracts/{SH.DIR}/{SH.FILE}"):
+        if rel in (f"contracts/{pid}.yaml", base + "pipeline.py", f"contracts/{SH.DIR}/{SH.FILE}", "names.json"):
             continue
         if re.fullmatch(re.escape(base) + r"(models|tests)/[A-Za-z0-9_]+\.sql", rel):
             continue

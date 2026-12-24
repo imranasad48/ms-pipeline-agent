@@ -371,7 +371,10 @@ def _req(port, method, path, body=None, headers=None):
     r = c.getresponse()
     data = r.read().decode()
     c.close()
-    return r.status, r.getheader("Location"), data
+    from pipeline_agent.dashboard.flash import cookie_of
+    from tests.web import told
+    where = r.getheader("Location")
+    return r.status, where and told(where, cookie_of(r.headers)), data
 
 
 def test_new_page_lists_catalog_and_nav_cta(server):

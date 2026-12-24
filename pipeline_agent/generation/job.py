@@ -154,6 +154,36 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
     return rep
 
 
+WORDS = "names.json"                       # what the agent calls the table, its columns and its new sources
+
+
+def save_words(job_dir: Path, workspace_root: Path, table: str, decided: dict) -> str:
+    """The plain names and meanings the generation wrote with the pipeline (names.py), saved for what
+    has none yet: a name a person confirmed is never replaced. Words only: a file that is missing or
+    not usable changes nothing. Returns one plain line for the log ("" when there was nothing)."""
+    from .. import names as N
+    from ..setup.agent import check_names
+    f = staging_dir(job_dir) / WORDS
+    if not f.is_file():
+        return ""
+    contracts = Path(workspace_root) / "contracts"
+    try:
+        said = json.loads(f.read_text())
+        kept, dropped = check_names({"tables": {table: said.get("table")}, "sources": said.get("sources")}, contracts)
+        old = N.load(contracts).doc()
+        taken = {(k, str(x.get("name") or "").lower()): i for k in ("sources", "tables") for i, x in (old.get(k) or {}).items()}
+        for section in ("sources", "tables"):
+            for ident, entry in (kept.get(section) or {}).items():
+                if taken.get((section, str(entry.get("name") or "").lower()), ident) != ident:      # another one's name
+                    entry["name"] = f"{entry['name']} ({ident})"[:N.NAME_MAX]
+        N.save(contracts, N.merged(kept, old), decided, f"names and meanings of the new table {table}")
+    except (OSError, ValueError, AttributeError, N.NamesError) as ex:
+        return f"names: not saved ({type(ex).__name__}: {ex})"
+    n = N.counts(kept)
+    return f"names: {n['tables']} table and {n['columns']} column(s) described" + (
+        "; left out: " + ", ".join(dropped[:8]) if dropped else "")
+
+
 def install(job_dir: Path, workspace_root: Path, pid: str) -> list:
     """Copy the staged pipeline into the workspace (backing up what it replaces). Returns the
     workspace-relative paths written."""

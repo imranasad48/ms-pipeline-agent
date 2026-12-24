@@ -14,6 +14,11 @@ def main(argv=None) -> int:
     p.add_argument("--dir", required=True)
     p.add_argument("--max-turns", type=int, default=60)
     p.set_defaults(fn=cmd_agent)
+    p = sub.add_parser("landing")
+    p.add_argument("--from", dest="source", required=True)
+    p.add_argument("--job-dir", required=True)
+    from .landing import cmd_landing
+    p.set_defaults(fn=cmd_landing)
     a = ap.parse_args(argv)
     return a.fn(a)
 

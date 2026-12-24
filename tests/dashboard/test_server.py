@@ -46,7 +46,10 @@ def _req(port, method, path, body=None, headers=None):
     r = c.getresponse()
     data = r.read().decode()
     c.close()
-    return r.status, r.getheader("Location"), data
+    from pipeline_agent.dashboard.flash import cookie_of
+    from tests.web import told
+    where = r.getheader("Location")
+    return r.status, where and told(where, cookie_of(r.headers)), data
 
 
 def _inc_status(toy, iid):
@@ -109,8 +112,10 @@ def test_double_approve_is_refused_not_crashing(live):
     _req(port, "POST", "/approve", {"proposal_id": pid, "confirm": "apply"})
     status, loc, _ = _req(port, "POST", "/approve", {"proposal_id": pid, "confirm": "apply"})
     assert status == 303 and "err=1" in loc and "Refused" in urllib.parse.unquote_plus(loc)
-    _, _, html = _req(port, "GET", loc)
-    assert "Refused" in html
+    from pipeline_agent.dashboard import flash as FL
+    again = {"Cookie": f"{FL.NAME}={list(FL._KEPT)[-1]}"}             # the browser goes where it is sent, with its cookie
+    assert "Refused" in _req(port, "GET", "/", headers=again)[2]
+    assert "Refused" not in _req(port, "GET", "/", headers=again)[2]  # shown once
 
 
 def test_unknown_proposal_and_cross_origin_and_routes(live):
@@ -126,8 +131,12 @@ def test_unknown_proposal_and_cross_origin_and_routes(live):
 
 def test_flash_message_is_escaped(live):
     _, _, port = live
-    _, _, html = _req(port, "GET", "/?msg=%3Cscript%3Ealert(1)%3C/script%3E")
-    assert "<script>alert(1)" not in html
+    from pipeline_agent.dashboard import flash as FL
+    cookie = FL.put("<script>alert(1)</script>").split(";")[0]
+    _, _, html = _req(port, "GET", "/", headers={"Cookie": cookie})
+    assert "<script>alert(1)" not in html and "alert(1)" in html
+    _, _, html = _req(port, "GET", "/?msg=not+from+an+address&err=1")   # a message in an address is not shown
+    assert "not from an address" not in html
 
 
 def test_approve_refused_while_generation_job_active_reject_still_allowed(live, tmp_path):

@@ -88,10 +88,12 @@ def post(s, path, headers=None, **form):
         with urllib.request.build_opener(NoRedirect).open(req, timeout=120) as r:
             return r.status, "", "", False, r.headers
     except urllib.error.HTTPError as ex:
+        from pipeline_agent.dashboard import flash as FL
+        from tests.web import told
         loc = ex.headers.get("Location") or ""
-        u = urllib.parse.urlparse(loc)
-        q = urllib.parse.parse_qs(u.query)
-        return ex.code, u.path, (q.get("msg") or [""])[0], "err" in q, ex.headers
+        told(loc, "")                                    # nothing of what it says is in the address
+        kept = FL._KEPT.get(FL.cookie_of(ex.headers).partition("=")[2]) or ("", False)
+        return ex.code, urllib.parse.urlparse(loc).path, kept[0], kept[1], ex.headers
 
 
 def visible(html: str) -> str:

@@ -80,6 +80,7 @@ def fresh(tables: list) -> dict:
             "start": {"status": "waiting", "said": "Getting the system ready."},
             "tables": {t["id"]: {"name": t["name"], "status": "waiting", "said": "Waiting for its turn.", "error": "",
                                  "job_id": None, "rows": None, "can": [], "attempts": 0} for t in tables},
+            "landing": {"status": "waiting", "said": "", "sources": []},
             "names": None, "applied": [], "finish": {"status": "waiting", "said": ""}}
 
 
@@ -190,6 +191,12 @@ def apply_names(setup, built: list) -> dict:
     doc = setup.doc()
     known = N.declared(ws.contracts)
     want = names_doc(doc, source_ids(ws, doc), built, known["sources"])
+    from ..contracts import kinds as K
+    from . import landing as L
+    pid = L.pipeline_id(ws.contracts)
+    if K.is_landing(L._read(Path(ws.contracts) / f"{pid}.yaml")):
+        want["tables"][pid] = {"name": L.NAME, "meaning": L.MEANING, "row": L.ROW, "columns": {
+            "source": {"name": "Source"}, "file": {"name": "File"}, "rows_read": {"name": "Rows read"}}}
     kept, dropped = N.pruned(want, known)
     merged = N.merged(N.load(ws.contracts).doc(), kept)
     seen: dict = {}
@@ -264,11 +271,76 @@ def draft_dashboard(setup) -> str:
             if not why else "")
 
 
+def _job(setup, form: dict, follow, kind: str = "generate") -> tuple:
+    """Submit one generation job and wait until it has ended: (the job, "") or (None, why it was
+    refused). ``follow(**fields)`` is told the job's id and each phase in plain words."""
+    from ..dashboard.jobs import TERMINAL
+    from ..dashboard.jobs import Refused as JobRefused
+    jid, error = None, ""
+    for _ in range(60):                                   # another job (a learn, a load) may hold the one lane
+        try:
+            saved, setup.jobs.cfg.channel = setup.jobs.cfg.channel, "setup"
+            try:
+                jid = setup.jobs.submit(form, kind)
+            finally:
+                setup.jobs.cfg.channel = saved
+            break
+        except JobRefused as ex:
+            error = " ".join(ex.args[0])
+            if "already running" not in error:
+                break
+            time.sleep(5)
+    if jid is None:
+        return None, error
+    follow(job_id=jid)
+    last = ""
+    while True:
+        job = setup.jobs.get(jid) or {}
+        st = str(job.get("status") or "")
+        if st != last and st in PHASE:
+            follow(said=PHASE[st])
+            last = st
+        if st in TERMINAL:
+            return job, ""
+        time.sleep(0.2 if getattr(setup.jobs.cfg, "airflow_poll_s", 5) < 1 else 2)
+
+
+def land_the_rest(setup) -> None:
+    """The connected sources no installed contract declares are landed and watched together
+    (landing.py). A failure here is said, and does not touch the tables that were built."""
+    from . import landing as L
+    ws, doc = setup.ws, setup.doc()
+    keys = L.unused(doc, source_ids(ws, doc))
+    said = L.in_words([(doc["sources"][k].get("understanding") or {}).get("name") or k for k in keys])
+
+    def follow(**kw):
+        if kw.get("said") in PHASE.values():
+            return                                        # its own words: nothing is being "worked out" here
+        _set(setup, lambda b: b.setdefault("landing", {}).update(**kw))
+    if not keys:
+        follow(status="done", said="Every connected source is read by a table.", sources=[])
+        return
+    follow(status="running", sources=keys, error="",
+           said=f"Loading and starting to watch the sources no table is built from: {said}.")
+    form, kind = L.form(ws, doc, keys)
+    job, error = _job(setup, form, follow, kind)
+    if job is not None and job.get("status") != "succeeded":
+        error = str(job.get("error") or job.get("status") or "")
+    have = source_ids(ws, setup.doc())
+    left = [k for k in keys if k not in have]
+    if error or left:
+        names = L.in_words([(doc["sources"][k].get("understanding") or {}).get("name") or k for k in left or keys])
+        follow(status="failed", error=error, finished_at=S.now(), left=left,
+               said=f"Not loaded and not watched: {names}. "
+                    + (explain(error)[0] if error else "None of their files could be read."))
+        return
+    follow(status="done", finished_at=S.now(),
+           said=f"Loaded and watched, though no table uses {'it' if len(keys) == 1 else 'them'} yet: {said}.")
+
+
 def run(setup) -> None:
     """Build every table that waits, then save the names and set the decisions. Runs in a thread of
     the service; everything it knows is in the session, so a restart goes on where it was."""
-    from ..dashboard.jobs import TERMINAL
-    from ..dashboard.jobs import Refused as JobRefused
     ws = setup.ws
     try:
         # ---- start: dbt on, the scheduler up
@@ -301,36 +373,13 @@ def run(setup) -> None:
                                                           started_at=S.now()))
             form = {"pipeline_id": [tid], "source": list(table["sources"]), "prompt": [request_text(table, doc)],
                     "pipeline_kind": ["dbt"]}
-            jid, error = None, ""
-            for _ in range(60):                           # another job (a learn, a load) may hold the one lane
-                try:
-                    saved, setup.jobs.cfg.channel = setup.jobs.cfg.channel, "setup"
-                    try:
-                        jid = setup.jobs.submit(form)
-                    finally:
-                        setup.jobs.cfg.channel = saved
-                    break
-                except JobRefused as ex:
-                    error = " ".join(ex.args[0])
-                    if "already running" not in error:
-                        break
-                    time.sleep(5)
-            if jid is None:
+            def follow(**kw):
+                _set(setup, lambda b: b["tables"][tid].update(**kw))
+            job, error = _job(setup, form, follow)
+            if job is None:
                 what, can = explain(error)
-                _set(setup, lambda b: b["tables"][tid].update(status="failed", said=what, can_said=can, error=error,
-                                                              can=["retry"], finished_at=S.now()))
+                follow(status="failed", said=what, can_said=can, error=error, can=["retry"], finished_at=S.now())
                 continue
-            _set(setup, lambda b: b["tables"][tid].update(job_id=jid))
-            last = ""
-            while True:
-                job = setup.jobs.get(jid) or {}
-                st = str(job.get("status") or "")
-                if st != last and st in PHASE:
-                    _set(setup, lambda b, st=st: b["tables"][tid].update(said=PHASE[st]))
-                    last = st
-                if st in TERMINAL:
-                    break
-                time.sleep(0.2 if getattr(setup.jobs.cfg, "airflow_poll_s", 5) < 1 else 2)
             if job.get("status") == "succeeded":
                 rows = job.get("rows_loaded")
                 _set(setup, lambda b: b["tables"][tid].update(status="done", rows=rows, finished_at=S.now(),
@@ -345,9 +394,14 @@ def run(setup) -> None:
                 _set(setup, lambda b: b["tables"][tid].update(status="failed", said=what, can_said=can, error=error,
                                                               can=["retry"], finished_at=S.now()))
 
+        # ---- the sources no table reads, landed and watched all the same
+        built = {k for k, t in setup.doc()["build"]["tables"].items() if t["status"] == "done"}
+        if built:
+            land_the_rest(setup)
+            _set(setup, lambda b, res=apply_names(setup, sorted(built)): b.update(names=res))
+
         # ---- the decisions, for what exists now
         doc = setup.doc()
-        built = {k for k, t in doc["build"]["tables"].items() if t["status"] == "done"}
         if built:
             _set(setup, lambda b: b["finish"].update(status="running", said="Setting your decisions."))
             names = {k: {"name": (s.get("understanding") or {}).get("name")} for k, s in doc["sources"].items()}

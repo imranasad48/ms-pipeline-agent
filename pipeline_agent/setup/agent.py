@@ -40,8 +40,8 @@ from .. import names as N
 
 TASKS = ("understand", "plan", "names")
 TIME_LIMIT_S = 900.0
-MAX_TABLES = 6
-MAX_ALERTS = 6
+MAX_ALERTS = 12
+MAX_QUESTIONS = 8
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 
 COMMON = """You help a person who runs a business and has NO data engineer set up their data. You work in the
@@ -106,9 +106,12 @@ out/answer.json: {"reply": "...", "sources": {"<key>": {"name": ..., "meaning": 
 PLAN = """TASK: plan
 The person confirmed what each source is (context/current.json). Propose what to build for them.
 
-"tables": the ready-to-use tables a person in this business would open, FEW and useful (at most
-{max_tables}; one per real question of the business; a source that is a plain list of things is
-worth a table of its own only if somebody would look at it). Each:
+"tables": the ready-to-use tables a person in this business would open. Go through the person's words
+(context/said.txt) line by line: everything they describe, name or say they want to know must be
+answered by a table you propose, as many tables as that takes. Do not pad: each table answers a real
+question, and a source that is a plain list of things is worth a table of its own only if somebody
+would look at it. (A source no table uses is still loaded and watched, so nothing is lost by leaving
+it out.) Each:
   "id"       lowercase letters, digits and underscores, starting with a letter (2 to 40 characters)
   "name", "meaning", "row"   as for a source
   "sources"  the keys of the sources it is built from (1 to 4), exactly as in facts.json
@@ -134,9 +137,21 @@ the person reads when it happens), "per" (the column ids that name the thing it 
 only when the person's description or the nature of the value gives it; say in "why" where it comes
 from. The system shows the real range of that column beside it. Propose none rather than a weak one.
 
+"questions": 3 to {max_questions} questions for a first dashboard, in plain words. First the ones the person
+said they want to know (context/said.txt), close to their own words; then others these tables answer.
+Each: {{"question": one short question ending in "?", "table": the id of ONE table you propose,
+"columns": [the ids of that table's columns that answer it]}}. A question whose table or columns you
+do not propose is dropped.
+
+If context/previous.json is there, it is your previous proposal, as the person left it (a table with
+"kept": false is one they said not to build), and context/task.json holds their "request" for this one.
+Start from the previous proposal: keep every table the request does not touch, with the same "id",
+"name" and columns; add or change what the request asks; never drop a table they kept unless they ask.
+If the request asks for something this data cannot give, say so in "reply" and say what is missing.
+
 Also "reply": one or two plain sentences on what you propose and why.
 
-out/answer.json: {{"reply": "...", "tables": [...], "alerts": [...]}}
+out/answer.json: {{"reply": "...", "tables": [...], "alerts": [...], "questions": [...]}}
 """
 
 NAMES = """TASK: names
@@ -155,7 +170,7 @@ column holds.
 
 
 def system_prompt(task: str) -> str:
-    body = {"understand": UNDERSTAND, "plan": PLAN.format(max_tables=MAX_TABLES, max_alerts=MAX_ALERTS),
+    body = {"understand": UNDERSTAND, "plan": PLAN.format(max_alerts=MAX_ALERTS, max_questions=MAX_QUESTIONS),
             "names": NAMES}[task]
     return COMMON + "\n" + body
 
@@ -403,7 +418,7 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
     from ..dashboard.jobs import RESERVED
     tables, dropped, ids = [], [], set(taken_ids)
     names = set()
-    for t in (answer.get("tables") if isinstance(answer.get("tables"), list) else [])[:MAX_TABLES * 2]:
+    for t in (answer.get("tables") if isinstance(answer.get("tables"), list) else []):
         if not isinstance(t, dict):
             continue
         tid = str(t.get("id") or "").strip().lower()
@@ -416,9 +431,6 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
         srcs = [s for s in (t.get("sources") or []) if s in sources] if isinstance(t.get("sources"), list) else []
         if not srcs or len(srcs) != len(t.get("sources") or []):
             dropped.append(f"table {tid}: it names a source that was not connected")
-            continue
-        if len(tables) >= MAX_TABLES:
-            dropped.append(f"table {tid}: more than {MAX_TABLES} tables were proposed")
             continue
         cols, seen = [], set()
         for c in (t.get("columns") or [])[:40] if isinstance(t.get("columns"), list) else []:
@@ -473,7 +485,60 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
         if any(x["rule"]["id"] == shaped["id"] for x in alerts):
             continue
         alerts.append({"rule": shaped, "why": _one_line(a.get("why"), N.LINE_MAX), "on": True})
-    return {"tables": tables, "alerts": alerts}, dropped
+    questions = []
+    for q in (answer.get("questions") if isinstance(answer.get("questions"), list) else []):
+        said = _one_line(q.get("question"), 200) if isinstance(q, dict) else ""
+        t = by_id.get(str((q or {}).get("table") or "")) if isinstance(q, dict) else None
+        cols = [str(c) for c in q.get("columns") or []] if t is not None and isinstance(q.get("columns"), list) else []
+        if not said.endswith("?") or t is None or not cols or not set(cols) <= {c["id"] for c in t["columns"]}:
+            dropped.append(f"question {said!r}: it is not about a proposed table and columns it has")
+            continue
+        if len(questions) < MAX_QUESTIONS and said.lower() not in {x["question"].lower() for x in questions}:
+            questions.append({"question": said, "table": t["id"], "columns": cols})
+    return {"tables": tables, "alerts": alerts, "questions": questions}, dropped
+
+
+def as_left(previous: dict, plan: dict, request: dict | None = None) -> dict:
+    """The new plan with what the person decided about the previous one: a table they renamed keeps
+    their name, one they said not to build stays so unless their request brings it back."""
+    old = {t["id"]: t for t in (previous or {}).get("tables") or []}
+    text = str((request or {}).get("text") or "").lower()
+    for t in plan["tables"]:
+        was = old.get(t["id"])
+        if was is None:
+            continue
+        if was.get("renamed"):
+            t["name"], t["renamed"] = was["name"], True
+        if not was.get("kept", True) and was["name"].lower() not in text:
+            t["kept"] = False
+    return plan
+
+
+def plan_changes(previous: dict, plan: dict) -> str:
+    """What a new proposal changed, from the two proposals themselves ("" when there was none)."""
+    old = {t["id"]: t for t in (previous or {}).get("tables") or []}
+    new = {t["id"]: t for t in plan.get("tables") or []}
+    if not old or not new:
+        return ""
+
+    def listed(names):
+        return ", ".join(f"“{n}”" for n in names)
+    parts = []
+    if [i for i in new if i not in old]:
+        parts.append("Added " + listed(new[i]["name"] for i in new if i not in old))
+    if [i for i in old if i not in new]:
+        parts.append("No longer proposed: " + listed(old[i]["name"] for i in old if i not in new))
+    for i in new:
+        if i not in old:
+            continue
+        a, b = {c["id"]: c["name"] for c in old[i]["columns"]}, {c["id"]: c["name"] for c in new[i]["columns"]}
+        more, less = [b[c] for c in b if c not in a], [a[c] for c in a if c not in b]
+        if more or less or set(old[i]["sources"]) != set(new[i]["sources"]):
+            parts.append(f"Changed “{new[i]['name']}”" + (f": added {listed(more)}" if more else "")
+                         + ((" and " if more else ": ") + f"left out {listed(less)}" if less else "")
+                         + ("" if more or less else ": it is built from other sources now"))
+    return (". ".join(parts) + ".") if parts else "The tables are the same as in the proposal before."
+
 
 
 def _rule_columns(rule: dict) -> set:

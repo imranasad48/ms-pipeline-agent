@@ -261,4 +261,37 @@ if(document.readyState!=='loading')all();else document.addEventListener('DOMCont
   skip.addEventListener('change',grey);
   grey();
 })();
+
+// the setup (brief X6): every field of a form with data-draft is kept as it changes, so a reload, a
+// restart or another button never loses it; and the page is read again when the work behind it is done.
+(function(){
+  var forms=qa('form[data-draft]'),waiting={};
+  function body(f){var b=new URLSearchParams();b.set('_form',f.getAttribute('data-draft'));
+    Array.prototype.forEach.call(f.elements,function(x){
+      if(!x.name||x.name==='key_file'||/^(submit|button|file|password)$/.test(x.type))return;
+      if(/^(radio|checkbox)$/.test(x.type)&&!x.checked)return;
+      b.append(x.name,x.value)});return b}
+  function keep(f){var k=f.getAttribute('data-draft');delete waiting[k];
+    return fetch('/setup/draft',{method:'POST',body:body(f),keepalive:true}).then(function(){if(k==='dec')lines()}).catch(function(){})}
+  function lines(){                                   // what each decision says now, in the server's words
+    fetch(location.href,{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){
+      var d=new DOMParser().parseFromString(t,'text/html');
+      qa('[data-decision]').forEach(function(x){var n=d.getElementById(x.id),a=n&&q('summary .sub',n),b=q('summary .sub',x);if(a&&b)b.textContent=a.textContent})}).catch(function(){})}
+  function flush(but){Object.keys(waiting).forEach(function(k){var w=waiting[k];clearTimeout(w.t);delete waiting[k];
+    if(w.f!==but&&navigator.sendBeacon)navigator.sendBeacon('/setup/draft',body(w.f))})}
+  function changed(ev){var f=ev.target.form;if(!f||forms.indexOf(f)<0)return;var k=f.getAttribute('data-draft');
+    if(waiting[k])clearTimeout(waiting[k].t);waiting[k]={f:f,t:setTimeout(function(){keep(f)},350)}}
+  if(forms.length){document.addEventListener('input',changed);document.addEventListener('change',changed);
+    document.addEventListener('submit',function(ev){flush(ev.target)});window.addEventListener('pagehide',function(){flush()})}
+  var live=q('[data-setup]');
+  if(live&&live.hasAttribute('data-busy'))(function tick(){setTimeout(function(){
+    if(document.hidden)return tick();
+    fetch(location.href,{cache:'no-store'}).then(function(r){return r.ok?r.text():null}).then(function(t){
+      var n=t&&new DOMParser().parseFromString(t,'text/html').querySelector('[data-setup]');
+      if(!n||n.getAttribute('data-setup')===live.getAttribute('data-setup'))return tick();
+      (function go(){var a=document.activeElement;          // never under the hands of somebody typing
+        if(a&&/^(TEXTAREA|INPUT)$/.test(a.tagName)&&!/^(radio|checkbox)$/.test(a.type))return setTimeout(go,1500);
+        flush();setTimeout(function(){location.reload()},150)})();
+    }).catch(tick)},4000)})();
+})();
 })();

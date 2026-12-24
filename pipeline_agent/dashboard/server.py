@@ -11,7 +11,8 @@ GET  /health  /health/ingestion|storage|quality|querying   the Health area (heal
 GET  /health/files|runs|incidents|checks|quarantine         the rows behind a number on those pages
 POST /health/query  sql [, output=csv]    -> one read-only statement against the warehouse (query.py);
                                              logged in state/query_log.db, answered as a page or as CSV
-Both redirect (303) back to /?msg=... so the result shows as a flash message. An approve
+Both redirect (303) back to a page that shows the result once; the message is kept here and never
+travels in the web address (flash.py). An approve
 without confirm=apply (i.e. not sent from the "Confirm apply to production" step) is refused.
 
 /internal/...  the service's internal API (pipeline_agent/internal_api.py): token, JSON, no browser.
@@ -45,6 +46,7 @@ from pipeline_agent.healing.proposals import apply_proposal, decision_record, re
 from pipeline_agent.healing.settings import Settings
 
 from .airflow import StatusCache
+from . import flash as FL
 from .data import Paths
 from .genpages import poll_json, render_job, render_jobs, render_new
 from .jobs import GENERATING_REFUSAL, GenConfig, JobManager, Refused, active_job_on_disk
@@ -154,8 +156,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             if self._back:      # a button of an everyday page: back to that page, told in plain words
                 from .ui import serve as UI
                 to, msg = self._back, UI.said(urllib.parse.urlparse(self.path).path, self._form, msg, err)
-            q = urllib.parse.urlencode({"msg": msg, **({"err": "1"} if err else {})})
-            self._send(303, b"", headers=[("Location", f"{to}{'&' if '?' in to else '?'}{q}")])
+            self._send(303, b"", headers=[("Location", to), ("Set-Cookie", FL.put(msg, err))])
 
         def _generating(self) -> dict | None:
             """The active generation job (this server's, or one recorded on disk by another process)."""
@@ -218,9 +219,14 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             _K.CURRENT.set(paths)                # the frame of every page names this workspace
             if url.path.startswith("/internal/"):
                 return self._internal("GET")
+            if url.path == "/said":                      # what the last button said, for a program that pressed it
+                kept = FL.take(self.headers.get("Cookie")) or ("", False)
+                return self._send(200, json.dumps({"msg": kept[0], "err": kept[1]}).encode(), "application/json; charset=utf-8")
             if url.path.startswith("/static/"):          # the design system, the font, Chart.js: files of the package
                 return self._static(url.path[len("/static/"):])
             q = urllib.parse.parse_qs(url.query)
+            q.pop("msg", None)                           # a message is never taken from the address
+            q.pop("err", None)
             if url.path.startswith("/reporting/"):       # brief X3: one chart's rows, as JSON; never SQL
                 return self._reporting(url.path, q)
             if url.path == "/view":                      # Everyday | Engineer, remembered by this browser (D10)
@@ -230,6 +236,11 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(303, b"", headers=[("Location", back), ("Set-Cookie", UF.cookie_for(on))])
             from .ui import frame as UF, serve as UI
             eng = UF.engineer_on(self.headers.get("Cookie"))
+            kept = FL.take(self.headers.get("Cookie")) if not url.path.endswith(("/poll", "/status", "/body")) else None
+            if kept:                                     # what the button just pressed did: shown once
+                q["msg"] = [kept[0]]
+                if kept[1]:
+                    q["err"] = ["1"]
             if url.path in ("/switching", "/switch/status", "/workspaces/add"):    # D11
                 return self._switch_get(url.path, q, eng)
             if url.path in ("/assistant", "/assistant/body"):                 # brief X2, stage 3
@@ -417,9 +428,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(303, b"", headers=[("Location", out["go"])])
             back = urllib.parse.quote((form.get("back") or ["/"])[0], safe="/")
             to = f"/assistant?c={out['c']}&back={back}"
-            if out.get("error"):
-                to += "&" + urllib.parse.urlencode({"msg": out["error"], "err": "1"})
-            return self._send(303, b"", headers=[("Location", to)])
+            return self._send(303, b"", headers=[("Location", to)]
+                              + ([("Set-Cookie", FL.put(out["error"], True))] if out.get("error") else []))
 
         # ---------------------------------------------------------- the setup conversation (setup/)
         def _setup(self):
@@ -461,8 +471,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             back = "/workspaces/add" if self.path == "/workspaces/add" else "/"
 
             def refuse(msg):
-                q = urllib.parse.urlencode({"msg": msg, "err": "1"})
-                return self._send(303, b"", headers=[("Location", f"{back}?{q}")])
+                return self._send(303, b"", headers=[("Location", back), ("Set-Cookie", FL.put(msg, True))])
             if service is None or paths.root is None:
                 return refuse("Switching needs the running service (pa up). From a terminal: pa down here, "
                               "then pa up --detach in the other workspace's folder.")
@@ -516,7 +525,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             if "add" in q:
                 return self._send(303, b"", headers=[("Location", "/setup")])
             page = setuppage.render(doc, flow.ws, eng, UW.scrub((q.get("msg") or [""])[0]), "err" in q,
-                                    has_pipelines=SF.has_pipelines(flow.ws))
+                                    has_pipelines=SF.has_pipelines(flow.ws), source=(q.get("source") or [""])[0])
             return self._send(200, page.encode())
 
         def _setup_post(self, form: dict):
@@ -529,6 +538,10 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             def f(k):
                 return (form.get(k) or [""])[0].strip()
             action = self.path[len("/setup/"):].strip("/")
+            if action == "draft":                              # a field changed: kept as it stands, nothing else
+                flow.draft(f("_form"), form)
+                return self._send(204, b"")
+            to = "/setup"
             said, restarts = "", []
             flow.restart = (lambda: restarts.append(1)) if service is not None else None
             try:
@@ -545,45 +558,63 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         said = flow.connect_data(text)           # a path typed into the conversation
                     else:
                         flow.describe(text)
-                elif action == "correct":
-                    flow.correct(f("key"), f("text"))
-                elif action == "repeats":
-                    flow.answer_repeats(f("key"), f("answer"))
-                elif action == "identifier":
-                    flow.keep_identifier(f("key"))
-                elif action == "undo":
-                    flow.undo(f("key"))
+                elif action in ("correct", "repeats", "identifier", "undo"):
+                    to = "/setup?" + urllib.parse.urlencode({"source": f("key")}) if action != "undo" else to   # its panel stays open
+                    if action == "correct":
+                        flow.correct(f("key"), f("text"))
+                    elif action == "repeats":
+                        flow.answer_repeats(f("key"), f("answer"))
+                    elif action == "identifier":
+                        flow.keep_identifier(f("key"))
+                    else:
+                        flow.undo(f("key"))
+                elif action == "connected":
+                    flow.to_explain()
                 elif action == "confirm":
                     flow.confirm_explain()
                 elif action == "go":
                     flow.go(int(f("step") or 0))
                 elif action == "plan":
-                    flow.plan_again()
+                    flow.plan_again(f("text"), f("source"))
+                    flow.sent("missing")
                 elif action in ("decide", "table", "build"):
+                    if "decisions" in form:                    # whatever happens next, nothing typed is lost
+                        flow.draft("dec", form)
+                    if "alerts_shown" in form:
+                        flow.draft("pre", form)
                     given = setuppage.given(form, flow.doc())
                     if action == "table":
-                        flow.keep_draft(given)
+                        if "decisions" in form:
+                            flow.keep_draft(given)
                         if f("rename"):
                             flow.edit_table(f("rename"), name=f("name_" + f("rename")))
                         elif f("drop") or f("keep"):
                             flow.edit_table(f("drop") or f("keep"), keep=bool(f("keep")))
                     else:
-                        flow.decide(given)
+                        if "decisions" in form:
+                            flow.decide(given)
                         if action == "build":
+                            if "alerts_shown" in form:
+                                flow.choose_alerts(given["alerts"])
+                            for t in (flow.doc().get("plan") or {}).get("tables") or []:   # a new name typed and not saved yet
+                                if t.get("kept") and f("name_" + t["id"]) not in ("", t["name"]):
+                                    flow.edit_table(t["id"], name=f("name_" + t["id"]))
                             flow.confirm_build()
                 elif action == "retry":
                     flow.retry(f("id"))
                 else:
                     return self._send(404, b"not found", "text/plain")
             except SetupRefused as ex:
-                return self._redirect(str(ex), True, to="/setup")
+                flow.refused(action, form)
+                return self._redirect(str(ex), True, to=to)
             except (ValueError, OSError) as ex:
                 self.log_error("POST %s failed: %s: %s", self.path, type(ex).__name__, ex)
+                flow.refused(action, form)
                 return self._redirect("That did not work, and nothing was changed.", True, to="/setup")
             if restarts:                                       # a new folder or storage: a fresh service reads it
-                self._send(200, setuppage.wait_page(said).encode())
+                self._send(200, setuppage.wait_page().encode())
                 return service.request_restart()
-            return self._redirect(said, to="/setup") if said else self._send(303, b"", headers=[("Location", "/setup")])
+            return self._redirect(said, to=to) if said else self._send(303, b"", headers=[("Location", to)])
 
         def _business_post(self, form: dict):
             """A person adds, changes or removes a business rule, or closes business alerts."""

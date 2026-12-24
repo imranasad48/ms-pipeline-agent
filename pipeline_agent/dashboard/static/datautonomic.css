@@ -242,7 +242,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13.5px}
 @media (max-width:900px){
   .app{grid-template-columns:minmax(0,1fr)}
   .side{position:static;height:auto;display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;padding:10px 14px 0;gap:10px;border-right:0;border-bottom:1px solid var(--line);min-width:0}
-  .brand{padding:0;min-width:0;grid-column:1;grid-row:1} .navt,.me,.side .grow{display:none}
+  .brand{padding:0;min-width:0;grid-column:1;grid-row:1} .navt,.side .me,.side .grow{display:none}
   .side .ws{grid-column:2;grid-row:1} .side .view{grid-column:3;grid-row:1} .side .nav{grid-row:2}
   .ws{width:auto;padding:4px 6px;gap:4px} .ws>span:nth-child(2){display:none}
   .view{padding:2px} .view a{padding:5px 8px} .view .lb{display:none}
@@ -445,13 +445,21 @@ input[type=text],input[type=time],input[type=number],input[type=email],input[typ
 /* the setup conversation */
 .pills{display:flex;flex-wrap:wrap;gap:6px;font-size:12.5px;font-weight:550;align-items:center}
 .pills span,.pills button{padding:5px 11px;border-radius:999px;background:var(--surface-3);color:var(--ink-2);border:0;font:inherit}
-.pills .on{background:var(--accent);color:#fff}.pills button{cursor:pointer}.pills form{margin:0}
+.pills .on{background:var(--accent);color:var(--on-accent)}.pills button{cursor:pointer}.pills form{margin:0}
+.pills .seen{background:var(--surface);color:var(--accent);box-shadow:inset 0 0 0 1px var(--line-2)}.pills .seen:hover{background:var(--accent-bg)}
+/* the foot of a step: back, and the way on */
+.stepnav{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding-top:4px} .stepnav form{margin:0} .stepnav .sp{flex:1}
+/* the sources as understood; the one that is open stands beside them in a panel */
+.srcs td{vertical-align:top} .srcs .sub{font-size:12.5px;color:var(--ink-2);margin-top:2px} .srcs tr.on{background:var(--accent-bg)}
+.panel{position:fixed;top:0;right:0;bottom:0;z-index:30;width:min(560px,100vw);overflow:auto;background:var(--surface);border-left:1px solid var(--line-2);box-shadow:var(--pop)}
+.panel>.hd{position:sticky;top:0;display:flex;align-items:center;gap:12px;padding:14px 18px;background:var(--surface);border-bottom:1px solid var(--line);z-index:1}
+.panel>.bd{padding:16px 18px 28px}.panel h2{font-size:16px;overflow-wrap:anywhere;min-width:0}.panel h3{font-size:13px;margin-top:8px}.panel form{display:flex;flex-direction:column;gap:8px;align-items:flex-start;margin:0}.panel textarea{width:100%}
+/* the decisions, one line each */
+[data-decision]>.more{display:flex;flex-direction:column;gap:10px}
+.tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:12px;align-items:start}
 .setup{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
 .chat{flex:1 1 380px;min-width:0}.cards{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:16px}
-/* the Decide step: one column, so what will be built and its preview rows have the page's width (X3 1.6) */
-.setup.b{flex-direction:column;align-items:stretch}.setup.b>.decide,.setup.b>.will{flex:none;width:100%}
-.t.rows td>span{overflow-wrap:normal;white-space:nowrap}
-.decide{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:16px}.will{flex:1 1 380px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.t.peek{table-layout:fixed;width:100%} .t.peek td>span{overflow-wrap:anywhere}
 .bub{max-width:88%;border-radius:12px;padding:11px 14px;font-size:14px;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}
 .bub.sys{align-self:flex-start;background:var(--surface-2)}.bub.me{align-self:flex-end;background:var(--accent);color:#fff}
 .bub.wait{align-self:flex-start;background:var(--accent-bg);color:var(--accent-2)}

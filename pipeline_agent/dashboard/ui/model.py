@@ -145,6 +145,11 @@ _NOT_SHOWN = ("alerts.db", "alerts.", "incidents.", "query_log", "service.json",
               "warehouse_checks", ".DS_Store")
 
 
+def _jobs_dir(paths: Paths) -> Path:
+    from ... import workspace as WS
+    return Path(getattr(_safe(lambda: WS.load(paths.root), None), "jobs", None) or Path(paths.incidents).parent / "jobs")
+
+
 def inputs(paths: Paths) -> tuple:
     """The times and sizes of what a gathering reads: the incident and state stores, the run records
     (the local warehouse, or a remote storage's companion file), the contracts, pipelines, learned
@@ -177,6 +182,9 @@ def inputs(paths: Paths) -> tuple:
         except OSError:
             pass
     root = Path(paths.root) if paths.root else None
+    from ..jobs import active_job_on_disk
+    job = _safe(lambda: active_job_on_disk(_jobs_dir(paths)), None) if root else None      # a table being built
+    out.append(("job", (job or {}).get("job_id"), (job or {}).get("status")))
     for f in (paths.proposals, paths.history, paths.eval_summary, paths.thresholds,
               root / "workspace.yaml" if root else None, root / "clock.yaml" if root else None):
         if f:
@@ -628,13 +636,17 @@ class World:
     def _tables(self) -> list:
         """One entry per ready-to-use table: {table, name, pipeline_id, state, why, rows, loaded_at,
         brief, sources, run, checks: (passed, total)}."""
-        out = []
+        out, making = [], self._being_built()
         problem = {s["id"]: s["state"] for s in self.sources if s["state"] in (W.MISSING, W.INCOMPLETE)}
         for p in self.pipelines:
+            if p.get("landing"):                         # it only lands sources: it keeps no ready-to-use table
+                continue
             pid, run = p["pipeline_id"], self.runs.get(p["pipeline_id"])
             checks = (run or {}).get("checks") or []
             state, why = W.FRESH, ""
-            if p.get("rows") is None and not p.get("last_loaded_at"):
+            if pid in making and p.get("rows") is None and not p.get("last_loaded_at"):
+                state, why = W.BUILDING, "its first load is on its way"
+            elif p.get("rows") is None and not p.get("last_loaded_at"):
                 state, why = W.NOT_LOADED, "it has never been loaded"
             elif self.holds.get(pid):
                 state, why = W.ON_HOLD, "its loads are held until you decide"
@@ -652,11 +664,17 @@ class World:
                         "checks": (sum(1 for c in checks if c.get("passed")), len(checks))})
         return out
 
+    def _being_built(self) -> set:
+        """The pipelines a job is making now (the setup's build, or New pipeline)."""
+        from ..jobs import active_job_on_disk
+        job = active_job_on_disk(_jobs_dir(self.paths))
+        return {str(job["pipeline_id"])} if job and job.get("pipeline_id") else set()
+
     def not_up_to_date(self) -> list:
         """THE one definition of "up to date" (brief X3, 1.1): a ready-to-use table is up to date when
         its state is fresh. Home's headline, the Storage vital, the Storage page and the assistant
         all count from here; "loaded" (ever loaded at least once) is a different figure."""
-        return [t for t in self.tables if t["state"] != W.FRESH]
+        return [t for t in self.tables if t["state"] not in (W.FRESH, W.BUILDING)]
 
     def table(self, table: str) -> dict | None:
         return next((t for t in self.tables if t["table"] == table or t["pipeline_id"] == table), None)
@@ -767,7 +785,7 @@ class World:
         typical = meds[len(meds) // 2] if meds else None
         not_fresh = self.not_up_to_date()
         storage = {"state": W.LOOK if not_fresh else W.GOOD, "loaded": len(loaded), "tables": len(self.tables),
-                   "up_to_date": len(self.tables) - len(not_fresh),
+                   "up_to_date": sum(1 for t in self.tables if t["state"] == W.FRESH),
                    "held": held, "typical_s": typical, "why": [f"{t['name']} is {t['state']}" for t in not_fresh],
                    "rows": [{"name": t["name"], "table": t["table"], "loaded_at": t["loaded_at"], "state": t["state"],
                              "fraction": self._recency(t["loaded_at"], now), "value": W.ago(t["loaded_at"], now)}
@@ -948,6 +966,9 @@ class World:
         if bad:
             fresh += " " + ", ".join(f"{t['name']} is {t['state'].lower()}" for t in bad[:3]) + (
                 f" and {len(bad) - 3} more are not up to date" if len(bad) > 3 else "") + "."
+        making = [t["name"] for t in tables if t["state"] == W.BUILDING]
+        if making:
+            fresh += f" {', '.join(making)} {'is' if len(making) == 1 else 'are'} being built."
         stopped = self.not_watching(runtime)
         if stopped:
             return {"healthy": False, "tone": "bad", "title": "The system has stopped checking", "bad": bad,
@@ -963,6 +984,8 @@ class World:
             return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "bad": bad,
                     "text": fresh.strip() + (f" The system is working on {W.count(busy, 'finding')}; nothing is needed "
                                              "from you yet." if busy else "")}
+        if making:
+            return {"healthy": True, "tone": "ok", "title": "Your data is healthy", "text": fresh.strip(), "bad": []}
         all_ = "The one table is" if len(tables) == 1 else f"All {len(tables)} tables are"
         # brief X4, 4.7: Home lists what is low priority (a dashboard draft) and what the system is working
         # on below this line; the line stays green and says so, and never "nothing needs you" above them

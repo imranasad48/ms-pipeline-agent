@@ -55,7 +55,7 @@ def defaults() -> dict:
     from .. import digest as D
     return {"late": {"choice": "1h", "per_source": {}},
             "twice": T.default_for(TWICE_KINDS[0]), "new_column": T.default_for(NEW_COLUMN_KIND),
-            "alerts": {}, "told": {"at_once": True, "summary": True, "summary_time": D.DEFAULT_TIME},
+            "alerts": {}, "told": {"at_once": True, "summary": True, "summary_time": D.DEFAULT_TIME, "to": ""},
             "see": {"skip": False, "questions": [], "text": "", "request": ""}}
 
 
@@ -72,14 +72,31 @@ def _has(text: str, words) -> bool:
     return any(f" {w}" in t or f"{w} " in t for w in words)
 
 
-def see_suggestions(doc: dict, n: int = 6) -> list:
-    """3 to 6 questions a person might ask, written from what was found in the files: the proposed
-    tables (or, before they are worked out, the sources as understood), their columns' names and
-    meanings. Fixed rules, no AI: the words are the names the person confirmed."""
+def _identifies(doc: dict, column: dict) -> bool:
+    """Is this column of a proposed table an identifier of the source it comes from? (never summed)"""
+    frm = column.get("from") or {}
+    s = (doc.get("sources") or {}).get(frm.get("source")) or {}
+    keys = [set(k) for k in (s.get("facts") or {}).get("keys") or []] + [set((s.get("understanding") or {}).get("key") or [])]
+    return any(frm.get("column") in k for k in keys)
+
+
+def see_suggestions(doc: dict, n: int = 8) -> list:
+    """Questions a person might ask of these tables. First the ones written with the plan from what
+    the person said they want to know, each naming a proposed table and columns it has (agent.py
+    ``check_plan`` dropped any other); a table that is not to be built takes its questions with it.
+    Without any, questions by fixed rules from the proposed tables (or, before they are worked out,
+    the sources as understood), their columns' names and meanings."""
+    kept = {t["id"]: {c["id"] for c in t.get("columns") or []} for t in (doc.get("plan") or {}).get("tables") or []
+            if t.get("kept", True)}
+    asked = [q["question"] for q in (doc.get("plan") or {}).get("questions") or []
+             if set(q.get("columns") or []) <= kept.get(q.get("table"), set()) and q.get("table") in kept]
+    if asked:
+        return list(dict.fromkeys(asked))[:n]
+    n = min(n, 6)
     things = []
     for t in (doc.get("plan") or {}).get("tables") or []:
         if t.get("kept", True):
-            things.append((t["name"], [(c["name"], c.get("meaning") or "") for c in t.get("columns") or []]))
+            things.append((t["name"], [(c["name"], c.get("meaning") or "") for c in t.get("columns") or [] if not _identifies(doc, c)]))
     if not things:
         for s in (doc.get("sources") or {}).values():
             u = s.get("understanding") or {}
@@ -186,9 +203,80 @@ def clean(given: dict, sources: dict, alerts: list) -> tuple[dict, list]:
         d["told"]["summary_time"] = d["told"]["summary_time"] if t == "off" else t
     except NS.SettingError as ex:
         bad.append(str(ex))
+    to = str(told.get("to") or "").strip()
+    if to:
+        parts = [p.strip() for p in to.split(",") if p.strip()]
+        if parts and all(NS._EMAIL.fullmatch(p) for p in parts):
+            d["told"]["to"] = ", ".join(parts)
+        else:
+            bad.append(f"“{to}” is not an email address.")
     d["see"], why = clean_see(given)
     bad += why
     return d, bad
+
+
+def address(ws) -> str:
+    """Who receives the emails ("" when nobody was named yet)."""
+    from ..alerts.mailer import from_workspace
+    said = str(getattr(from_workspace(ws), "recipient", "") or "")
+    return said if "@" in said else str((ws.alerts.get("smtp") or {}).get("to") or "")
+
+
+def can_send(ws) -> bool:
+    from ..alerts.mailer import SmtpMailer, from_workspace
+    return isinstance(from_workspace(ws), SmtpMailer)
+
+
+def told_in_words(told: dict, to: str, sends: bool) -> str:
+    """How the person is reached, as it really is: an email is promised only when there is an address
+    and a way to send. The one wording of it (the Decide screen, the Preview and the build)."""
+    want = told["summary_time"] if told.get("summary") else ""
+    if not told.get("at_once") and not want:
+        return "You get no emails. What needs you is on Home."
+    if not told.get("at_once"):
+        return "Emails are switched off, so the morning summary is not sent either. What needs you is on Home."
+    what = "an email at once when something needs you" + (f", and a summary every morning at {want}" if want else ", and no morning summary")
+    if not to:
+        return ("No email address is set, so nothing is emailed yet: what needs you is on Home, and each message is written "
+                "to the outbox on this computer. Say where to send them to get " + what + ".")
+    if not sends:
+        return (f"Messages are for {to}, but no mail server is set up yet, so they are written to the outbox on this computer "
+                "instead of being sent. What needs you is on Home. A mail server is set under Settings › People.")
+    return f"You get {what}, at {to}."
+
+
+def late_by_source(ws, source_ids: dict) -> dict:
+    """{source key: hours after it is due that its file counts as late}, exactly as detection reads it
+    now: the declaration's own hours first, then the settings. Only sources with a due hour."""
+    from ..detection import config as DC
+    from ..detection.manifest import load_manifests
+    cfg = DC.load_config(workspace=ws)
+    specs = {s.source_id: s for m in load_manifests(ws.contracts) for s in m.sources}
+    out = {}
+    for key, sid in source_ids.items():
+        spec = specs.get(sid)
+        if spec is None or spec.cadence in ("static", "irregular"):
+            continue
+        out[key] = float(spec.lateness_tolerance_hours if spec.lateness_tolerance_hours is not None
+                         else DC.source_config(cfg, sid)["freshness"]["late_tolerance_hours"])
+    return out
+
+
+def hours(h: float) -> str:
+    return "1 hour" if h == 1 else f"{h:g} hours"
+
+
+def late_in_words(per: dict, sources: dict) -> str:
+    """"A file counts as late …", naming the sources where the hours differ."""
+    groups: dict = {}
+    for k, h in per.items():
+        groups.setdefault(h, []).append((sources.get(k) or {}).get("name") or k)
+    if not groups:
+        return "No source has files that are due at a fixed time, so none can be late."
+    if len(groups) == 1:
+        return f"A file counts as late {hours(next(iter(groups)))} after it is due."
+    return "A file counts as late: " + "; ".join(f"{', '.join(n)}, {hours(h)} after it is due"
+                                                 for h, n in sorted(groups.items())) + "."
 
 
 def in_words(d: dict, sources: dict, alerts: list) -> list:
@@ -205,7 +293,8 @@ def in_words(d: dict, sources: dict, alerts: list) -> list:
     lines.append("Tell me about: " + (", ".join(names) if names else "no real-world problem for now") + ".")
     t = d["told"]
     lines.append("Reach me: " + ("by email at once when something needs me" if t["at_once"] else "no email at once")
-                 + (f", and one summary every morning at {t['summary_time']}." if t["summary"] else ", and no morning summary."))
+                 + (f", and one summary every morning at {t['summary_time']}" if t["summary"] else ", and no morning summary")
+                 + (f", at {t['to']}." if t.get("to") else "."))
     see = d.get("see") or {"skip": True}
     lines.append(f"What I want to see: {see['request']} (a dashboard is drafted for me once the tables are loaded)."
                  if not see.get("skip") else "What I want to see: skipped for now (I can ask under Dashboards later).")
@@ -282,11 +371,13 @@ def apply(ws, d: dict, decided: dict, source_ids: dict, sources: dict, alerts: l
     try:
         if hours:
             _set_thresholds(ws, hours)
-        done("late", ("Files count as late 1 hour after they are due." if not hours else
-                      "When a file counts as late is set for " + ", ".join(
-                          f"{sources.get(k, {}).get('name') or sid} ({hours[sid]:g} h after it is due)"
-                          for k, sid in source_ids.items() if sid in hours) + ".")
-             + (f" {', '.join(own)} keep the lateness their own description states." if own else ""))
+        try:
+            said = late_in_words(late_by_source(ws, source_ids), sources)      # read back, as detection reads it
+        except Exception:                                 # noqa: BLE001  (contracts that do not load as a set)
+            said = ("When a file counts as late is set for " + ", ".join(
+                f"{sources.get(k, {}).get('name') or sid} ({hours[sid]:g} h after it is due)"
+                for k, sid in source_ids.items() if sid in hours) + ".") if hours else "No lateness was changed."
+        done("late", said + (f" {', '.join(own)} keep the lateness their own description states." if own else ""))
     except (ValueError, OSError) as ex:
         done("late", f"When a file counts as late could not be set: {ex}", False)
 
@@ -311,8 +402,10 @@ def apply(ws, d: dict, decided: dict, source_ids: dict, sources: dict, alerts: l
         want = d["told"]["summary_time"] if d["told"]["summary"] else "off"
         if str(now_cfg.get("digest_time", "")).strip().strip('"') != want:
             change("digest_time", want)
-        done("told", ("You get an email at once when something needs you" if d["told"]["at_once"] else "No email at once")
-             + (f", and a summary every morning at {want}." if want != "off" else ", and no morning summary."))
+        if d["told"].get("to"):
+            NS.change_mail(ws.root, "to", d["told"]["to"], decided)
+        ws_now = W.load(ws.root)
+        done("told", told_in_words(d["told"], address(ws_now), can_send(ws_now)))
     except (NS.SettingError, OSError, ValueError) as ex:
         done("told", f"How you are told could not be set: {ex}", False)
 

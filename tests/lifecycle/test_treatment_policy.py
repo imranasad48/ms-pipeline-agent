@@ -281,10 +281,8 @@ def test_the_policy_page_and_governance_show_and_change_the_policy(system):
     port = s.svc.srv.server_address[1]
 
     def post(path, **form):
-        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST",
-                                     data=urllib.parse.urlencode(form).encode())
-        with urllib.request.urlopen(req) as r:
-            return urllib.parse.unquote_plus(r.geturl())
+        from tests.web import press
+        return press(f"http://127.0.0.1:{port}{path}", form)
 
     page = route(paths, "/policy")[1]
     assert "ask me first" in page and "A new column appeared" in page and "Every change to this policy" in page

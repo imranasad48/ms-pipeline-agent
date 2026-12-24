@@ -33,7 +33,7 @@ def script(s, **more):
 def test_a_correction_that_changed_something_says_what_it_was_and_what_it_is(s):
     page = plain(s.post("/setup/correct", key=RIDES, text="Call it Trip book"))
     assert "Its name: Trip book (was Ride ledger)" in last(s)
-    assert "Changed. Its name: Trip book (was Ride ledger)" in page and "Undo" in page
+    assert "Changed: Its name: Trip book (was Ride ledger)" in page and "Undo" in page
     s.post("/setup/undo", key=RIDES)
     assert s.doc()["sources"][RIDES]["understanding"]["name"] == "Ride ledger"
 

@@ -23,6 +23,11 @@ YOUR FILES (relative to your working directory, the job's staging folder)
   pipelines/@@PID@@/models/<table>.sql      the model of the destination table (one select)
   pipelines/@@PID@@/models/@@PID@@__<name>.sql   optional helper models
   pipelines/@@PID@@/tests/<check id>.sql    one query per `custom` check: it selects the offending rows
+  names.json                                what people call it, in plain words (no technical names, no
+                                            abbreviations): {"table": {"name": up to 60 characters,
+                                            "meaning": one sentence, "row": "One row is ...",
+                                            "columns": {<every column>: {"name", "meaning"}}},
+                                            "sources": {<source id>: the same, for each source}}
 Write nothing else. pipelines/@@PID@@/pipeline.py is there already, written by the platform: do not
 change it. The platform writes the DAG file, the cleaned models, the tests of the typed checks and
 the dbt project. Everything under context/ is read-only reference material.

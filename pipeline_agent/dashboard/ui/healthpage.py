@@ -262,8 +262,8 @@ def storage(w: M.World, scope, query, eng: bool) -> tuple[str, str, str]:
               + "</div>")
     rows = []
     for t in sorted(w.tables, key=lambda t: t["state"] == W.FRESH):
-        tone = "ok" if t["state"] == W.FRESH else "mut" if t["state"] == W.NOT_LOADED else "warn"
-        if (show == "fresh" and tone != "ok") or (show == "attention" and tone == "ok"):
+        tone = "ok" if t["state"] == W.FRESH else "mut" if t["state"] in (W.NOT_LOADED, W.BUILDING) else "warn"
+        if (show == "fresh" and tone != "ok") or (show == "attention" and (tone == "ok" or t["state"] == W.BUILDING)):
             continue
         rows.append({"cells": [t["name"], f"{t['rows']:,}" if t["rows"] is not None else "not loaded",
                                K.when(t["loaded_at"], w.now) or "never", K.Raw(K.status(t["state"].capitalize(), tone))],

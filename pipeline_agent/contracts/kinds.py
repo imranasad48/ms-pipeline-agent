@@ -47,6 +47,12 @@ def one_row_per_record(source: dict | None, columns) -> bool:
     return any(isinstance(k, list) and set(map(str, k)) == set(map(str, columns)) for k in source.get("unique") or [])
 
 
+def is_landing(raw: dict) -> bool:
+    """Does this contract only land and watch sources (setup/landing.py)? The one table it keeps is a
+    list of files read, not a ready-to-use table."""
+    return isinstance(raw, dict) and raw.get("landing") is True
+
+
 def source_ids(raw: dict) -> list:
     return [str(s["id"]) for s in (raw or {}).get("sources") or [] if isinstance(s, dict) and s.get("id")]
 

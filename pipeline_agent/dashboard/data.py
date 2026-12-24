@@ -104,7 +104,7 @@ def load_pipelines(manifests_dir: Path, warehouse_db: Path) -> list[dict]:
                     "load_mode": (m.get("destination") or {}).get("mode") or "full_refresh",
                     "destination": table, "sources": [s["id"] for s in m.get("sources", [])],
                     "shared": [s["id"] for s in m.get("sources", []) if isinstance(s, SH.SharedDecl)],
-                    "brief": m.get("brief", ""), **state})
+                    "landing": m.get("landing") is True, "brief": m.get("brief", ""), **state})
     return out
 
 

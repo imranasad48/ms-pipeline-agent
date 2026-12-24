@@ -6,6 +6,7 @@ them); what is asserted is what is in the workspace afterwards."""
 from __future__ import annotations
 
 import json
+import urllib.parse
 import re
 import sqlite3
 import sys
@@ -93,14 +94,19 @@ def test_the_whole_conversation_from_an_empty_workspace_to_loaded_tables(fresh):
     text = plain(s.post("/setup/say", text="We rent out bikes in the city. Every ride is written into the ledger."))
     # played back per source: its name, what a row is, how often it arrives, what identifies a row, its links
     assert "What I understood" in text and "Ride ledger" in text
+    assert "One row is one entry of ride ledger." in text
+    text = plain(s.get("/setup?" + urllib.parse.urlencode({"source": RIDES})))      # a source opens in its panel (brief X6)
     assert "One row is one entry of ride ledger." in text and "Arrives every day" in text
     assert "A row is identified by Ride ref." in text and "Bike ref links it to Ref bikes." in text
     assert "R270426-000" in text                                   # a real row of the newest file
     text = plain(s.post("/setup/confirm"))
-    assert "A few decisions only you can make" in text and "What I will build" in text
+    assert "A few decisions only you can make" in text
     for card in ("When should I call a file late?", "If the same record arrives twice", "If a new column appears in a file",
-                 "Real-world problems to tell you about", "How should I reach you?"):
+                 "How should I reach you?"):
         assert card in text, card
+    text = plain(s.post("/setup/decide", decisions="1", late="1h", twice="propose", new_column="ask", told_at_once="1",
+                        told_summary="1", summary_time="08:00"))
+    assert "What I will build" in text and "Real-world problems to tell you about" in text
     assert "Rides" in text and "Every ride with the size of the dock it started from." in text
     assert "A very long ride" in text and "goes from" in text      # the limit's basis: the real range of the column
     assert "Build my pipelines" in text
@@ -211,6 +217,7 @@ def test_the_defaults_change_nothing_but_what_the_person_left_switched_on(fresh)
 def test_a_proposed_table_can_be_dropped_or_renamed_before_the_build(fresh):
     s = fresh()
     s.decided()
+    s.post("/setup/decide", decisions="1", late="1h", twice="ask", new_column="ask", summary_time="08:00")
     text = plain(s.post("/setup/table", decisions="1", late="day", twice="ask", new_column="ask", drop="bike_list"))
     assert "Not built" in text and "Build it after all" in text
     assert s.doc()["decisions"]["late"]["choice"] == "day"         # what was ticked is kept while a table is edited
@@ -240,7 +247,7 @@ def test_leaving_and_coming_back_is_at_the_same_place(fresh):
     s.restart()
     assert plain(s.get("/setup")) == b and s.doc()["decisions"]["late"]["per_source"][RIDES] == 9.0
     # back to the first screen to correct something, and forward again
-    text = plain(s.post("/setup/go", step="1"))
+    text = plain(s.post("/setup/go", step="2"))                    # each step is its own screen (brief X6)
     assert "What I understood" in text and "Trip book" in text
     s.post("/setup/confirm")
     assert s.doc()["step"] == 3 and [t["kept"] for t in s.doc()["plan"]["tables"]] == [True, False]
@@ -384,7 +391,8 @@ def test_when_the_agent_says_nothing_the_facts_of_the_files_are_still_shown(fres
     s.agent("--break", "none")
     text = plain(s.post("/setup/say", text="We rent bikes."))
     assert "I could not put what I read into words this time" in text
-    assert "What I understood" in text and "Arrives every day" in text and "Rides" in text
+    assert "What I understood" in text and "Rides" in text
+    assert "Arrives every day" in plain(s.get("/setup?" + urllib.parse.urlencode({"source": RIDES})))
     assert s.doc()["agent_sessions"] == 1
 
 
@@ -500,21 +508,24 @@ def test_the_understood_blocks_have_no_gutter_and_the_preview_has_the_page_width
         pg = b.new_page(viewport={"width": 1440, "height": 900})
         pg.goto(f"{s.base}/setup")
         # what was understood: its sentences start where its name starts, on the card's own background
-        gap = pg.evaluate("""() => { const u = document.querySelector('#setup-understood .und .text');
-            const b = u.querySelector('b').getBoundingClientRect(), t = u.querySelector('.says');
+        gap = pg.evaluate("""() => { const u = document.querySelector('#setup-understood .srcs tbody td');
+            const b = u.querySelector('b').getBoundingClientRect(), t = u.querySelector('.sub');
             return [t.getBoundingClientRect().left - b.left, getComputedStyle(t).backgroundColor,
                     getComputedStyle(u.closest('.card')).backgroundColor] }""")
         assert abs(gap[0]) < 2 and gap[1] in ("rgba(0, 0, 0, 0)", gap[2]), gap
+        # the panel of a source: real rows, each value on one line
+        pg.click("#setup-understood .srcs tbody tr")
+        pg.wait_for_selector("#source-panel .t.peek td")
+        tall = pg.evaluate("""() => [...document.querySelectorAll('#source-panel .t.peek td')].filter(td =>
+            td.getBoundingClientRect().height > 2.4 * parseFloat(getComputedStyle(td).lineHeight || 20)).length""")
+        assert tall == 0
         s.post("/setup/confirm")
+        s.post("/setup/decide", decisions="1", late="1h", twice="propose", new_column="ask", summary_time="08:00")
         pg.goto(f"{s.base}/setup")
-        # what will be built spans the page; its preview rows keep each value on one line
+        # what will be built spans the page
         w = pg.evaluate("""() => [document.querySelector('#setup-plan').getBoundingClientRect().width,
                                   document.querySelector('main').getBoundingClientRect().width]""")
         assert w[0] > 0.8 * w[1], w
-        pg.evaluate("() => document.querySelectorAll('#setup-plan details').forEach(d => d.open = true)")
-        tall = pg.evaluate("""() => [...document.querySelectorAll('#setup-plan .t.rows td')].filter(td =>
-            td.getBoundingClientRect().height > 2.4 * parseFloat(getComputedStyle(td).lineHeight || 20)).length""")
-        assert tall == 0
     finally:
         b.close()
         p.stop()

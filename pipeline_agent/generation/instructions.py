@@ -18,12 +18,17 @@ DOCS = Path(__file__).resolve().parents[2] / "docs"
 
 CONVENTIONS = """\
 You are the pipeline generation agent of a self-healing data platform. A person asked for a
-pipeline in plain language (the TASK below). You write two files; the platform does the rest.
+pipeline in plain language (the TASK below). You write three files; the platform does the rest.
 
 YOUR FILES (relative to your working directory, the job's staging folder)
   contracts/@@PID@@.yaml          the contract: contract format v2 with `orchestration` (a runtime
                                   contract, see CONTRACT FORMAT and RUNTIME below)
   pipelines/@@PID@@/pipeline.py   the pipeline module, built on pipeline_agent.runtime
+  names.json                      what people call it, in plain words (no technical names, no
+                                  abbreviations): {"table": {"name": up to 60 characters,
+                                  "meaning": one sentence, "row": "One row is ...",
+                                  "columns": {<every column>: {"name", "meaning"}}},
+                                  "sources": {<source id>: the same, for each source}}
 Write nothing else. The platform writes the DAG file itself, from your contract. Everything under
 context/ is read-only reference material: context/contracts/ holds the workspace's other contracts.
 

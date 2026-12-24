@@ -98,6 +98,13 @@ def main():
             ans["reply"] = "I read 987654 rows of revenue."
     elif task["task"] == "plan":
         ans = script.get("plan") or {"reply": "nothing", "tables": [], "alerts": []}
+        prev, asked = read("previous.json"), task.get("request") or {}
+        (d / "out" / "seen.json").write_text(json.dumps({"previous": prev, "request": asked}))
+        if asked:                                         # what the person asked of this proposal ("again": tables by source or word)
+            more = [t for t in script.get("more") or [] if asked.get("source") in t["sources"]
+                    or t["name"].lower() in (asked.get("text") or "").lower()]
+            keep = prev.get("tables") or ans["tables"]
+            ans = {**ans, "reply": script.get("again") or "", "tables": keep + more, "alerts": prev.get("alerts") or ans["alerts"]}
         if a.brk == "wild":
             ans = json.loads(json.dumps(ans))
             ans["tables"].append({"id": "ghost", "name": "Ghost", "sources": ["made/up_*.csv"],

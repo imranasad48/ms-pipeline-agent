@@ -274,5 +274,7 @@ def test_a_button_pressed_on_the_evidence_page_says_what_it_did_there(system):
     code, to, msg, err, headers = post(s, "/incident-action", action="close", incident_id="inc_gone", note="checked",
                                        back="/evidence/inc_gone")
     assert code == 303 and to == "/evidence/inc_gone" and not err and "Closed with your note" in msg
-    page = visible(get(s, headers["Location"])[1])
+    from pipeline_agent.dashboard.flash import cookie_of
+    assert "msg=" not in headers["Location"]             # brief X6: never in the address
+    page = visible(get(s, headers["Location"], {"Cookie": cookie_of(headers)})[1])
     assert "Closed with your note" in page

@@ -31,6 +31,8 @@ def main():
         shutil.copy(src / f"{pid}.yaml", contract)
     elif a.brk == "contract":
         contract.write_text(contract.read_text().replace("ride_ref_unique", "ride_ref_unique_changed"))
+    if (src / "names.json").is_file():
+        shutil.copy(src / "names.json", st / "names.json")
     for sub in ("models", "tests"):
         for p in sorted((src / pid / sub).glob("*.sql")):
             (st / "pipelines" / pid / sub).mkdir(parents=True, exist_ok=True)

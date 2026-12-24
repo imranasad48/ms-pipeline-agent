@@ -410,10 +410,8 @@ def test_the_incidents_page_offers_each_decision_and_the_dashboard_carries_it_ou
     port = s.svc.srv.server_address[1]
 
     def post(path, **form):
-        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST",
-                                     data=urllib.parse.urlencode(form).encode())
-        with urllib.request.urlopen(req) as r:
-            return urllib.parse.unquote_plus(r.geturl())
+        from tests.web import press
+        return press(f"http://127.0.0.1:{port}{path}", form)
 
     inc = _to_pending(s)
     s.svc.apply_proposal(inc["proposal_id"], channel="test")
@@ -481,10 +479,8 @@ def test_what_the_system_handles_alone_is_in_the_feed_and_can_be_acknowledged_or
     port = s.svc.srv.server_address[1]
 
     def post(path, **form):
-        req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST",
-                                     data=urllib.parse.urlencode(form).encode())
-        with urllib.request.urlopen(req) as r:
-            return urllib.parse.unquote_plus(r.geturl())
+        from tests.web import press
+        return press(f"http://127.0.0.1:{port}{path}", form)
 
     assert F.entries(s.ws.incidents_db, s.ws.warehouse) == []
     s.af.trigger("trips", "first")

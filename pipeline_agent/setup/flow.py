@@ -55,6 +55,11 @@ def pending(ws) -> bool:
     return bool((ws.cfg.get("setup") or {}).get("pending")) if isinstance(ws.cfg.get("setup"), dict) else False
 
 
+def reached(doc: dict) -> int:
+    """The furthest step the person has been on (sessions from before it was kept: the step they are on)."""
+    return max(int(doc.get("reached") or 1), int(doc.get("step") or 1))
+
+
 def wanted(ws) -> bool:
     """Does this workspace open on the setup conversation instead of Home?"""
     return not has_pipelines(ws)
@@ -119,7 +124,7 @@ class Setup:
                 self.note("Connect", "Opened the setup conversation again to add more data", "", "confirmation")
             doc = self.session.reset("add" if has_pipelines(self.ws) else "new")
             self.session.say("system", "Welcome. Tell me about your business and the data you have, in your own words. "
-                                       "First, on the right: where your data is, and where the tables should be kept."
+                                       "First: where your data is, and where the tables should be kept."
                              if doc["mode"] == "new" else
                              "Welcome back. I will look for data in your folder that no table is built from yet.")
             if not pending(self.ws):
@@ -127,11 +132,60 @@ class Setup:
         return self.doc()
 
     def go(self, step: int) -> None:
-        """Back to an earlier step (never forward past what was confirmed)."""
-        self._need_free()
+        """To any step the person has been on (never past what was confirmed)."""
         with self.session.change() as doc:
-            if 1 <= step < doc["step"] and (doc.get("build") or {}).get("status") != "running":
-                doc["step"] = step
+            if 1 <= step <= reached(doc):
+                doc["reached"], doc["step"] = reached(doc), step
+
+    def to_explain(self) -> None:
+        """Connect is done: on to the conversation."""
+        self._need_free()
+        doc = self.doc()
+        if not doc.get("sources"):
+            raise Refused("Connect a folder with your data first.")
+        if not (doc.get("storage") or {}).get("chosen"):
+            raise Refused("Choose where the tables are kept first.")
+        with self.session.change() as d:
+            d["step"], d["reached"] = S.EXPLAIN, max(reached(d), S.EXPLAIN)
+
+    @staticmethod
+    def _replan(doc: dict) -> None:
+        """What was understood changed: the tables are proposed again. The last proposal, as the person
+        left it, is kept for the next one (brief X6: a new proposal knows the one before it)."""
+        if (doc.get("plan") or {}).get("tables"):
+            doc["previous"] = {k: doc["plan"].get(k) for k in ("tables", "alerts", "questions")}
+        doc["plan"] = {}
+        doc["reached"] = min(reached(doc), S.EXPLAIN)
+
+    # ------------------------------------------------------------------ what is typed, kept as it is typed
+    def draft(self, form: str, fields: dict) -> None:
+        """The fields of one form as they stand (nothing is confirmed, checked or recorded): shown again
+        after a reload, a restart and any other button. A key file is never named here."""
+        if not re.fullmatch(r"[a-z]{1,12}(:.{1,300})?", form or ""):
+            return
+        kept = {str(k)[:80]: [str(v)[:SAID_MAX] for v in vs][:40] for k, vs in list(fields.items())[:300]
+                if k not in ("_form", "key_file")}
+        with self.session.change() as doc:
+            last = next((m["text"] for m in reversed(doc.get("messages") or []) if m["who"] == "me"), "")
+            text = (kept.get("text") or [""])[0].strip()
+            if text and last.endswith(text):               # the very words that were just sent
+                kept["text"] = [""]
+            doc.setdefault("draft", {})[form] = kept
+
+    def refused(self, action: str, fields: dict) -> None:
+        """A button could not do its work now: what was typed for it is still there afterwards."""
+        key = (fields.get("key") or [""])[0]
+        form = {"say": "say", "data": "data", "storage": "storage", "plan": "missing",
+                "correct": f"fix:{key}"}.get(action)
+        if form and any(str(v).strip() for k, vs in fields.items() if k not in ("key", "source", "backend") for v in vs):
+            self.draft(form, fields)
+
+    def sent(self, *forms) -> None:
+        """These forms were taken in: nothing of them is still being typed."""
+        if any(f in (self.doc().get("draft") or {}) for f in forms):
+            with self.session.change() as doc:
+                for f in forms:
+                    doc["draft"].pop(f, None)
 
     # ------------------------------------------------------------------ step 1: connect
     def _survey(self) -> dict:
@@ -163,7 +217,8 @@ class Setup:
             self.agent.ws = self.ws
         with self.session.change() as doc:
             doc["data"] = {"path": at["root"], "only": at["only"], "said": at["said"], "connected_at": S.now()}
-            doc["sources"], doc["confirmed"], doc["plan"] = {}, {}, {}
+            doc["sources"], doc["confirmed"], doc["plan"], doc["reached"] = {}, {}, {}, 1
+            (doc.get("draft") or {}).pop("data", None)
         found = self._survey()
         n, bad = len(found["sources"]), len(found["unreadable"])
         said = (f"I looked in {at['said']} and found {n} source{'s' if n != 1 else ''} I can read"
@@ -228,7 +283,7 @@ class Setup:
         self.note("Connect", "Confirmed: this data, kept in this storage",
                   {"sources": len(doc["sources"]), "storage": doc["storage"]["backend"]}, "confirmation")
         with self.session.change() as d:
-            d["step"] = max(d["step"], S.EXPLAIN) if d["step"] != S.CONNECT else S.EXPLAIN
+            d["step"], d["reached"] = S.EXPLAIN, max(reached(d), S.EXPLAIN)
         if not doc.get("description") and not quiet:
             self.session.say("system", "Now tell me about your business and this data, in your own words: what you do, "
                                        "where each of these comes from, and what you call things.")
@@ -319,7 +374,7 @@ class Setup:
             d["understood_at"] = S.now()
             if not correction or changed:
                 d["confirmed"].pop("explain", None)
-                d["plan"] = {}
+                self._replan(d)
             d.setdefault("dropped", {})["understand"] = dropped
             d["last_agent"] = {"task": "understand", "dir": res["dir"], "ok": res["ok"], "error": res["error"],
                                "seconds": round(res["seconds"], 1)}
@@ -434,7 +489,7 @@ class Setup:
             if lines:
                 self._mark(d, key, before, lines)
             d["confirmed"].pop("explain", None)
-            d["plan"] = {}
+            self._replan(d)
         self.session.say("system", f"{what} for {u['name']}." + (f" {CH.told(lines)}." if lines else ""))
 
     def answer_repeats(self, key: str, answer: str) -> None:
@@ -469,7 +524,7 @@ class Setup:
             d["sources"][key]["understanding"] = before
             d["sources"][key].pop("changed", None)
             d["confirmed"].pop("explain", None)
-            d["plan"] = {}
+            self._replan(d)
         self.session.say("system", f"Undone. {before['name']} reads as it did before that change.")
 
     def describe(self, text: str) -> None:
@@ -491,7 +546,8 @@ class Setup:
         first = not doc.get("understood_at")
         with self.session.change() as d:
             d["description"] = (d.get("description") or "") + ("\n" if d.get("description") else "") + text
-            d["step"] = max(d["step"], S.EXPLAIN)
+            d["step"] = S.EXPLAIN
+            (d.get("draft") or {}).pop("say", None)
         self._work("understand", lambda: self._understand(None if first else {"source": None, "text": text}))
 
     def correct(self, key: str, text: str) -> None:
@@ -507,6 +563,7 @@ class Setup:
             raise Refused("Keep a correction under 1,000 characters.")
         name = doc["sources"][key]["understanding"]["name"]
         self.session.say("me", f"About {name}: {text}")
+        self.sent(f"fix:{key}")
         self.note("Explain", f"Corrected what was understood about {name}", text)
         self._work("understand", lambda: self._understand({"source": key, "text": text}))
 
@@ -523,14 +580,17 @@ class Setup:
         with self.session.change() as d:
             d["confirmed"]["explain"] = S.now()
             d["step"] = S.DECIDE
+            d["reached"] = reached(d)
             if not d.get("decisions"):
                 d["decisions"] = D.defaults()
         if not (doc.get("plan") or {}).get("tables"):
             self._work("plan", self._plan)
 
-    def _plan(self) -> str:
+    def _plan(self, request: dict | None = None) -> str:
+        """The proposal. ``request`` ({"text", "source"}): what the person asked of this one."""
         from ..dashboard.jobs import GenConfig, existing_pipeline_ids
         doc = self.doc()
+        before = doc["plan"] if (doc.get("plan") or {}).get("tables") else doc.get("previous") or {}
         text = (S.folder(self.ws) / "profile.md").read_text()
         with self.session.change() as d:
             d["agent_sessions"] = int(d.get("agent_sessions") or 0) + 1
@@ -538,6 +598,11 @@ class Setup:
         for k, u in ctx["current.json"].items():          # only an identifier that is settled is built on
             ctx["current.json"][k] = {**{x: v for x, v in u.items() if x not in ("asked", "key_confirmed", "repeats")},
                                       "key": ID.settled(doc["sources"][k])["key"]}
+        if before.get("tables"):
+            ctx["previous.json"] = {k: before.get(k) or [] for k in ("tables", "alerts", "questions")}
+            ctx["task.json"] = {"request": request or {"text": "What was understood of the sources changed; see context/current.json."}}
+        elif request:
+            ctx["task.json"] = {"request": request}
         res = A.run(self.agent, "plan", ctx)
         taken = existing_pipeline_ids(GenConfig.from_workspace(self.ws))
         from ..runtime.storage import open_storage
@@ -547,17 +612,28 @@ class Setup:
         except Exception:                                 # noqa: BLE001
             pass
         plan, dropped = A.check_plan(res["answer"] or {}, doc["sources"], taken)
-        samples = {k: s.get("sample") or SV.sample(self.ws.data_root, s, self.ws.restricted_files)
-                   for k, s in doc["sources"].items()}
+        if not plan["tables"] and before.get("tables"):    # nothing usable came back: the last proposal stands
+            with self.session.change() as d:
+                d["plan"] = {**(doc.get("plan") or {}), **before, "samples": self._samples(doc), "planned_at": S.now(),
+                             "ok": True, "error": res["error"]}
+                d.setdefault("dropped", {})["plan"] = dropped
+            self.session.say("system", "I could not work out a new proposal this time, so the one before it stands, "
+                                       "unchanged. Please ask again.")
+            return ""
+        plan = A.as_left(before, plan, request)
+        changed = A.plan_changes(before, plan)
+        samples = self._samples(doc)
         reply = A._one_line((res["answer"] or {}).get("reply"), REPLY_MAX) if res["ok"] else ""
         reply, left = FG.checked(reply, FG.Counts(doc["sources"], tables=len(plan["tables"]), said=doc.get("description") or "",
                                                   corpus=text))
         dropped += [f"left out of the reply, a figure in it is not what was counted: {x}" for x in left]
         with self.session.change() as d:
             d["plan"] = {**plan, "samples": samples, "planned_at": S.now(), "ok": bool(res["ok"] and plan["tables"]),
-                         "error": res["error"]}
+                         "error": res["error"], "changed": changed}
+            d.pop("previous", None)
             d.setdefault("dropped", {})["plan"] = dropped
-            d["decisions"]["alerts"] = {a["rule"]["id"]: True for a in plan["alerts"]}
+            on = (d.get("decisions") or {}).get("alerts") or {}      # what they switched off stays off
+            d.setdefault("decisions", D.defaults())["alerts"] = {a["rule"]["id"]: on.get(a["rule"]["id"], True) for a in plan["alerts"]}
             d["last_agent"] = {"task": "plan", "dir": res["dir"], "ok": res["ok"], "error": res["error"],
                                "seconds": round(res["seconds"], 1)}
         if not plan["tables"]:
@@ -565,16 +641,32 @@ class Setup:
                                        "right; nothing was changed.")
             return ""
         n = len(plan["tables"])
-        self.session.say("system", reply or f"I propose {n} ready-to-use table{'s' if n != 1 else ''}. Make your "
-                                            "decisions on the left; what will be built is on the right.")
+        self.session.say("system", " ".join(x for x in (
+            changed, reply or f"I propose {n} ready-to-use table{'s' if n != 1 else ''}.") if x))
         return ""
 
-    def plan_again(self) -> None:
+    def _samples(self, doc: dict) -> dict:
+        return {k: s.get("sample") or SV.sample(self.ws.data_root, s, self.ws.restricted_files)
+                for k, s in doc["sources"].items()}
+
+    def plan_again(self, text: str = "", source: str = "") -> None:
+        """A new proposal from the previous one and the person's words (or "a table from this source")."""
         self._need_free()
-        if not self.doc().get("confirmed", {}).get("explain"):
+        doc = self.doc()
+        if not doc.get("confirmed", {}).get("explain"):
             raise Refused("Confirm what I understood first.")
-        self.note("Preview", "Asked for the proposed tables to be worked out again", "")
-        self._work("plan", self._plan)
+        text = str(text or "").strip()
+        if len(text) > 1000:
+            raise Refused("Keep what is missing under 1,000 characters.")
+        if source:
+            s = (doc.get("sources") or {}).get(source)
+            if s is None:
+                raise Refused("There is no such source.")
+            text = f"Add a table from {(s.get('understanding') or {}).get('name') or s['id']}. {text}".strip()
+        self.note("Preview", "Asked for the proposed tables to be worked out again", text)
+        if text:
+            self.session.say("me", text)
+        self._work("plan", lambda: self._plan({"text": text, "source": source or None} if text else None))
 
     # ------------------------------------------------------------------ step 3: decide
     def decide(self, given: dict) -> None:
@@ -593,6 +685,8 @@ class Setup:
             x["decisions"] = d
             x["confirmed"]["decide"] = S.now()
             x["step"] = S.PREVIEW
+            x["reached"] = reached(x)
+            (x.get("draft") or {}).pop("dec", None)
 
     def keep_draft(self, given: dict) -> None:
         """What the person has ticked so far, kept (not confirmed, not recorded) while they change
@@ -619,11 +713,23 @@ class Setup:
                 if any(x["name"].lower() == new.lower() for x in doc["plan"]["tables"] if x is not t):
                     raise Refused("Another proposed table has that name already.")
                 old, t["name"] = t["name"], new
+                t["renamed"] = True
                 what, value = f"Renamed the proposed table {old}", new
             else:
                 t["kept"] = bool(keep)
                 what, value = (f"{'Kept' if keep else 'Dropped'} the proposed table {t['name']}"), ""
         self.note("Preview", what, value)
+
+    def choose_alerts(self, on: dict) -> None:
+        """Which of the proposed alerts are switched on with the tables."""
+        with self.session.change() as doc:
+            ids = {a["rule"]["id"]: a["rule"]["name"] for a in (doc.get("plan") or {}).get("alerts") or []}
+            d = doc.setdefault("decisions", D.defaults())
+            was = dict(d.get("alerts") or {})
+            d["alerts"] = {**was, **{k: bool(v) for k, v in on.items() if k in ids}}
+            changed = {k: d["alerts"][k] for k in ids if d["alerts"].get(k, True) != was.get(k, True)}
+        for k, v in changed.items():
+            self.note("Preview", f"{'Switched on' if v else 'Left out'} the alert {ids[k]}", "")
 
     def confirm_build(self) -> None:
         """The one confirmation after which things are built and settings are set."""
@@ -643,6 +749,7 @@ class Setup:
             d["confirmed"]["build"] = S.now()
             d["step"] = S.BUILD
             d["build"] = B.fresh(kept)
+            (d.get("draft") or {}).pop("pre", None)
         self.session.say("system", f"Building {len(kept)} table{'s' if len(kept) != 1 else ''} now. Each is built and "
                                    "checked in the test area first. You can leave this page; I carry on.")
         self._build()

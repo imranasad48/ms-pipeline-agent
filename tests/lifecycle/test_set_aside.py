@@ -52,10 +52,8 @@ def _contained(s):
 
 
 def _post(s, path, **form):
-    req = urllib.request.Request(f"http://127.0.0.1:{s.svc.srv.server_address[1]}{path}", method="POST",
-                                 data=urllib.parse.urlencode(form).encode())
-    with urllib.request.urlopen(req) as r:
-        return urllib.parse.unquote_plus(r.geturl())
+    from tests.web import press
+    return press(f"http://127.0.0.1:{s.svc.srv.server_address[1]}{path}", form)
 
 
 def _bodies(s):

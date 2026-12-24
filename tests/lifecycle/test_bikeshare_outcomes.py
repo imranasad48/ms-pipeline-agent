@@ -390,10 +390,8 @@ def test_the_dashboard_shows_triage_evidence_held_loads_and_quarantined_rows(sys
     port = s.svc.srv.server_address[1]
 
     def post(**form):
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/load-anyway", method="POST",
-                                     data=urllib.parse.urlencode(form).encode())
-        with urllib.request.urlopen(req) as r:
-            return urllib.parse.unquote_plus(r.geturl())
+        from tests.web import press
+        return press(f"http://127.0.0.1:{port}/load-anyway", form)
     assert "needs its confirmation" in post(incident_id=inc["incident_id"]) and "trips" in H.read(H.path(s.ws.state))
     assert "Hold released" in post(incident_id=inc["incident_id"], confirm="load")
     assert H.read(H.path(s.ws.state)) == {} and "Held loads" not in route(paths, "/incidents")[1]

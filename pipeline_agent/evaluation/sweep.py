@@ -268,8 +268,11 @@ class Dash:
         except urllib.error.HTTPError as ex:
             if ex.code != 303:
                 return False, f"HTTP {ex.code}: {ex.read().decode('utf-8', errors='replace')[:300]}"
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(ex.headers.get("Location", "")).query)
-            return "err" not in q, (q.get("msg") or [""])[0]
+            from ..dashboard.flash import cookie_of
+            ask = urllib.request.Request(self.base + "/said", headers={"Cookie": cookie_of(ex.headers)})
+            with urllib.request.urlopen(ask, timeout=self.timeout) as r:
+                said = json.loads(r.read().decode())
+            return not said["err"], said["msg"]
 
     def query(self, sql: str) -> list:
         """The Health area's read-only query box, answered as CSV."""

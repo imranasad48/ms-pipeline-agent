@@ -49,6 +49,7 @@ def test_a_typed_answer_wins_over_a_skip_flag_and_the_record_states_what_was_sen
     assert s.doc()["decisions"]["see"]["skip"] is True
     sent = [h for h in s.record() if h.get("what") == "What the form sent for what you want to see"][0]["value"]
     assert sent.startswith("Sent: no question ticked and no words of your own, Skip for now ticked") and "skipped" in sent
+    s.post("/setup/go", step="3")                          # each step is its own screen (brief X6): back to it
     assert "checked" in re.search(r'name="see_skip"[^>]*>', s.get("/setup")).group(0)   # shown ticked once chosen
 
 
@@ -107,6 +108,7 @@ def test_both_writers_of_questions_use_the_one_writer(fresh):
 def test_the_problems_card_never_says_none_while_the_plan_is_still_being_worked_out(fresh):
     s = fresh()
     s.decided()
+    s.post("/setup/decide", **FORM, see_skip="1")   # what it proposes is on the Preview screen (brief X6)
     with s.flow.session.change() as d:              # as the page is while the plan is being worked out
         d["plan"] = {}
     t = plain(s.get("/setup"))

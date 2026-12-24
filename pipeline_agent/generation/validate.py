@@ -90,7 +90,7 @@ def file_set(staging: Path, pid: str) -> tuple[list, list]:
     for rel in sorted(need - set(found)):
         errors.append(f"missing {rel}")
     for rel in found:
-        if rel in need or rel == f"contracts/{SH.DIR}/{SH.FILE}":     # the shared declarations: checked in validate_staged
+        if rel in need or rel in (f"contracts/{SH.DIR}/{SH.FILE}", "names.json"):     # the shared declarations: checked in validate_staged
             continue
         if rel in tolerated:
             if (Path(staging) / rel).read_text().strip():
