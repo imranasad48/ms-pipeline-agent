@@ -127,10 +127,9 @@ def request_text(table: dict, doc: dict) -> str:
     lines += ["", "The person decides in the workspace's settings when a file counts as late: do not declare "
                   "`lateness_tolerance_hours` in a source's schedule."]
     if (doc.get("decisions") or {}).get("twice") and late is not None:
-        lines.append("If the same record can arrive twice, remove only rows that are identical in every column the "
-                     "source delivers (`select distinct` of those columns, without `_period`, `_source_file` and "
-                     "`_row`). Rows that share the identifier and differ elsewhere are different records: never keep "
-                     "only one of them. The table's checks then report them to a person. The contract's duplicate "
+        lines.append("Keep every delivered row, also one that is identical to another in every column: whether a repeat is "
+                     "a mistake is the person's to say, and none of the models may leave one out. A repeat is reported to "
+                     "the person, who can approve a rule that sets the copies aside. The contract's duplicate "
                      "check on the source stays as the profile supports it. (A source declared `delivery: snapshot` "
                      "sends the same record again in its newest state: there the latest is kept.)")
     said = (doc.get("description") or "").strip()

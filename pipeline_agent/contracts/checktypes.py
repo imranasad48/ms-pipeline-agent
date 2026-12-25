@@ -16,6 +16,9 @@ the run built, evaluated before the table is swapped in. docs/runtime.md documen
     format           column, kind: date | datetime | regex, pattern (regex only)
     foreign_key      column, source, source_column        every non-null value occurs in that
                                                           column of a source of this contract
+    reconcile        column, source, equals, where        (dbt) the total of the column is the total of the
+                                                          expression ``equals`` over the rows of the source's
+                                                          cleaned table (those ``where`` selects), repeats included
     custom           any params                           implemented by the pipeline with
                                                           @pipeline.check("<id>")
 """
@@ -37,8 +40,13 @@ CHECK_TYPES: dict = {
     "format": {"params": {"column": STR, "kind": STR, "pattern": STR}, "required": {"column", "kind"}},
     "foreign_key": {"params": {"column": STR, "source": STR, "source_column": STR},
                     "required": {"column", "source", "source_column"}},
+    "reconcile": {"params": {"column": STR, "source": STR, "equals": STR, "where": STR},
+                  "required": {"column", "source", "equals"}},
     "custom": {"params": None, "required": set()},
 }
+# what an expression of a reconcile check may not hold: it is worked out for ONE delivered row, so it can
+# neither look at other rows nor leave repeats out
+NOT_OF_ONE_ROW = re.compile(r"\b(select|distinct|over|from|join|union|group|having|limit|sum|count|avg|min|max)\b|[;{}]|--|/\*", re.I)
 FORMAT_KINDS = ("date", "datetime", "regex")
 
 
@@ -92,8 +100,13 @@ def validate_check(where: str, check: dict, source_ids: set) -> list:
                 errors.append(f"{where}.params: format kind regex needs 'pattern'")
         elif "pattern" in params:
             errors.append(f"{where}.params.pattern: only for kind regex")
+    if typ == "reconcile":
+        for k in ("equals", "where"):
+            hit = NOT_OF_ONE_ROW.search(str(params.get(k) or ""))
+            if hit:
+                errors.append(f"{where}.params.{k}: is worked out for one delivered row, so it cannot hold {hit.group(0)!r}")
     named = []
-    if typ == "foreign_key":
+    if typ in ("foreign_key", "reconcile"):
         named.append(params.get("source"))
     if typ == "row_count":
         named.append(params.get("equals_rows_of"))

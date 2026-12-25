@@ -210,7 +210,7 @@ class Service:
         ids = list(alert_ids) or (B.open_ids(self.store, rule_id) if rule_id else [])
         if not ids:
             raise SystemExit("say which alert, or which rule's open alerts, to close")
-        n = B.close(self.store, ids, note, decision_record(channel, self.settings.actor))
+        n = B.close(self.store, ids, note, decision_record(channel, self.settings.actor), "" if alert_ids else rule_id)
         self.log(f"business alerts: {n} closed via {channel}")
         return n
 

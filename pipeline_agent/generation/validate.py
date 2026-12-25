@@ -435,6 +435,9 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
     if is_dbt and rep.errors:                            # what dbt said, where a model or a test failed
         said = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[dbt]", "[validate]"))]
         rep.lines += ["  " + ln[:400] for ln in said[-40:]]
+    if is_dbt and source_names and previous is None and not rep.errors:
+        _repeats_kept(rep, staging, pid, raw or {}, data_root, restricted, python,
+                      trial if trial is not None else staging / "scratch" / "warehouse.db")
     if previous is not None and old_raw is not None and (res.get("results") or {}).get("step:load") == "pass":
         _converted(rep, staging, pid, raw or {}, old_raw, Path(previous), data_root, restricted, python, trial, back,
                    warehouse, messy_trial)
@@ -502,6 +505,67 @@ def _converted(rep: Report, staging: Path, pid: str, raw: dict, old_raw: dict, p
     else:
         rep.errors.append(f"conversion: the table is not {where}: " + same["differences"][0])
         rep.lines += [f"conversion: differs from {where}:"] + ["  " + d for d in same["differences"]]
+
+
+_TOTALS = r"\b(?:sum|avg)\s*\(|\bcount\s*\(\s*(?!distinct\b)"
+
+
+def adds_up(folder: Path) -> bool:
+    """Do these models count or add up rows (count(distinct x) does not: a repeat changes nothing there)?"""
+    import re
+
+    from ..dbt import ownclock as OC
+    from ..dbt import project as P
+    return any(re.search(_TOTALS, OC.without_comments(f.read_text()), re.I) for f in P.model_files(folder))
+
+
+def _repeats_kept(rep: Report, staging: Path, pid: str, raw: dict, data_root: Path, restricted, python, trial) -> None:
+    """No model may leave out rows because they repeat (brief X8): the models are run once more on the same files
+    with rows delivered twice. A table that counts or adds up rows and comes out the same has left them
+    out. Deterministic, and before a person is offered anything; at every load the contract's
+    ``reconcile`` checks compare the totals with the cleaned table."""
+    from ..dbt import convert as DC
+    from ..dbt import messy as MS
+    from ..runtime.storage import open_storage
+    folder = Path(staging) / "pipelines" / pid
+    if not adds_up(folder):
+        rep.lines.append("repeated rows: the table counts and adds up nothing, so a repeat changes nothing in it")
+        return
+    snapshots = {str(s["id"]) for s in raw.get("sources") or [] if s.get("delivery") == "snapshot"}
+    if not [c for c in raw.get("validation_checks") or [] if c.get("type") == "reconcile"] and \
+            {str(s["id"]) for s in raw.get("sources") or []} - snapshots:
+        rep.errors.append("repeated rows: the table counts or adds up delivered rows and no `reconcile` check says what its "
+                          "totals are the totals of (docs/dbt-models.md, Checks): declare one for every such column")
+        return
+    dest = raw.get("destination") or {}
+    work = Path(staging) / "scratch" / "repeats"
+    try:
+        info = MS.write("repeated", [s for s in raw.get("sources") or [] if str(s["id"]) not in snapshots] or [],
+                        data_root, work / "data", restricted)
+        for s in raw.get("sources") or []:                       # a snapshot source is read as it was delivered
+            if str(s["id"]) in snapshots:
+                MS.write(None, [s], data_root, work / "snap", restricted)
+                shutil.copytree(work / "snap", work / "data", dirs_exist_ok=True)
+        if not info["rows_changed"]:
+            rep.lines.append("repeated rows: no file could be written with a row repeated; not tried")
+            return
+        db = work / "warehouse.db"
+        res = run_staged(staging, pid, work / "data", restricted, python, trial=db, sub="scratch/repeats_run")
+        if (res.get("results") or {}).get("step:load") != "pass":
+            rep.lines.append(f"repeated rows: with {info['rows_changed']} row(s) delivered twice the table's checks stop "
+                             "the load, so a repeat is seen")
+            return
+        same = DC.same_table(open_storage(db), open_storage(trial), str(dest.get("table")),
+                             tuple(c for c in [dest.get("load_time_column")] if c))
+    except Exception as e:                                       # noqa: BLE001  (a proof that cannot be made is not a pass)
+        rep.errors.append(f"repeated rows: whether the models keep them could not be tried ({type(e).__name__}: {str(e)[:300]})")
+        return
+    if same["equal"]:
+        rep.errors.append(f"repeated rows: with {info['rows_changed']} row(s) of the files delivered twice the table comes out "
+                          "exactly the same, so its models leave repeated rows out. Every delivered row counts; only a "
+                          "person decides that repeats are mistakes (docs/dbt-models.md, Repeated rows)")
+    else:
+        rep.lines.append(f"repeated rows: kept (with {info['rows_changed']} row(s) delivered twice the table changes)")
 
 
 def _on_messy_data(rep: Report, staging: Path, pid: str, raw: dict, previous: Path, data_root: Path, restricted,

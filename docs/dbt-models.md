@@ -83,24 +83,43 @@ Not available (they differ or do not exist in one engine): `::` casts, `strftime
 `qualify`, `pivot`, `ilike`, `//`, `%` on floats, `interval` arithmetic, `select * except/exclude`,
 arrays and structs, user functions, any statement other than one `select`.
 
-**Repeated rows.** A model removes a repeat only when it is identical in every column the source
-delivers: `select distinct` of those columns (not of `_period`, `_source_file`, `_row`). Two rows that
-share an identifier and differ in any other column are two records; keeping one of them loses the
-other. A `row_count` check with `equals_distinct_of` on a source's `unique` key fails when that would
-happen. Only a source with `delivery: snapshot` sends a record again in its newest state, and only
-there does a model keep the latest.
+**Repeated rows.** Every delivered row counts, also one identical to another in every column. No model
+and no custom check leaves a repeat out: only a person says that repeats are mistakes, and then the
+contract's `quarantine` rule `repeated` sets the copies aside, with their count, before the models read
+the source. Listing the different values of something (`select distinct product_code`) is no removal of
+rows. Only a source with `delivery: snapshot` sends a record again in its newest state, and only there
+does a model keep the latest.
 
 Two habits matter for equal results:
 
 - **Whole numbers stay whole.** `a / b` is a float in both engines; `count(*)` and sums of whole
   numbers are whole. Cast explicitly when a column must have a type.
-- **Round money once, at the end**: `round(sum(x), 2)`.
+- **Round money once, at the end**: `round(sum(x), 2)`. The platform writes every `round(x, n)` of
+  models and checks so that the noise of adding floats is rounded away first: a table and its check
+  round the same value to the same result.
 
 ## Checks
 
 The typed checks of the contract (`row_count`, `unique`, `not_null`, `columns`, `accepted_values`,
-`range`, `format`, `foreign_key`) need no file: the platform turns each into a dbt test on the
+`range`, `format`, `foreign_key`, `reconcile`) need no file: the platform turns each into a dbt test on the
 table. A `foreign_key` or `row_count` check that names a source reads that source's cleaned table.
+
+A `reconcile` check says what a column is the total of, for one delivered row:
+
+```yaml
+  - id: amount_is_all_of_it
+    type: reconcile
+    description: "the amounts add up to those of every delivered line"
+    params: {column: amount, source: order_lines, equals: "quantity * unit_price", where: "status <> 'void'"}
+  - id: lines_is_all_of_them
+    type: reconcile
+    description: "the lines add up to every delivered line"
+    params: {column: lines, source: order_lines, equals: "1"}
+```
+
+The platform adds `equals` up over the source's cleaned table and compares it with the total of the
+column at every load. `equals` and `where` use the columns of that source only and no function over
+several rows. Declare one for every column that is a count or a sum of delivered rows.
 
 A `custom` check is `pipelines/<id>/tests/<check id>.sql`: a `select` from `{{ ref('<table>') }}`
 (and, when needed, cleaned tables) that returns the rows that break the rule. The platform also

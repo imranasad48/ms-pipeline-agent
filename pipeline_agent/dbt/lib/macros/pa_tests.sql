@@ -65,6 +65,24 @@ where r.n <> k.n
 {%- endif %}
 {% endtest %}
 
+{#- the total of a column against the delivered rows it is the total of, worked out from the cleaned table
+    here and not by the model: rows a model leaves out, repeats included, show as a difference. A column of
+    rounded amounts may differ by what rounding each row gives (never more than 0.02 times the root of the
+    number of rows); a column of whole numbers must agree exactly -#}
+{% test pa_reconcile(model, column, source, equals, where=none) %}
+{%- set gone = pa_lacks(model, [column]) -%}
+{%- if gone %}{{ pa_problem('column(s) ' ~ (gone | join(', ')) ~ ' not in the table') }}
+{%- else %}
+{%- set f = pa_type('float64') %}
+with t as (select coalesce(sum(cast({{ adapter.quote(column) }} as {{ f }})), 0) as v, count(*) as n,
+    max(abs(cast({{ adapter.quote(column) }} as {{ f }}) - round(cast({{ adapter.quote(column) }} as {{ f }}), 0))) as part from {{ model }}),
+s as (select coalesce(sum(cast(({{ equals }}) as {{ f }})), 0) as v from {{ ref(source) }}{% if where %} where {{ where }}{% endif %})
+select {{ pa_quote('the total of ' ~ column ~ ' is not the total of the delivered rows') }} as problem, t.v as found, s.v as expected
+from t cross join s
+where abs(t.v - s.v) > case when t.part > 0.000000001 then 0.02 * sqrt(t.n) else 0 end + 0.000000001 * abs(s.v) + 0.000001
+{%- endif %}
+{% endtest %}
+
 {% test pa_unique(model, columns) %}
 {%- set gone = pa_lacks(model, columns) -%}
 {%- if gone %}{{ pa_problem('column(s) ' ~ (gone | join(', ')) ~ ' not in the table') }}

@@ -107,11 +107,13 @@ def render_business(paths: Paths, pipelines: list, query: dict | None = None, no
         doc, err = {"version": 0, "rules": []}, str(ex)
     show = q.get("show") or "open"
     rule = q.get("rule") or ""
-    items = B.alerts(paths.incidents, status="" if show == "all" else show, rule_id=rule, limit=2000)
+    items = B.alerts(paths.incidents, status="" if show == "all" else show, rule_id=rule, limit=10 ** 7)
     c = B.counts(paths.incidents)
     per_rule: dict = {}
-    for a in B.alerts(paths.incidents, status="open", limit=100000):
+    for a in B.alerts(paths.incidents, status="open", limit=10 ** 7):
         per_rule[a["rule_id"]] = per_rule.get(a["rule_id"], 0) + 1
+    for rid, n in B.beyond(paths.incidents).items():
+        per_rule[rid] = per_rule.get(rid, 0) + n
     tables = B.schema(paths.warehouse)
     rule_rows = []
     for r in doc["rules"]:

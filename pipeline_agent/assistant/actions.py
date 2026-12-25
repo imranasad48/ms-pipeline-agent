@@ -186,14 +186,14 @@ def check(w, kind: str, args: dict, jobs=None) -> dict:
         rules = {r["id"]: r for r in B.load(w.root)["rules"]}
         if rid not in rules:
             raise Refused(f"There is no business rule {rid}.")
-        n = len(B.alerts(w.paths.incidents, status="open", rule_id=rid, limit=100000))
+        n = len(B.alerts(w.paths.incidents, status="open", rule_id=rid, limit=10 ** 7))
         if not n:
             raise Refused(f"“{rules[rid]['name']}” has no open alert.")
         note = _s(args, "note", 1000)
         return {"kind": kind, "args": {"rule_id": rid, "note": note}, "title": "Close a rule's open alerts",
-                "what": [("Rule", rules[rid]["name"]), ("Open alerts", f"{n:,}"), ("Note", note or "none"),
+                "what": [("Rule", rules[rid]["name"]), ("Open alerts", B.of_all(n, B.beyond(w.paths.incidents).get(rid, 0))), ("Note", note or "none"),
                          ("Changes", "Nothing in the data")],
-                "confirm": f"Close {_count(n, 'alert')}", "link": f"/rules?tab=business&s=alerts&rule={quote(rid)}",
+                "confirm": f"Close {_count(n + B.beyond(w.paths.incidents).get(rid, 0), 'alert')}", "link": f"/rules?tab=business&s=alerts&rule={quote(rid)}",
                 "done": "Closed by you through the assistant · in the decision record"}
     # run_pipeline
     pid = _s(args, "pipeline_id", 48)

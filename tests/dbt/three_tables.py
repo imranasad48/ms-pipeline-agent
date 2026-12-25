@@ -64,14 +64,14 @@ def build(folder: Path) -> None:
         (d / "models" / f"{pid}.sql").write_text(MODEL[pid])
 
 
-def together(folder: Path, run_id: str, timeout: float = 600) -> dict:
+def together(folder: Path, run_id: str, timeout: float = 600, pids=PIDS) -> dict:
     """The three loads as three processes started together: {pid: (exit code, what it printed)}."""
     folder = Path(folder)
     procs = {pid: subprocess.Popen(
         [sys.executable, "-m", "pipeline_agent.runtime", "run", "--pipelines", str(folder / "pipelines"), "--pid", pid,
          "--contracts", str(folder / "contracts"), "--data-root", str(folder / "data"), "--warehouse",
          str(folder / "wh.db"), "--scratch", str(folder / "scratch"), "--run-id", run_id],
-        env={**os.environ, "PYTHONPATH": str(REPO)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for pid in PIDS}
+        env={**os.environ, "PYTHONPATH": str(REPO)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for pid in pids}
     out = {}
     for pid, p in procs.items():
         text, _ = p.communicate(timeout=timeout)

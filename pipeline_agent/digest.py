@@ -79,6 +79,10 @@ def collect(ws, store) -> dict:
     for a in B.alerts(ws.incidents_db, status="open", limit=10 ** 6):
         add("business", f"ba:{a['alert_id']}", f"{a['rule_name']}: {world.alert_says(a)}", f"/activity?show=business&rule={a['rule_id']}",
             a["rule_name"] + (" (in the data already when it was first looked at)" if a.get("existing") else ""))
+    names_of = {a["rule_id"]: a["rule_name"] for a in B.alerts(ws.incidents_db, limit=10 ** 7)}
+    for rid, n in B.beyond(ws.incidents_db).items():          # more than are listed one by one: said with the number
+        add("business", f"beyond:{rid}:{n}", f"{names_of.get(rid, rid)}: {n:,} more, older ones, are counted and not listed one by one",
+            f"/activity?show=business&rule={rid}")
     for n in world.needs:     # the one definition of "needs you" (brief X1, F5)
         inc, prop = n.get("incident") or {}, n.get("proposal") or {}
         if prop:

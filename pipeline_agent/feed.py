@@ -38,8 +38,39 @@ def is_quiet(inc: dict) -> bool:
     return inc["severity"] == "info" and not int(inc.get("needs_human") or 0)
 
 
-def _incident_entry(inc: dict, acks: dict, names=None) -> dict:
-    why, effect = P.handled(inc)
+def last_loads(warehouse) -> dict:
+    """{pipeline id: (status, when it ended)} of the latest load of every table."""
+    from .runtime import storage as ST
+    if not ST.exists(warehouse):
+        return {}
+
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_runs'").fetchone():
+            return []
+        return con.execute("SELECT pipeline_id, status, COALESCE(finished_at, '') FROM _pa_runs WHERE run_id NOT LIKE '%~%' "
+                           "ORDER BY started_at, rowid").fetchall()
+    try:
+        return {p: (st, at) for p, st, at in ST.read(warehouse, q, timeout_s=10)}
+    except Exception:                                                 # noqa: BLE001  (busy: not known, and said so)
+        return {}
+
+
+def loaded(inc: dict, loads: dict) -> bool | None:
+    """Is the data of this incident in its table? True: the table's last load ended well after the incident was
+    seen. False: it failed. None: not known (no load since)."""
+    st, at = loads.get(inc.get("pipeline_id"), ("", ""))
+    if st == "failed":
+        return False
+    import datetime as dt
+    try:
+        done, seen = (dt.datetime.fromisoformat(str(x)).astimezone() for x in (at, inc.get("detected_at")))
+    except ValueError:
+        return None
+    return True if st == "succeeded" and done >= seen else None
+
+
+def _incident_entry(inc: dict, acks: dict, names=None, loads: dict | None = None) -> dict:
+    why, effect = P.handled(inc, loaded(inc, loads or {}))
     key = incident_key(inc)
     kind = {"no_change_needed": "checked, nothing to change", "condition_gone": "went away by itself",
             "recorded": "recorded only"}.get(inc.get("resolution") or "", "recorded only")
@@ -98,7 +129,8 @@ def entries(incidents_db, warehouse=None, limit: int = LIMIT, names=None) -> lis
     """Every feed entry, newest first. ``names``: the workspace's friendly names (names.py)."""
     incs = S.read_only(incidents_db, "SELECT * FROM incidents")
     acks = {r["key"]: r for r in S.read_only(incidents_db, "SELECT * FROM feed_acks")}
-    out = [_incident_entry(i, acks, names) for i in incs if is_quiet(i)]
+    loads = last_loads(warehouse) if warehouse else {}
+    out = [_incident_entry(i, acks, names, loads) for i in incs if is_quiet(i)]
     out += [_run_entry(r, acks) for r in quarantine_runs(warehouse, limit)]
     return sorted(out, key=lambda x: str(x["at"]), reverse=True)[:limit]
 

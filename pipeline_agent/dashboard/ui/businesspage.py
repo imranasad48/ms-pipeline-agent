@@ -147,7 +147,7 @@ def alerts_part(w: M.World, doc: dict, query: dict, live: bool) -> str:
     rule = _q(query, "rule")
     sort = _q(query, "sort", "date")
     existing = _q(query, "existing")
-    items = B.alerts(w.paths.incidents, status="" if status == "all" else status, rule_id=rule, limit=100000)
+    items = B.alerts(w.paths.incidents, status="" if status == "all" else status, rule_id=rule, limit=10 ** 7)
     if existing == "hide":
         items = [a for a in items if not a.get("existing")]
     elif existing == "only":
@@ -158,8 +158,9 @@ def alerts_part(w: M.World, doc: dict, query: dict, live: bool) -> str:
     groups: dict = {}
     for a in items:
         groups.setdefault(a["rule_id"], []).append(a)
-    out = []
+    out, beyond = [], B.beyond(w.paths.incidents)
     for i, (rid, xs) in enumerate(groups.items()):
+        more_ = beyond.get(rid, 0) if status != "closed" and existing == "" else 0
         n_exist = sum(1 for a in xs if a.get("existing"))
         form_id = f"close-{rid}"
         if rule:
@@ -184,11 +185,13 @@ def alerts_part(w: M.World, doc: dict, query: dict, live: bool) -> str:
             body = note + several + lst
         else:
             more = (f'<div class="loadmore"><a class="btn ghost sm" href="{e(K.url("/rules", query, rule=rid, offset=None))}">'
-                    f'Show all {len(xs):,}</a></div>' if rest else "")
+                    f'Show {B.of_all(len(xs), more_) if more_ else f"all {len(xs):,}"}</a></div>' if rest else "")
             body = note + several + _alert_table(shown, live, form_id) + more
         out.append(K.openrow(names.get(rid, xs[0].get("rule_name") or rid),
-                             f"{len(xs):,} alert{'s' if len(xs) != 1 else ''}" + (f" · {n_open:,} open" if status != "open" and n_open else ""),
-                             K.chip(f"{len(xs):,}", "warn" if n_open else ""), body,
+                             (f"showing {B.of_all(len(xs), more_)} alerts" if more_ else
+                              f"{len(xs):,} alert{'s' if len(xs) != 1 else ''}")
+                             + (f" · {n_open + more_:,} open" if status != "open" and n_open else ""),
+                             K.chip(f"{len(xs) + more_:,}", "warn" if n_open else ""), body,
                              cls="bgroup", attrs="open" if (rule or i == 0) else ""))
     seg = K.seg([(lab, K.url("/rules", query, status=k, offset=None), status == k)
                  for k, lab in (("open", "Open"), ("closed", "Closed"), ("all", "All"))])
@@ -215,8 +218,10 @@ def changes_part(w: M.World) -> str:
 def render(w: M.World, query: dict, live: bool = True) -> str:
     doc, err = _load(w)
     per_rule: dict = {}
-    for a in B.alerts(w.paths.incidents, status="open", limit=100000):
+    for a in B.alerts(w.paths.incidents, status="open", limit=10 ** 7):
         per_rule[a["rule_id"]] = per_rule.get(a["rule_id"], 0) + 1
+    for rid, n in B.beyond(w.paths.incidents).items():       # counted, not listed one by one
+        per_rule[rid] = per_rule.get(rid, 0) + n
     s = _q(query, "s", "rules")
     s = s if s in ("rules", "alerts", "changes") else "rules"
     n_open = sum(per_rule.values())

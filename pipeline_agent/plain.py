@@ -482,24 +482,33 @@ def where(inc: dict, names=None) -> str:
     return ((names.name("source", sid) if names else "") or sid) + (f", {per}" if per != "-" else "")
 
 
-def handled(inc: dict) -> tuple[str, str]:
+def as_delivered(loaded: bool | None) -> str:
+    """What became of data the system changed nothing in. ``loaded``: did the last load of its table end well after
+    it was seen (True), did it fail (False), or is that not known (None)? Said from the run record (brief X8:
+    "loaded as delivered" stood on a finding whose load had failed)."""
+    return {True: "The data was loaded as delivered.",
+            False: "The data is not in the table yet: the last load of the table failed. Nothing was changed in the data.",
+            }.get(loaded, "Nothing was changed in the data.")
+
+
+def handled(inc: dict, loaded: bool | None = None) -> tuple[str, str]:
     """(why nothing more was done, the effect on the loaded data) for an incident the system ended
-    or only recorded without a person."""
+    or only recorded without a person. ``loaded``: see ``as_delivered``."""
     res, reason = inc.get("resolution") or "", str(inc.get("reason") or "")
     if res == "no_change_needed" and inc.get("proposal_id"):
         return ("The system examined it and found nothing to change: the pipeline passes every one of its checks on "
-                "this data.", "The data was loaded as delivered.")
+                "this data.", as_delivered(loaded))
     if res == "no_change_needed" and "from all the files" not in reason:       # a record from before the whole table was compared
         return ("The system loaded this data twice in a sandbox, as delivered and with the deviation taken out, and "
                 "the rows of that file came out the same. The rest of the table was not compared.",
-                "The data was loaded as delivered.")
+                as_delivered(loaded))
     if res == "no_change_needed":
         return ("The system loaded all the files twice in a sandbox, as delivered and with the deviation taken out, and "
                 "both gave exactly the same table. So nothing needed to change.",
-                "The loaded table is exactly what it would have been without the deviation.")
+                "The loaded table is exactly what it would have been without the deviation." if loaded is not False else
+                as_delivered(loaded))
     if res == "recorded":
-        return ("Your treatment policy says this kind of finding is only recorded.",
-                "The data was loaded as delivered; nothing was changed or held back.")
+        return ("Your treatment policy says this kind of finding is only recorded.", as_delivered(loaded))
     if res == "condition_gone":
         why = {"the file arrived": "The file arrived after all.",
                "the data changed and the check passes now": "The data was corrected or replaced, and the check passes now.",
@@ -519,8 +528,7 @@ def handled(inc: dict) -> tuple[str, str]:
                     "nothing left to decide. Nothing was changed by the system.",
                     "The data now on record passes this check.")
         return (said + " Nothing was changed by the system.", "The data now on record passes this check.")
-    return ("This kind of finding is for information: no action is taken on it.",
-            "The data was loaded as delivered; nothing was changed or held back.")
+    return ("This kind of finding is for information: no action is taken on it.", as_delivered(loaded))
 
 
 def state(inc: dict) -> str:

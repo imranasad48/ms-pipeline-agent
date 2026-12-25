@@ -11,6 +11,9 @@ it is not loaded by period), the multiset of its rows' keys (``_pa_period_rows``
     keys         a period's keys, sorted, packed (8 bytes each) and compressed
     fingerprint  BLAKE2b over the sorted keys: the same rows give the same fingerprint in any order
 
+Minus zero and zero are the same value (a returned article at a price of 0 is worth -0.0 when it is
+worked out, and 0.0 when the local file gives it back), so they give the same key (brief X8).
+
 Two rows with the same values have the same key. That is what a multiset is for: a period that
 loaded two equal rows owns two of them, and taking that period out removes exactly two.
 
@@ -35,6 +38,8 @@ def canon(value, local_type: str):
         return None
     if isinstance(value, float) and not math.isfinite(value):
         return None
+    if isinstance(value, float) and value == 0:
+        value = 0.0                                # minus zero IS zero: some storages give it back without its sign
     t = (local_type or "").upper()
     if t == "INTEGER":
         if isinstance(value, bool):

@@ -53,6 +53,8 @@ def cell(v):
         return int(v)
     if isinstance(v, float) and not math.isfinite(v):
         return None
+    if isinstance(v, float) and v == 0:
+        return 0.0                            # never minus zero: every storage then keeps the same value
     if isinstance(v, (int, float, str)):
         return v
     return str(v)

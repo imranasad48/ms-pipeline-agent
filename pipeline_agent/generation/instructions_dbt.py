@@ -40,9 +40,14 @@ own helper models; only the SQL listed there as safe in both engines, and the pl
 wherever engines differ; no other template code. The destination's model returns the table's
 columns without the load-time column. Keep the transformation faithful to the TASK; when the TASK
 asks to keep data "as it is", do not drop or alter those rows.
-Repeated rows: remove a repeat only when it is identical in every column the source delivers. Rows
-that share an identifier and differ elsewhere are different records: keep them all (only a source
-declared `delivery: snapshot` sends a record again in its newest state; there the latest is kept).
+Repeated rows: every delivered row counts, also one identical to another in every column. No model
+and no custom check removes repeats (no `select distinct` of delivered rows, no row_number to keep
+one): a repeat may be a real second sale, and only the person says it is a mistake (the platform then
+sets the copies aside, counted, before your models read them). Only a source declared `delivery:
+snapshot` sends a record again in its newest state; there the latest is kept. For every column that is
+a count or a sum of delivered rows declare a `reconcile` check: the platform compares its total with
+the cleaned table at every load. The self-test also loads the files with rows repeated: a table that
+counts or sums and comes out the same has lost them.
 "Today" is the workspace's day, {{ pa_today() }}; never current_date or another clock of the engine.
 A table column that has the name of a source field holds that field's values as delivered. A value
 you compute gets a name of its own.

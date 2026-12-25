@@ -29,6 +29,7 @@ RULE_MEANS = {
     "orphan": "rows that refer to a record that does not exist ({col})",
     "frozen_run": "rows of a series that repeats exactly the same value again and again",
     "unparseable": "records that cannot be read",
+    "repeated": "rows that repeat an earlier row in every column (the first is kept)",
     "padded": "rows whose value of {col} has stray spaces or invisible characters around it",
 }
 

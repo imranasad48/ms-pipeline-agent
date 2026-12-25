@@ -44,7 +44,7 @@ def owner(pipeline_id: str, run_id: str) -> str:
 
 
 WAIT_S = 1800.0
-POLL_S = 10.0
+POLL_S = 2.0
 
 
 def _now() -> str:

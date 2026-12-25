@@ -33,7 +33,7 @@ VERSION = "1"                                  # of what is generated: a change 
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 GENERIC = {"row_count": "pa_row_count", "unique": "pa_unique", "not_null": "pa_not_null", "columns": "pa_columns",
            "accepted_values": "pa_accepted_values", "range": "pa_range", "format": "pa_format",
-           "foreign_key": "pa_foreign_key"}
+           "foreign_key": "pa_foreign_key", "reconcile": "pa_reconcile"}
 RAW_TEST, CLEANED_TEST = "lines_parsed", "types_hold"
 
 PROJECT_YML = f"""# Written by the system (pipeline_agent/dbt/project.py). Do not edit: it is written again.
@@ -139,6 +139,51 @@ def read_kept(pipeline_id: str, text: str, sources: list) -> str:
                     text)
 
 
+_ROUND = re.compile(r"\bround\s*\(", re.I)
+
+
+def one_rounding(sql: str) -> str:
+    """``round(x, n)`` written so that a table and its check round the same value to the same result
+    (brief X8). A sum of floats carries noise in its last digits that depends on the order of the rows:
+    where the true value is half a cent, the table came out at 0.01 and its check at 0.02. The noise is
+    rounded away first (four digits further than asked), then the value. Text in quotes and comments
+    are left as they are, and so is a ``round`` without a plain number of digits."""
+    out, i = [], 0
+    while i < len(sql):
+        skip = re.compile(r"'(?:[^'\\]|\\.|'')*'|--[^\n]*|/\*.*?\*/", re.S).match(sql, i)
+        if skip:
+            out.append(skip.group(0))
+            i = skip.end()
+            continue
+        m = _ROUND.match(sql, i)
+        if not m or (i and (sql[i - 1].isalnum() or sql[i - 1] in "_.")):
+            out.append(sql[i])
+            i += 1
+            continue
+        depth, j, comma, quote = 1, m.end(), None, None
+        while j < len(sql) and depth:                       # to its closing bracket; the last comma of its own level
+            c = sql[j]
+            if quote:
+                quote = None if c == quote else quote
+            elif c in "'\"":
+                quote = c
+            elif c in "([{":
+                depth += 1
+            elif c in ")]}":
+                depth -= 1
+            elif c == "," and depth == 1:
+                comma = j
+            j += 1
+        digits = sql[comma + 1:j - 1].strip() if comma is not None and not depth else ""
+        if depth or not re.fullmatch(r"\d{1,2}", digits):
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        out.append(f"round(round({one_rounding(sql[m.end():comma])}, {int(digits) + 4}), {digits})")
+        i = j
+    return "".join(out)
+
+
 def test_name(owner: str, check_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", f"{owner}__{check_id}")
 
@@ -185,7 +230,7 @@ def problems(raw: dict, folder: Path) -> list:
     for c in raw.get("validation_checks") or []:
         p = c.get("params") or {}
         for sid in filter(None, [p.get("equals_rows_of"), (p.get("equals_distinct_of") or {}).get("source"),
-                                 p.get("source") if c.get("type") == "foreign_key" else None]):
+                                 p.get("source") if c.get("type") in ("foreign_key", "reconcile") else None]):
             if sid not in sources:
                 out.append(f"check {c.get('id')!r} reads the source {sid!r}, which this contract does not declare")
     return out
@@ -206,7 +251,7 @@ def _check_test(pid: str, check: dict, aside=(), sources: dict | None = None) ->
             p["equals_distinct_of"] = {"source": cleaned_name(eq["source"]), "columns": list(eq["columns"])}
             if one_row_per_record((sources or {}).get(str(eq["source"])), eq["columns"]):
                 p["equals_distinct_of"]["one_per_record"] = True
-    if typ == "foreign_key":
+    if typ in ("foreign_key", "reconcile"):
         p["source"] = cleaned_name(p["source"])
     body = {"name": test_name(pid, check["id"])}
     if p:
@@ -287,7 +332,7 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
         ready = ready_tables(raw)
         aside = setaside_sources(raw)
         for p in model_files(folder):
-            (out / p.name).write_text(read_kept(pid, p.read_text(), aside))
+            (out / p.name).write_text(one_rounding(read_kept(pid, p.read_text(), aside)))
         for sid in aside:                             # the rows kept after the quarantine rules (the run fills it in)
             (out / f"{kept_name(pid, sid)}.sql").write_text(kept_sql(pid, sid))
         doc = {"version": 2, "models": []}
@@ -307,7 +352,7 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
                             "table": dest, "description": str(c.get("description") or "")}
             if c["type"] == "custom":
                 (project / "tests" / f"{name}.sql").write_text(
-                    read_kept(pid, (folder / "tests" / f"{c['id']}.sql").read_text(), aside))
+                    one_rounding(read_kept(pid, (folder / "tests" / f"{c['id']}.sql").read_text(), aside)))
         tables[pid] = K.tables(raw)
     (project / "pa_checks.json").write_text(json.dumps(checks, indent=1, sort_keys=True))
     return {"checks": checks, "tables": tables, "fingerprint": fingerprint(project)}

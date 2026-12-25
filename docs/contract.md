@@ -82,7 +82,7 @@ reach the transform, the good rows load, and the rows set aside are kept in the 
 quarantine:
   - id: temperature_impossible        # identifier, unique in the contract
     source: readings                  # a source of this contract
-    rule: out_of_range                # out_of_range | null | orphan | frozen_run | unparseable | padded
+    rule: out_of_range                # out_of_range | null | orphan | frozen_run | unparseable | padded | repeated
     column: temp_c
     min: -40                          # out_of_range: min, max, min_exclusive, max_exclusive (at least one)
     max: 60
@@ -98,6 +98,7 @@ quarantine:
 | `frozen_run` | `columns`, `min_run` (the source needs `series`) | per entity in time order, `min_run` or more identical readings in a row: every reading of the run **after its first** (the first is the last value that was measured) |
 | `unparseable` | none (format `jsonl`) | lines the reader cannot parse, kept with their raw text |
 | `padded` | `column` | rows whose text value has whitespace before or after it |
+| `repeated` | none | rows identical to an earlier row of the source in every delivered column (the first is kept) |
 
 Rules:
 

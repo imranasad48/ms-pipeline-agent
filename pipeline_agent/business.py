@@ -52,7 +52,16 @@ UNARY = {"empty": "({c} IS NULL OR TRIM({c}) = '')", "present": "({c} IS NOT NUL
 ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 RULE_KEYS = {"id", "name", "kind", "table", "message", "treatment", "per", "date", "when",
              "column", "direction", "limit", "time", "reference", "allowance", "relative_to"}
-MAX_ALERTS_PER_RULE = 5000
+# Every event of a rule is counted; this many, the NEWEST, are kept one by one. What is beyond is said with its
+# number wherever alerts are shown or counted (``beyond``: "the newest N of M"; brief X8)
+MAX_ALERTS_PER_RULE = 20000
+
+
+class Matches(list):
+    """The newest matches of a rule (at most MAX_ALERTS_PER_RULE), and how many there are in all."""
+    total = 0
+
+
 READS = re.compile(r"^[^\W\d_][^_]*[a-z]{3}")          # a value that reads as words, not as a code or a date
 
 
@@ -473,13 +482,14 @@ def build_sql(rule: dict, schema: dict, as_of: dt.datetime) -> tuple[str, list]:
     day = f"COALESCE(date({stamp}), '')" if stamp != "NULL" else "''"
     told = {*(rule.get("per") or []), rule.get("column"), rule.get("time"), rule.get("date"), *(c["column"] for c in rule.get("when") or [])}
     describing = [c for c in schema[t] if c not in told][:30] if per else []
+    # (the count of every group: a window over the grouped rows, worked out before the limit)
     sel = ", ".join([*(per or ["''"]), f"{day} AS day", "COUNT(*) AS n", f"{worst} AS worst", f"{limit} AS lim",
-                     f"MIN({stamp}) AS first_at", f"MAX({stamp}) AS last_at",
+                     f"MIN({stamp}) AS first_at", f"MAX({stamp}) AS last_at", "COUNT(*) OVER () AS every",
                      *(f'CASE WHEN MIN(t."{c}") = MAX(t."{c}") AND COUNT(t."{c}") = COUNT(*) THEN MIN(t."{c}") END AS "about:{c}"'
                        for c in describing)])
     sql = (f'SELECT {sel} FROM "{t}" t{join} WHERE ' + " AND ".join(where)
-           + f" GROUP BY {', '.join([*(per or []), 'day'])} ORDER BY day, {', '.join(per) or 'day'} "
-           f"LIMIT {MAX_ALERTS_PER_RULE + 1}")
+           + f" GROUP BY {', '.join([*(per or []), 'day'])} ORDER BY day DESC, {', '.join(per) or 'day'} "
+           f"LIMIT {MAX_ALERTS_PER_RULE}")
     return sql, args
 
 
@@ -494,15 +504,15 @@ def _said(column: str, value: str, row: dict) -> str:
 
 
 def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = None) -> list:
-    """The matches of one rule, grouped: [{entity: {col: value}, day, rows, worst, limit, first_at, last_at}]."""
+    """The newest matches of one rule, grouped, with how many there are in all (``Matches``): [{entity: {col: value}, day, rows, worst, limit, first_at, last_at}]."""
     sql, args = build_sql(rule, schema or _schema(con), as_of)
     per = rule.get("per") or []
-    out = []
+    out = Matches()
     cur = con.execute(sql, args)
-    named = [d[0].removeprefix("about:") for d in cur.description[max(len(per), 1) + 6:]]
+    named = [d[0].removeprefix("about:") for d in cur.description[max(len(per), 1) + 7:]]
     for row in cur:
         ent = dict(zip(per, row[:len(per)])) if per else {}
-        day, n, worst, lim, first, last, *rest = row[max(len(per), 1):]
+        day, n, worst, lim, first, last, out.total, *rest = row[max(len(per), 1):]
         # what the row says of itself in words (the room, the customer, the product): not codes or figures
         vals = {c: v for c, v in zip(named, rest) if isinstance(v, str) and v.strip() and len(v) <= 60}
         said = {c for c, v in vals.items() if READS.search(v) and _says_where(c)}
@@ -516,6 +526,7 @@ def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = Non
             about = {c: v for c, v in about.items() if _tells(c) or c == keep}
         out.append({"entity": ent, "day": day or "", "rows": int(n), "worst": worst, "limit": lim,
                     "first_at": first, "last_at": last, "about": dict(list(about.items())[:MAX_ABOUT])})
+    out.sort(key=lambda m: m["day"])                         # the oldest of them first, as they happened
     return out
 
 
@@ -560,7 +571,7 @@ def validate(rule: dict, warehouse, as_of: dt.datetime) -> dict:
                                 "(they must be written like 2026-08-14 or 2026-08-14T09:30:00)")
         return found
     found = _read(warehouse, q)
-    return {"rule": r, "groups": len(found), "rows": sum(f["rows"] for f in found), "examples": found[:5]}
+    return {"rule": r, "groups": found.total, "rows": sum(f["rows"] for f in found), "listed": len(found), "examples": found[:5]}
 
 
 def evaluate(warehouse, rules: list, as_of: dt.datetime) -> dict:
@@ -644,9 +655,12 @@ def sync(store, rules: list, found: dict, known_rules: set | None = None) -> dic
     alert whose rows are no longer in the data (or no longer covered, when the rule was changed) closes
     by itself, with that reason. A closed alert stays closed while its rows stay; when they left the data
     and are in it again, the event has happened again and the alert is raised again.
-    Returns {"raised": [alert, ...], "existing": n, "closed": n}."""
+    Every match is counted; when a rule has more than are kept one by one, the newest are, and how many
+    are not listed is recorded (``beyond``).
+    Returns {"raised": [alert, ...], "existing": n, "closed": n, "beyond": {rule id: new ones not listed}}."""
     now = _now()
     raised, existing, closed = [], 0, 0
+    beyond, more = json.loads(store.meta("business:beyond") or "{}"), {}
     with store.tx() as con:
         cols = [r[1] for r in con.execute("PRAGMA table_info(business_alerts)")]
         if "about_json" not in cols:                              # a store made before alerts said where
@@ -661,7 +675,7 @@ def sync(store, rules: list, found: dict, known_rules: set | None = None) -> dic
             have = {r["alert_id"]: dict(r) for r in con.execute("SELECT * FROM business_alerts WHERE rule_id=?",
                                                                 (rule["id"],))}
             now_ids = set()
-            for m in ms[:MAX_ALERTS_PER_RULE]:
+            for m in ms:
                 aid = alert_id(rule["id"], m["entity"], m["day"])
                 now_ids.add(aid)
                 msg, about = text_for(rule, m), json.dumps(m.get("about") or {}, ensure_ascii=False)
@@ -696,21 +710,51 @@ def sync(store, rules: list, found: dict, known_rules: set | None = None) -> dic
                     raised.append(told)
             shape = hashlib.sha1(json.dumps({k: v for k, v in rule.items() if k not in ("name", "message", "treatment")},
                                             sort_keys=True, default=str).encode()).hexdigest()[:12]
-            if len(ms) <= MAX_ALERTS_PER_RULE:                    # every match was looked at: the others are gone
-                changed = shapes.get(rule["id"], shape) != shape
-                why = ("The rule was changed and no longer covers this." if changed else
-                       "What it was about is no longer in the data.")
-                gone = [a for a in have if a not in now_ids and (have[a]["present"] or have[a]["status"] == "open")]
-                con.executemany("UPDATE business_alerts SET present=0, updated_at=? WHERE alert_id=?", [(now, a) for a in gone])
-                for a in gone:
-                    closed += con.execute("UPDATE business_alerts SET status='closed', closed_at=?, closed_by=?, closed_via='data', "
-                                          "note=? WHERE alert_id=? AND status='open'", (now, ITSELF, why, a)).rowcount
+            # an alert not among the matches is gone from the data. When only the newest were looked at, that can be
+            # said of those younger than the oldest of them; the older ones stay as they are and are counted
+            total = max(getattr(ms, "total", 0), len(ms))
+            changed = shapes.get(rule["id"], shape) != shape
+            since = ms[0]["day"] if total > len(ms) and not changed else None
+            why = ("The rule was changed and no longer covers this." if changed else
+                   "What it was about is no longer in the data.")
+            gone = [a for a in have if a not in now_ids and (have[a]["present"] or have[a]["status"] == "open")
+                    and (since is None or str(have[a]["day"] or "") > since)]
+            con.executemany("UPDATE business_alerts SET present=0, updated_at=? WHERE alert_id=?", [(now, a) for a in gone])
+            for a in gone:
+                closed += con.execute("UPDATE business_alerts SET status='closed', closed_at=?, closed_by=?, closed_via='data', "
+                                      "note=? WHERE alert_id=? AND status='open'", (now, ITSELF, why, a)).rowcount
+            gone_ = set(gone)
+            older = sum(1 for a in have if a not in now_ids and have[a]["present"] and a not in gone_) if since is not None else 0
+            left, had = max(0, total - len(ms) - older), int((beyond.get(rule["id"]) or {}).get("events", 0))
+            if left > had and not is_first:
+                more[rule["id"]] = left - had
+            beyond[rule["id"]] = {"events": left, "name": rule["name"],      # "closed": of these, closed by a person
+                                  "closed": min(left, int((beyond.get(rule["id"]) or {}).get("closed", 0)))}
             shapes[rule["id"]] = shape
             if rule["id"] not in first_time:
                 first_time.append(rule["id"])
     store.set_meta("business:evaluated", json.dumps(sorted(set(first_time))))
+    keep = {r["id"] for r in rules}
+    store.set_meta("business:beyond", json.dumps({k: v for k, v in beyond.items() if k in keep and v["events"]}, sort_keys=True))
     store.set_meta("business:shapes", json.dumps(shapes, sort_keys=True))
-    return {"raised": raised, "existing": existing, "closed": closed}
+    return {"raised": raised, "existing": existing, "closed": closed, "beyond": more}
+
+
+def beyond(incidents_db) -> dict:
+    """{rule id: how many open events its rule matches that are counted but not listed one by one}. Only rules
+    with more events than are kept (MAX_ALERTS_PER_RULE) are in it."""
+    from . import state as S
+    got = S.read_only(incidents_db, "SELECT value FROM meta WHERE key='business:beyond'")
+    try:
+        every = json.loads(got[0]["value"]) if got else {}
+        return {k: n for k, v in every.items() if (n := int(v["events"]) - int(v.get("closed", 0))) > 0}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
+def of_all(listed: int, more: int) -> str:
+    """"5,332", or "the newest 5,000 of 6,830" when not every one is listed: the one way it is said."""
+    return f"the newest {listed:,} of {listed + more:,}" if more else f"{listed:,}"
 
 
 def alerts(incidents_db, status: str = "", rule_id: str = "", limit: int = 500) -> list:
@@ -737,9 +781,10 @@ def alerts(incidents_db, status: str = "", rule_id: str = "", limit: int = 500) 
     return rows
 
 
-def by_kind(items: list) -> list:
+def by_kind(items: list, more: dict | None = None) -> list:
     """Alerts one entry per rule, the rule with the newest first: [{"rule_id", "name", "open", "new",
-    "newest": [alert], "at"}] ("new": raised after its rule was first evaluated)."""
+    "newest": [alert], "at", "listed", "more"}] ("new": raised after its rule was first evaluated;
+    ``more``: what ``beyond`` gives: "open" counts those too, "listed" does not)."""
     out: dict = {}
     for a in items:
         g = out.setdefault(a.get("rule_id"), {"rule_id": a.get("rule_id"), "name": a.get("rule_name") or "A business alert",
@@ -749,15 +794,19 @@ def by_kind(items: list) -> list:
         g["at"] = max(g["at"], str(a.get("raised_at") or ""))
         if len(g["newest"]) < 3:
             g["newest"].append(a)
+    for rid, g in out.items():
+        g["listed"], g["more"] = g["open"], int((more or {}).get(rid, 0))
+        g["open"] += g["more"]
     return sorted(out.values(), key=lambda g: (bool(g["new"]), g["at"]), reverse=True)
 
 
 TOLD_PER_KIND = 12
 
 
-def tell(store, raised: list, rules: list, words=None) -> int:
+def tell(store, raised: list, rules: list, words=None, beyond: dict | None = None) -> int:
     """New alerts reach the person (each decided once; the alerter delivers): an email for each alert of
-    a "notify" rule, one email together for the rest of the pass, by kind with counts. How many emails."""
+    a "notify" rule, one email together for the rest of the pass, by kind with counts. ``beyond``: {rule id:
+    how many more there are that are not listed one by one}. How many emails."""
     if not raised:
         return 0
     rule = {r["id"]: r for r in rules}
@@ -776,13 +825,14 @@ def tell(store, raised: list, rules: list, words=None) -> int:
                  link=f"/activity?show=business&rule={a['rule_id']}")
     rest = [x for x in raised if x["treatment"] != "notify"]
     if rest:
-        kinds = by_kind([{**a, "existing": 0} for a in rest])
+        kinds = by_kind([{**a, "existing": 0} for a in rest], beyond)
         lines = []
         for k in kinds:
             mine = [a for a in rest if a["rule_id"] == k["rule_id"]]
             lines += [f"{k['name']}: {details(a, rule.get(a['rule_id']), words)}" for a in mine[:TOLD_PER_KIND]]
-            if len(mine) > TOLD_PER_KIND:
-                lines.append(f"{k['name']}: and {len(mine) - TOLD_PER_KIND:,} more like these.")
+            if k["open"] > TOLD_PER_KIND:
+                lines.append(f"{k['name']}: and {k['open'] - TOLD_PER_KIND:,} more like these."
+                             + (f" Only the newest {MAX_ALERTS_PER_RULE:,} are listed one by one." if k["more"] else ""))
         said = ", ".join(f"{k['name']} ({k['open']:,})" for k in kinds)
         one = rest[0]
         key = hashlib.sha1(json.dumps(sorted(a["alert_id"] + str(a.get("again_after") or "") for a in rest)).encode()).hexdigest()[:14]
@@ -796,12 +846,20 @@ def tell(store, raised: list, rules: list, words=None) -> int:
 def counts(incidents_db) -> dict:
     from . import state as S
     rows = S.read_only(incidents_db, "SELECT status, COUNT(*) AS n FROM business_alerts GROUP BY status")
-    return {r["status"]: r["n"] for r in rows}
+    out, more = {r["status"]: r["n"] for r in rows}, sum(beyond(incidents_db).values())
+    return {**out, "open": out.get("open", 0) + more} if more else out      # those not listed one by one are open too
 
 
-def close(store, alert_ids, note: str, decided: dict) -> int:
-    """A person closes business alerts (only a person does). Returns how many were open."""
+def close(store, alert_ids, note: str, decided: dict, rule_id: str = "") -> int:
+    """A person closes business alerts (only a person does). Returns how many were open. ``rule_id``: every
+    open one of this rule is closed, those too that are counted and not listed one by one."""
     n = 0
+    if rule_id:
+        every = json.loads(store.meta("business:beyond") or "{}")
+        if rule_id in every:
+            n += int(every[rule_id]["events"]) - int(every[rule_id].get("closed", 0))
+            every[rule_id]["closed"] = int(every[rule_id]["events"])
+            store.set_meta("business:beyond", json.dumps(every, sort_keys=True))
     with store.tx() as con:
         for aid in alert_ids:
             n += con.execute("UPDATE business_alerts SET status='closed', closed_at=?, closed_by=?, closed_via=?, note=?, "
@@ -833,5 +891,5 @@ def run(store, workspace_root, warehouse, as_of: dt.datetime, log=lambda *_: Non
         log(f"business rule {k} could not be evaluated: {v}")
     out = sync(store, rules, found)
     from . import names as N
-    tell(store, out["raised"], rules, N.load(Path(workspace_root) / "contracts"))
+    tell(store, out["raised"], rules, N.load(Path(workspace_root) / "contracts"), out["beyond"])
     return {**out, "errors": errors}

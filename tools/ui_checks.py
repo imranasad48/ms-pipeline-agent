@@ -209,3 +209,30 @@ def faults(res: dict) -> list:
         for x in res.get(k) or []:
             out.append(f"{k}: {x}")
     return out
+
+
+# ------------------------------------------------------------------ sentences against the state (brief X8, B3)
+def untrue(text: str, tables: list) -> list:
+    """The sentences of a page (what a person reads of it) that the state of the loads contradicts.
+    ``tables``: [{"name", "last_load": the status of the table's latest load, "pending": are new files of it
+    here that no finished load has read}]. [] = nothing on the page is untrue in these respects."""
+    import re
+    behind = [t["name"] for t in tables if t["last_load"] == "failed" or t["pending"]]
+    failed = [t["name"] for t in tables if t["last_load"] == "failed"]
+    out = []
+
+    def said(pattern, why):
+        for m in re.finditer(pattern, text, re.I):
+            out.append(f"“{text[max(0, m.start() - 30):m.end() + 30].strip()}”: {why}")
+    if behind:
+        said(r"\ball (?:\d+ )?(?:your )?tables are up to date|the one table is up to date|\ball up to date|every table is up to date",
+             f"{', '.join(behind)} does not hold the newest files")
+        n = len(tables)
+        for m in re.finditer(r"\b(\d+) of (\d+) tables(?: are)? up to date", text, re.I):
+            if int(m.group(1)) > n - len(behind):
+                out.append(f"“{m.group(0)}”: only {n - len(behind)} are")
+    if failed:
+        said(r"keep loading as before", f"the last load of {', '.join(failed)} failed")
+        said(r"(?:was|were|is) loaded as delivered", f"the last load of {', '.join(failed)} failed")
+        said(r"delivered again correctly", "no file was delivered again")
+    return out

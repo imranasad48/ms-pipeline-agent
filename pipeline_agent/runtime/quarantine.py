@@ -55,6 +55,22 @@ def _select_rule(r: dict, spec) -> dict:
             "entity_column": spec.series["entity_column"], "time_column": spec.series["time_column"]}
 
 
+def _repeated(files: list, picked: dict, r: dict) -> None:
+    """Every copy after the first of a record identical in every delivered column, across the source's files."""
+    seen: dict = {}
+    for f in sorted(files, key=lambda f: (str(f.period or ""), str(f.rel))):
+        if f.status != "ok":
+            continue
+        for i, rec in enumerate(f.records or []):
+            same = json.dumps(rec, default=str, sort_keys=True)
+            if same in seen:
+                picked.setdefault(id(f), {}).setdefault(i, (r, "the same in every column as " + (
+                    f"record {seen[same][1] + 1} of this file" if seen[same][0] == f.rel else
+                    f"record {seen[same][1] + 1} of {seen[same][0]}")))
+            else:
+                seen[same] = (f.rel, i)
+
+
 def _parent_keys(r: dict, files: dict) -> set:
     keys = set()
     for p in r["parent"]:
@@ -71,6 +87,9 @@ def apply(raw: dict, specs: dict, files: dict, tokens=()) -> None:
     declared_unparseable = {r["source"]: r for r in rules_of(raw) if r["rule"] == UNPARSEABLE}
     for r in rules_of(raw):
         if r["rule"] == UNPARSEABLE:
+            continue
+        if r["rule"] == "repeated":
+            _repeated(files.get(r["source"], []), picked, r)
             continue
         spec = specs[r["source"]]
         rule = _select_rule(r, spec)

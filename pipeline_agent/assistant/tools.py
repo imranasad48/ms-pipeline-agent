@@ -285,10 +285,14 @@ def business(w: M.World) -> dict:
     except Exception:                                                  # noqa: BLE001
         rules = []
     per = {}
-    for a in B.alerts(w.paths.incidents, status="open", limit=100000):
+    for a in B.alerts(w.paths.incidents, status="open", limit=10 ** 7):
         per[a["rule_id"]] = per.get(a["rule_id"], 0) + 1
+    beyond = B.beyond(w.paths.incidents)
+    for rid, n in beyond.items():
+        per[rid] = per.get(rid, 0) + n
     return {"rules": [{"rule_id": r["id"], "name": r["name"], "condition": B.describe(r, w.names), "how_told": B.TREATMENT_LABEL[r["treatment"]],
-                       "open_alerts": per.get(r["id"], 0), "page": f"/rules?tab=business&s=alerts&rule={quote(r['id'])}"} for r in rules],
+                       "open_alerts": per.get(r["id"], 0),
+                       **({"listed_one_by_one": B.of_all(per[r["id"]] - beyond[r["id"]], beyond[r["id"]])} if r["id"] in beyond else {}), "page": f"/rules?tab=business&s=alerts&rule={quote(r['id'])}"} for r in rules],
             "open_alerts": sum(per.values()), "page": "/rules?tab=business"}
 
 

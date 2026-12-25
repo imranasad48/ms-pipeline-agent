@@ -538,7 +538,7 @@ class World:
                      "set_aside": f"Rows were set aside in {self.where(inc)}",
                      "table": f"{self.where(inc)} was changed outside a load",
                      "reported": f"A problem was reported in {self.where(inc)}"}.get(kind, f"{P.name(inc['check_id'])}: {self.where(inc)}")
-            text = {"column": f"It is called {col}. Your tables keep loading as before until you decide.",
+            text = {"column": f"It is called {col}. {self._while_undecided(inc)}",
                     "set_aside": self.said(inc) + " The good rows loaded; these are kept until you say whether they are bad or real.",
                     }.get(kind, self.said(inc))
             if hold is not None:
@@ -555,6 +555,21 @@ class World:
                         "choices": choices, "hold": hold[1] if hold else None})
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
         return out
+
+    def _while_undecided(self, inc: dict) -> str:
+        """What happens to the tables that read this source until a person decides, from their last loads: never
+        that they keep loading when one of them did not (brief X8)."""
+        readers = [p for p in self.pipelines if inc.get("source_id") in (p.get("sources") or [])] or \
+            [p for p in self.pipelines if p["pipeline_id"] == inc.get("pipeline_id")]
+        stopped = [p for p in readers if str((self.runs.get(p["pipeline_id"]) or {}).get("status")) == "failed"
+                   or (self.holds or {}).get(p["pipeline_id"])]
+        if not stopped:
+            return "Your tables keep loading as before until you decide."
+        said = ", ".join(self.table_name(p.get("destination") or p["pipeline_id"]) for p in stopped[:4])
+        one = len(stopped) == 1
+        return (f"The newest data is not in {said}{f' and {len(stopped) - 4} more' if len(stopped) > 4 else ''}: "
+                + ("its last load did not go through, and it keeps" if one else "their last loads did not go through, and they keep")
+                + " what was there before.")
 
     @property
     def cards(self) -> list:
@@ -681,8 +696,7 @@ class World:
             return "The change was tried in the test area, but the problem was still there afterwards."
         if not v.get("target_keys"):
             return ("The change was written, but the trial had nothing to prove it on: the files the system tested "
-                    "with no longer show the problem (they were delivered again correctly), so every check passed "
-                    "before the change as well as after it.")
+                    "with do not show the problem, so every check passed before the change as well as after it.")
         return "The trial of the change did not pass."
 
     def needs_for(self, pid: str = "", sid: str = "") -> list:
@@ -832,7 +846,8 @@ class World:
         from ... import business as B
         if getattr(self, "_biz", None) is None:
             self._biz = [{**g, "newest": [self.alert_says(a) for a in g["newest"]]} for g in
-                         B.by_kind(_safe(lambda: B.alerts(self.paths.incidents, status="open", limit=10 ** 6), []))]
+                         B.by_kind(_safe(lambda: B.alerts(self.paths.incidents, status="open", limit=10 ** 6), []),
+                                   _safe(lambda: B.beyond(self.paths.incidents), {}))]
         return self._biz
 
     def alert_says(self, a: dict) -> str:
@@ -1186,7 +1201,7 @@ CHECK_KINDS = {"columns": "Structure", "types_hold": "Structure", "lines_parsed"
                "not_null": "Completeness", "row_count": "Completeness", "completeness": "Completeness",
                "accepted_values": "Valid values", "format": "Valid values", "range": "Valid values",
                "value_range": "Valid values", "relationships": "References", "referential": "References",
-               "reference": "References", "foreign_key": "References", "unique": "No repeats"}
+               "reference": "References", "foreign_key": "References", "reconcile": "Completeness", "unique": "No repeats"}
 
 
 def check_kind(check_type) -> str:

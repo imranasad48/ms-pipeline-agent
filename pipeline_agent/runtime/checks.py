@@ -157,6 +157,8 @@ def run_check(check: dict, table: pd.DataFrame, ctx) -> CheckResult:
         return CheckResult(check["id"], typ, not problems, len(table), 0, [], "; ".join(problems),
                            str(check.get("description") or ""))
     col = p.get("column")
+    if typ == "reconcile":
+        raise ValueError("a reconcile check compares with a cleaned table: only a dbt pipeline has one")
     if typ in ("accepted_values", "range", "format", "foreign_key"):
         if col not in table.columns:
             return _fail(check, table, f"column {col!r} not in the table")

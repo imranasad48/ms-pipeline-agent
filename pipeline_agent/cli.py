@@ -1115,7 +1115,7 @@ def cmd_business(a) -> int:
             if c is None:
                 from .state import Store
                 store = Store(ws.incidents_db)
-                n = B.close(store, a.ids or B.open_ids(store, a.rule), a.note, decided)
+                n = B.close(store, a.ids or B.open_ids(store, a.rule), a.note, decided, "" if a.ids else a.rule)
             else:
                 n = c.post("/internal/business/close", {"alert_ids": a.ids, "rule_id": a.rule or "", "note": a.note})["closed"]
             print(f"{n} business alert(s) closed by you")
@@ -1123,6 +1123,9 @@ def cmd_business(a) -> int:
             items = B.alerts(ws.incidents_db, status="" if a.all else "open", rule_id=a.rule or "")
             c = B.counts(ws.incidents_db)
             print(f"business alerts of {ws.name}: {c.get('open', 0):,} open, {c.get('closed', 0):,} closed")
+            for rid, n in B.beyond(ws.incidents_db).items():
+                if not a.rule or a.rule == rid:
+                    print(f"{rid}: showing {B.of_all(sum(1 for x in items if x['rule_id'] == rid), n)}")
             for x in items[:200]:
                 print(f"{x['alert_id']}  {x['status']:6} {x['day'] or '-':10}  {x['rule_id']}: {x['message']}")
             if len(items) > 200:

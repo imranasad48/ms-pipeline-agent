@@ -26,7 +26,7 @@ TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "s
             "orchestration", "quarantine", "optional_columns", "ignored_columns", "kind", "models", "landing"}
 KINDS = ("python", "dbt")                      # contracts/kinds.py
 MODEL_LAYERS = ("cleaned", "ready")
-QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded")
+QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded", "repeated")
 QUARANTINE_KEYS = {"id", "source", "rule", "column", "columns", "min", "max", "min_exclusive",
                    "max_exclusive", "parent", "min_run", "max_fraction", "description"}
 TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
@@ -606,7 +606,7 @@ def _containment(e: _Errors, raw: dict) -> None:
         allowed = {"id", "source", "rule", "max_fraction", "description"} | {
             "out_of_range": {"column", "min", "max", "min_exclusive", "max_exclusive"},
             "null": {"column"}, "padded": {"column"}, "orphan": {"column", "parent"},
-            "frozen_run": {"columns", "min_run"}, "unparseable": set()}[kind]
+            "frozen_run": {"columns", "min_run"}, "unparseable": set(), "repeated": set()}[kind]
         for k in sorted(set(r) - allowed):
             e.at(f"{w}.{k}", f"does not apply to rule {kind}")
         if kind in ("out_of_range", "null", "orphan", "padded") and r.get("column") not in schema:

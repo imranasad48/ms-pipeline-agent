@@ -136,10 +136,15 @@ def business_list(w: M.World, query: dict) -> str:
                    else f"New, {K.when(t, w.now)}")
             items.append(K.openrow(w.alert_says(a), sub, end, body))
         name = every[0].get("rule_name") if every else "This kind"
+        more, n_open = B.beyond(w.paths.incidents).get(rid, 0), sum(1 for a in every if a["status"] == "open")
         top = "" if off else (f'<div class="listline"><a href="/activity?show=business">Every kind</a> › <b>{e(name)}</b> · '
-                              f'{sum(1 for a in every if a["status"] == "open"):,} open of {len(every):,}</div>')
+                              + (f'showing {B.of_all(len(every), more)}; {n_open + more:,} open' if more else
+                                 f'{n_open:,} open of {len(every):,}') + "</div>")
         return top + K.listing("activity-list", items, len(every), off, "/activity", query, "Nothing of this kind", "")
     items = [K.row(g["name"], "The latest: " + g["newest"][0],
+                   (K.chip(f'{g["new"]:,} new', "acc") if g["new"] else "") + K.chip(f'{g["open"]:,} open', "biz", dot=True),
+                   href=f"/activity?show=business&rule={quote(str(g['rule_id']))}") if not g["more"] else
+             K.row(g["name"], f"Listed one by one: {B.of_all(g['listed'], g['more'])}. The latest: " + g["newest"][0],
                    (K.chip(f'{g["new"]:,} new', "acc") if g["new"] else "") + K.chip(f'{g["open"]:,} open', "biz", dot=True),
                    href=f"/activity?show=business&rule={quote(str(g['rule_id']))}") for g in w.business_groups()]
     closed = sorted((x for x in business_entries(w) if x["tag"] == "Closed"), key=lambda x: x["at"], reverse=True)
