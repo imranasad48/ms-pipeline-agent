@@ -403,6 +403,14 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         if rep.errors and run:
             rep.lines.append("test run: not started (fix the errors above first)")
         return rep
+    if is_dbt and trial is not None:                     # the warehouse reads the SQL before it is made to build (X8, E1)
+        from ..dbt import dryrun as DY
+        bad, said = DY.problems(staging, pid, raw, trial)
+        rep.lines += [said] if said else []
+        rep.errors += [f"models: {b}" for b in bad]
+        if bad:
+            rep.lines.append("test run: not started (the warehouse refuses the SQL)")
+            return rep
     res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names and not is_dbt,
                      trial=trial, stop=stop)
     rep.run = res.get("run")

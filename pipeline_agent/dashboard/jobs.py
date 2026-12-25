@@ -598,7 +598,8 @@ class JobManager:
                                self.cfg.job_argv(d) if not req.get("reuse") else
                                [self.cfg.python, "-m", "pipeline_agent.generation", "reuse",
                                 "--from", str(Path(req["reuse"]).resolve()), "--job-dir", str(d.resolve())]),
-                   "reused": req.get("reuse"), **self._airflow_fields(job_id)}
+                   "reused": req.get("reuse"), "first_try": str((form.get("first_try") or [""])[0])[:2000],
+                   **self._airflow_fields(job_id)}
             self._decided(job)
             return self._start(job, self._run)
 
@@ -846,7 +847,7 @@ class JobManager:
                 req = {k: job[k] for k in ("kind", "pipeline_id", "sources", "prompt", "previous_source_ids",
                                            "previous_table", "actor", "channel")}
                 req.update(pipeline_kind=job.get("pipeline_kind") or "python", convert=bool(job.get("convert")),
-                           back=bool(job.get("back")))
+                           back=bool(job.get("back")), first_try=job.get("first_try") or "")
                 req["deny_read"] = list(self.cfg.deny_read)
                 if job.get("convert"):
                     self._update(job_id, converted_from=contract_fingerprint(self.cfg.manifests, pid))

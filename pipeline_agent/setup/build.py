@@ -72,6 +72,21 @@ def as_asked(prompt: str) -> str:
     return "\n".join(KEEP_REPEATS if ln.startswith(DROP_REPEATS) else ln for ln in prompt.split("\n"))
 
 
+RECORDED = (r"does not accept ([\w./ -]+): (.+)", r"check ([\w.-]+) failed: (.+)", r"run: step:(\w+) fail(?:ed)?: (.+)")
+NOT_AGAIN = r"Cancelled|scheduler that runs|docker|already running|answer key"     # another try changes nothing here
+
+
+def reason(error: str) -> str:
+    """What was recorded when a build was refused, short, for the page: '' when nothing says it."""
+    text = re.sub(r"\s+", " ", error.split("did not pass validation:", 1)[-1]).strip() if "did not pass validation:" in error else ""
+    for rx in RECORDED:
+        m = re.search(rx, text)
+        if m:
+            text = m.group(0)
+            break
+    return (text[:300].rstrip() + ("…" if len(text) > 300 else "")) if text else ""
+
+
 def explain(error: str) -> tuple[str, str]:
     """(what happened, what the person can do) for a job's error, in plain words. The error text
     itself is never part of either."""
@@ -377,7 +392,7 @@ def run(setup) -> None:
             if tid is None:
                 break
             table = next(t for t in doc["plan"]["tables"] if t["id"] == tid)
-            _set(setup, lambda b: b["tables"][tid].update(status="running", said=PHASE["preparing"], error="", can=[],
+            _set(setup, lambda b: b["tables"][tid].update(status="running", said=PHASE["preparing"], error="", can=[], first_try="",
                                                           attempts=b["tables"][tid]["attempts"] + 1,
                                                           started_at=S.now()))
             form = {"pipeline_id": [tid], "source": list(table["sources"]), "prompt": [request_text(table, doc)],
@@ -385,6 +400,13 @@ def run(setup) -> None:
             def follow(**kw):
                 _set(setup, lambda b: b["tables"][tid].update(**kw))
             job, error = _job(setup, form, follow)
+            if job is not None and job.get("status") == "failed" and not re.search(NOT_AGAIN, str(job.get("error") or ""), re.I):
+                # one more try by itself, told what stopped the first (brief X8, E1); a person sees both
+                first = str(job.get("error") or "")
+                follow(first_try=first, said="The first try did not get through, so I am writing it once more.")
+                S.record(ws.root, "Build", "Tried again", f"{table['name']}: the first try did not get through. "
+                         + explain(first)[0] + (f" Recorded: {reason(first)}" if reason(first) else ""), setup.decided(), "applied")
+                job, error = _job(setup, {**form, "first_try": [first]}, follow)
             if job is None:
                 what, can = explain(error)
                 follow(status="failed", said=what, can_said=can, error=error, can=["retry"], finished_at=S.now())
@@ -400,6 +422,8 @@ def run(setup) -> None:
             else:
                 error = str(job.get("error") or job.get("status") or "")
                 what, can = explain(error)
+                what += f" What was recorded: {reason(error)}" if reason(error) else ""
+                what += " I tried it twice." if setup.doc()["build"]["tables"][tid].get("first_try") else ""
                 _set(setup, lambda b: b["tables"][tid].update(status="failed", said=what, can_said=can, error=error,
                                                               can=["retry"], finished_at=S.now()))
 
