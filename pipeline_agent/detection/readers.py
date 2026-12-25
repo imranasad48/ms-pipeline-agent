@@ -164,6 +164,10 @@ def _read_csv(raw: bytes, spec: SourceSpec, path: Path | None = None) -> tuple[l
         if ragged == [len(body) - 1] or not raw.endswith(b"\n"):
             return header, [], "truncated", "last record cut mid-row"
         return header, [], "unreadable", f"{len(ragged)} ragged rows"
+    if not raw.endswith(b"\n") and body and any(
+            not value_conforms(v, spec.expected_schema[c]) or (c in spec.formats and not re.match(spec.formats[c], v.strip()))
+            for c, v in zip(header, body[-1]) if v.strip() and c in spec.expected_schema):
+        return header, [], "truncated", "last record cut inside a value"
     if not raw.endswith(b"\n") and _others_end_with_a_break(path):
         return header, [], "truncated", "no line break after the last row, and the other files of this source have one"
     return header, [dict(zip(header, r)) for r in body], "ok", ""
