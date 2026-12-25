@@ -435,7 +435,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
     if is_dbt and rep.errors:                            # what dbt said, where a model or a test failed
         said = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[dbt]", "[validate]"))]
         rep.lines += ["  " + ln[:400] for ln in said[-40:]]
-    if is_dbt and source_names and previous is None and not rep.errors:
+    if is_dbt and source_names and previous is None and not rep.errors and not K.is_landing(raw or {}):
         _repeats_kept(rep, staging, pid, raw or {}, data_root, restricted, python,
                       trial if trial is not None else staging / "scratch" / "warehouse.db")
     if previous is not None and old_raw is not None and (res.get("results") or {}).get("step:load") == "pass":
