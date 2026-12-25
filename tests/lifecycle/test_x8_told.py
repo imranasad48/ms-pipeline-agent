@@ -64,7 +64,7 @@ def test_the_email_counts_the_events_that_are_not_listed(system, few):
     evaluate(s)
     more(s, range(2, 12))                                              # 20 new, 6 kept one by one
     evaluate(s)
-    sent = [r["payload_json"] for r in s.store.query("SELECT payload_json FROM alert_intents WHERE key LIKE 'notice:ba-new:%'")]
+    sent = [r["payload_json"] for r in s.store.query("SELECT payload_json FROM alert_intents WHERE group_id LIKE 'notice:ba-new:%'")]
     assert len(sent) == 1 and "Came late (20)" in sent[0] and "Only the newest 6 are listed one by one" in sent[0], sent
 
 

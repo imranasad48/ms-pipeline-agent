@@ -551,6 +551,13 @@ def _repeats_kept(rep: Report, staging: Path, pid: str, raw: dict, data_root: Pa
             return
         db = work / "warehouse.db"
         res = run_staged(staging, pid, work / "data", restricted, python, trial=db, sub="scratch/repeats_run")
+        lost = [c for c in res.get("checks") or [] if c.get("check_type") == "reconcile" and not c.get("passed")]
+        if lost:                                                 # its own totals say that the repeated rows are gone
+            rep.errors.append(f"repeated rows: with {info['rows_changed']} row(s) of the files delivered twice the totals are no longer "
+                              f"those of the delivered rows ({lost[0]['check_id']}: {str(lost[0].get('message') or '')[:200]}), so the "
+                              "models leave repeated rows out. Every delivered row counts; only a person decides that "
+                              "repeats are mistakes (docs/dbt-models.md, Repeated rows)")
+            return
         if (res.get("results") or {}).get("step:load") != "pass":
             rep.lines.append(f"repeated rows: with {info['rows_changed']} row(s) delivered twice the table's checks stop "
                              "the load, so a repeat is seen")
