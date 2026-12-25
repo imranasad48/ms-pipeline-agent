@@ -413,7 +413,7 @@ class Lifecycle:
             return False
         rows = self.store.query("SELECT parts_json FROM units WHERE source_id=? AND period=?", (src, period))
         if not rows:
-            return True
+            return False                    # nothing was there at the first look: a late or a missing file is news
         old = json.loads(rows[0]["parts_json"] or "{}")
         return (old.get("files") == parts.get("files") and old.get("arrival", parts.get("arrival")) == parts.get("arrival")
                 and old.get("deps") != parts.get("deps"))      # what is new is another table or a parent of the source

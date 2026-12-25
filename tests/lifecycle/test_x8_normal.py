@@ -3,7 +3,9 @@ decision record show it, and taken back there, the finding comes again."""
 from __future__ import annotations
 
 from pipeline_agent import normal as N
+from pipeline_agent.cli import main as pa
 from tests.bikeshare.world import TEST_DAY
+from tests.lifecycle.test_bikeshare_outcomes import _decide
 from tests.dashboard.test_ui import get, post, system, visible  # noqa: F401  (fixture)
 
 ME = {"decided_by": "Noor", "decided_via": "test", "decided_at": "2027-04-28T09:00:00"}
@@ -18,7 +20,11 @@ def few_rows(s):
 
 def test_closed_as_nothing_wrong_it_is_normal_shown_and_can_be_taken_back(system):
     s = system
+    assert pa(["--workspace", str(s.ws.root), "learn"]) == 0            # a limit needs a learned value to start from
+    s.detect()
     (inc,) = few_rows(s)
+    s.agent = lambda settings, case: _decide(case, "ESCALATE", "a person has to say whether so few rides are right")
+    s.work()
     s.svc.life.close_with_note(inc["incident_id"], "a public holiday", ME)
     (key, rec), = N.active(s.ws.root).items()
     assert rec["by"] == "Noor" and rec["period"] == str(TEST_DAY)
@@ -32,8 +38,8 @@ def test_closed_as_nothing_wrong_it_is_normal_shown_and_can_be_taken_back(system
     s.detect()
     assert s.store.incident(inc["incident_id"])["status"] != "resolved"
     assert [r["op"] for r in N.history(s.ws.root)] == ["accept", "undo"]
-    said = visible(get(s, "/rules?tab=decisions")[1]) + visible(get(s, "/governance?tab=decisions")[1])
-    assert "Noor" in said
+    said = visible(get(s, "/governance?tab=record")[1])
+    assert "Counts as normal:" in said and "Counts as normal no longer:" in said and "Noor" in said
 
 
 def test_a_finding_without_a_limit_is_closed_and_moves_none(system):
