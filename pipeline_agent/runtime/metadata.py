@@ -46,6 +46,11 @@ Seven tables, created on first use, written by the runtime only (pipelines never
                       after the load). The history of a table's schema and of the warehouse's
                       size starts with the first load after this table existed.
 
+  _pa_run_tries       a try of a run that failed and was followed by another try of the SAME run
+                      (Airflow tries a failed task again under the same run id): try (1, 2, ...),
+                      status (always failed), phase, started_at, finished_at, checks and error, as
+                      they stood when the next try began. The run's own row says how it stands now.
+
 Dashboards read "the latest run of a pipeline" as the _pa_runs row with the greatest started_at
 for that pipeline_id, and join the other three tables on (pipeline_id, run_id). Every write is a
 short transaction of statements, applied by the one process that writes the record file
@@ -67,6 +72,10 @@ CREATE TABLE IF NOT EXISTS _pa_runs (
   destination_table TEXT, load_mode TEXT, load_time TEXT, rows_read INTEGER, rows_built INTEGER,
   rows_written INTEGER, checks_total INTEGER, checks_failed INTEGER, error TEXT,
   PRIMARY KEY (pipeline_id, run_id));
+CREATE TABLE IF NOT EXISTS _pa_run_tries (
+  pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, try INTEGER NOT NULL, status TEXT, phase TEXT,
+  started_at TEXT, finished_at TEXT, checks_total INTEGER, checks_failed INTEGER, error TEXT,
+  PRIMARY KEY (pipeline_id, run_id, try));
 CREATE TABLE IF NOT EXISTS _pa_run_sources (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, source_id TEXT NOT NULL, files INTEGER,
   rows INTEGER, bad_files INTEGER, PRIMARY KEY (pipeline_id, run_id, source_id));
@@ -120,9 +129,49 @@ def _exec(db, statements: list) -> None:
     storage(db).execute(statements, ddl=DDL)
 
 
+STOPPED_TRY = "the try was stopped before it could say why (killed, or out of memory)"
+
+
+def _keep_try(pid: str, run_id: str, statuses: tuple) -> list:
+    """The statement that puts the run's row, as it stands, among its earlier tries, if it failed (or, with
+    "running", was stopped without a word): nothing a later try does can overwrite that."""
+    marks = ",".join("?" * len(statuses))
+    return ["INSERT INTO _pa_run_tries SELECT pipeline_id, run_id, (SELECT COUNT(*) + 1 FROM _pa_run_tries t WHERE "
+            "t.pipeline_id=r.pipeline_id AND t.run_id=r.run_id), 'failed', phase, started_at, COALESCE(finished_at, ?), "
+            "checks_total, checks_failed, COALESCE(error, ?) FROM _pa_runs r WHERE pipeline_id=? AND run_id=? "
+            f"AND status IN ({marks})", [utc_now(), STOPPED_TRY, pid, run_id, *statuses]]
+
+
+def next_try(db, pid: str, run_id: str, phase: str) -> None:
+    """A step of a run begins. When the run's record says it failed, this is another try of it: the failure
+    is kept as an earlier try, and the run is under way again until this one ends."""
+    _exec(db, [_keep_try(pid, run_id, ("failed",)),
+               ["UPDATE _pa_runs SET phase=?, finished_at=CASE status WHEN 'failed' THEN NULL ELSE finished_at END, "
+                "error=CASE status WHEN 'failed' THEN NULL ELSE error END, "
+                "status=CASE status WHEN 'failed' THEN 'running' ELSE status END WHERE pipeline_id=? AND run_id=?",
+                [phase, pid, run_id]]])
+
+
+def tries(db, pid: str | None = None) -> list:
+    """Every failed try that another try of the same run followed, newest first."""
+    st = storage(db)
+    if not st.exists():
+        return []
+
+    def q(con):
+        con.row_factory = sqlite3.Row
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_run_tries'").fetchone():
+            return []
+        return [dict(r) for r in con.execute(
+            "SELECT * FROM _pa_run_tries" + (" WHERE pipeline_id=?" if pid else "") + " ORDER BY finished_at DESC, try DESC",
+            (pid,) if pid else ())]
+    return st.read(q, timeout_s=10)
+
+
 def start_run(db: Path, pid: str, run_id: str, *, contract_version, origin: str, table: str,
               load_mode: str = "full_refresh") -> None:
-    st = [["DELETE FROM _pa_runs WHERE pipeline_id=? AND run_id=?", [pid, run_id]],
+    st = [_keep_try(pid, run_id, ("failed", "running")),
+          ["DELETE FROM _pa_runs WHERE pipeline_id=? AND run_id=?", [pid, run_id]],
           ["INSERT INTO _pa_runs (pipeline_id, run_id, contract_version, origin, status, phase, "
            "started_at, destination_table, load_mode) VALUES (?,?,?,?,?,?,?,?,?)",
            [pid, run_id, contract_version, origin, "running", "extract", utc_now(), table, load_mode]]]
@@ -345,5 +394,11 @@ def run_of(db: Path, pid: str, run_id: str | None) -> dict | None:
             "SELECT rule_id, rule, source_id, rows, files, worst_fraction, max_fraction, within_bound FROM "
             "_pa_run_quarantine WHERE pipeline_id=? AND run_id=? ORDER BY rule_id", key)] if (
                 "_pa_run_quarantine" in have) else []
+        run["tries"] = [dict(r) for r in con.execute(
+            "SELECT try, status, phase, started_at, finished_at, checks_total, checks_failed, error FROM _pa_run_tries "
+            "WHERE pipeline_id=? AND run_id=? ORDER BY try", key)] if "_pa_run_tries" in have else []
+        plan = con.execute("SELECT kind FROM _pa_run_plans WHERE pipeline_id=? AND run_id=?",
+                           key).fetchone() if "_pa_run_plans" in have else None
+        run["plan_kind"] = plan[0] if plan else None
         return run
     return st.read(q, timeout_s=10)

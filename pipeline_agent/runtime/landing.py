@@ -25,6 +25,11 @@ from . import context as C
 from . import incremental as INC
 from .pipeline import Pipeline
 
+COLUMNS_DDL = """
+CREATE TABLE IF NOT EXISTS _pa_file_columns (
+  source_id TEXT NOT NULL, file TEXT NOT NULL, digest TEXT, columns_json TEXT NOT NULL,
+  PRIMARY KEY (source_id, file));
+"""
 VERSION = "1"                                  # a change to what a raw row is reloads every raw table
 
 
@@ -70,10 +75,11 @@ class Landing(Pipeline):
     def _file_checks(self, raw, files) -> list:
         return []                                # a line that cannot be parsed is landed as a row, not refused
 
-    def land(self, run_id: str, locations: C.RunLocations, log=print) -> dict:
+    def land(self, run_id: str, locations: C.RunLocations, log=print, before_write=None) -> dict:
         """All four phases into ``locations.warehouse`` (a raw layer). Returns {"files": the
         source's files as this run listed and read them (without their rows), "rows": rows now in
-        the raw table, "plan": what was loaded and why, "columns": [(file, columns)]}."""
+        the raw table, "plan": what was loaded and why, "columns": [(file, columns)]}. ``before_write``
+        is called right before the load phase (it raises when this landing may not write any more)."""
         loc = dataclasses.replace(locations, holds=None, requests=None)
         self.run_phase("extract", run_id, loc, "airflow", log)
         files = self._load_extract(C.for_run(loc, run_id), run_id)
@@ -85,7 +91,29 @@ class Landing(Pipeline):
         gc.collect()
         for phase in ("transform", "validate"):
             self.run_phase(phase, run_id, loc, "airflow", log)
+        if before_write is not None:
+            before_write()
         out = self.run_phase("load", run_id, loc, "airflow", log)
+        digest = {f.rel: f.digest for f in seen}
+        if columns:                              # every load that reads this source judges them, not only the one that landed
+            INC.M.storage(loc.warehouse).execute(
+                [["INSERT OR REPLACE INTO _pa_file_columns VALUES (?,?,?,?)",
+                  [[self.id, rel, digest.get(rel), json.dumps(list(map(str, cols)))] for rel, cols in columns], "many"]],
+                ddl=COLUMNS_DDL)
         return {"files": seen, "rows": out["rows_written"], "columns": columns,
                 "plan": {"kind": plan.kind, "reason": plan.reason, "periods": list(plan.periods),
                          "new_files": list(plan.new_files)}}
+
+
+def columns_of(store, source_id: str) -> dict:
+    """{(file, digest): [columns]} as the landings of this source read them (nothing for a file landed
+    before this was recorded)."""
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_file_columns'").fetchone():
+            return {}
+        return {(r[0], r[1]): json.loads(r[2]) for r in con.execute(
+            "SELECT file, digest, columns_json FROM _pa_file_columns WHERE source_id=?", (source_id,))}
+    try:
+        return store.read(q, timeout_s=30)
+    except FileNotFoundError:
+        return {}

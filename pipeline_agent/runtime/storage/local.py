@@ -140,8 +140,8 @@ def take_periods(con, table: str, periods: list, types: list) -> int:
         try:
             gone.extend(RK.take(have, old[p]))
         except KeyError as e:
-            raise Changed(f"{table} does not hold the {e.args[0]} row(s) period {p} was loaded with (it was changed "
-                          "outside a load); nothing was loaded and the next run rebuilds it") from None
+            raise Changed(f"{table} does not hold the {e.args[0]} row(s) period {p} was loaded with (it is not as "
+                          "the last load left it); nothing was loaded and the next run rebuilds it") from None
     con.executemany(f'DELETE FROM "{table}" WHERE rowid=?', [(r,) for r in gone])
     return len(gone)
 

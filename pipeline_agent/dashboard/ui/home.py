@@ -267,15 +267,17 @@ def data_card(w: M.World) -> str:
     fresh = w.health["storage"]["up_to_date"]
     s_words = (f"all on time" if on_time == len(src) else f"{on_time} on time") + (f", {changed} changed" if changed else "")
     making = sum(1 for t in tab if t["state"] == W.BUILDING)
-    behind = len(tab) - fresh - making
+    loading = sum(1 for t in tab if t["state"] == W.LOADING)
+    behind = len(tab) - fresh - making - loading
     t_words = "all up to date" if fresh == len(tab) else ", ".join(
-        [f"{fresh} up to date"] + ([f"{behind} not"] if behind else []) + ([f"{making} being built"] if making else []))
+        [f"{fresh} up to date"] + ([f"{behind} not"] if behind else []) + ([f"{making} being built"] if making else [])
+        + ([f"{loading} loading new files"] if loading else []))
     big = ("<div class=\"bd\"><div class=\"flow\" style=\"gap:18px\">"
            f'<div><div class="num big">{len(src)}</div><div class="muted">source{"s" if len(src) != 1 else ""} · {e(s_words)}</div></div>'
            f'{K.icon("arrow", "arrow")}'
            f'<div><div class="num big">{len(tab)}</div><div class="muted">table{"s" if len(tab) != 1 else ""} · {e(t_words)}</div></div>'
            "</div></div>")
-    need = [t for t in tab if t["state"] not in (W.FRESH, W.BUILDING) or w.needs_for(pid=t["pipeline_id"])]
+    need = [t for t in tab if t["state"] not in (W.FRESH, W.BUILDING, W.LOADING) or w.needs_for(pid=t["pipeline_id"])]
     rows = []
     for t in need[:TABLE_ROWS]:
         waits = bool(w.needs_for(pid=t["pipeline_id"]))

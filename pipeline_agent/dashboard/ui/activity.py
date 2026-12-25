@@ -166,6 +166,9 @@ def told_words(w: M.World) -> str:
             + ", so its email is written to the outbox on this computer instead.")
 
 
+_AGAIN = re.compile(r"started the load again through Airflow as run (\S+?)\.?$")
+
+
 def load_entries(w: M.World) -> list:
     """The runs of the pipelines as a person reads them (D4): a run that found new files says what it
     loaded; runs that found nothing new are folded, per table and day, into one quiet line that says
@@ -177,6 +180,17 @@ def load_entries(w: M.World) -> list:
     except Exception:                                                  # noqa: BLE001
         rows = []
     out, quiet = [], {}
+    try:
+        tries = HD.failed_tries(w.paths, w.scope)
+    except Exception:                                                  # noqa: BLE001
+        tries = []
+    for r in tries:                                          # tried again under the same run: each failure stays on the list
+        t = W.parse_time(r.get("finished_at"))
+        if t is not None:
+            name = w.table_name(w.pipeline_table(r["pipeline_id"]))
+            out.append({"at": t, "tag": "Load failed", "title": f"A load of {name} failed at try {r['try']}", "quiet": False,
+                        "text": "It was tried again by itself. " + P.run_failed(str(r.get("error") or "")).replace(
+                            " The next load tries again.", ""), "raw": str(r.get("error") or "")})
     for r in rows:
         t = W.parse_time(r.get("started_at"))
         if t is None:
@@ -186,7 +200,7 @@ def load_entries(w: M.World) -> list:
         if r.get("status") == "failed" and ("never finished its record" in err or "holds no record of it" in err):
             # brief X4, 5.1: Airflow said the load ended, but it was stopped part-way (or before it began
             # its record): said plainly, with whether it was started again
-            again = re.search(r"started the load again through Airflow as run (\S+?)\.?$", err)
+            again = _AGAIN.search(err)
             out.append({"at": t, "tag": "Load stopped", "title": f"A load of {name} was stopped part-way",
                         "quiet": False,
                         "text": "It was stopped before it could finish its record (for example it was killed, or ran out "
@@ -195,7 +209,8 @@ def load_entries(w: M.World) -> list:
                                    if again else "A later load reads the same files.")})
         elif r.get("status") == "failed":
             out.append({"at": t, "tag": "Load failed", "title": f"A run of {name} failed", "quiet": False,
-                        "text": f"The table keeps what the run before left. {P.run_failed(err)}", "raw": err})
+                        "text": f"The table keeps what the run before left. {P.run_failed(err)}"
+                                + (" The system started the load again by itself." if _AGAIN.search(err) else ""), "raw": err})
         elif r.get("status") != "succeeded":
             continue
         elif r.get("plan_kind") == "none":

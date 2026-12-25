@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS _pa_cleaned_claim (
   table_name TEXT PRIMARY KEY, built_from TEXT NOT NULL, run_id TEXT NOT NULL, claimed_at TEXT NOT NULL);
 """
 CLAIM_TTL_S = 2700.0
+
+
+def owner(pipeline_id: str, run_id: str) -> str:
+    """Who claims a cleaned table: the load of ONE table. A delivery starts the loads of every table that
+    reads the source under the same run id, so the run id alone names all of them (brief X8)."""
+    return f"{run_id}~{pipeline_id}"
+
+
 WAIT_S = 1800.0
 POLL_S = 10.0
 
@@ -133,6 +141,16 @@ def record(store, table: str, key: str, run_id: str, tests: dict | None = None) 
                    ["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?", [table, run_id]]], ddl=DDL)
 
 
+def may_publish(raw_store, store, table: str, key: str, owner: str, project: Path) -> bool:
+    """May this load still put its build of a cleaned table in place? Not when another load has claimed the
+    table since (it saw newer raw rows, and its build must not be replaced by an older one), nor, once
+    the claim was given up (a step that failed and is tried again), when raw has moved on."""
+    held = claims(store).get(table)
+    if held:
+        return held[1] == owner
+    return built_from(raw_store, table, project) == key
+
+
 def plan(raw_store, cleaned_store, sources: list, project: Path, run_id: str, log=print,
          wait_s: float | None = None, poll_s: float | None = None) -> tuple:
     """Which cleaned tables this run builds: ({source: key} to build, [sources read as kept], why)."""
@@ -145,24 +163,27 @@ def plan(raw_store, cleaned_store, sources: list, project: Path, run_id: str, lo
     while pending:
         done = state(cleaned_store)
         waiting = []
-        for sid in pending:
+        for sid in sorted(pending):
+            if waiting:                                 # in one order, and none past one that is waited for: two loads
+                waiting.append((sid, ""))               # that each hold what the other waits for would never end
+                continue
             key = keys[sid]
             if done.get(sid) == key and cleaned_store.info(sid) is not None:
                 kept.append(sid)
                 continue
-            owner = claim(cleaned_store, sid, key, run_id)
-            if owner == run_id:
+            holder = claim(cleaned_store, sid, key, run_id)
+            if holder == run_id:
                 build[sid] = key
                 why[sid] = ("not built yet" if sid not in done else "absent from the warehouse"
                             if cleaned_store.info(sid) is None else "its raw table or its declaration changed")
             else:
-                waiting.append((sid, owner))
+                waiting.append((sid, holder))
         if not waiting:
             break
         if time.monotonic() > deadline:
-            for sid, owner in waiting:                  # the other run never finished: build it here
+            for sid, holder in waiting[:1]:              # the other run never finished: build it here
                 cleaned_store.execute([["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?",
-                                        [sid, owner]]], ddl=DDL)
+                                        [sid, holder]]], ddl=DDL)
             pending = [sid for sid, _ in waiting]
             deadline = time.monotonic() + wait_s
             continue

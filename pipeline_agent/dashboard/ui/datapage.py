@@ -44,7 +44,7 @@ def table_state(w: M.World, t: dict) -> tuple[str, str]:
     if w.needs_for(pid=t["pipeline_id"]):
         return "Waiting for you", "warn"
     return {W.FRESH: ("Up to date", "ok"), W.ON_HOLD: ("On hold", "warn"), W.BEHIND: ("Behind", "warn"),
-            W.NOT_LOADED: ("Not loaded yet", "mut"), W.BUILDING: ("Being built", "mut")}.get(t["state"], (t["state"].capitalize(), "warn"))
+            W.NOT_LOADED: ("Not loaded yet", "mut"), W.BUILDING: ("Being built", "mut"), W.LOADING: ("Loading new files", "mut")}.get(t["state"], (t["state"].capitalize(), "warn"))
 
 
 def source_chip(w: M.World, sid: str) -> str:

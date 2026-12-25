@@ -94,7 +94,7 @@ def close_unfinished(db, af, log=print, now=None) -> list:
                       "AND run_id=? AND status='running'", [M.utc_now(), why, r["pipeline_id"], r["run_id"]]]])
         if ((M.run_of(db, r["pipeline_id"], r["run_id"]) or {}).get("error") or "") != why:
             continue                                              # it finished its record in between
-        _release_claims(db, r["run_id"])
+        _release_claims(db, r["pipeline_id"], r["run_id"])
         log(f"airflow-poller: {r['pipeline_id']} {r['run_id']}: {why}")
         closed.append({**r, "airflow_state": state, "error": why})
     return closed
@@ -141,7 +141,7 @@ AGAIN_WORDS = "The system started the load again through Airflow as run"
 def still_to_start_again(db) -> list:
     """The pipelines whose latest run was stopped part-way (or left no record) and has not been started
     again: it could not be at the time (its loads were held, another run was in the way)."""
-    rows = _q(db, "SELECT pipeline_id, run_id, status, error, phase FROM _pa_runs WHERE origin='airflow' "
+    rows = _q(db, "SELECT pipeline_id, run_id, status, error, phase, started_at, finished_at FROM _pa_runs WHERE origin='airflow' "
                   "AND run_id NOT LIKE '%~%' ORDER BY started_at DESC, rowid DESC")
     out, seen = [], set()
     for r in rows:
@@ -150,6 +150,66 @@ def still_to_start_again(db) -> list:
         seen.add(r["pipeline_id"])
         text = str(r["error"] or "")
         if r["status"] == "failed" and (STOPPED_WORDS in text or NO_RECORD_WORDS in text) and AGAIN_WORDS not in text:
+            out.append(r)
+    return out
+
+
+# A load that failed for good (Airflow's own tries are used up) is tried again after these waits, one after
+# the other: its table must not stay behind until the next file arrives, which may be a week away (brief X8)
+AGAIN_AFTER_MIN = (5, 15, 60, 360, 720)
+STOPPED_AT_ONCE = 3                  # a load that was stopped part-way is started again at once this often first
+# what a load would answer again on the same files: trying it again changes nothing. It runs again when a file, a
+# rule or the pipeline changes
+SAME_ANSWER = ("ValidationFailed", "SourceError", "ContractError", "BuildFailed", "SharedError")
+
+
+def same_answer(error: str) -> bool:
+    """Would this load fail the same way on the same files (a check, a missing column, a model that does
+    not build)? Not when what it says is the warehouse's or the network's doing."""
+    from .storage.bigquery import warehouse_fault
+    text = str(error or "")
+    return text.split(":", 1)[0].strip() in SAME_ANSWER and not warehouse_fault(text)
+
+
+def times_again(db, run_id: str, limit: int = 20) -> int:
+    """How many starts-again in a row led to this run, from the record."""
+    n = 0
+    while n < limit and (before := came_from(db, run_id)):
+        n, run_id = n + 1, before
+    return n
+
+
+def again_at(run: dict, n: int) -> dt.datetime | None:
+    """When a load that failed for good is tried again (``n``: how many times it was already); None when it
+    is not: the same files would fail the same way, or every wait is used up."""
+    text = str(run.get("error") or "")
+    stopped = STOPPED_WORDS in text or NO_RECORD_WORDS in text
+    if not stopped and same_answer(text):
+        return None
+    try:
+        end = dt.datetime.fromisoformat(str(run.get("finished_at") or run.get("started_at")))
+    except ValueError:
+        return None
+    end = end if end.tzinfo else end.replace(tzinfo=dt.timezone.utc)
+    if stopped and n < STOPPED_AT_ONCE:
+        return end
+    waits = AGAIN_AFTER_MIN[2:] if stopped else AGAIN_AFTER_MIN
+    i = n - STOPPED_AT_ONCE if stopped else n
+    return end + dt.timedelta(minutes=waits[i]) if i < len(waits) else None
+
+
+def failed_for_good(db) -> list:
+    """The pipelines whose latest run failed (not: was stopped part-way, ``still_to_start_again``) and has not
+    been started again."""
+    rows = _q(db, "SELECT pipeline_id, run_id, status, error, phase, started_at, finished_at FROM _pa_runs WHERE "
+                  "origin='airflow' AND run_id NOT LIKE '%~%' ORDER BY started_at DESC, rowid DESC")
+    out, seen = [], set()
+    for r in rows:
+        if r["pipeline_id"] in seen:
+            continue
+        seen.add(r["pipeline_id"])
+        text = str(r["error"] or "")
+        if r["status"] == "failed" and AGAIN_WORDS not in text and STOPPED_WORDS not in text and NO_RECORD_WORDS not in text:
             out.append(r)
     return out
 
@@ -175,10 +235,10 @@ def newer_run(db, pid: str, run_id: str) -> bool:
     return bool(rows) and rows[0]["run_id"] != run_id
 
 
-def _release_claims(db, run_id: str) -> None:
+def _release_claims(db, pid: str, run_id: str) -> None:
     try:
         from ..dbt import cleaned as CL
-        CL.release(M.storage(db).sibling("cleaned"), run_id)
+        CL.release(M.storage(db).sibling("cleaned"), CL.owner(pid, run_id))
     except Exception:                                             # noqa: BLE001  (no cleaned layer: nothing claimed)
         pass
 

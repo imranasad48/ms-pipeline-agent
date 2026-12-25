@@ -186,7 +186,8 @@ def inputs(paths: Paths) -> tuple:
     job = _safe(lambda: active_job_on_disk(_jobs_dir(paths)), None) if root else None      # a table being built
     out.append(("job", (job or {}).get("job_id"), (job or {}).get("status")))
     for f in (paths.proposals, paths.history, paths.eval_summary, paths.thresholds,
-              root / "workspace.yaml" if root else None, root / "clock.yaml" if root else None):
+              root / "workspace.yaml" if root else None, root / "clock.yaml" if root else None,
+              state / "internal" / "loads.json"):              # a load asked for that has not begun yet (X8)
         if f:
             out.append((str(f), _stat(f)))
     if paths.data_root:
@@ -729,7 +730,11 @@ class World:
             elif self.holds.get(pid):
                 state, why = W.ON_HOLD, "its loads are held until you decide"
             elif run and str(run.get("status")) == "failed":
-                state, why = W.BEHIND, "its last load failed"
+                state, why = W.BEHIND, self._failed_why(run)
+            elif run and str(run.get("status")) == "running" and run.get("tries"):
+                state, why = W.BEHIND, "its last load failed and is being tried again now"
+            elif self._loading(pid, run):
+                state, why = W.LOADING, "new files are here and their load is under way"
             else:
                 owed = [self.source_name(s) for s in p.get("sources") or [] if s in problem]
                 if owed:
@@ -742,6 +747,37 @@ class World:
                         "checks": (sum(1 for c in checks if c.get("passed")), len(checks))})
         return out
 
+    def _failed_why(self, run: dict) -> str:
+        """What a failed load means for its table now: when it is tried again, or what it waits for."""
+        from ...runtime import settle as SE
+        if SE.same_answer(run.get("error")):
+            return "its last load failed on what the files hold; it loads again when a file or a rule changes"
+        at = _safe(lambda: SE.again_at(run, SE.times_again(self.paths.warehouse, run["run_id"])), None)
+        if at is None:
+            return "its last load failed"
+        t = W.parse_time(at)
+        return "its last load failed; the system tries it again " + (
+            f"by itself, at {t:%H:%M} at the latest" if t and t > dt.datetime.now() else "by itself, now")
+
+    def _loading(self, pid: str, run: dict | None) -> bool:
+        """Are new files of this table here whose load has not ended? A load that runs (unless it already
+        found nothing new to do), or one the service asked for that has not begun yet."""
+        if run and str(run.get("status")) == "running":
+            asked = str(run.get("run_id") or "").startswith(("arrival__", "rerun__", "anyway__", "released__"))
+            return run.get("plan_kind") != "none" and bool(run.get("plan_kind") or asked)
+        if getattr(self, "_load_asks", None) is None:
+            def read():
+                return json.loads((self.root / "state" / "internal" / "loads.json").read_text())["loads"]
+            self._load_asks = {}
+            for r in _safe(read, []) if self.root else []:
+                if r.get("run_id") and not r.get("skipped"):
+                    self._load_asks[r.get("pipeline_id")] = r
+        r = self._load_asks.get(pid)
+        if not r or (run and run.get("run_id") == r["run_id"]):
+            return False
+        t, began = W.parse_time(r.get("requested_at")), W.parse_time((run or {}).get("started_at"))
+        return bool(t and dt.datetime.now() - t < dt.timedelta(minutes=30) and (began is None or began < t))
+
     def _being_built(self) -> set:
         """The pipelines a job is making now (the setup's build, or New pipeline)."""
         from ..jobs import active_job_on_disk
@@ -752,7 +788,7 @@ class World:
         """THE one definition of "up to date" (brief X3, 1.1): a ready-to-use table is up to date when
         its state is fresh. Home's headline, the Storage vital, the Storage page and the assistant
         all count from here; "loaded" (ever loaded at least once) is a different figure."""
-        return [t for t in self.tables if t["state"] not in (W.FRESH, W.BUILDING)]
+        return [t for t in self.tables if t["state"] not in (W.FRESH, W.BUILDING, W.LOADING)]
 
     def table(self, table: str) -> dict | None:
         return next((t for t in self.tables if t["table"] == table or t["pipeline_id"] == table), None)
@@ -1084,6 +1120,10 @@ class World:
         making = [t["name"] for t in tables if t["state"] == W.BUILDING]
         if making:
             fresh += f" {', '.join(making)} {'is' if len(making) == 1 else 'are'} being built."
+        loading = [t["name"] for t in tables if t["state"] == W.LOADING]
+        if loading:
+            fresh += f" New files of {', '.join(loading[:3])}" + (f" and {len(loading) - 3} more" if len(loading) > 3 else "") \
+                + " are being loaded now."
         stopped = self.not_watching(runtime)
         if stopped:
             return {"healthy": False, "tone": "bad", "title": "The system has stopped checking", "bad": bad,
@@ -1099,7 +1139,7 @@ class World:
             return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "bad": bad,
                     "text": fresh.strip() + (f" The system is working on {W.count(busy, 'finding')}; nothing is needed "
                                              "from you yet." if busy else "")}
-        if making:
+        if making or loading:
             return {"healthy": True, "tone": "ok", "title": "Your data is healthy", "text": fresh.strip(), "bad": []}
         all_ = "The one table is" if len(tables) == 1 else f"All {len(tables)} tables are"
         # brief X4, 4.7: Home lists what is low priority (a dashboard draft) and what the system is working

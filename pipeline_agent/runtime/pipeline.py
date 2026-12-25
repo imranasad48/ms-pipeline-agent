@@ -158,7 +158,7 @@ class Pipeline:
         elif (M.run_status(loc.warehouse, self.id, run_id) or "") == "held":
             raise H.Held("the run is held")
         else:
-            M.update_run(loc.warehouse, self.id, run_id, phase=phase)
+            M.next_try(loc.warehouse, self.id, run_id, phase)
         try:
             from ..clock import day_of_run
             self._day = day_of_run(loc)                     # what sources.today says; not known: this run's own failure

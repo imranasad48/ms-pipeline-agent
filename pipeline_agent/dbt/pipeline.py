@@ -35,7 +35,8 @@ from ..runtime import context as C
 from ..runtime import incremental as INC
 from ..runtime import metadata as M
 from ..runtime import quarantine as Q
-from ..runtime.landing import Landing
+from ..runtime import turns as TN
+from ..runtime.landing import Landing, columns_of
 from ..runtime.pipeline import Pipeline, ValidationFailed
 from ..runtime.sources import NOT_READY, SourceError
 from ..runtime.storage import Changed
@@ -115,7 +116,7 @@ class DbtPipeline(Pipeline):
             return super().run_phase(phase, run_id, locations, origin, log)
         except BaseException:
             try:                                              # a claim on a cleaned table is given up at once
-                CL.release(self.stores(C.for_run(C.resolve(locations), run_id))[K.CLEANED], run_id)
+                CL.release(self.stores(C.for_run(C.resolve(locations), run_id))[K.CLEANED], CL.owner(self.id, run_id))
             except Exception:                                 # noqa: BLE001  (an old claim expires by itself)
                 pass
             raise
@@ -151,7 +152,14 @@ class DbtPipeline(Pipeline):
                 note.update(files=len(got["files"]), rows=got["rows"], plan=got["plan"]["kind"])
             files[sid], landed[sid] = got["files"], got
             other = {c: [n] if isinstance(n, str) else list(n) for c, n in (s.get("aliases") or {}).items()}
-            for rel, cols in got["columns"]:
+            # the columns of the files this landing read, and of those another table's load landed that
+            # this table was not loaded from yet: who landed a file says nothing about who can read it
+            landed_by_others = columns_of(stores[K.RAW], sid)
+            named = dict(got["columns"])
+            for _sid, f in INC.changed_files({sid: got["files"]}, state):
+                if f.rel not in named and (f.rel, f.digest) in landed_by_others:
+                    named[f.rel] = landed_by_others[(f.rel, f.digest)]
+            for rel, cols in named.items():
                 gone = [c for c in s.get("expected_schema") or {} if c not in cols and c not in optional.get(sid, ())
                         and not any(n in cols for n in other.get(c, []))]
                 if gone:
@@ -166,7 +174,8 @@ class DbtPipeline(Pipeline):
                 + (f", {len(bad)} not readable: " + ", ".join(f"{f.rel} ({f.status})" for f in bad[:5]) if bad else ""))
         project = self._scratch(loc, run_id) / "dbt"
         with TL.span("cleaned: planned") as note:
-            build, kept, why = CL.plan(stores[K.RAW], stores[K.CLEANED], sorted(files), project, run_id, log)
+            build, kept, why = CL.plan(stores[K.RAW], stores[K.CLEANED], sorted(files), project,
+                                       CL.owner(self.id, run_id), log)
             note.update(build=sorted(build), kept=sorted(kept))
         for sid in sorted(build):
             log(f"[extract] cleaned.{sid} is built by this run: {why[sid]}")
@@ -200,7 +209,7 @@ class DbtPipeline(Pipeline):
             else:
                 plan.kind, plan.reason = "none", "no file is new or changed since the last load"
         if plan.kind == "none" and build:
-            CL.release(stores[K.CLEANED], run_id)
+            CL.release(stores[K.CLEANED], CL.owner(self.id, run_id))
             build = {}
         d = self._scratch(loc, run_id)
         (d / "cleaned.json").write_text(json.dumps({"build": build, "kept": kept}))
@@ -214,19 +223,22 @@ class DbtPipeline(Pipeline):
         return {"rows_read": total, "sources": {s: sum(f.rows for f in fl) for s, fl in files.items()}}
 
     def _land(self, source: dict, asked, run_id, loc, raw_store, log) -> dict:
-        """Land one source in raw. Another pipeline that reads the same source may land it at the
-        same moment: the storage refuses the second load of a period (``Changed``), and the
-        landing then looks again and finds it done."""
+        """Land one source in raw. The tables that read it start together when a file of it arrives: they
+        take turns (runtime/turns.py), and the first one's landing is the only one that adds anything.
+        A landing's work folder and record are its own: they are named by the run AND the table it runs
+        for, since one delivery starts every table's load under the same run id."""
         rawloc = dataclasses.replace(loc, warehouse=raw_store.address, scratch=Path(loc.scratch) / "_raw",
                                      holds=None, requests=None)
+        mine = f"{run_id}~{self.id}"
         for attempt in range(LAND_TRIES):
             try:
-                return Landing(source, asked).land(run_id if attempt == 0 else f"{run_id}~{attempt}", rawloc,
-                                                   log=lambda *_: None)
-            except Changed:
+                with TN.Turn(raw_store, f"landing:{source['id']}", f"the load of {self.id}", log) as turn:
+                    return Landing(source, asked).land(mine if attempt == 0 else f"{mine}~{attempt}", rawloc,
+                                                       log=lambda *_: None, before_write=turn.still_mine)
+            except (Changed, TN.Lost):
                 if attempt == LAND_TRIES - 1:
                     raise
-                log(f"[extract] {source['id']}: another load of this source landed first; looking again")
+                log(f"[extract] {source['id']}: the raw table is not as this load saw it; looking again")
 
     # ------------------------------------------------------------ transform: dbt builds in the build area
     def _transform_phase(self, loc, raw, run_id, log) -> dict:
@@ -526,10 +538,14 @@ class DbtPipeline(Pipeline):
                     if (layer, t) == (K.READY, table):
                         continue
                     stores[layer].ensure()
+                    if layer == K.CLEANED and t in cl["build"] and not CL.may_publish(
+                            stores[K.RAW], stores[K.CLEANED], t, cl["build"][t], CL.owner(self.id, run_id), d / "dbt"):
+                        log(f"[load] cleaned.{t}: another load has taken it over with newer rows; left to it")
+                        continue
                     with TL.span("publish: table loaded", table=f"{layer}.{t}", rows=len(frame)):
                         rows = stores[layer].replace_table(t, frame)
                     if layer == K.CLEANED and t in cl["build"]:
-                        CL.record(stores[K.CLEANED], t, cl["build"][t], run_id, layer_tests(d, t))
+                        CL.record(stores[K.CLEANED], t, cl["build"][t], CL.owner(self.id, run_id), layer_tests(d, t))
                     log(f"[load] {layer}.{t}: {rows} row(s)")
                 stores[K.READY].ensure()
                 frame = next(f for layer, t, f in frames if (layer, t) == (K.READY, table))

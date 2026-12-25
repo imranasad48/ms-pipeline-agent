@@ -514,6 +514,14 @@ def ingestion(paths: Paths, scope: Scope) -> dict:
                 "held": sum(len(v) for v in holds.values())}}
 
 
+def failed_tries(paths: Paths, scope: Scope, pids=None) -> list:
+    """The failed tries another try of the same run followed (runtime/metadata.py), newest first: a run
+    that loaded at its second try did fail once, and the list of loads keeps saying so (brief X8)."""
+    from ..runtime import metadata as M
+    since = scope.wall_from_utc() if scope.days is not None else ""
+    return [r for r in M.tries(paths.warehouse) if str(r["finished_at"] or "") >= since and (pids is None or r["pipeline_id"] in pids)]
+
+
 def runs(paths: Paths, scope: Scope, model: Model | None = None, status: str = "", limit: int = 400) -> dict:
     """Pipeline runs in the range (wall clock), newest first, and a summary per pipeline."""
     model = model or load_model(paths)

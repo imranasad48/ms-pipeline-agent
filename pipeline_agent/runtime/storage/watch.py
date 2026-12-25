@@ -116,6 +116,28 @@ def watched(ws) -> list:
     return sorted(out, key=lambda t: t[0])
 
 
+def readers(ws) -> dict:
+    """{name of a watched table: every pipeline whose loads write it}. The raw and cleaned table of a
+    source are written by the load of whichever table reads the source and comes first."""
+    from pathlib import Path
+
+    import yaml
+
+    from ...contracts import kinds as K
+    from ...contracts import shared as SH
+    out: dict = {}
+    for p in sorted(Path(ws.contracts).glob("*.yaml")):
+        try:
+            raw = SH.load(p) or {}
+        except (OSError, yaml.YAMLError, SH.SharedError):
+            continue
+        if "orchestration" in raw:
+            for layer, names in K.tables(raw).items():
+                for table in names:
+                    out.setdefault(key_of(layer, table), []).append(str(raw.get("pipeline_id") or p.stem))
+    return out
+
+
 def table_of(source_id: str) -> str:
     return source_id.split(".", 1)[1] if source_id.startswith("table.") else ""
 
@@ -520,6 +542,13 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
     confirm = set(confirm)
     tables = dict(old.get("tables") or {}) if only else {}
     out = {"pipelines": {}, "calls": 0}
+    writers_of = readers(ws)
+
+    def in_flight(name, pid) -> bool:
+        """Is a load that may write this table under way: of any pipeline that keeps it, not only of the
+        one it is listed under (brief X8: a load of a second table that reads the source was taken for
+        a change from outside)."""
+        return any(running(record, p, airflow) for p in writers_of.get(name) or [pid])
     expects_of = {}                                    # one read of each layer's expectations per pass
     for name, real, pid, st in targets:
         if only is not None and name not in only:
@@ -530,7 +559,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
         exp = expects_of[id(st)].get(real)
         first = None                                   # the first look's read-back of a table not yet expected
         table = name                                   # what the table is called in what a person reads
-        if exp is None and not running(record, pid, airflow):
+        if exp is None and not in_flight(name, pid):
             exp, adopted, calls, first = adopt(st, real)
             out["calls"] += calls
             if adopted:
@@ -543,7 +572,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
         if exp is None:
             tables[table] = {"pipeline_id": pid, "at": at, "state": "not loaded since the checks began"}
             continue
-        if running(record, pid, airflow):
+        if in_flight(name, pid):
             tables[table] = {"pipeline_id": pid, "at": at, "state": "a load is in flight: looked at next time"}
             continue
         lk = cheap(st, real, exp)
@@ -576,7 +605,7 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
                     st.used("rows listed", int(deep.get("rows") or 0), 0)
                 except Exception:                                 # noqa: BLE001  (counting never stops a check)
                     pass
-        if expectations(st).get(real) != (None if first is not None else exp) or running(record, pid, airflow):
+        if expectations(st).get(real) != (None if first is not None else exp) or in_flight(name, pid):
             tables[table] = {"pipeline_id": pid, "at": at, "state": "a load landed while it was looked at: looked at "
                                                                    "next time"}
             continue

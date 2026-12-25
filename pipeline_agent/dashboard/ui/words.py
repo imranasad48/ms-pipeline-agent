@@ -39,12 +39,13 @@ ON_TIME, LATE, MISSING, INCOMPLETE, ARRIVING, AVAILABLE, NEEDS_YOU = (
 PASSED, CHECK_FAILED, NOT_LOADED = "passed", "check failed", "not loaded yet"
 FRESH, ON_HOLD, BEHIND = "fresh", "on hold", "behind"
 BUILDING = "being built"                   # a job is making this table right now: nothing is wrong with it
+LOADING = "loading new files"               # new files are here and their load is under way: not up to date yet, and nothing is wrong
 GOOD, LOOK = "Good", "Needs a look"
 NOT_MEASURED = "Not measured yet"          # nothing recorded to judge by (brief X1, F6): never "Good"
 
 # which words are calm (green), which ask for attention (amber), which are neutral (grey)
 CALM = {ON_TIME, AVAILABLE, PASSED, FRESH, GOOD}
-QUIET = {ARRIVING, BUILDING}
+QUIET = {ARRIVING, BUILDING, LOADING}
 
 
 def needs_word(n: int) -> str:

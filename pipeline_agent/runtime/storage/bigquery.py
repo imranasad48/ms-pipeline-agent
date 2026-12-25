@@ -901,8 +901,8 @@ class BigQueryStorage(Storage):
                 try:
                     gone.update(RK.take(have, old[p]))
                 except KeyError as e:
-                    raise Changed(f"{table} does not hold the {e.args[0]} row(s) period {p} was loaded with (it was "
-                                  "changed outside a load); nothing was loaded and the next run rebuilds it") from None
+                    raise Changed(f"{table} does not hold the {e.args[0]} row(s) period {p} was loaded with (it is "
+                                  "not as the last load left it); nothing was loaded and the next run rebuilds it") from None
             kept = [r for i, r in enumerate(rows) if i not in gone]
 
             def upload():

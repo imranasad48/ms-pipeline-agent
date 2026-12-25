@@ -753,6 +753,8 @@ class Service:
             for r in SE.still_to_start_again(self.ws.warehouse):
                 if r["run_id"] not in tried:
                     self.start_again(r, dags)
+            for r in SE.failed_for_good(self.ws.warehouse):   # brief X8: one that failed for good is tried again too
+                self.start_again(r, dags)
         except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
             self.log(f"airflow-poller: could not look for loads to start again: {type(ex).__name__}: {ex}")
         for m in manifests:
@@ -792,8 +794,9 @@ class Service:
 
     def start_again(self, r: dict, dags: dict) -> str | None:
         """A load Airflow calls finished, of which this system holds no complete record (its task was
-        stopped part-way, or before it wrote anything): it is started again THROUGH AIRFLOW, once, and
-        the closed run says so (Activity shows it). Not when a later run of the pipeline has started
+        stopped part-way, or before it wrote anything), or that failed for good for a reason that may
+        pass: it is started again THROUGH AIRFLOW, once, when it is due (settle.py ``again_at``: a
+        stopped one at once), and the closed run says so (Activity shows it). Not when a later run of the pipeline has started
         (that one reads the same files), while it is held, being generated, paused, or another run is
         queued or running. Returns the new run's id, or None with the reason logged."""
         from .runtime import holds as H
@@ -811,8 +814,8 @@ class Service:
         elif any(x.get("state") in ("queued", "running")
                  for x in getattr(self.airflow, "active_runs", lambda _p: [])(pid)):
             why = "another run of it is queued or running"
-        elif self._times_again(rid) >= AGAIN_LIMIT:       # something stops it every time: a person looks
-            why = f"it was started again {AGAIN_LIMIT} times in a row and stopped each time; its schedule goes on"
+        else:
+            why = self._not_due(r)
         if why:
             if self._not_again.get(pid) != (rid, why):    # asked at every poll, said once
                 self.log(f"airflow-poller: {pid} {rid} is not started again: {why}")
@@ -832,17 +835,33 @@ class Service:
         with self._trig_lock:
             self.loads = (self.loads + [rec])[-100:]
         self._save_loads()
-        self.log(f"loads: {pid} run {new} requested: the load {rid} was stopped part-way and is started again")
+        how = "was stopped part-way" if SE.STOPPED_WORDS in str(r.get("error")) or SE.NO_RECORD_WORDS in str(
+            r.get("error")) else "failed"
+        self.log(f"loads: {pid} run {new} requested: the load {rid} {how} and is started again")
         return new
 
-    def _times_again(self, run_id: str) -> int:
+    def _not_due(self, r: dict) -> str:
+        """Why this failed load is not tried again now ("" when it is due)."""
+        from .runtime import settle as SE
+        n = self._times_again(r["run_id"], 20)
+        at = SE.again_at(r, n)
+        stopped = SE.STOPPED_WORDS in str(r.get("error")) or SE.NO_RECORD_WORDS in str(r.get("error"))
+        before = f"it was started again {n} times in a row and " + ("stopped" if stopped else "failed") + " each time; "
+        if at is None:
+            return ("the same files would fail the same way: it runs again when a file, a rule or the pipeline changes"
+                    if not stopped and SE.same_answer(r.get("error")) else before + "its schedule goes on")
+        if at > dt.datetime.now(dt.timezone.utc):
+            return (before if n else "") + f"it is tried again after {at.astimezone():%d %B %H:%M}"
+        return ""
+
+    def _times_again(self, run_id: str, limit: int = AGAIN_LIMIT) -> int:
         """How many starts-again in a row led to this run (0: Airflow's schedule or a person started it), from
         what this service started and, for what an earlier one did, from the record."""
         from .runtime import settle as SE
         with self._trig_lock:
             mine = {r.get("run_id"): r.get("again_for") for r in self.loads}
         n = 0
-        while n < AGAIN_LIMIT and (before := mine.get(run_id) or SE.came_from(self.ws.warehouse, run_id)):
+        while n < limit and (before := mine.get(run_id) or SE.came_from(self.ws.warehouse, run_id)):
             n, run_id = n + 1, before
         return n
 
