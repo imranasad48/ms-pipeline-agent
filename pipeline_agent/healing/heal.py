@@ -545,7 +545,9 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     if decision == FIX and case.runtime:
         proofs["basis"] = T.basis_proof(settings, case, basis)
         if proofs["basis"] is not None and not proofs["basis"]["ok"] and res["results"].get("step:load") == PASS:
-            proofs["basis"] = T.values_left_alone(settings, case, ahead.run) or proofs["basis"]
+            proofs["basis"] = (T.values_left_alone(settings, case, ahead.run)
+                               or (T.values_still_there(settings, case, basis)
+                                   if baseline["pipeline"].get("step:load") != PASS else None) or proofs["basis"])
         if proofs["basis"] is None:
             proofs.pop("basis")
         else:
@@ -589,7 +591,8 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     if case.others:                          # what the change does for the other tables that read the source
         proofs["tables"] = {}
         for other in case.others:
-            rec = other_table(settings, case, other, decision, basis)
+            rec = other_table(settings, case, other, decision, basis,
+                              as_delivered=bool((proofs.get("basis") or {}).get("values_unchanged")))
             proofs["tables"][other] = {k: rec[k] for k in ("ok", "why", "left")}
             before[f"table:{other}"], after[f"table:{other}"] = PASS, PASS if rec["ok"] else FAIL
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
@@ -652,16 +655,20 @@ def other_baseline(settings: Settings, case: Case, other: str) -> dict:
     return base
 
 
-def other_table(settings: Settings, case: Case, other: str, decision: str, basis: dict | None) -> dict:
+def other_table(settings: Settings, case: Case, other: str, decision: str, basis: dict | None,
+                as_delivered: bool = False) -> dict:
     """The same proof for another table that reads the source. {"ok", "why", "left"}. Not ok: a check that
     passed fails now, or what was found is still in the table the change leaves behind (closing the one finding
-    would hide that). ``left``: what keeps its load from finishing for a reason of its own: it is no secret (the
+    would hide that); a flagged VALUE that the change is proven to leave as delivered (``as_delivered``) is no
+    damage in another table that holds it as delivered too. ``left``: what keeps its load from finishing for a reason of its own: it is no secret (the
     load fails, and says so), so it does not refuse the change, and the proposal says it."""
     one = case.of(other)
     base = other_baseline(settings, case, other)
     touched = any((case.staging / r).read_bytes() != (case.originals / r).read_bytes() for r in one.live_files)
     failing = [k for k, v in base["pipeline"].items() if v == FAIL and k not in base["scope_artifacts"]]
-    damaged = [k for k, v in (base.get("output") or {}).items() if v == FAIL]
+    values = {f"output:{t['source_id']}:{t['check_id']}" for t in case.targets or [case.incident]
+              if (T.rule_of(t) or {}).get("rule") in T.VALUE_RULES} if as_delivered else set()
+    damaged = [k for k, v in (base.get("output") or {}).items() if v == FAIL and k not in values]
     if not touched:
         if damaged:
             return {"ok": False, "left": [], "why": f"what was found is in the table of {other} too, and nothing of "
@@ -669,7 +676,7 @@ def other_table(settings: Settings, case: Case, other: str, decision: str, basis
         return {"ok": True, "left": failing, "why": "it needs no change: what was found does not reach its table"
                 if not failing else "nothing of the change concerns it, and its load does not pass on these files"}
     v = run_validation(settings, one, base, decision, basis)
-    still = [k for k in v["unresolved_targets"] if k.startswith(("output:", "contain"))]
+    still = [k for k in v["unresolved_targets"] if k.startswith(("output:", "contain")) and k not in values]
     left = [k for k in v["unresolved_targets"] if k.startswith(("step:", "validate:"))]
     still += [k for k in damaged if v["after"].get(k) != PASS and k not in still] if not left else []
     bad = v["regressions"] + still + ([] if left else v["unmasked_failures"])

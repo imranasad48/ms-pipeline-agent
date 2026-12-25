@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -288,12 +289,12 @@ def output_status(incident: dict, db: Path, table: str, tokens=(), parent_keys=N
     return FAIL if RR.select(rule, records, tokens) else PASS
 
 
-def flagged_values(settings, case, incident: dict) -> set:
-    """The values a finding about one column flags, as the case's files deliver them."""
+def flagged_values(settings, case, incident: dict) -> list:
+    """The values a finding about one column flags, as the case's files deliver them, one per flagged row."""
     from pipeline_agent.detection.manifest import load_manifest
     from pipeline_agent.detection.readers import profile_file
     from pipeline_agent.detection.schedule import _slot
-    rule, out = rule_of(incident), set()
+    rule, out = rule_of(incident), []
     if rule is None or rule["rule"] not in RR.ROW_RULES or not rule.get("column"):
         return out
     cfg = settings.detection_config()
@@ -303,8 +304,8 @@ def flagged_values(settings, case, incident: dict) -> set:
     for rel in files_of(incident) if spec else []:
         if (case.scoped_root / rel).exists():
             recs = profile_file(_slot(spec, case.scoped_root, rel, None, None), spec, tokens).records
-            out |= {recs[i].get(rule["column"]) for i in RR.select(rule, recs, tokens)}
-    return {v for v in out if v is not None}
+            out += [recs[i].get(rule["column"]) for i in RR.select(rule, recs, tokens)]
+    return [v for v in out if v is not None]
 
 
 # ------------------------------------------------------------------ containment
@@ -433,6 +434,36 @@ def values_left_alone(settings, case, run_pipeline) -> dict | None:
     return {"ok": True, "basis": None, "values_unchanged": True, "comparison": cmp_,
             "why": "the change leaves every flagged value as it was delivered: the table is the one the pipeline as it "
                    "is builds when only " + ", ".join(i["check_id"] for i in others) + " is undone"}
+
+
+def values_still_there(settings, case, basis: dict | None) -> dict | None:
+    """The same, where the pipeline as it was loads nothing to compare with (one of its steps or checks stopped
+    it): every flagged value is, as often as it was delivered, in the column of that name of the patched table.
+    Then the change neither altered nor removed one, and it is not a fix of the values. None when the agent says
+    it changed them (a basis), when no other finding is in the case, or when one is not found there."""
+    if basis:
+        return None
+    incs = [i for i in case.targets or [case.incident] if (rule_of(i) or {}).get("rule") in VALUE_RULES]
+    table, _ = destination(case.originals / case.contract_rel)
+    got = table_rows(_trial(settings, case.work, "patched"), table)
+    if got is None or not incs or len(incs) == len(case.targets or [case.incident]):
+        return None
+    cols, rows = got
+    seen = 0
+    for i in incs:
+        rule = rule_of(i)
+        col = table_column(rule["column"], cols) if rule["rule"] == "out_of_range" and rule.get("column") else None
+        flagged = flagged_values(settings, case, i)
+        if col is None or not flagged:
+            return None
+        at = cols.index(col)
+        have = Counter(RR._key(r[at]) for r in rows)
+        if any(have[k] < n for k, n in Counter(RR._key(v) for v in flagged).items()):
+            return None
+        seen += len(flagged)
+    return {"ok": True, "basis": None, "values_unchanged": True, "flagged_rows": seen,
+            "why": f"the change leaves every flagged value as it was delivered: "
+                   f"{seen} value(s) looked for, all in the table. What is changed is what stopped the load"}
 
 
 def basis_proof(settings, case, basis: dict | None) -> dict | None:
