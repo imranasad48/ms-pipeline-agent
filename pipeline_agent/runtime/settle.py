@@ -188,8 +188,8 @@ def again_at(run: dict, n: int) -> dt.datetime | None:
         return None
     try:
         end = dt.datetime.fromisoformat(str(run.get("finished_at") or run.get("started_at")))
-    except ValueError:
-        return None
+    except ValueError:                               # it left no record: when it ended is not known, only that it did
+        end = dt.datetime.now(dt.timezone.utc)
     end = end if end.tzinfo else end.replace(tzinfo=dt.timezone.utc)
     if stopped and n < STOPPED_AT_ONCE:
         return end

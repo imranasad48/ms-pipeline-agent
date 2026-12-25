@@ -61,6 +61,11 @@ def test_the_waits_grow_and_end(tmp_path):
     assert due[-1] is None and all(due[:-1]) and due[:-1] == sorted(due[:-1])
 
 
+def test_a_stopped_load_of_unknown_end_is_due_at_once():
+    run = {"error": SE.NO_RECORD_WORDS}
+    assert SE.again_at(run, 0) <= dt.datetime.now(dt.timezone.utc)
+
+
 def test_home_says_which_table_is_behind_until_the_load_succeeds(system):
     s = system
     failed(s, "arrival__2", 1)
