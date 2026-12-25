@@ -339,6 +339,9 @@ class Worker:
         summary = self.life.apply_pass(result, verifying=set(ids))
         new = [self.store.incident(i) for i in summary.raised]
         new = [i for i in new if i and i["pipeline_id"] == pid]
+        said = self._surfaced(proposal)     # what the approved proposal said would be seen once the file can be read
+        seen = sorted({i["check_id"] for i in new if f"detect:{i['source_id']}:{i['check_id']}" in said})
+        new = [i for i in new if i["check_id"] not in seen]
         if new:
             self._verify_failed(job, proposal, "the re-evaluated periods are not clean: "
                                       + ", ".join(f"{i['source_id']} {i['period']} {i['check_id']}" for i in new[:5]))
@@ -353,17 +356,27 @@ class Worker:
             return
         self.life.verify_finished(job, True, f"Airflow run {run_id} succeeded ({checks}); "
                                   f"{_count(len(units), 'source period')} re-evaluated with nothing new"
+                                  + (f" beyond what the proposal said would be seen, which stays on record ({', '.join(seen)})"
+                                     if seen else "")
                                   + (f"; {proven}" if proven else "") + "".join(f"; {m}" for m in more))
 
-    def _left(self, proposal: str | None) -> set:
-        """The other tables the approved proposal said would still not load, for a reason of their own."""
+    def _validation(self, proposal: str | None) -> dict:
+        """What the approved proposal's own test said ({} when it cannot be read)."""
         settings = getattr(self.life, "settings", None)
         try:
             from .healing.proposals import proposal_dir
             doc = json.loads((proposal_dir(settings, proposal) / "validation.json").read_text())
-            return {t for t, x in ((doc.get("proofs") or {}).get("tables") or {}).items() if x.get("left")}
+            return doc if isinstance(doc, dict) else {}
         except (SystemExit, OSError, ValueError, AttributeError, TypeError):
-            return set()
+            return {}
+
+    def _left(self, proposal: str | None) -> set:
+        """The other tables the approved proposal said would still not load, for a reason of their own."""
+        return {t for t, x in ((self._validation(proposal).get("proofs") or {}).get("tables") or {}).items() if x.get("left")}
+
+    def _surfaced(self, proposal: str | None) -> set:
+        """The findings the approved proposal said could only be seen once the change made the file readable."""
+        return set(self._validation(proposal).get("surfaced") or ())
 
     def _verify_failed(self, job: dict, proposal: str | None, why: str) -> None:
         """The verification did not hold: say so, and leave nothing of the proposal in the test area."""
