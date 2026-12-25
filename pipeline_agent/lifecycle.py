@@ -415,7 +415,8 @@ class Lifecycle:
         if not rows:
             return True
         old = json.loads(rows[0]["parts_json"] or "{}")
-        return old.get("files") == parts.get("files") and old.get("arrival", parts.get("arrival")) == parts.get("arrival")
+        return (old.get("files") == parts.get("files") and old.get("arrival", parts.get("arrival")) == parts.get("arrival")
+                and old.get("deps") != parts.get("deps"))      # what is new is another table or a parent of the source
 
     def _keep_once(self, f: dict, src: str, period: str, tell: list, kept: dict, ignored: dict) -> None:
         """One file with one problem is ONE finding, whatever number of tables read the source (brief X8, D3). It
