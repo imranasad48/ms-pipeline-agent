@@ -74,6 +74,20 @@ class Case:
         return False
 
     @property
+    def others(self) -> list:
+        """The other tables that read a source of the findings: their files are staged too, and one change
+        answers for all of them (brief X8, C2 and D3)."""
+        return sorted({r.split("/")[1].removesuffix(".yaml") for r in self.live_files
+                       if r.startswith("contracts/") and r.count("/") == 1} - {self.pipeline_id}) if self.runtime else []
+
+    def of(self, pid: str) -> "Case":
+        """The same case, seen as the case of another table that reads the source."""
+        import dataclasses
+        mine = [r for r in self.live_files if r == f"contracts/{pid}.yaml" or r.startswith((f"pipelines/{pid}/", "contracts/shared/"))]
+        return _OneOf(**{**{f.name: getattr(self, f.name) for f in dataclasses.fields(self)}, "pipeline_id": pid,
+                         "live_files": mine})
+
+    @property
     def staging(self) -> Path:
         return self.root / "staging"
 
@@ -88,6 +102,36 @@ class Case:
     @property
     def work(self) -> Path:
         return self.root / "work"
+
+
+class _OneOf(Case):
+    """One table of a case that covers several (``Case.of``): its test loads and records have their own folder."""
+
+    @property
+    def work(self) -> Path:
+        return self.root / "work" / f"table_{self.pipeline_id}"
+
+    @property
+    def others(self) -> list:
+        return []
+
+
+def readers(settings: Settings, incident: dict) -> list:
+    """The tables that read the finding's source and do not already accept what was found, the finding's own
+    first."""
+    from ..detection.manifest import load_manifests
+    from ..lifecycle import source_pipelines
+    mine, sid = incident["pipeline_id"], str(incident["source_id"])
+    contracts = settings.live_path(contract_rel(mine, True)).parent
+    out = []
+    for pid in source_pipelines(contracts).get(sid, []):
+        try:
+            m = next((m for m in load_manifests(contracts, settings.detection_config()) if m.pipeline_id == pid), None)
+        except Exception:                                      # noqa: BLE001  (then it is told by its own load)
+            m = None
+        if pid != mine and m is not None and not m.accepts(sid, str(incident["check_id"])):
+            out.append(pid)
+    return [mine, *out]
 
 
 def contract_rel(pid: str, runtime: bool) -> str:
@@ -192,7 +236,33 @@ def asked_for(incident: dict) -> bool:
         return False
 
 
-def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = None) -> Case:
+SOURCE_CHANGED = ("schema.renamed", "schema.missing_column", "schema.type_change")
+
+
+def may_change_shared(targets: list) -> bool:
+    """May a heal of these findings change the shared declaration of a source? When a person asked for a
+    treatment, and when the finding is about the declared columns themselves: they are said once, for every
+    table that reads the source, so no other change can answer it (brief X8, C2)."""
+    return any(asked_for(t) or str(t.get("check_id") or "").startswith(SOURCE_CHANGED) for t in targets)
+
+
+def own_files(settings: Settings, pid: str, raw: dict) -> set:
+    """The files of one runtime pipeline a proposal may change (its fixed pipeline.py among them)."""
+    from ..contracts import kinds as K
+    out = {contract_rel(pid, True), f"pipelines/{pid}/pipeline.py"}
+    if settings.live_path(f"pipelines/{pid}/__init__.py").exists():
+        out.add(f"pipelines/{pid}/__init__.py")
+    if K.is_dbt(raw):
+        # a dbt pipeline is its models and its custom checks (pipeline.py is one fixed line): the
+        # staging copy holds them, and they are what a FIX may change, with the contract
+        folder = settings.live_path(f"pipelines/{pid}")
+        for sub in ("models", "tests"):
+            for f in sorted((folder / sub).glob("*.sql")) if (folder / sub).is_dir() else []:
+                out.add(f"pipelines/{pid}/{sub}/{f.name}")
+    return out
+
+
+def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = None, pipeline_id: str | None = None) -> Case:
     """Create proposals/<id>/ with originals, staged copies, scoped data and raw evidence.
     ``incident_id``: one id, or the ids of every incident the heal covers (one pipeline, one source
     period); the first is the case's primary incident."""
@@ -202,7 +272,7 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
     inc = targets[0]
     if any(t["pipeline_id"] != inc["pipeline_id"] or t["period"] != inc["period"] for t in targets):
         raise SystemExit("one heal covers the incidents of one pipeline in one source period")
-    pid = inc["pipeline_id"]
+    pid = pipeline_id or inc["pipeline_id"]             # another table that reads the source, when asked for it
     runtime = is_runtime(settings, pid)
     manifest_rel = contract_rel(pid, runtime)
     mpath = settings.live_path(manifest_rel)
@@ -211,17 +281,11 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
     if runtime:
         from pipeline_agent.runtime.context import PHASES
         steps = list(PHASES)
-        live.add(f"pipelines/{pid}/pipeline.py")
-        if settings.live_path(f"pipelines/{pid}/__init__.py").exists():
-            live.add(f"pipelines/{pid}/__init__.py")
-        from ..contracts import kinds as K
-        if K.is_dbt(raw_manifest):
-            # a dbt pipeline is its models and its custom checks (pipeline.py is one fixed line): the
-            # staging copy holds them, and they are what a FIX may change, with the contract
-            folder = settings.live_path(f"pipelines/{pid}")
-            for sub in ("models", "tests"):
-                for f in sorted((folder / sub).glob("*.sql")) if (folder / sub).is_dir() else []:
-                    live.add(f"pipelines/{pid}/{sub}/{f.name}")
+        live |= own_files(settings, pid, raw_manifest)
+        for t in targets:
+            for other in readers(settings, t):
+                if other != pid and is_runtime(settings, other):
+                    live |= own_files(settings, other, SH.load(settings.live_path(contract_rel(other, True))))
     else:
         steps = []
         for s in raw_manifest["steps"]:
@@ -232,9 +296,10 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
             init = Path(s["file"]).parent / "__init__.py"
             if settings.live_path(init).exists():
                 live.add(str(init))
-    if runtime and any(asked_for(t) for t in targets):
-        # a person asked for this treatment (e.g. "load it"): the shared declaration of a source the
-        # pipeline reads may change with it, proven for every pipeline that reads the source (heal.py)
+    if runtime and may_change_shared(targets):
+        # a person asked for this treatment (e.g. "load it"), or the finding is that the source's own columns
+        # changed: the shared declaration of a source the pipeline reads may change with it, in this one
+        # proposal, proven for every pipeline that reads the source (heal.py) and approved once
         import yaml
         if SH.references(yaml.safe_load(mpath.read_text()) or {}) and SH.path(mpath.parent).is_file():
             live.add(SH.path(Path(manifest_rel).parent).as_posix())
@@ -265,7 +330,9 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
 
     scope = build_scoped_root(settings, det_manifest, case.day, case.scoped_root,
                               quarantine_files(inc, set(case.affected_files), {t["incident_id"] for t in targets}))
-    raw_dir = case.staging / "case" / "raw_files"
+    raw_dir = case.staging / "case" / "raw_files"      # there, and empty, when no file is named (brief X8, C6)
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    case.scoped_root.mkdir(parents=True, exist_ok=True)
     for f in case.affected_files:
         src = settings.data_root / _clean_rel(f)
         _guard(src, settings.restricted_files)

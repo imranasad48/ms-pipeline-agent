@@ -294,6 +294,15 @@ def keep_fresh(paths: Paths, stop: threading.Event, every: float = 5.0, log=None
             stop.wait(60)
 
 
+def concerned(inc: dict | None) -> list:
+    """The other tables a finding is about: it is kept once for all that read its source (brief X8, D3)."""
+    import json
+    try:
+        return list((json.loads((inc or {}).get("observed_json") or "{}") or {}).get("tables") or [])
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+
 class World:
     def __init__(self, paths: Paths, now: dt.datetime | None = None):
         self.paths = paths
@@ -700,7 +709,8 @@ class World:
         return "The trial of the change did not pass."
 
     def needs_for(self, pid: str = "", sid: str = "") -> list:
-        return [n for n in self.needs if (pid and n["pipeline_id"] == pid) or (sid and n["source_id"] == sid)]
+        return [n for n in self.needs if (pid and (n["pipeline_id"] == pid or pid in concerned(n.get("incident"))))
+                or (sid and n["source_id"] == sid)]
 
     # ------------------------------------------------------------------ coming in
     def _sources(self) -> list:
@@ -959,7 +969,7 @@ class World:
                     a[0] += 1
                 else:
                     failing.append((t["name"], c))
-        mine = [i for i in self.open if not pid or i.get("pipeline_id") == pid]
+        mine = [i for i in self.open if not pid or i.get("pipeline_id") == pid or pid in concerned(i)]
         failed = {i.get("pipeline_id") for i in mine if P.kind_of(i["check_id"]) == "run_health.airflow_run_failed"}
         unchecked = [t for t in tables if t["state"] == W.ON_HOLD or t["pipeline_id"] in failed
                      or str((t["run"] or {}).get("status")) == "failed"]

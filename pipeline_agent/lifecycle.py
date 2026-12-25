@@ -91,6 +91,7 @@ REBUILD = "rebuild:"                          # meta key prefix: a rebuild from 
 BROKE, STAGED, HUMAN = "PIPELINE BROKE", "FIX STAGED", "NEEDS A HUMAN"
 READY_VERDICT, ESCALATED_VERDICT = "READY_FOR_APPROVAL", "ESCALATED"
 NO_CHANGE_VERDICT, POLICY_VERDICT = "NO_CHANGE_NEEDED", "ESCALATED_BY_POLICY"
+EVENT_VERDICT = "BUSINESS_EVENT"            # healing/verdict.py: every flagged row is an event a business rule reports
 POLICY_REASON = "policy: this check is not healed automatically"
 # Checks that never go to the agent: they are about the schedule (a file that is absent, late or a
 # re-send), not about content a patch or a quarantine rule could handle.
@@ -115,12 +116,15 @@ def by_person(inc: dict) -> bool:
 
 def can_send_back(inc: dict, why: str | None) -> bool:
     """May a person send this incident back with their own words? What the system ended or only recorded by
-    itself, what waits because the policy asks, and what the system could not finish: a fix that could not
-    be proven, or that the person rejected. ``why``: what makes it theirs (``owned``), if anything."""
+    itself, what waits because the policy asks, what the system could not finish (a fix that could not be
+    proven, or that the person rejected), and what it handed to a person because it needs a decision
+    (brief X8, C6): the person's answer is what the agent then works from. Not while the load of the period is
+    held for another finding. ``why``: what makes it theirs (``owned``), if anything."""
     from .feed import is_quiet
     status = inc["status"]
     return bool(is_quiet(inc) or (status in (S.OPEN, S.ESCALATED) and why in ("ask", "block"))
-                or status == S.HEAL_FAILED or (status == S.ESCALATED and why == "instruction")
+                or status == S.HEAL_FAILED
+                or (status == S.ESCALATED and (why == "instruction" or inc.get("reason") != HELD_REASON))
                 or (status == S.OPEN and int(inc.get("needs_human") or 0)
                     and (why == "instruction" or bool(inc.get("proposal_id")))))
 
@@ -252,6 +256,30 @@ class Policy:
                    _prefix_list(ws, "hold_prefixes", DEFAULT_HOLD), bool(own.get("triage", True)))
 
 
+def same_as_ignored(finding: dict, ignored: list) -> str:
+    """The ignored column a new one is, under another name, or '': the names are the same but for capitals and
+    separators, or they are nearly the same and the file no longer has the ignored one (brief X8, C2)."""
+    import re
+    from difflib import SequenceMatcher
+    kind, _, col = str(finding.get("check_id") or "").partition(":")
+    if kind != NEW_COLUMN or not col:
+        return ""
+    fold = lambda x: re.sub(r"[^a-z0-9]", "", str(x).lower())         # noqa: E731
+    there = set((finding.get("observed") or {}).get("columns_delivered") or [])
+    for c in dict.fromkeys(ignored):
+        if c not in there and fold(c) and (fold(c) == fold(col) or
+                                           (there and SequenceMatcher(None, fold(c), fold(col)).ratio() >= 0.85)):
+            return c
+    return ""
+
+
+def ignored_as(inc: dict) -> str:
+    try:
+        return str((json.loads(inc.get("observed_json") or "{}") or {}).get("same_as_ignored") or "")
+    except ValueError:
+        return ""
+
+
 def source_pipelines(contracts_dir) -> dict:
     """{source_id: [pipeline ids that declare it]} from the contracts as written."""
     out: dict = {}
@@ -334,10 +362,14 @@ class Lifecycle:
                 for f in u.get("findings") or []:
                     ev = {r: (u.get("evidence") or {}).get(r) for r in f.get("files") or []}
                     findings.append({**f, "fingerprint": S.evidence_fingerprint(ev, None if ev else u.get("extra"))})
-                for pid in pipes_of.get(src, []):
-                    mine = [f for f in findings
-                            if not accepts(optional.get(pid, {}), src, f["check_id"], ignored.get(pid, {}))]
-                    r, gone = self._reconcile(pid, src, period, mine, backlog, u.get("cause", "data"),
+                pids = pipes_of.get(src, [])
+                kept: dict = {pid: [] for pid in pids}      # one finding, kept under one of the tables that read it
+                for f in findings:
+                    tell = [p for p in pids if not accepts(optional.get(p, {}), src, f["check_id"], ignored.get(p, {}))]
+                    if tell:
+                        self._keep_once(f, src, period, tell, kept, ignored)
+                for pid in pids:
+                    r, gone = self._reconcile(pid, src, period, kept[pid], backlog, u.get("cause", "data"),
                                               verifying or set())
                     raised_by_unit.setdefault((src, period), []).extend(r)
                     out.resolved += gone
@@ -366,6 +398,37 @@ class Lifecycle:
         self.publish_holds()
         return out
 
+    def _keep_once(self, f: dict, src: str, period: str, tell: list, kept: dict, ignored: dict) -> None:
+        """One file with one problem is ONE finding, whatever number of tables read the source (brief X8, D3). It
+        is kept under the table that has it already, else the first of them; the finding names them all. A
+        finding that earlier versions kept once per table is put together here, and says so."""
+        have = {i["pipeline_id"]: i for i in self.store.incidents(
+            "source_id=? AND period=? AND check_id=?", (src, period, f["check_id"])) if not by_person(i)}
+        lead = min(tell, key=lambda p: (p not in have, (have.get(p) or {}).get("status") == S.RESOLVED, tell.index(p)))
+        obs = dict(f.get("observed") or {})
+        if len(tell) > 1:
+            obs["tables"] = tell
+        old = same_as_ignored(f, [c for p in tell for c in (ignored.get(p) or {}).get(src) or []])
+        if old:
+            obs["same_as_ignored"] = old
+        kept[lead].append({**f, "observed": obs})
+        for pid, inc in have.items():
+            if pid != lead and inc["status"] not in (S.RESOLVED, S.APPLIED, S.VERIFYING):
+                self._supersede(inc.get("proposal_id"), "the finding is kept once for every table that reads the source")
+                self.store.transition(inc["incident_id"], S.RESOLVED, "kept once for every table that reads the source: "
+                                      f"it goes on as the finding of {lead}", resolution=S.GONE, needs_human=0)
+
+    def readers(self, inc: dict) -> list:
+        """The pipelines a finding about delivered data concerns: every one that reads its source and does not
+        accept what was found; its own first."""
+        mine = [inc["pipeline_id"]]
+        if (inc.get("check_family") or "") == "run_health" or by_person(inc) or inc["check_id"].startswith(NEVER_HEALED):
+            return mine
+        from .detection.manifest import accepts
+        opt, ign = optional_columns(self.contracts_dir), optional_columns(self.contracts_dir, "ignored_columns")
+        return mine + [p for p in source_pipelines(self.contracts_dir).get(inc["source_id"], []) if p not in mine
+                       and not accepts(opt.get(p, {}), inc["source_id"], inc["check_id"], ign.get(p, {}))]
+
     # ================================================================== the circuit breaker
     def held(self) -> dict:
         """{pipeline id: [hold, ...]}: an incident that is still open, is not backlog, whose check
@@ -375,9 +438,10 @@ class Lifecycle:
         for inc in self.store.incidents("status<>? AND backlog=0 AND severity<>'info'", (S.RESOLVED,)):
             if not self.holds(inc) or self.released(inc):
                 continue
-            out.setdefault(inc["pipeline_id"], []).append(
-                {"incident_id": inc["incident_id"], "source_id": inc["source_id"], "period": inc["period"],
-                 "check_id": inc["check_id"], "since": inc["detected_at"]})
+            for pid in self.readers(inc):                  # the one finding holds every table that reads the source
+                out.setdefault(pid, []).append(
+                    {"incident_id": inc["incident_id"], "source_id": inc["source_id"], "period": inc["period"],
+                     "check_id": inc["check_id"], "since": inc["detected_at"]})
         return out
 
     def released(self, inc: dict) -> bool:
@@ -676,6 +740,14 @@ class Lifecycle:
                 rest.append(i)
                 continue
             iid, by = i["incident_id"], f"your treatment policy ({d.origin})"
+            old = ignored_as(i)
+            if old and d.treatment == T.ASK:
+                # a column a person said to ignore, delivered under a slightly other name: their answer holds
+                self.store.transition(iid, S.RESOLVED, f"recorded only: the column is “{old}”, which you chose to ignore, "
+                                      "under another name; it goes on being ignored", severity="info",
+                                      resolution=S.RECORDED, accepted_fingerprint=i["fingerprint"], needs_human=0)
+                evidence.append(i)
+                continue
             if d.treatment in (T.RECORD, T.NOTIFY):
                 if i["severity"] != "info":
                     self.store.transition(iid, S.RESOLVED, f"recorded only: {by}", severity="info",
@@ -789,7 +861,7 @@ class Lifecycle:
         if not results:
             return                                  # everything resolved itself: nothing to tell
         verdicts = [(j["result"] or {}).get("verdict") or "FAILED" for j in results]
-        told = [v for v in verdicts if v not in (NO_CHANGE_VERDICT, POLICY_VERDICT)]
+        told = [v for v in verdicts if v not in (NO_CHANGE_VERDICT, POLICY_VERDICT, EVENT_VERDICT)]
         if not told:
             # nothing to tell about a "no change needed"; a policy escalation alerts like one made
             # without a job: only when the pipeline is broken (a critical incident)
@@ -851,6 +923,11 @@ class Lifecycle:
             for inc in targets:
                 if verdict == NO_CHANGE_VERDICT:
                     self._no_change(inc, proposal_id)
+                elif verdict == EVENT_VERDICT:
+                    self.store.transition(inc["incident_id"], S.RESOLVED, "recorded only: every flagged row is an event one of "
+                                          "your business rules reports; the data is right and is not changed",
+                                          severity="info", resolution=S.RECORDED, accepted_fingerprint=inc["fingerprint"],
+                                          needs_human=0)
                 elif verdict == POLICY_VERDICT:
                     self.store.transition(inc["incident_id"], S.ESCALATED, POLICY_REASON
                                           + " (triage could not show that nothing needs to change)", needs_human=1)
@@ -925,8 +1002,9 @@ class Lifecycle:
                 out.append(inc["incident_id"])
         return out
 
-    def applied(self, proposal_id: str, pipeline_id: str, pending: bool = False) -> str | None:
+    def applied(self, proposal_id: str, pipeline_id: str, pending: bool = False, also=()) -> str | None:
         """A human approved and the change is installed: proposal_ready -> applied, and a verify job.
+        ``also``: the other pipelines the change is for (they load again after the first).
         ``pending``: the change is "contain pending confirmation" (verified, the incident waits)."""
         with self.store.tx():
             incs = self.store.incidents("proposal_id=? AND status=?", (proposal_id, S.PROPOSAL_READY))
@@ -939,7 +1017,8 @@ class Lifecycle:
                 "verify", {"proposal_id": proposal_id, "pipeline_id": pipeline_id,
                            "incident_ids": [i["incident_id"] for i in incs],
                            "occurrences": {i["incident_id"]: i["occurrence"] for i in incs},
-                           "units": sorted({(i["source_id"], i["period"]) for i in incs}), "pending": bool(pending)},
+                           "units": sorted({(i["source_id"], i["period"]) for i in incs}), "pending": bool(pending),
+                           "also": list(also)},
                 dedupe_key=f"verify:{proposal_id}", max_attempts=2, timeout_s=self.policy.verify_timeout_s)
 
     def verify_started(self, job: dict) -> list:

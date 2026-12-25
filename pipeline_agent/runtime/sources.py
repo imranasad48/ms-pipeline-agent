@@ -84,16 +84,35 @@ def raw_name(column) -> str:
     return "c" + name if name.startswith("_") else name
 
 
-def raw_names(columns) -> dict:
-    """{delivered column: its raw name}; SourceError when two columns would share one (the raw
-    table cannot keep both under names that differ only in case or punctuation)."""
-    out, seen = {}, {}
-    for c in columns:
-        n = raw_name(c)
-        if n.lower() in seen:
-            raise SourceError(f"columns {seen[n.lower()]!r} and {c!r} would both be the raw column {n!r}")
-        seen[n.lower()] = c
-        out[c] = n
+def raw_names(columns, files=None) -> dict:
+    """{delivered column: its raw name}. Two spellings of one name (they differ only in case or punctuation)
+    are one raw column when different files deliver them: a renamed column goes on under the name it had
+    (brief X8, C2). SourceError when ONE file delivers both, because the raw table cannot keep both.
+    ``files``: [(file, its columns)]; None: all the columns are of one file."""
+    for rel, cols in files if files is not None else [("", columns)]:
+        seen: dict = {}
+        for c in cols:
+            n = raw_name(c)
+            if seen.setdefault(n.lower(), c) != c:
+                raise SourceError((f"{rel}: " if rel else "")
+                                  + f"columns {seen[n.lower()]!r} and {c!r} would both be the raw column {n!r}")
+    first: dict = {}
+    return {c: first.setdefault(raw_name(c).lower(), raw_name(c)) for c in columns}
+
+
+def other_names(aliases) -> dict:
+    """{raw column: [other raw names]} of a declaration's ``aliases``, without the ones that are the same raw
+    column anyway (another spelling of the declared name)."""
+    out = {}
+    for c, names in (aliases or {}).items():
+        known, more = {raw_name(c).lower()}, []
+        for n in ([names] if isinstance(names, str) else names):
+            r = raw_name(n)
+            if r.lower() not in known:
+                known.add(r.lower())
+                more.append(r)
+        if more:
+            out[raw_name(c)] = more
     return out
 
 
@@ -364,21 +383,24 @@ class Sources:
                 if c not in seen:
                     seen.append(c)
         cols = [c for c in declared if c in seen] + [c for c in seen if c not in declared]
-        names = raw_names(cols)
+        names = raw_names(cols, [(f.rel, f.columns) for f in files])
         lines = spec.format == "jsonl"
         data = {names[c]: [] for c in cols}
+        said: dict = {}                              # raw column -> the spellings the files deliver it under
+        for c in cols:
+            said.setdefault(names[c], []).append(c)
         meta = {k: [] for k in RAW_META}
         unparsed = []
         for f in files:
             for i, rec in enumerate(f.records):
-                for c in cols:
-                    data[names[c]].append(raw_text(rec.get(c)))
+                for n, spelt in said.items():
+                    data[n].append(raw_text(next((rec[c] for c in spelt if c in rec), None)))
                 meta[SOURCE_FILE].append(f.rel), meta[PERIOD].append(f.period), meta[ROW].append(i)
                 meta[DELIVERY].append(f.digest)
                 unparsed.append(None)
             for n, text in (f.corrupt if lines else []):
-                for c in cols:
-                    data[names[c]].append(None)
+                for c in said:
+                    data[c].append(None)
                 meta[SOURCE_FILE].append(f.rel), meta[PERIOD].append(f.period), meta[ROW].append(int(n))
                 meta[DELIVERY].append(f.digest)
                 unparsed.append(text)

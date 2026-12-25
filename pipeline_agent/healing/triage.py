@@ -40,7 +40,9 @@ The same building blocks give healing validation its proofs:
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+from decimal import Decimal
 from pathlib import Path
 
 from ..contracts import rowrules as RR
@@ -217,7 +219,17 @@ def _as_delivered(v) -> str:
     return str(v)
 
 
-def output_status(incident: dict, db: Path, table: str, tokens=(), parent_keys=None) -> str | None:
+def table_column(column, cols: list):
+    """The column of a finished table that is the source's ``column``: the same name, or the one name that is
+    the same but for capitals and separators. None when there is none, or more than one."""
+    if column in cols:
+        return column
+    fold = lambda c: re.sub(r"[^a-z0-9]", "", str(c).lower())        # noqa: E731
+    same = [c for c in cols if fold(c) and fold(c) == fold(column)]
+    return same[0] if len(same) == 1 else None
+
+
+def output_status(incident: dict, db: Path, table: str, tokens=(), parent_keys=None, delivered=()) -> str | None:
     """A finding's row rule evaluated on a destination table: FAIL when it selects a row, PASS when
     it selects none, None when the rule cannot be evaluated there (no rule, or its columns are not
     in the table). An orphan rule looks for its values in every column; the others need the
@@ -228,7 +240,12 @@ def output_status(incident: dict, db: Path, table: str, tokens=(), parent_keys=N
     so on a destination they cannot tell a key that was cleaned from one that was not: given the
     parent's keys (``parent_keys``), a value that is a listed orphan without its padding fails
     only when it is not a parent key; without them it fails (brief T2: a correct fix of padded keys
-    could not be proven)."""
+    could not be proven).
+
+    The finished table may call the source's column by another name (brief X8, C1). A column whose name is
+    the same but for capitals and separators is that column. A finding about how a value is written names
+    the value itself (``delivered``: the flagged values as delivered), so without such a column the value is
+    looked for in every column of the table, as an orphan is."""
     rule = rule_of(incident)
     got = table_rows(db, table)
     if rule is None or got is None or rule["rule"] not in RR.ROW_RULES:
@@ -257,10 +274,37 @@ def output_status(incident: dict, db: Path, table: str, tokens=(), parent_keys=N
             "variant": [rule.get("column")]}[rule["rule"]]
     if rule["rule"] == "repeat" and need == ["*"]:
         return None
-    if any(c not in cols for c in need):
+    if any(c is None for c in need):
         return None
-    records = [dict(zip(cols, r)) for r in rows]
+    named = {c: table_column(c, cols) for c in need}
+    if any(v is None for v in named.values()):
+        # a value written in a way that is wrong: is it, exactly as delivered, still anywhere in the table?
+        wrong = {v for v in delivered if isinstance(v, str)}
+        if rule["rule"] not in ("padded", "variant") or not wrong:
+            return None
+        return FAIL if any(isinstance(v, str) and v in wrong for r in rows for v in r) else PASS
+    back = {v: k for k, v in named.items()}
+    records = [dict(zip([back.get(c, c) for c in cols], r)) for r in rows]
     return FAIL if RR.select(rule, records, tokens) else PASS
+
+
+def flagged_values(settings, case, incident: dict) -> set:
+    """The values a finding about one column flags, as the case's files deliver them."""
+    from pipeline_agent.detection.manifest import load_manifest
+    from pipeline_agent.detection.readers import profile_file
+    from pipeline_agent.detection.schedule import _slot
+    rule, out = rule_of(incident), set()
+    if rule is None or rule["rule"] not in RR.ROW_RULES or not rule.get("column"):
+        return out
+    cfg = settings.detection_config()
+    tokens = tuple(cfg["nulls"]["null_tokens"])
+    spec = next((s for s in load_manifest(case.originals / case.contract_rel, cfg).sources
+                 if s.source_id == incident["source_id"]), None)
+    for rel in files_of(incident) if spec else []:
+        if (case.scoped_root / rel).exists():
+            recs = profile_file(_slot(spec, case.scoped_root, rel, None, None), spec, tokens).records
+            out |= {recs[i].get(rule["column"]) for i in RR.select(rule, recs, tokens)}
+    return {v for v in out if v is not None}
 
 
 # ------------------------------------------------------------------ containment
@@ -364,6 +408,31 @@ def containment_proof(settings, case, run_pipeline) -> dict:
 
 # ------------------------------------------------------------------ a fix must not invent
 VALUE_RULES = ("out_of_range", "null", "frozen_run")
+
+
+def values_left_alone(settings, case, run_pipeline) -> dict | None:
+    """A job may cover a finding about values (a number outside its usual range) beside one about how the file
+    is written (padding, a spelling). A fix of the second changes no value, and then no basis is asked for
+    (brief X8, C1). Proven, not assumed: the patched table is exactly what the UNPATCHED pipeline builds from
+    the same files read without the other findings' deviation, the flagged values being in them as delivered.
+    None when there is no other finding, or none of them has such a read."""
+    incs = case.targets or [case.incident]
+    others = [i for i in incs if (rule_of(i) or {}).get("rule") not in VALUE_RULES]
+    if not others or not triageable(others):
+        return None
+    path = case.work / "values_alone_plan.json"
+    path.write_text(json.dumps(plan(others), indent=1, default=str))
+    res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
+                       "values_alone", rewrite=path)
+    if not _loaded(res):
+        return None
+    table, ignore = destination(case.originals / case.contract_rel)
+    cmp_ = compare(_trial(settings, case.work, "patched"), _trial(settings, case.work, "values_alone"), table, ignore)
+    if not cmp_["equal"]:
+        return None
+    return {"ok": True, "basis": None, "values_unchanged": True, "comparison": cmp_,
+            "why": "the change leaves every flagged value as it was delivered: the table is the one the pipeline as it "
+                   "is builds when only " + ", ".join(i["check_id"] for i in others) + " is undone"}
 
 
 def basis_proof(settings, case, basis: dict | None) -> dict | None:
@@ -591,7 +660,17 @@ def _text(v) -> str:
         return str(int(v))
     if isinstance(v, float) and v.is_integer():
         return str(int(v))
-    return str(v).strip()
+    text = str(v).strip()
+    # the same number however it is written ("13.0" in a file, 13 in the table; brief X8, C5). A code with a
+    # leading zero is text, and so is what is no plain decimal number
+    if re.fullmatch(r"[+-]?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?", text):
+        try:
+            d = Decimal(text)
+        except ArithmeticError:
+            return text
+        d = d.normalize()
+        return "0" if not d else format(d, "f")
+    return text
 
 
 def column_proof(settings, case, run_pipeline=None) -> dict:

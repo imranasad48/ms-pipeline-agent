@@ -139,6 +139,13 @@ def _merge_code(before: dict, originals: Path, staging: Path, pid: str, contract
     return tmp
 
 
+def together(red: dict, more: dict, pid: str) -> dict:
+    """The definitions two tables' files change, as one list: another table's check carries that table's name."""
+    have = {s["id"] for s in red.get("sources") or []}
+    return {"checks": [*(red.get("checks") or []), *({**c, "id": f"{pid}/{c['id']}"} for c in more.get("checks") or [])],
+            "sources": [*(red.get("sources") or []), *(s for s in more.get("sources") or [] if s["id"] not in have)]}
+
+
 def names(red: dict) -> list:
     """What an approver must name to approve: check ids, and `source:<id>` for a changed source declaration."""
     return [c["id"] if c["id"] != ALL else "validate()" for c in red.get("checks") or []] + \

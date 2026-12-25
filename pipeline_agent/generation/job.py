@@ -289,5 +289,8 @@ def remove_files(workspace_root: Path, pid: str, keep_in: Path) -> list:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(live), dst)
             moved.append(rel)
+    gone = SH.drop_unread(root / "contracts", keep_in)
+    if gone:                                    # the source has no table left: its description goes with the last one
+        moved.append(f"{SH.DIR}/{SH.FILE}: the description of {', '.join(gone)}, which no table reads any more")
     sync_dbt(root)
     return moved

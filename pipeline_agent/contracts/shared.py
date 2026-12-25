@@ -146,6 +146,44 @@ def files_key(s: dict) -> str | None:
     return json.dumps([os.path.normpath(s["path_pattern"]), inner], sort_keys=True, default=str)
 
 
+def unread(contracts_dir) -> list:
+    """The ids of the shared declarations no contract of the folder refers to."""
+    read = set()
+    for c in sorted(Path(contracts_dir).glob("*.yaml")):
+        try:
+            read |= set(references(yaml.safe_load(c.read_text())))
+        except (OSError, yaml.YAMLError):
+            return []                                  # an unreadable contract may be its reader
+    try:
+        return sorted(set(declarations(contracts_dir)) - read)
+    except SharedError:
+        return []
+
+
+def drop_unread(contracts_dir, keep_in=None) -> list:
+    """Take the declarations nothing reads any more out of the shared file (brief X8, C2: the description of a
+    source whose last table was removed stood in the way of building it anew). The file as it was goes to
+    ``keep_in``. Returns the ids that were taken out."""
+    p, gone = path(contracts_dir), unread(contracts_dir)
+    if not gone:
+        return []
+    if keep_in is not None:
+        dst = Path(keep_in) / "contracts" / DIR / FILE
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(p.read_bytes())
+    left = {sid: d for sid, d in declarations(contracts_dir).items() if sid not in gone}
+    if not left:
+        p.unlink()
+        return gone
+    text = p.read_text()
+    out = HEADER + "sources:\n"
+    for sid, d in left.items():
+        own = declaration_text(text, sid)
+        out += own if own and yaml.safe_load(own) == [dict(d)] else _dump_decl(d)
+    _write(p, out)
+    return gone
+
+
 def copy_into(live_contracts, staged_contracts) -> None:
     """Put the live shared file beside staged contracts, so they resolve the same way."""
     src, dst = path(live_contracts), path(staged_contracts)

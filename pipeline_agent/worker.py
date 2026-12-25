@@ -316,6 +316,21 @@ class Worker:
             self._verify_failed(job, proposal, f"Airflow run {run_id} ended {run.get('status')} with "
                                                   f"{_count(int(run.get('checks_failed') or 0), 'failing check')}")
             return
+        more = []                       # the change is for every table that reads the source: they load again now
+        for other in p.get("also") or []:
+            rid = f"{run_id}__{other}"
+            r2 = afl.orchestrate(self.airflow, other, rid, deadline, log=lambda t: self.log(f"verify {proposal}: {t}"),
+                                 cancelled=self._stop.is_set, poll_s=self.airflow_poll_s)
+            if r2["outcome"] == "cancelled":
+                raise Interrupted()
+            if r2["ok"]:
+                more.append(f"{other} loaded too")
+                continue
+            if other in self._left(proposal):          # said on the proposal before it was approved
+                more.append(f"{other} does not load yet, as the proposal said: {str(r2['error'])[:150]}")
+                continue
+            self._verify_failed(job, proposal, f"the change is for {other} too, and its load {rid} failed: {r2['error']}")
+            return
         units = {(s, per) for s, per in p.get("units") or []}
         result = self.detect_fn(units)
         if result.get("errors"):
@@ -338,7 +353,17 @@ class Worker:
             return
         self.life.verify_finished(job, True, f"Airflow run {run_id} succeeded ({checks}); "
                                   f"{_count(len(units), 'source period')} re-evaluated with nothing new"
-                                  + (f"; {proven}" if proven else ""))
+                                  + (f"; {proven}" if proven else "") + "".join(f"; {m}" for m in more))
+
+    def _left(self, proposal: str | None) -> set:
+        """The other tables the approved proposal said would still not load, for a reason of their own."""
+        settings = getattr(self.life, "settings", None)
+        try:
+            from .healing.proposals import proposal_dir
+            doc = json.loads((proposal_dir(settings, proposal) / "validation.json").read_text())
+            return {t for t, x in ((doc.get("proofs") or {}).get("tables") or {}).items() if x.get("left")}
+        except (SystemExit, OSError, ValueError, AttributeError, TypeError):
+            return set()
 
     def _verify_failed(self, job: dict, proposal: str | None, why: str) -> None:
         """The verification did not hold: say so, and leave nothing of the proposal in the test area."""

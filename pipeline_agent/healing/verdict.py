@@ -5,6 +5,7 @@ READY = "READY_FOR_APPROVAL"
 FAILED = "FAILED_VALIDATION"
 ESCALATED = "ESCALATED"
 NO_CHANGE = "NO_CHANGE_NEEDED"          # nothing to change: proven by triage, or found by the agent
+BUSINESS_EVENT = "BUSINESS_EVENT"        # every flagged row is an event a business rule reports: recorded, never repaired
 POLICY = "ESCALATED_BY_POLICY"          # the workspace policy sends this check to a human, no agent ran
 FIX, CONTAIN, PENDING = "FIX", "CONTAIN", "CONTAIN_PENDING"
 DECISIONS = ("FIX", "CONTAIN", "CONTAIN_PENDING", "NO_CHANGE", "ESCALATE")

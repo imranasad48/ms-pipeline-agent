@@ -10,7 +10,7 @@ import anyio
 
 
 from . import agent as agent_mod
-from .case import Case, assemble_case, sha256
+from .case import Case, _OneOf, assemble_case, contract_rel, is_runtime, load_incident, readers, sha256
 from .checks import Ahead, at_once, can_wait, clean_trials, detection_failures, run_pipeline, slot
 from .checks import trial as _trial
 from . import redefined as R
@@ -19,7 +19,7 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
 from .settings import Settings
 from . import triage as T
 from ..runtime import quarantine as Q
-from .verdict import (BASIS_KEY, CLOCK_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
+from .verdict import (BASIS_KEY, BUSINESS_EVENT, CLOCK_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
                       carry_contained, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
                       decide, excused_targets, merge_detection, select_targets, table_rows)
 
@@ -27,12 +27,17 @@ from .verdict import (BASIS_KEY, CLOCK_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, F
 def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipeline) -> dict:
     """{pipeline: {"ok", "why", "sources"}} for every OTHER pipeline that reads a shared source whose
     declaration the proposal changed: it is built on the whole data root with the shared file as it
-    is and as proposed (in the test area), and its destination table must be the same."""
+    is and as proposed (in the test area), and its destination table must be the same.
+
+    When it cannot be built as it is, because it too is stopped by the files the finding is about, there is
+    no table to compare on all the files (brief X8, C2). Then the comparison is made on all the OTHER files,
+    and with the proposed declaration it must not stop at the reading of the new ones any more. Whether its
+    own checks then accept what the new files hold is said, and is that table's own finding."""
     import yaml
 
     from ..contracts import shared as SH
     from .checks import trial
-    a, b = (yaml.safe_load(p.read_text()) or {} for p in (old, new))
+    a, b = ((yaml.safe_load(p.read_text()) or {}) if p.is_file() else {} for p in (old, new))
     decl = lambda d: {str(s["id"]): s for s in (d.get("sources") or []) if isinstance(s, dict) and s.get("id")}  # noqa: E731
     da, db = decl(a), decl(b)
     changed = {sid for sid in set(da) | set(db) if da.get(sid) != db.get(sid)}
@@ -43,7 +48,10 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
         if other == case.pipeline_id:
             continue
         raw = yaml.safe_load(c.read_text()) or {}
-        reads = sorted(set(SH.references(raw)) & changed)
+        own = [r for r in case.live_files if r == f"contracts/{other}.yaml" or r.startswith(f"pipelines/{other}/")]
+        own_changed = [r for r in own if (case.staging / r).read_bytes() != (case.originals / r).read_bytes()]
+        reads = sorted(set(SH.references(raw)) & changed) or (
+            [str(case.incident["source_id"])] if own_changed else [])
         if not reads:
             continue
         built = {}
@@ -55,7 +63,11 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
             (root / "contracts").mkdir(parents=True)
             shutil.copy2(c, root / "contracts" / c.name)
             SH.path(root / "contracts").parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(shared, SH.path(root / "contracts"))
+            if shared.is_file():
+                shutil.copy2(shared, SH.path(root / "contracts"))
+            for r in own_changed if tag == "after" else []:           # its own part of the same change
+                (root / r).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(case.staging / r, root / r)
             # on the whole data root: the case's slice holds only the incident's period, and a reader
             # breaks on the files from before the change as much as on the new ones
             res = run_pipeline(settings, root, other, case.steps, settings.data_root, case.work, f"shared_{other}_{tag}")
@@ -68,12 +80,63 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
                           "why": "it fails with the proposed declaration: "
                                  + "; ".join(f"{k}: {v}" for k, v in list((built["after"].get("errors") or {}).items())[:2])}
             continue
+        if not ok_before or own_changed:
+            out[other] = {"sources": reads, "table": table,
+                          **_shared_without(settings, case, other, table, ignore, built["after"], run_pipeline)}
+            continue
         cmp_ = T.compare(trial(settings, case.work, f"shared_{other}_before"),
                          trial(settings, case.work, f"shared_{other}_after"), table, ignore)
         out[other] = {"ok": bool(cmp_.get("equal")), "sources": reads, "table": table, **cmp_,
                       "why": "the same table with and without the change" if cmp_.get("equal") else
                              f"its table {table} differs: {cmp_.get('why') or cmp_}"}
     return out
+
+
+def files_without(data_root: Path, dest: Path, leave_out: set) -> Path:
+    """A folder with every file of the data root but the named ones (links to the same content, never the
+    files themselves; copies where the disk cannot link)."""
+    import os
+    data_root, dest = Path(data_root), Path(dest)
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    for p in sorted(data_root.rglob("*")):
+        rel = p.relative_to(data_root)
+        if not p.is_file() or rel.as_posix() in leave_out:
+            continue
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(p, dest / rel)
+        except OSError:
+            shutil.copy2(p, dest / rel)
+    return dest
+
+
+def _shared_without(settings: Settings, case: Case, other: str, table: str, ignore, after: dict, run_pipeline) -> dict:
+    from .checks import trial
+    left = {f.split("#", 1)[0] for f in case.affected_files}
+    root = files_without(settings.data_root, case.work / "shared_proof" / "files_before", left)
+    res = {tag: run_pipeline(settings, case.work / "shared_proof" / other / tag, other, case.steps, root, case.work,
+                             f"shared_{other}_{tag}_without") for tag in ("before", "after")}
+    shutil.rmtree(root, ignore_errors=True)
+    on = f"on all the files but {', '.join(sorted(left)[:3])}, which the change is about"
+    for tag, what in (("before", "as it is"), ("after", "with the proposed declaration")):
+        bad = [f"{k}: {(res[tag].get('errors') or {}).get(k, v)}" for k, v in res[tag]["results"].items()
+               if k.startswith("step:") and v != PASS]
+        if bad:
+            return {"ok": False, "why": f"{on}, it does not load {what}: " + "; ".join(bad)[:400]}
+    cmp_ = T.compare(trial(settings, case.work, f"shared_{other}_before_without"),
+                     trial(settings, case.work, f"shared_{other}_after_without"), table, ignore)
+    if not cmp_.get("equal"):
+        return {**cmp_, "ok": False, "why": f"{on}, its table {table} differs: {cmp_.get('why') or cmp_}"}
+    if after["results"].get("step:extract") != PASS:
+        return {**cmp_, "ok": False, "why": "with the proposed declaration it still cannot read the new files: "
+                                            + str((after.get("errors") or {}).get("step:extract", ""))[:300]}
+    stops = {k: v for k, v in (after.get("errors") or {}).items()} if after["results"].get("step:load") != PASS else {}
+    return {**cmp_, "ok": True, "loads_new_files": not stops,
+            "why": f"{on}, its table is the same with and without the change; with it, "
+                   + ("it loads the new files too" if not stops else
+                      "it reads the new files but does not accept them yet, for a reason of its own ("
+                      + "; ".join(f"{k}: {v}" for k, v in list(stops.items())[:2])[:300] + ")")}
 
 
 def _flat(res: dict) -> dict:
@@ -240,9 +303,21 @@ def run_baseline(settings: Settings, case: Case, early=None, ahead: Ahead | None
                 "detection_failing": sorted(det), "output": output_checks(settings, case, "baseline"),
                 "control": ctl["results"], "control_mode": control_mode,
                 "scope_artifacts": sorted(k for k, v in ctl["results"].items() if v == FAIL)}
-    (case.root / "baseline.json").write_text(json.dumps(baseline, indent=1))
-    (case.staging / "case" / "baseline.json").write_text(json.dumps(baseline, indent=1))
+    if not isinstance(case, _OneOf):
+        (case.root / "baseline.json").write_text(json.dumps(baseline, indent=1))
+        (case.staging / "case" / "baseline.json").write_text(json.dumps(baseline, indent=1))
     return baseline
+
+
+def one_stage(staging: Path, pid: str, dest: Path) -> Path:
+    """The staged files of one pipeline alone (a case may hold those of every table that reads the source)."""
+    from ..contracts import shared as SH
+    shutil.copytree(Path(staging) / "pipelines" / pid, Path(dest) / "pipelines" / pid,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    (Path(dest) / "contracts").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(Path(staging) / "contracts" / f"{pid}.yaml", Path(dest) / "contracts" / f"{pid}.yaml")
+    SH.copy_into(Path(staging) / "contracts", Path(dest) / "contracts")
+    return Path(dest)
 
 
 def full_load(settings: Settings, case: Case, stop=None):
@@ -253,9 +328,7 @@ def full_load(settings: Settings, case: Case, stop=None):
     with slot(settings, stop):
         shutil.rmtree(stage, ignore_errors=True)
         try:
-            shutil.copytree(case.staging / "pipelines" / case.pipeline_id, stage / "pipelines" / case.pipeline_id,
-                            ignore=shutil.ignore_patterns("__pycache__"))
-            shutil.copytree(case.staging / "contracts", stage / "contracts")
+            one_stage(case.staging, case.pipeline_id, stage)
             contracts = settings.contracts_dir or settings.live_path(case.contract_rel).parent
             return validate_staged(stage, case.pipeline_id, contracts, settings.data_root, settings.restricted_files,
                                    warehouse=settings.warehouse_db, replacing=case.pipeline_id,
@@ -353,7 +426,8 @@ def output_checks(settings: Settings, case: Case, tag: str) -> dict:
     tokens = tuple(settings.detection_config()["nulls"]["null_tokens"])
     out = {}
     for t in case.targets or [case.incident]:
-        st = T.output_status(t, _trial(settings, case.work, tag), table, tokens, parent_keys=_parent_keys(settings, case, t))
+        st = T.output_status(t, _trial(settings, case.work, tag), table, tokens, parent_keys=_parent_keys(settings, case, t),
+                             delivered=T.flagged_values(settings, case, t))
         if st is not None:
             out[f"output:{t['source_id']}:{t['check_id']}"] = st
     return out
@@ -386,7 +460,8 @@ def _parent_keys(settings: Settings, case: Case, incident: dict):
 
 
 def contract_only(settings: Settings, case: Case) -> bool:
-    return all(r == case.contract_rel for r in changed_files(settings, case.root))
+    rels = {contract_rel(p, case.runtime) for p in [case.pipeline_id, *case.others]}
+    return all(r in rels for r in changed_files(settings, case.root) if r in case.live_files)
 
 
 def run_validation(settings: Settings, case: Case, baseline: dict, decision: str = "FIX",
@@ -441,7 +516,10 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             before[key], after[key] = FAIL, FAIL
             proofs["containment"] = {"ok": False, "why": f"a {decision} proposal changes the contract only"}
         else:
-            proofs["containment"] = T.containment_proof(settings, case, ahead.run)
+            from . import context as CX
+            real = CX.contained_events(settings, case)
+            proofs["containment"] = T.containment_proof(settings, case, ahead.run) if not real else {
+                "ok": False, "why": real}
             before[key], after[key] = FAIL, PASS if proofs["containment"]["ok"] else FAIL
             carry_contained(before, after, f"validate:{Q.BLOCK}:", proofs["containment"]["ok"])
             if proofs["containment"]["ok"]:
@@ -450,6 +528,8 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
                     before.pop(k, None), after.pop(k, None)
     if decision == FIX and case.runtime:
         proofs["basis"] = T.basis_proof(settings, case, basis)
+        if proofs["basis"] is not None and not proofs["basis"]["ok"] and res["results"].get("step:load") == PASS:
+            proofs["basis"] = T.values_left_alone(settings, case, ahead.run) or proofs["basis"]
         if proofs["basis"] is None:
             proofs.pop("basis")
         else:
@@ -479,11 +559,23 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         same = sh_old.is_file() and sh_new.is_file() and sh_old.read_bytes() == sh_new.read_bytes()
         allowed = SH.path(Path(mrel).parent).as_posix() in case.live_files
         before[SHARED_KEY], after[SHARED_KEY] = PASS, PASS if same or allowed else FAIL
-        if not same and allowed and sh_new.is_file():
+        others_changed = any(r.split("/")[1].removesuffix(".yaml") in case.others and
+                             (case.staging / r).read_bytes() != (case.originals / r).read_bytes()
+                             for r in case.live_files if (case.staging / r).is_file())
+        if ((not same and allowed) or others_changed) and sh_new.is_file():
             proofs["shared"] = shared_proof(settings, case, sh_old, sh_new, ahead.run)
             for other, p in proofs["shared"].items():
                 key = f"shared:{other}:table_unchanged"
                 before[key], after[key] = PASS, PASS if p["ok"] else FAIL
+    surfaced = surfaced_findings(before, after)
+    for k in surfaced:                       # it was there before and could not be seen: no regression
+        before[k] = FAIL
+    if case.others:                          # what the change does for the other tables that read the source
+        proofs["tables"] = {}
+        for other in case.others:
+            rec = other_table(settings, case, other, decision, basis)
+            proofs["tables"][other] = {k: rec[k] for k in ("ok", "why", "left")}
+            before[f"table:{other}"], after[f"table:{other}"] = PASS, PASS if rec["ok"] else FAIL
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status
@@ -520,14 +612,69 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         d["regressions"] = sorted(d["regressions"] + [MODEL_RULES_KEY])
         d["model_rules"] = model_rules
     out = {**d, "rows": table_rows(before, after, d["target_keys"], baseline.get("scope_artifacts", []), non_evidence),
-           "excused": excused, "needs_whole": bool(excused) or clock or bool(proofs.get("identifier")),
+           "excused": excused, "needs_whole": bool(excused) or clock or bool(proofs.get("identifier")) or bool(proofs.get("shared")),
            "before": before, "after": after, "redefined": red, "non_evidence": sorted(non_evidence),
-           "proofs": proofs,
+           "proofs": proofs, "surfaced": surfaced,
            "checks_after": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
                                                    "message")} for c in res.get("checks") or []],
            "errors_after": res["errors"], "errors_before": baseline["errors"]}
-    (case.root / "validation.json").write_text(json.dumps(out, indent=1))
+    if not isinstance(case, _OneOf):
+        (case.root / "validation.json").write_text(json.dumps(out, indent=1))
     return out
+
+
+def other_baseline(settings: Settings, case: Case, other: str) -> dict:
+    """The unpatched run of another table that reads the source, on the case's files (kept: it is asked for
+    before the agent starts and again by the proof)."""
+    kept = case.root / "work" / f"table_{other}" / "baseline.json"
+    if kept.exists():
+        return json.loads(kept.read_text())
+    one = case.of(other)
+    one.work.mkdir(parents=True, exist_ok=True)
+    base = run_baseline(settings, one)
+    kept.write_text(json.dumps(base, indent=1))
+    return base
+
+
+def other_table(settings: Settings, case: Case, other: str, decision: str, basis: dict | None) -> dict:
+    """The same proof for another table that reads the source. {"ok", "why", "left"}. Not ok: a check that
+    passed fails now, or what was found is still in the table the change leaves behind (closing the one finding
+    would hide that). ``left``: what keeps its load from finishing for a reason of its own: it is no secret (the
+    load fails, and says so), so it does not refuse the change, and the proposal says it."""
+    one = case.of(other)
+    base = other_baseline(settings, case, other)
+    touched = any((case.staging / r).read_bytes() != (case.originals / r).read_bytes() for r in one.live_files)
+    failing = [k for k, v in base["pipeline"].items() if v == FAIL and k not in base["scope_artifacts"]]
+    damaged = [k for k, v in (base.get("output") or {}).items() if v == FAIL]
+    if not touched:
+        if damaged:
+            return {"ok": False, "left": [], "why": f"what was found is in the table of {other} too, and nothing of "
+                                                    f"the change concerns it ({', '.join(damaged)})"}
+        return {"ok": True, "left": failing, "why": "it needs no change: what was found does not reach its table"
+                if not failing else "nothing of the change concerns it, and its load does not pass on these files"}
+    v = run_validation(settings, one, base, decision, basis)
+    still = [k for k in v["unresolved_targets"] if k.startswith(("output:", "contain"))]
+    left = [k for k in v["unresolved_targets"] if k.startswith(("step:", "validate:"))]
+    still += [k for k in damaged if v["after"].get(k) != PASS and k not in still] if not left else []
+    bad = v["regressions"] + still + ([] if left else v["unmasked_failures"])
+    errs = "; ".join(f"{k}: {e}" for k, e in list((v.get("errors_after") or {}).items())[:2])[:300]
+    return {"ok": not bad, "left": left,
+            "why": (f"with the change it fails: {', '.join(bad[:5])}" if bad else
+                    f"the change is right for it as far as it goes, and its load still stops for a reason of its own ({errs or ', '.join(left[:3])})"
+                    if left else "with the change it loads these files and passes every check")}
+
+
+UNREADABLE_COLUMNS = ("schema.renamed", "schema.missing_column")
+
+
+def surfaced_findings(before: dict, after: dict) -> list:
+    """The detection findings that fire only now, on a source whose columns could not be recognised before
+    (one was renamed or gone): what is said of its layout and values could only be said once it is read.
+    The change did not touch the file, so they are shown and are no regression (brief X8, C2)."""
+    hidden = {k.split(":", 2)[1] for k, v in before.items()
+              if v == FAIL and k.startswith("detect:") and k.split(":", 2)[2].startswith(UNREADABLE_COLUMNS)}
+    return sorted(k for k, v in after.items() if v == FAIL and before.get(k, PASS) == PASS and k.startswith("detect:")
+                  and k.split(":", 2)[1] in hidden and not k.split(":", 2)[2].startswith(UNREADABLE_COLUMNS))
 
 
 def whole_proof(settings: Settings, case: Case, validation: dict, full: "FullLoadAhead | None") -> dict:
@@ -586,9 +733,13 @@ def dbt_model_rules(case: Case) -> list | None:
 
 
 def redefined_by(case: Case) -> dict:
-    """Every check definition the staged patch changed (healing/redefined.py)."""
-    return R.redefined(case.originals, case.staging, case.pipeline_id, case.contract_rel,
-                       [r for r in case.live_files if r.endswith(".py")])
+    """Every check definition the staged patch changed (healing/redefined.py), of every table it changes."""
+    out = R.redefined(case.originals, case.staging, case.pipeline_id, case.contract_rel,
+                      [r for r in case.live_files if r.endswith(".py")])
+    for other in case.others:
+        more = R.redefined(case.originals, case.staging, other, contract_rel(other, True), [])
+        out = R.together(out, more, other)
+    return out
 
 
 def triage_dir(settings: Settings):
@@ -610,6 +761,22 @@ def record_triage(settings: Settings, case: Case, rec: dict) -> None:
 
 def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
              policy_quarantine: dict | None = None) -> tuple[Case, str]:
+    """One heal for one finding, whatever number of tables read its source (brief X8, D3). "Nothing needs to
+    change" is said only when the triage shows it for every one of them; the first table it cannot be shown for
+    is the one the agent starts from, and the others are part of the same case."""
+    ids = [incident_id] if isinstance(incident_id, str) else list(incident_id)
+    first = load_incident(settings, ids[0])
+    pids = readers(settings, first) if is_runtime(settings, first["pipeline_id"]) else [first["pipeline_id"]]
+    for n, pid in enumerate(pids):
+        case, verdict = heal_table(settings, incident_id, agent_fn, on_case, agent, policy_quarantine, pid)
+        if verdict != NO_CHANGE or case.root.exists() or n + 1 == len(pids):
+            break                                              # an agent's answer is kept: it is the answer for all
+        print(f"[triage] nothing needs to change for {pid}; next, the table {pids[n + 1]} that reads the same source")
+    return case, verdict
+
+
+def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
+               policy_quarantine: dict | None = None, pipeline_id: str | None = None) -> tuple[Case, str]:
     """Run the whole flow for one incident, or for every incident of one group and pipeline (a list
     of ids: all of them are the heal's targets). `agent_fn(settings, case)` is injectable (tests use
     a fake); `on_case(case)` is called as soon as the proposal folder exists.
@@ -628,7 +795,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         agent, agent_fn = True, (lambda s, c: stage_rules(s, c, policy_quarantine))
     from .. import timeline as TL
     with TL.span("heal: case assembled"):
-        case = assemble_case(settings, incident_id)
+        case = assemble_case(settings, incident_id, pipeline_id=pipeline_id)
     incident_id = case.incident["incident_id"]
     if on_case:
         on_case(case)
@@ -692,6 +859,22 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         print(f"[triage] {rec['outcome']}: {rec['why']}")
         (case.staging / "case" / "triage.json").write_text(json.dumps(rec, indent=1, default=str))
 
+    from . import context as CX
+    with TL.span("heal: business events and earlier rows"):
+        told = CX.business_events(settings, case)
+        CX.write_context(settings, case, told)
+    if told["all"] and not reported and not instructed:
+        rec = {**triaged.get("rec", {}), "outcome": "business_event", "why": told["why"], "events": told["events"]}
+        record_triage(settings, case, rec)
+        print(f"[triage] business event: {told['why']}")
+        shutil.rmtree(case.root, ignore_errors=True)        # no agent, no proposal
+        clean_trials(settings, case.proposal_id)
+        print(f"[5/5] verdict: {BUSINESS_EVENT}")
+        return case, BUSINESS_EVENT
+    if case.others:
+        with TL.span("heal: the other tables of the source, as they are"):
+            (case.staging / "case" / "other_tables.json").write_text(json.dumps(
+                {o: other_baseline(settings, case, o) for o in case.others}, indent=1))
     before_snap, began = _live_snapshot(settings, case), time.time()
     agent_fn = agent_fn or (lambda s, c: anyio.run(agent_mod.run_agent, s, c))
     print("[3/5] agent session ...")

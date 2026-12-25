@@ -264,7 +264,7 @@ def _dump(doc) -> str:
             + yaml.safe_dump(json.loads(json.dumps(doc, default=str)), sort_keys=False, allow_unicode=True, width=110))
 
 
-from ..runtime.sources import raw_name  # noqa: E402
+from ..runtime.sources import other_names, raw_name  # noqa: E402
 
 
 def assemble(project: Path, contracts: dict, folders: dict) -> dict:
@@ -302,8 +302,7 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
     for sid, s in sorted(sources.items()):
         # a column is known in raw and cleaned by its raw name (an identifier in every engine)
         schema = {raw_name(c): str(t) for c, t in (s.get("expected_schema") or {}).items()}
-        aliases = {raw_name(c): [raw_name(n) for n in ([v] if isinstance(v, str) else v)]
-                   for c, v in (s.get("aliases") or {}).items()}
+        aliases = other_names(s.get("aliases"))
         raw_test, cl_test = test_name(f"raw__{sid}", RAW_TEST), test_name(f"cleaned__{sid}", CLEANED_TEST)
         src_doc["sources"][0]["tables"].append({
             "name": sid, "identifier": "{{ var('pa_raw_prefix', '') }}" + sid,

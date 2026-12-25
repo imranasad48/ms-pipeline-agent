@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 
 from . import periods as P
+from .shared import SharedDecl
 
 VERSION = 2
 DTYPES = ("string", "int64", "float64", "bool", "date", "datetime")
@@ -568,7 +569,8 @@ def _containment(e: _Errors, raw: dict) -> None:
                 elif not isinstance(cols, list) or not cols or not all(isinstance(c, str) and c for c in cols):
                     e.at(w, "must be a non-empty list of column names")
                 else:
-                    schema = srcs[sid].get("expected_schema") or {}
+                    # a shared source may load a column for another table that this one goes on ignoring
+                    schema = {} if isinstance(srcs[sid], SharedDecl) else srcs[sid].get("expected_schema") or {}
                     for c in cols:
                         if c in schema:
                             e.at(w, f"{c!r} is in the source's expected_schema: a column is either loaded or ignored")

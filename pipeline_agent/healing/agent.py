@@ -45,6 +45,16 @@ CASE FILES (all under ./case/)
   says what it found.
 - raw_files/: copies of the affected raw file(s). data_root/: the case DATA_ROOT the
   pipeline runs against (the files of the incident's source period; other incidents' files removed).
+- earlier_rows.json (when a finding flags values): for each flagged row, the last rows delivered BEFORE it
+  for the same thing (the same account, device, customer), newest first; earlier_files/ holds the source's
+  files delivered just before. Before you call a value wrong, check it against them: a running figure that
+  follows from the row before it and this row's own amounts (balance before, less this withdrawal) is TRUE
+  however far outside its usual range it lies. A value the earlier rows explain is never CONTAIN or
+  CONTAIN_PENDING: it is a real event (ESCALATE), or NO_CHANGE when the pipeline loads it rightly.
+- business_events.json (when present): flagged rows a business rule of this workspace already reports as
+  something that happened. They may not be set aside: validation refuses it.
+- other_tables.json (when present): other pipelines read the same source. Their files are staged too, and
+  this is the result of each, unpatched, on the case data. {others_rule}
 - scope.json explains which files are in data_root. baseline.json also has `control`:
   results of the unpatched pipeline with THIS incident's files removed; anything failing
   there (`scope_artifacts`) is caused by the partial data slice, NOT by this incident or
@@ -214,17 +224,34 @@ def shared_rule(case: Case) -> str:
     """What a proposal may do to a shared source declaration: change it only when a person asked
     for what needs it (an instruction such as loading a new column); then the change is proven for
     every pipeline that reads the source and approved once (brief T2, part 3c)."""
-    asked = any((json.loads(t.get("observed_json") or "{}") or {}).get("instruction")
-                for t in (case.targets or [case.incident]))
-    if asked and (case.staging / "contracts" / "shared" / "sources.yaml").exists():
-        return ("A person asked for this treatment, so contracts/shared/sources.yaml is staged and you MAY\n"
-                "   change the shared declaration when the treatment needs it (e.g. a new column to load: declare\n"
-                "   it in the shared declaration's expected_schema AND its own `optional_columns` list, since the\n"
-                "   files from before it appeared lack it for every reader):\n"
-                "   validation then builds EVERY pipeline that reads the source and requires each of their\n"
-                "   tables to be unchanged, except what the person asked for; one approval applies it.")
+    from .case import may_change_shared
+    if may_change_shared(case.targets or [case.incident]) and \
+            (case.staging / "contracts" / "shared" / "sources.yaml").exists():
+        return ("What was found is about the source's own columns, or a person asked for this treatment, so\n"
+                "   contracts/shared/sources.yaml is staged and you MAY change the shared declaration when the\n"
+                "   treatment needs it, and only what it needs. A renamed column: `aliases` there. A new column to\n"
+                "   load: declare it in the shared declaration's expected_schema AND its own `optional_columns`\n"
+                "   list, since the files from before it appeared lack it for every reader. A renamed column that\n"
+                "   the files after the change split into more rows (a finer level of detail) also needs this\n"
+                "   pipeline's model to add them up: look at what one row of the new file is.\n"
+                "   Validation then builds EVERY pipeline that reads the source and requires each of their\n"
+                "   tables to be unchanged, except what the person asked for; one approval applies it for all.\n"
+                "   What another pipeline's own model needs for the new files is that pipeline's finding, not yours:\n"
+                "   say it in the diagnosis.")
     return ("A proposal for one pipeline cannot change that file (validation fails if it differs). If\n"
             "   only a change to a shared declaration would fix the incident, ESCALATE and say which change.")
+
+
+def others_rule(settings: Settings, case: Case) -> str:
+    """What one answer for several tables means (brief X8, D3)."""
+    if not case.others:
+        return ""
+    tests = "\n  ".join(selftest_command(settings, case.of(o)).replace("selftest.json", f"selftest_{o}.json") for o in case.others)
+    return ("Yours is the ONE answer for this\n  finding, for every one of these tables: " + ", ".join(case.others) + ". A FIX must be made in each\n"
+            "  table the deviation reaches (its own model, or the shared declaration once for all), and rows set\n"
+            "  aside need the same rule in the contract of each. Leave a table's files as they are when its\n"
+            "  result shows nothing is wrong there. Say in the diagnosis what the finding means for each table.\n"
+            "  Validation judges every one of them. Self-test each one you change:\n  " + tests)
 
 
 def restricted_rule(patterns) -> str:
@@ -242,6 +269,7 @@ def build_prompts(settings: Settings, case: Case) -> tuple[str, str]:
     system = SYSTEM.format(max_attempts=settings.max_attempts,
                            selftest=selftest_command(settings, case), editable=editable,
                            reference=reference_text(case), shared_rule=shared_rule(case),
+                           others_rule=others_rule(settings, case),
                            restricted=restricted_rule(settings.restricted_files))
     user = (f"Incident {case.incident['incident_id']} on pipeline {case.pipeline_id} "
             f"(source {case.incident['source_id']}, period {case.incident['period']}): "

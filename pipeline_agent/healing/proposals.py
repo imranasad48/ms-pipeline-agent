@@ -160,8 +160,19 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
                   + ", ".join(v["redefined_targets"]), ""]
         for name, p in ((v.get("proofs") or {}).get("optional") or {}).items():
             L += [f"**Optional column `{name}`**: {p['why']}.", ""]
+        tables = (v.get("proofs") or {}).get("tables") or {}
+        shared = (v.get("proofs") or {}).get("shared") or {}
+        if tables or shared:
+            L += ["### The other tables that read this source", ""]
+            for t in sorted(set(tables) | set(shared)):
+                L += [f"- `{t}`: " + "; ".join(x["why"] for x in (tables.get(t), shared.get(t)) if x) + "."]
+            L += [""]
+        if v.get("surfaced"):
+            L += ["Seen only now that the file can be read (nothing this change caused): " + ", ".join(v["surfaced"]), ""]
         bp = (v.get("proofs") or {}).get("basis")
-        if bp:
+        if bp and bp.get("values_unchanged"):
+            L += [f"**No flagged value is changed**: {bp['why']}.", ""]
+        elif bp:
             L += ["### Does the delivery state the basis of the changed values?", "",
                   f"- The findings flag **{bp['flagged_rows']}** row(s) by value ({', '.join(bp['flagged_columns'])}); "
                   "this FIX loads them with other values, or not at all.",
@@ -237,7 +248,11 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
             raise SystemExit(f"live {r} changed since this proposal was made; re-run heal "
                              "(or --force-drift)")
     if meta.get("runtime"):
-        install_runtime_proposal(settings, root, meta["pipeline_id"])
+        pids = changed_pipelines(meta["pipeline_id"], changed)
+        for pid in pids:                    # all are tried before the first is installed: one approval, all or nothing
+            validate_runtime_proposal(settings, root, pid)
+        for pid in pids:
+            install_runtime_proposal(settings, root, pid, checked=True)
         install_shared(settings, root, changed)
     else:
         for r in changed:
@@ -245,8 +260,27 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
     update_index(settings, proposal_id, status=APPLIED, applied_files=changed,
                  confirmed_redefined=sorted(need), **(decided or decision_record(channel, settings.actor)))
     if lifecycle is not None:        # incidents -> applied; the verify job runs the pipeline and re-evaluates
-        lifecycle.applied(proposal_id, meta["pipeline_id"], pending=entry.get("decision") == "CONTAIN_PENDING")
+        lifecycle.applied(proposal_id, meta["pipeline_id"], pending=entry.get("decision") == "CONTAIN_PENDING",
+                          also=affected_pipelines(settings, meta, changed))
     return changed
+
+
+def changed_pipelines(pid: str, changed: list) -> list:
+    """The pipelines whose own files a proposal changes, the one it was made for first (always)."""
+    more = {r.split("/")[1].removesuffix(".yaml") for r in changed
+            if r.startswith("pipelines/") or (r.startswith("contracts/") and r.count("/") == 1)}
+    return [pid, *sorted(more - {pid})]
+
+
+def affected_pipelines(settings: Settings, meta: dict, changed: list) -> list:
+    """The other pipelines an approved change is for: their own files changed, or the shared declaration of a
+    source they read did. They load again too (brief X8, C2)."""
+    from ..contracts import shared as SH
+    out = set(changed_pipelines(meta["pipeline_id"], changed))
+    if SH.path(Path("contracts")).as_posix() in changed:
+        out |= {r.split("/")[1].removesuffix(".yaml") for r in meta["live_files"]
+                if r.startswith("contracts/") and r.count("/") == 1}
+    return sorted(out - {meta["pipeline_id"]})
 
 
 def proven_shared(settings: Settings, root: Path) -> tuple:
@@ -299,25 +333,37 @@ def redefined_names(settings: Settings, proposal_id: str) -> list:
         return list(_read_index(settings).get(proposal_id, {}).get("redefined_checks") or [])
 
 
-def install_runtime_proposal(settings: Settings, root: Path, pid: str) -> list:
-    """The generation job's path: validate the staged pipeline against the live workspace and the
-    full data root (contract set, data, code rules, a runtime run with every check), then install
-    exactly its files (the previous ones are kept in the proposal's backup/)."""
+def install_runtime_proposal(settings: Settings, root: Path, pid: str, checked: bool = False) -> list:
+    """The generation job's path: validate the staged pipeline (``validate_runtime_proposal``, unless it was
+    just done), then install exactly its files (the previous ones are kept in the proposal's backup/)."""
     from ..generation import job as G
+    contracts = settings.contracts_dir or settings.live_path(f"contracts/{pid}.yaml").parent
+    if not checked:
+        validate_runtime_proposal(settings, root, pid)
+    return G.install(root, contracts.parent, pid)
+
+
+def validate_runtime_proposal(settings: Settings, root: Path, pid: str) -> None:
+    """One staged pipeline of a proposal against the live workspace and the full data root (contract set,
+    data, code rules, a runtime run with every check). SystemExit with the reasons when it does not pass."""
     from ..generation.validate import validate_staged
+    from .heal import one_stage
     contracts = settings.contracts_dir or settings.live_path(f"contracts/{pid}.yaml").parent
     from .checks import trial
-    rep = validate_staged(root / "staging", pid, contracts, settings.data_root, settings.restricted_files,
+    alone = root / "work" / f"apply_{pid}"
+    shutil.rmtree(alone, ignore_errors=True)
+    rep = validate_staged(one_stage(root / "staging", pid, alone), pid, contracts, settings.data_root, settings.restricted_files,
                           warehouse=settings.warehouse_db, replacing=pid, python=settings.python,
                           trial=trial(settings, root / "work", "apply") if settings.workspace_root else None,
                           shared_proven=proven_shared(settings, root))
-    (root / "apply_validation.txt").write_text(rep.text())
+    shutil.rmtree(alone, ignore_errors=True)
+    with open(root / "apply_validation.txt", "a") as fh:
+        fh.write(rep.text() + "\n")
     if rep.compare:
         (root / "apply_compare.json").write_text(json.dumps(rep.compare, indent=1, default=str))
     if not rep.ok:
         raise SystemExit("the staged pipeline does not pass validation on the live data; nothing was "
                          "applied:\n  " + "\n  ".join(rep.errors[:10]))
-    return G.install(root, contracts.parent, pid)
 
 
 def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: str = "cli",

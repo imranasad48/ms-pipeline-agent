@@ -89,8 +89,12 @@ def stage_rules(settings, case: Case, fractions: dict) -> dict:
         (out / "decision.json").write_text(json.dumps({"decision": "ESCALATE", "root_cause": why, "attempts": 1}))
         return {"ok": True, "error": None}
     ids = ", ".join(r["id"] for r in rules)
-    path.write_text(with_rules(text, rules, f"treatment policy: quarantine rule(s) {ids} added (set the affected "
-                                            "rows aside)"))
+    entry = f"treatment policy: quarantine rule(s) {ids} added (set the affected rows aside)"
+    path.write_text(with_rules(text, rules, entry))
+    for other in case.others:                      # one answer for every table that reads the source
+        p = case.staging / f"contracts/{other}.yaml"
+        have = {r.get("id") for r in (yaml.safe_load(p.read_text()) or {}).get("quarantine") or []}
+        p.write_text(with_rules(p.read_text(), [r for r in rules if r["id"] not in have], entry))
     (out / "diagnosis.md").write_text(
         "The workspace's treatment policy says findings of this kind are handled by setting the affected rows aside.\n\n"
         + "".join(f"- rule `{r['id']}` on source `{r['source']}`: {r['rule']}"
@@ -101,5 +105,5 @@ def stage_rules(settings, case: Case, fractions: dict) -> dict:
           "the load stops instead.\n")
     (out / "decision.json").write_text(json.dumps(
         {"decision": "CONTAIN", "root_cause": "treatment policy: set the affected rows aside", "attempts": 1,
-         "files_changed": [case.contract_rel]}))
+         "files_changed": [case.contract_rel, *(f"contracts/{o}.yaml" for o in case.others)]}))
     return {"ok": True, "error": None}
