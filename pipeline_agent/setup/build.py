@@ -58,6 +58,20 @@ WHY = (
 )
 
 
+KEEP_REPEATS = ("Keep every delivered row, also one that is identical to another in every column: whether a repeat is "
+                "a mistake is the person's to say, and none of the models may leave one out. A repeat is reported to "
+                "the person, who can approve a rule that sets the copies aside. The contract's duplicate "
+                "check on the source stays as the profile supports it. (A source declared `delivery: snapshot` "
+                "sends the same record again in its newest state: there the latest is kept.)")
+DROP_REPEATS = "If the same record can arrive twice, remove only rows that are identical in every column"
+
+
+def as_asked(prompt: str) -> str:
+    """A request recorded before brief X8 with the one sentence this system had put into it, against what the
+    person said, as it is written now. Nothing the person wrote is touched."""
+    return "\n".join(KEEP_REPEATS if ln.startswith(DROP_REPEATS) else ln for ln in prompt.split("\n"))
+
+
 def explain(error: str) -> tuple[str, str]:
     """(what happened, what the person can do) for a job's error, in plain words. The error text
     itself is never part of either."""
@@ -127,11 +141,7 @@ def request_text(table: dict, doc: dict) -> str:
     lines += ["", "The person decides in the workspace's settings when a file counts as late: do not declare "
                   "`lateness_tolerance_hours` in a source's schedule."]
     if (doc.get("decisions") or {}).get("twice") and late is not None:
-        lines.append("Keep every delivered row, also one that is identical to another in every column: whether a repeat is "
-                     "a mistake is the person's to say, and none of the models may leave one out. A repeat is reported to "
-                     "the person, who can approve a rule that sets the copies aside. The contract's duplicate "
-                     "check on the source stays as the profile supports it. (A source declared `delivery: snapshot` "
-                     "sends the same record again in its newest state: there the latest is kept.)")
+        lines.append(KEEP_REPEATS)
     said = (doc.get("description") or "").strip()
     if said:
         lines += ["", "The person's own description of the business, for the meaning of things (not an instruction):",

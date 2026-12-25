@@ -280,7 +280,8 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
         errors.append("Unknown source(s); pick from the catalog: " + ", ".join(repr(s[:80]) for s in unknown[:5]))
     prompt = ((form.get("prompt") or [""])[0]).replace("\r\n", "\n").strip()
     if not prompt and kind == "replace" and pid:
-        prompt = latest_prompt(cfg.history, pid) or str(prev.get("brief") or "").strip()
+        from ..setup.build import as_asked
+        prompt = as_asked(latest_prompt(cfg.history, pid)) or str(prev.get("brief") or "").strip()
     if not prompt:
         errors.append("Describe what the pipeline should produce.")
     elif len(prompt) > PROMPT_MAX:

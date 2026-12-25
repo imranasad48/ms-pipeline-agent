@@ -160,3 +160,14 @@ def test_the_builder_is_never_told_to_remove_repeats():
     from pipeline_agent.setup import build as SB
     for text in (I._MODELS, inspect.getsource(SB.request_text), I._doc("dbt-models.md")):
         assert "remove only rows" not in text and "removes a repeat only" not in text and "remove a repeat only" not in text
+
+
+def test_a_table_built_again_from_its_recorded_request_is_not_told_to_drop_repeats():
+    """The request of an existing table is used again by "replace"; it carried the old habit as this system's own line."""
+    from pipeline_agent.setup import build as B
+    old = ("Build the table `moves`.\n\nKeep it short.\nIf the same record can arrive twice, remove only rows that are identical in "
+           "every column the source delivers (`select distinct` of those columns). Rows that differ are kept.\n\nWe move boxes.")
+    new = B.as_asked(old)
+    assert "select distinct" not in new and B.KEEP_REPEATS in new
+    assert new.replace(B.KEEP_REPEATS, "") == old.replace(old.split("\n")[3], "")
+    assert B.as_asked("Remove the repeats, please.") == "Remove the repeats, please."       # a person's own words stay
