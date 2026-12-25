@@ -142,6 +142,28 @@ def _limit(base: float, cfg: dict) -> float:
     return base * (1 + cfg["rate_margin"]) + cfg["rate_slack"]
 
 
+def _accepted_values(ctx: Context, spec, check_id: str, col: str, tokens) -> list:
+    """The column's values, per delivery of this check that somebody said is normal (normal.py)."""
+    from ..readers import cached_profile
+    from ..recent import accepted
+    from ..schedule import due_dates, expected_files
+    files, out = accepted(ctx, spec, check_id), []
+    if not files or not spec.dated:
+        return out
+    for day in due_dates(spec, ctx.data_root, ctx.cache):
+        for slot in expected_files(spec, day, ctx.data_root, cache=ctx.cache):
+            if slot.rel.split("#", 1)[0] in files:
+                vals = text_values(cached_profile(slot, spec, tokens, ctx.cache).records or [], col, tokens)
+                if vals:
+                    out.append(vals)
+    return out
+
+
+def _said_normal(ctx: Context, spec, check_id: str, col: str, tokens) -> float:
+    """The largest share of padded values in a delivery somebody said is normal (normal.py)."""
+    return max((sum(map(is_padded, vals)) / len(vals) for vals in _accepted_values(ctx, spec, check_id, col, tokens)), default=0.0)
+
+
 def value_findings(ctx: Context, spec, col: str, known: Known, profiles: list, basis: str,
                    drift_base: float | None = None) -> list:
     """Format-drift and near-miss findings of one column against its known values. ``basis``: what
@@ -200,7 +222,7 @@ def check_hygiene(spec, profiles: list, ctx: Context) -> list:
         if entry is None:
             ctx.stats.evaluate("warming_up:hygiene.padding")
             continue
-        limit = _limit(float(entry.get("padded_rate") or 0.0), cfg)
+        limit = _limit(max(float(entry.get("padded_rate") or 0.0), _said_normal(ctx, spec, f"hygiene.padding:{col}", col, tokens)), cfg)
         per_file = {}
         for p in profiles:
             if not p.readable or not p.records:
@@ -219,7 +241,8 @@ def check_hygiene(spec, profiles: list, ctx: Context) -> list:
                             {"padded_share_at_most": round(limit, 6), "learned_share": entry.get("padded_rate", 0.0)},
                             per_file, rule={"rule": "padded", "column": col}))
         if entry.get("known") and col not in spec.closed_sets:
-            out += value_findings(ctx, spec, col, Known(entry["known"]), profiles,
+            more = {v.strip() for vals in _accepted_values(ctx, spec, f"hygiene.format_drift:{col}", col, tokens) for v in vals}
+            out += value_findings(ctx, spec, col, Known([*entry["known"], *sorted(more - set(entry["known"]))]), profiles,
                                   "the values this column held in the history",
                                   drift_base=float(entry.get("drift_rate") or 0.0))
     return out

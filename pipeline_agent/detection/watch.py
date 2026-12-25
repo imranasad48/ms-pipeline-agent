@@ -35,6 +35,7 @@ from .checks.freshness import check_silence
 from .checks.hygiene import merge
 from .checks.referential import check_referential
 from .engine import check_source, profile_source
+from .readers import CONTENT_FORMATS
 from .manifest import sources_by_id
 from .schedule import due_date, expected_files
 
@@ -103,7 +104,7 @@ def config_hash(cfg: dict, spec) -> str:
     """Everything but the data that a source's results depend on."""
     from .config import source_config
     own = source_config(cfg, spec.source_id)
-    plain = {k: v for k, v in own.items() if k not in ("learned", "per_source", "_per_source_cache", "run_health")}
+    plain = {k: v for k, v in own.items() if k not in ("learned", "per_source", "_per_source_cache", "run_health", "accepted")}
     learned = ((cfg.get("learned") or {}).get(spec.source_id) or {}).get("values") or {}
     return _sha([spec.fingerprint, plain, learned])
 
@@ -187,6 +188,11 @@ def build_units(manifests, ctx: Context, files: dict, listing: dict, as_of: dt.d
         deps["parents"] = {sid: prefix[sid].upto(ref_day if specs[sid].dated else None)
                            for sid in sorted(parents_of.get(spec.source_id, ()))}
         parts["deps"] = _sha(deps)
+        if spec.dated and day is not None and spec.format in CONTENT_FORMATS:
+            # its limits come from the deliveries before it and from what was said to be normal among them
+            said = {c: sorted(f for f, per in fs.items() if per <= period) for c, fs in
+                    ((ctx.config.get("accepted") or {}).get(spec.source_id) or {}).items()}
+            parts["limits"] = _sha([prefix[spec.source_id].upto(day - _DAY), {c: f for c, f in said.items() if f}])
         units[(spec.source_id, period)] = {
             "spec": spec, "day": day, "slots": slots, "parts": parts, "evidence": ev,
             "signature": _sha(parts), "extra": extra}
@@ -332,7 +338,7 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
 def context_for(ws, cfg=None) -> Context:
     from . import config as C
     cfg = cfg or C.load_config(workspace=ws)
-    return Context(Path(ws.data_root).resolve(), ws.warehouse, cfg)
+    return Context(Path(ws.data_root).resolve(), ws.warehouse, cfg, facts_dir=Path(ws.root) / "state" / "facts")
 
 
 def run_and_report(ws, log=print, client=None, run_id: str | None = None) -> dict:

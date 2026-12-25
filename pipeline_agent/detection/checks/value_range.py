@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from .. import recent as RC
 from ..manifest import SourceSpec
 from ..readers import FileProfile
 from ..status import column_learned
@@ -23,7 +24,7 @@ from .context import Context
 NUMERIC = ("int64", "float64")
 
 
-def column_bounds(spec: SourceSpec, col: str, cfg: dict):
+def column_bounds(spec: SourceSpec, col: str, cfg: dict, ctx: Context | None = None, rel: str | None = None):
     """(lo, lo_exclusive, hi, hi_exclusive, origin, learned entry) or None if nothing bounds it."""
     r = spec.ranges.get(col)
     if not r:
@@ -34,11 +35,14 @@ def column_bounds(spec: SourceSpec, col: str, cfg: dict):
     learned = None
     if r.get("learn"):
         e, _ = column_learned(cfg, spec, "value_ranges", col)
+        m = cfg["value_range"]["margin"]
+        followed = _followed(spec, col, ctx, rel, (e or {}).get("periods", 0)) if rel else None
+        if followed is not None:
+            e = followed
         if e and e["min"] != e["max"]:
             learned = e
-            m = cfg["value_range"]["margin"]
-            lo, hi = e["min"] - m * abs(e["min"]), e["max"] + m * abs(e["max"])
-            origin.append("learned")
+            lo, hi = e.get("lo", e["min"] - m * abs(e["min"])), e.get("hi", e["max"] + m * abs(e["max"]))
+            origin.append("the deliveries before it" if followed is not None else "learned")
     for key, excl in (("min", False), ("min_exclusive", True)):
         if key in r and (lo is None or r[key] >= lo):
             lo, lo_x = r[key], excl
@@ -52,6 +56,16 @@ def column_bounds(spec: SourceSpec, col: str, cfg: dict):
     return lo, lo_x, hi, hi_x, "+".join(dict.fromkeys(origin)), learned
 
 
+def _followed(spec, col: str, ctx, rel: str, periods: int) -> dict | None:
+    """The envelope from the deliveries before this file (recent.py): {min, max, lo, hi}, or None."""
+    cid = f"value_range.out_of_bounds:{col}"
+    got = [RC.band(ctx, spec, side, cid, rel, lambda f, i=i: (f.get("ranges") or {}).get(col, (None, None))[i], periods)
+           for i, side in ((0, "low"), (1, "high"))]
+    if None in got:
+        return None
+    return {"min": got[0].base_lo, "max": got[1].base_hi, "lo": got[0].lo, "hi": got[1].hi}
+
+
 def _outside(v: float, lo, lo_x, hi, hi_x) -> bool:
     return ((lo is not None and (v < lo or (lo_x and v == lo)))
             or (hi is not None and (v > hi or (hi_x and v == hi))))
@@ -60,12 +74,13 @@ def _outside(v: float, lo, lo_x, hi, hi_x) -> bool:
 def check_value_range(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) -> list:
     cfg = ctx.cfg(spec)
     max_rate = cfg["value_range"]["max_violation_rate"]
-    bounds = {}
+    bounds, per = {}, {}
     for c in spec.ranges:
-        b = column_bounds(spec, c, cfg)
-        if b:
-            bounds[c] = b
-        else:
+        for p in profiles:
+            if p.readable and p.records and (b := column_bounds(spec, c, cfg, ctx, p.rel)):
+                per[c, p.rel] = b
+                bounds.setdefault(c, b)
+        if c not in bounds:
             e, _ = column_learned(cfg, spec, "value_ranges", c)
             ctx.stats.evaluate("value_range.constant_column" if e and e["min"] == e["max"]
                                else "warming_up:value_range")
@@ -73,9 +88,10 @@ def check_value_range(spec: SourceSpec, profiles: list[FileProfile], ctx: Contex
     for p in profiles:
         if not p.readable or not p.records:
             continue
-        for col, (lo, lo_x, hi, hi_x, _, learned) in bounds.items():
-            if col not in p.columns:
+        for col in bounds:
+            if col not in p.columns or (col, p.rel) not in per:
                 continue
+            lo, lo_x, hi, hi_x, _, learned = per[col, p.rel]
             ctx.stats.evaluate("value_range.column")
             n = bad = 0
             examples = []
@@ -97,6 +113,7 @@ def check_value_range(spec: SourceSpec, profiles: list[FileProfile], ctx: Contex
                     elif v < learned["min"] and learned["min"] > lo:
                         worst = max(worst, (learned["min"] - v) / (learned["min"] - lo))
             if n and bad / n > max_rate:
+                bounds[col] = per[col, p.rel]            # the limits the finding is reported against
                 hits[col][p.rel] = {"out_of_bounds": bad, "of": n, "examples": examples}
             elif learned:
                 ctx.stats.utilisation("value_range(margin used)", worst, 1.0)

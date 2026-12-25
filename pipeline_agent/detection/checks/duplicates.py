@@ -17,6 +17,27 @@ from .common import emit
 from .context import Context
 
 
+def repeated_rows(records: list) -> int:
+    """How many rows are a further copy of a row before them, equal in every column."""
+    seen: set = set()
+    n = 0
+    for rec in records:
+        ident = json.dumps(rec, sort_keys=True, default=str)
+        n += ident in seen
+        seen.add(ident)
+    return n
+
+
+def _usual_share(spec, ctx, rel: str) -> float:
+    """The share of repeated rows that is usual, for a source whose rows nothing identifies: there two equal
+    rows can be two things that happened. 0 without a history to say so."""
+    from .. import recent as RC
+    b = RC.bands(ctx, spec, "repeats", "duplicates.row", lambda f: f.get("repeats"),
+                 RC.min_need(ctx, spec, "repeats")).get(rel)
+    share = max(b.hi if b is not None else 0.0, RC.widened(ctx, spec, "duplicates.row", "repeats", lambda f: f.get("repeats")))
+    return share * (1 + ctx.cfg(spec)["hygiene"]["rate_margin"])
+
+
 def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) -> list:
     cfg = ctx.cfg(spec)["duplicates"]
     tolerance = cfg["max_duplicate_keys"]
@@ -53,13 +74,19 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
                     seen[ident] = (p.rel, rec)
         n = len(dup_values) if key != ("*",) else sum(dup_values.values())
         ctx.stats.utilisation("duplicates.key", n, tolerance + 1)
-        if n > tolerance:
+        usual = {}
+        if key == ("*",) and n > tolerance:
+            rows = {p.rel: p.row_count for p in readable}
+            usual = {r: _usual_share(spec, ctx, r) for r in files}
+            files = {r: c for r, c in files.items() if rows.get(r) and c / rows[r] > usual[r]}
+        if n > tolerance and files:
             cid = "duplicates.row" if key == ("*",) else f"duplicates.key:{'+'.join(key)}"
             examples = [str(k)[:60] for k in list(dup_values)[:3]]
             findings.append(emit(
                 ctx, spec, "duplicates", cid, "duplicates.key",
                 key != ("*",) and any(c in spec.key_columns for c in key),
-                {"max_duplicate_keys": tolerance},
+                {"max_duplicate_keys": tolerance,
+                 **({"usual_share_of_repeated_rows": round(max(usual.values()), 4)} if any(usual.values()) else {})},
                 {r: {"duplicate_keys": n, "extra_copies": c, "examples": examples,
                      **({"rows_that_differ": differ, "differing": pairs} if differ else {})}
                  for r, c in sorted(files.items())},

@@ -357,7 +357,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._incident_post(form)
             if self.path in ("/feed/ack", "/feed/treat"):
                 return self._feed_post(form)
-            if self.path in ("/policy/set", "/policy/unset", "/policy/rows", "/policy/save"):
+            if self.path in ("/policy/set", "/policy/unset", "/policy/rows", "/policy/save", "/policy/normal-undo"):
                 return self._policy_post(form)
             if self.path in ("/business/rule", "/business/remove", "/business/close"):
                 return self._business_post(form)
@@ -829,6 +829,11 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         return self._redirect("Nothing to save: no rule was changed.", to=back)
                     return self._redirect(f"Saved {len(done)} change{'s' if len(done) > 1 else ''}: " + "; ".join(done)
                                           + ". The change is logged with your name.", to=back)
+                if self.path == "/policy/normal-undo":
+                    from .. import normal
+                    rec = normal.undo(_root, f("key"), decided.get("decided_by") or "unknown")
+                    return self._redirect(f"Taken back: the delivery of {rec['period']} no longer counts as normal for this "
+                                          "check. Logged with your name.", to=f("back") if f("back").startswith("/") else "/rules")
                 if self.path == "/policy/rows":
                     pol = T.set_notify_rows(_root, int(f("rows") or 0), decided)
                     said = f"You are told when one load sets aside {pol.quarantine_notify_rows:,} rows or more."

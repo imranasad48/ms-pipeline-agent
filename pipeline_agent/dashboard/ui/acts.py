@@ -28,6 +28,7 @@ def owned_of(w, iid: str) -> dict | None:
 def person_actions(w, inc: dict, back: str, need: dict | None = None) -> str:
     """The buttons, or "" when neither applies. ``need``: the entry of World.needs for it, whose own
     buttons already offer a close or a send-back (then that one is not offered twice)."""
+    from ... import normal as N
     from ...lifecycle import by_person, person_can
     iid = str(inc.get("incident_id") or "")
     owned = owned_of(w, iid)
@@ -40,7 +41,9 @@ def person_actions(w, inc: dict, back: str, need: dict | None = None) -> str:
         mine = by_person(inc) or owned is not None
         out.append(K.ask("Close with a note",
                          "Nothing in your data or your pipelines is changed. It is closed with your name and your note"
-                         + ("." if mine else ", and the same finding is not raised again for the same data."),
+                         + ("." if mine else ", and the same finding is not raised again for the same data."
+                            + (" From now on this much counts as normal for this check; the Rules page lists it and can "
+                               "take it back." if N.moves(inc.get("check_id") or "") else "")),
                          "/incident-action", {"incident_id": iid, "action": "close"}, back,
                          "Close it", note="Why it can be closed (kept in the decision record)",
                          note_required=not mine))

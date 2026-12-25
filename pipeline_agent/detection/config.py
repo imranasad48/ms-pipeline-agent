@@ -27,7 +27,7 @@ from .. import workspace as W
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULTS_FILE = PACKAGE_DIR / "config.yaml"
-NOT_PER_SOURCE = ("learning", "severity", "run_health", "referential")
+NOT_PER_SOURCE = ("limits", "learning", "severity", "run_health", "referential")
 
 
 class ThresholdsError(ValueError):
@@ -118,6 +118,9 @@ def load_config(path: Path | None = None, learned: Path | None = None,
         cfg.setdefault("run_health", {})["airflow_snapshot"] = str(ws.airflow_snapshot)
     lpath = learned or (ws.learned if ws is not None else None)
     cfg["learned"] = load_learned(lpath)
+    if ws is not None:
+        from .. import normal
+        cfg["accepted"] = normal.by_source(ws.root)      # what somebody said is normal (brief X8, D2)
     return cfg
 
 
@@ -127,9 +130,9 @@ def source_config(cfg: dict, source_id: str) -> dict:
     if source_id not in cache:
         over = (cfg.get("per_source") or {}).get(source_id)
         if over:
-            shared = ("_per_source_cache", "learned", "per_source")
+            shared = ("_per_source_cache", "learned", "per_source", "accepted")
             merged = merge({k: v for k, v in cfg.items() if k not in shared}, over)
-            merged.update({k: cfg[k] for k in ("learned", "per_source") if k in cfg})
+            merged.update({k: cfg[k] for k in ("learned", "per_source", "accepted") if k in cfg})
             cache[source_id] = merged
         else:
             cache[source_id] = cfg

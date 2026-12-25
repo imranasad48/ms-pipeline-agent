@@ -79,6 +79,16 @@ learning:
   vocabulary_min_coverage: 0.95  #   and they make up >= 95% of what the column held
   always_on_share: 0.9           # entity reports the whole period on >= 90% of periods -> always on
 
+# Limits that follow the data (detection/limits.py): row counts, value ranges, shares of empty values and
+# of repeated rows are judged against the accepted deliveries before each one, not against one learning.
+limits:
+  window: {hourly: 672, daily: 90, weekly: 52, other: 60}   # the newest deliveries the extremes come from
+  level_window: 8                # the newest deliveries that say what is usual now (an hourly source: days)
+  floor_share: 0.6               # fewer rows than this share of the usual level is always a finding ...
+  rhythm_min: 2                  #   unless at least this many deliveries at the same place in the week,
+  rhythm_days: 800               #   month or year (looking back this far) were as low
+  share_min_scale: 0.01          # shares (0..1): the smallest spread the contamination fence assumes
+
 severity:
   schema.missing_column: {key: critical, other: warn}
   schema.renamed:        {key: critical, other: warn}

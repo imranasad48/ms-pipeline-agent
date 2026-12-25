@@ -336,6 +336,8 @@ class Lifecycle:
         self.holds_path = Path(holds_path) if holds_path else H.path(Path(store.path).parent)
         self.policy = policy or Policy()
         self.settings = healing_settings          # healing.settings.Settings: to supersede proposals
+        # what is said to be normal (normal.py) lies beside the policy, in the workspace the contracts are in
+        self.root = self.contracts_dir.parent
         self.log = log
 
     # ================================================================== detection
@@ -357,7 +359,12 @@ class Lifecycle:
             raised_by_unit: dict = {}
             for u in result.get("units") or []:
                 src, period = u["source_id"], u["period"]
-                backlog = u.get("cause") != "verify" and (src not in seen or u.get("cause") == "config")
+                cause = u.get("cause", "data")
+                if src not in seen:
+                    self.store.set_meta(f"first_history:{src}", max([period, self.store.meta(f"first_history:{src}") or ""]))
+                elif cause != "verify" and self._old_and_unchanged(src, period, u.get("parts") or {}):
+                    cause = "config"            # nothing was delivered: another table, a parent or a limit is new (D5)
+                backlog = cause != "verify" and (src not in seen or cause == "config")
                 findings = []
                 for f in u.get("findings") or []:
                     ev = {r: (u.get("evidence") or {}).get(r) for r in f.get("files") or []}
@@ -369,7 +376,7 @@ class Lifecycle:
                     if tell:
                         self._keep_once(f, src, period, tell, kept, ignored)
                 for pid in pids:
-                    r, gone = self._reconcile(pid, src, period, kept[pid], backlog, u.get("cause", "data"),
+                    r, gone = self._reconcile(pid, src, period, kept[pid], backlog, cause,
                                               verifying or set())
                     raised_by_unit.setdefault((src, period), []).extend(r)
                     out.resolved += gone
@@ -397,6 +404,18 @@ class Lifecycle:
             self._after_resolved(out.resolved)
         self.publish_holds()
         return out
+
+    def _old_and_unchanged(self, src: str, period: str, parts: dict) -> bool:
+        """A period of the source's first delivery whose own files are as they were when it was first looked
+        at. What is found there later is history as well, whichever table asks: recorded, never healed."""
+        last = self.store.meta(f"first_history:{src}")
+        if not last or period > last:
+            return False
+        rows = self.store.query("SELECT parts_json FROM units WHERE source_id=? AND period=?", (src, period))
+        if not rows:
+            return True
+        old = json.loads(rows[0]["parts_json"] or "{}")
+        return old.get("files") == parts.get("files") and old.get("arrival", parts.get("arrival")) == parts.get("arrival")
 
     def _keep_once(self, f: dict, src: str, period: str, tell: list, kept: dict, ignored: dict) -> None:
         """One file with one problem is ONE finding, whatever number of tables read the source (brief X8, D3). It
@@ -954,6 +973,19 @@ class Lifecycle:
         self.store.transition(inc["incident_id"], S.RESOLVED, f"no change needed ({how})", severity="info",
                               resolution=S.NO_CHANGE, accepted_fingerprint=inc["fingerprint"], needs_human=0,
                               proposal_id=proposal_id)
+        self._normal(inc, "the system", "the agent found nothing to change" if proposal_id else
+                     "compared without an agent: the table is the same with and without it")
+
+    def _normal(self, inc: dict, by: str, how: str) -> None:
+        """The delivery of a closed finding is normal for its check from now on (brief X8, D2): written where
+        the Rules page and the decision record show it, and where it can be taken back."""
+        from . import normal
+        try:
+            if normal.accept(self.root, inc, by, how) is not None:
+                self.log(f"incident {inc['incident_id']}: {inc['check_id']} of {inc['source_id']} {inc['period']} counts as "
+                         f"normal from now on (Rules page, to undo)")
+        except OSError as ex:
+            self.log(f"incident {inc['incident_id']}: not written to the list of what is normal: {ex}")
 
     def manual_result(self, incident_ids: list, proposal_id: str | None, verdict: str) -> None:
         """A heal a person ran by hand (`pa heal heal`): the same transitions, no queue, no alert."""
@@ -1133,6 +1165,7 @@ class Lifecycle:
         with self.store.tx():
             self.store.transition(incident_id, S.RESOLVED, self._said("closed with a note by", decided, text),
                                   resolution=S.BY_PERSON, needs_human=0, accepted_fingerprint=inc["fingerprint"])
+        self._normal(inc, (decided or {}).get("decided_by") or "unknown", "closed with a note: " + text)
         return self.store.incident(incident_id)
 
     # ---- a new column: a person decides (healing/column.py)
@@ -1218,6 +1251,7 @@ class Lifecycle:
                                   (self._said("the values are real: released into the table by", decided, note)
                                    + (f" ({detail})" if detail else ""))[:500],
                                   resolution=S.RELEASED, accepted_fingerprint=inc["fingerprint"], needs_human=0)
+        self._normal(inc, (decided or {}).get("decided_by") or "unknown", "the values are real: released into the table")
         return self.store.incident(incident_id)
 
     # ================================================================== nothing is quiet

@@ -58,6 +58,12 @@ def record(w: M.World) -> list:
     for h in T.history(w.root):
         out.append({"at": h.get("at"), "what": "Rule changed: " + W.scrub(str(h.get("change") or "")),
                     "decision": "Changed", "who": str(h.get("by") or "")})
+    from ... import normal as N
+    for h in N.history(w.root):
+        out.append({"at": h.get("at"), "decision": "Accepted" if h.get("op") == "accept" else "Taken back",
+                    "what": f'Counts as normal{"" if h.get("op") == "accept" else " no longer"}: {P.name(h["check_id"]).lower()}, '
+                            f'{w.source_name(h["source"])}, {h["period"]}' + (f'. {W.scrub(str(h.get("how") or ""))[:200]}' if h.get("how") else ""),
+                    "who": str(h.get("by") or ""), "href": f'/evidence/{h["incident"]}' if h.get("incident") else ""})
     try:
         from ... import notify_settings as NS
         for h in NS.history(w.root):
@@ -169,6 +175,25 @@ def savebar(back: str) -> str:
             '<noscript><button class="btn primary sm" type="submit" form="policyform">Save changes</button></noscript>')
 
 
+def normal_part(w: M.World, back: str) -> str:
+    """What was said to be normal (normal.py), newest first, each with the way to take it back."""
+    from ... import normal as N
+    rows = []
+    for k, r in reversed(list(N.active(w.root).items())):
+        col = r["check_id"].partition(":")[2]
+        rows.append([f'{P.name(r["check_id"])}' + (f", column {col}" if col else "") + f', in {w.source_name(r["source"])}',
+                     r["period"], f'{r.get("by") or "unknown"} · {W.scrub(str(r.get("how") or ""))[:160]}',
+                     K.when(r.get("at"), w.now) or "", K.Raw(K.post_button("/policy/normal-undo", "Take it back", {"key": k}, back, sm=True))])
+    n = len(rows)
+    return K.section("What counts as normal by now",
+                     '<div class="bd vstack"><p class="muted">Limits follow the deliveries that were accepted. When a finding is '
+                     "closed because nothing was wrong, that delivery counts as normal for its check. Take one back and the "
+                     "limit is as if it had not been accepted.</p>"
+                     + (f'<details{" open" if n <= 20 else ""}><summary class="faint">{n:,} in the list</summary>' if n else "")
+                     + K.table(["What was seen", "Delivery", "Accepted by", "When", ""], rows, "Nothing was accepted so far.")
+                     + ("</details>" if n else "") + "</div>", hid="normal")
+
+
 def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str:
     back = "/governance"
     g = rules(w)
@@ -223,6 +248,7 @@ def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str
             f'<div class="bd prose">{means}<p class="faint">A load that fails, or a table that is missing, is not in this '
             'list: you are always told about those at once.</p></div></details>'
             f'{filt}</div>{lst}'
+            + normal_part(w, back)
             + K.section("Exceptions and rows set aside", f'<div class="bd vstack">{exceptions}{rows_form}</div>', hid="set-aside")
             + (f'<div class="bd faint" style="font-size:12.5px">The policy file and every version: <a href="/rules?tab=policy">'
                "Rules, for engineers</a>.</div>" if eng and not on_rules else ""))

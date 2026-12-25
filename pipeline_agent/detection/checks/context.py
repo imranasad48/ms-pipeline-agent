@@ -24,6 +24,8 @@ class Context:
     # not profiled; freshness reports the ones whose tolerance has passed as incomplete.
     arriving: dict = field(default_factory=dict)
 
+    facts_dir: Path | None = None               # where the numbers read from each file are kept (recent.py)
+
     def cfg(self, spec) -> dict:
         """The config for one source: package defaults + workspace thresholds (global and this
         source's own) + learned values under 'learned'."""

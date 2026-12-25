@@ -332,7 +332,7 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
     p.columns, p.records, p.row_count = cols, recs, len(recs)
     p.content_hash = hashlib.sha1(
         json.dumps(recs, sort_keys=True, default=str).encode()).hexdigest() if recs else ""
-    strict = spec.format in NATIVE_FORMATS
+    strict, cells = spec.format in NATIVE_FORMATS, spec.format == "xlsx"
     for col in cols:
         vals = [r.get(col) for r in recs]
         p.null_counts[col] = sum(_is_null(v, tokens) for v in vals)
@@ -345,6 +345,8 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
             if _is_null(v, tokens):
                 continue
             non_null += 1
+            if cells and dtype == "string" and isinstance(v, (int, float)) and not isinstance(v, bool):
+                v = str(int(v)) if float(v).is_integer() else repr(v)     # a number typed into a text column's cell
             ok = value_conforms(v, dtype, strict) and (rx is None or not isinstance(v, str)
                                                or rx.match(v.strip()) is not None)
             if not ok:
