@@ -465,6 +465,9 @@ def _pipeline_job(ws, a) -> int:
     from .internal_api import ApiError, Client
     from .service import service_state
     pid = a.id or (a.ids[0] if a.ids else "")
+    if not a.id and len(a.ids or []) > 1:
+        print(f"one pipeline at a time: `pa pipelines {a.action} {pid}` (also named: {', '.join(a.ids[1:])}). Nothing was done.")
+        return 2
     if a.action == "remove" and not a.yes:
         print(f"`pa pipelines remove {pid}` pauses and deletes its DAG in Airflow, moves "
               f"pipelines/{pid}/, pipelines/{pid}_dag.py and contracts/{pid}.yaml out of the workspace "

@@ -105,6 +105,12 @@ def column_word(inc: dict, col: str, names=None) -> str:
     return names.column("source", sid, col) or names.column_anywhere(col, sources=[sid] if sid in names.sources else ()) or col
 
 
+PAIRED_BY = {"name": " The two names are the same but for capitals and separators.",
+             "content": " The two were matched by the values they hold.",
+             "likeness": " The two were matched because their names are alike.",
+             "position": " The two were matched only by their place in the file: check that it is the same column."}
+
+
 def column_label(inc: dict, col: str, names=None) -> str:
     """ONE rule for naming a column (brief X4, 4.4), used on Home, the evidence and review pages, in
     emails and by the assistant: the friendly name once, with the real name beside it ("“Vehicle”
@@ -146,6 +152,9 @@ def seen(inc: dict, names=None) -> str:
         col = f"{column_word(inc, child, names)}, looked up in {names.name('source', src) or src.replace('_', ' ')}"
     else:
         col = column_label(inc, col, names) if col and "->" not in col else col   # "a->b.c" points to, not a rename
+    if k == "schema.renamed":                                # how the two names were brought together (brief X8, C3)
+        how = {(x or {}).get("paired_by") for x in (obs.get("per_file") or {}).values() if isinstance(x, dict)} - {None}
+        text += "".join(PAIRED_BY.get(h, "") for h in sorted(how))
     if k == "freshness.truncated_file":                      # two situations, each told as it is (X6, fault 17)
         said_ = " ".join(str((x or {}).get("detail") or "") for x in (obs.get("per_file") or {}).values() if isinstance(x, dict))
         n = re.search(r"declared record count (\d+) != (\d+) records", said_)

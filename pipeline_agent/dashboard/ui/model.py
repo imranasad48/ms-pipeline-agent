@@ -547,7 +547,7 @@ class World:
                      "set_aside": f"Rows were set aside in {self.where(inc)}",
                      "table": f"{self.where(inc)} was changed outside a load",
                      "reported": f"A problem was reported in {self.where(inc)}"}.get(kind, f"{P.name(inc['check_id'])}: {self.where(inc)}")
-            text = {"column": f"It is called {col}. {self._while_undecided(inc)}",
+            text = {"column": f"It is called {col}. {self._ignoring(inc)}{self._while_undecided(inc)}",
                     "set_aside": self.said(inc) + " The good rows loaded; these are kept until you say whether they are bad or real.",
                     }.get(kind, self.said(inc))
             if hold is not None:
@@ -564,6 +564,21 @@ class World:
                         "choices": choices, "hold": hold[1] if hold else None})
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
         return out
+
+    def _ignoring(self, inc: dict) -> str:
+        """Which other tables of the source leave this column out already: loading it for one table changes
+        nothing for them (brief X8, C5)."""
+        from ...lifecycle import optional_columns
+        col = P.column_of(inc.get("check_id") or "")
+        try:
+            ign = optional_columns(self.paths.manifests, "ignored_columns")
+        except (OSError, ValueError):
+            return ""
+        them = [self.table_name(self.pipeline_table(p)) for p, by in sorted(ign.items()) if col in (by.get(inc.get("source_id")) or [])]
+        if not them:
+            return ""
+        return (f"{" and ".join(them)} {'leaves' if len(them) == 1 else 'leave'} this column out, as you decided; "
+                "loading it here does not change that. ")
 
     def _while_undecided(self, inc: dict) -> str:
         """What happens to the tables that read this source until a person decides, from their last loads: never

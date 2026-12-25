@@ -109,11 +109,25 @@ def ignore(settings: Settings, lifecycle, incident_id: str, decided: dict) -> di
     doc = {"incident_id": incident_id, "pipeline_id": pid, "source_id": sid, "column": col, **decided,
            "ok": rep.ok, "errors": rep.errors[:10]}
     (rec / "decision.json").write_text(json.dumps(doc, indent=1, default=str))
+    others = lifecycle.readers(inc)[1:] if rep.ok else []      # one finding, one answer: for every table that reads it
+    if others:
+        from ..contracts.schema import validate_contract
+        for other in others:
+            p = live.parent / f"{other}.yaml"
+            new = with_ignored(p.read_text(), sid, col, line)
+            (st / "contracts" / f"{other}.yaml").write_text(new)
+            bad = validate_contract(SH.load(st / "contracts" / f"{other}.yaml"))
+            if bad:
+                rep.errors += [f"contracts/{other}.yaml: {b}" for b in bad[:3]]
+        doc.update(ok=rep.ok, errors=rep.errors[:10], also=others)
+        (rec / "decision.json").write_text(json.dumps(doc, indent=1, default=str))
     if not rep.ok:
         lifecycle.store.note(incident_id, f"ignoring the column was refused ({who}): the pipeline with the changed "
                              "contract does not pass: " + "; ".join(rep.errors[:2])[:300])
         raise SystemExit("the column could not be recorded as ignored: the pipeline with the changed contract does "
                          "not pass on the data, so nothing was changed:\n  " + "\n  ".join(rep.errors[:6]))
     G.install(rec, ws_root, pid)
+    for other in others:                              # one line of the contract: nothing of the table changes
+        G._atomic_copy(st / "contracts" / f"{other}.yaml", live.parent / f"{other}.yaml")
     lifecycle.column_ignored(incident_id, decided, f"recorded in the contract; record {rec.name}")
     return {**doc, "record": str(rec)}
