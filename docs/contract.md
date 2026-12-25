@@ -320,6 +320,10 @@ each at most once. Each cadence needs a particular set of tokens:
 | irregular | `{YYYY} {MM} {DD}`, optionally `{HH}` |
 | static | none |
 
+Names with the year last (`{DD}-{MM}-{YYYY}`, `{MM}.{DD}.{YYYY}`) are proposed by the first screen only
+when the names together make the order certain (a number above 12 in one of the two places, never in
+both); otherwise the files are refused with that reason.
+
 Examples: `rentals_{YYYY}{MM}{DD}.csv` (YYYYMMDD), `events_{YYYY}-{MM}-{DD}T{HH}.json`,
 `summary_{GGGG}-W{WW}.xlsx`, `report_{GGGG}W{WW}.csv`.
 

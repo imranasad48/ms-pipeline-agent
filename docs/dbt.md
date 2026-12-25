@@ -169,6 +169,15 @@ quarter of an hour, so the card shows what the whole project was billed, whoever
 `manifest.json`) in `_pa_dbt_lineage`; the pipeline's page lists its raw, cleaned and ready tables
 with their rows at the last load, and what each is built from.
 
+### Before the build, where the warehouse builds
+
+An agent tries its SQL on this computer's own engine. A warehouse that builds the tables itself may
+refuse what the other took, so the platform first asks it to check every model and every check
+without running them (`pipeline_agent/dbt/dryrun.py`): each query stands alone, with empty stand-ins
+for the cleaned tables, so no table has to be there, nothing is read and nothing is billed. What it
+refuses is the job's error, and nothing is built. In the setup conversation a table that fails is
+tried once more by itself, told what stopped the first try; the page then gives the recorded reason.
+
 ## Checks: where each kind lives now
 
 Every check a Python pipeline ran still runs, as a dbt test on the layer it belongs to; its result
