@@ -831,7 +831,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                           + ". The change is logged with your name.", to=back)
                 if self.path == "/policy/normal-undo":
                     from .. import normal
-                    rec = normal.undo(_root, f("key"), decided.get("decided_by") or "unknown")
+                    who = decided.get("decided_by") or "unknown"
+                    rec = service.life.not_normal(f("key"), who) if service is not None else normal.undo(_root, f("key"), who)
                     return self._redirect(f"Taken back: the delivery of {rec['period']} no longer counts as normal for this "
                                           "check. Logged with your name.", to=f("back") if f("back").startswith("/") else "/rules")
                 if self.path == "/policy/rows":

@@ -989,6 +989,18 @@ class Lifecycle:
         except OSError as ex:
             self.log(f"incident {inc['incident_id']}: not written to the list of what is normal: {ex}")
 
+    def not_normal(self, key: str, by: str) -> dict:
+        """A person takes one back: the limit is as before, and the finding it closed may be raised again by
+        the next check of the file (its evidence is no longer accepted)."""
+        from . import normal
+        rec = normal.active(self.root).get(key) or {}
+        out = normal.undo(self.root, key, by)
+        inc = self.store.incident(rec["incident"]) if rec.get("incident") else None
+        if inc and inc["status"] == S.RESOLVED:
+            self.store.update_incident(inc["incident_id"], accepted_fingerprint=None)
+            self.store.note(inc["incident_id"], f"{by} took back that this is normal: the next check may raise it again")
+        return out
+
     def manual_result(self, incident_ids: list, proposal_id: str | None, verdict: str) -> None:
         """A heal a person ran by hand (`pa heal heal`): the same transitions, no queue, no alert."""
         to, human = {READY_VERDICT: (S.PROPOSAL_READY, 0), ESCALATED_VERDICT: (S.ESCALATED, 1)}.get(
