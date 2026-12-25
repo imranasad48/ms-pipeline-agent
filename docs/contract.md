@@ -367,6 +367,25 @@ A check that needs a learned value stays **warming up** until the value was lear
 `learning.min_periods` periods. `pa detect status` and the pipeline page show, for each source and
 check family, whether the family is active, warming up or not applicable, and why.
 
+### Limits follow the deliveries
+
+The learned values are the start. Once as many deliveries lie before a file as the values were
+learned from, its limits for row counts, value ranges, empty values and (where nothing identifies a
+row) repeated rows come from the accepted deliveries before it (`pipeline_agent/detection/limits.py`,
+settings under `limits:` in `detection/config.yaml`; no LLM):
+
+* the extremes of the newest window (90 days, 52 weeks, 672 hours), after deliveries far outside the
+  rest are left out, widened by the check's margin and by the growth seen lately. One tiny or huge
+  delivery sets no limit;
+* a lower limit always exists: fewer rows than 60 % of the usual level is a finding, unless dips
+  like it are ordinary, or come at the same place in the week, month or year;
+* a delivery that was flagged does not teach the limits, unless somebody says it is normal: closing
+  its finding because nothing was wrong writes a line in `policy/normal.jsonl`. The Rules page lists
+  them ("What counts as normal by now") and takes each back.
+
+A file is judged only against what came before it. What was there when the source was first looked at
+is history: its findings are on record and cost no healing run, for any table built later.
+
 ## A dbt pipeline
 
 A contract with `kind: dbt` describes a pipeline whose tables are built by dbt
