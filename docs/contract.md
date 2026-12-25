@@ -225,9 +225,18 @@ sources:
   if the existing declaration was inside another pipeline's contract, the install moves it to the
   shared file and that contract keeps a reference (what it resolves to is unchanged).
 * A pipeline holds only a reference, so replacing one pipeline never touches what the others
-  read: the contract set is valid before, during and after. One pipeline's generation job or
-  healing proposal cannot change a shared declaration (validation refuses it); changing one is a
-  change for every pipeline that reads the source.
+  read: the contract set is valid before, during and after. One pipeline's generation job cannot
+  change a shared declaration (validation refuses it): changing one is a change for every pipeline
+  that reads the source.
+* A finding about a file of a shared source is **one** finding, with one healing run and at most one
+  proposal, whichever pipelines read it. That proposal may change the shared declaration and the
+  models of every pipeline that reads it; it is proven for each of them (a table it does not concern
+  must be built as before) and approved once.
+* A renamed column is paired with the declared one by name first (equal but for capitals and
+  separators), then by content, then by likeness of the names, and only then by position. The
+  finding says which. A column every reader ignores may be renamed: the load goes on, and the new
+  name is recorded as ignored.
+* Removing the last pipeline that reads a shared source removes its declaration too.
 * An incremental pipeline's fingerprint covers the shared declarations it references: a change to
   one rebuilds every period of the pipelines that read it.
 
