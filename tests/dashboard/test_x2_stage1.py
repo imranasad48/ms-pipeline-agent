@@ -27,7 +27,10 @@ def _inc(**kw):
 
 # ------------------------------------------------------------------ the one rule
 def test_who_may_close_or_send_back_what():
-    assert person_can(_inc(), None) == {"close": None, "send_back": "the system did not handle it by itself"}
+    assert person_can(_inc(), None) == {"close": None, "send_back": None}   # handed to a person: answered with words (X8, C6)
+    from pipeline_agent.lifecycle import HELD_REASON
+    assert person_can(_inc(reason=HELD_REASON), None)["send_back"]          # not while its load is held for another finding
+    assert person_can(_inc(status="open", needs_human=0), None)["send_back"] == "the system did not handle it by itself"
     # a decision of its own is owed: closing never goes round it
     assert person_can(_inc(check_id="schema.new_column:helmet", check_family="schema"), None)["close"]
     assert person_can(_inc(status="contained_pending"), None)["close"]
@@ -50,7 +53,7 @@ def test_a_person_closes_a_checks_finding_with_a_note_and_it_is_recorded(system)
     assert "Close with a note" in page                                   # in the opened row
     ev = get(s, f"/evidence/{iid}")[1]
     assert "Close with a note" in ev and "What happens next" in ev and "It closes by itself when" in ev
-    assert "Send back with an instruction" not in ev                     # the system did not handle it by itself
+    assert "Send back with an instruction" in ev                         # it waits for a person, who may answer (X8, C6)
     # without a note: refused, nothing changes
     status, where, msg, err, _ = post(s, "/incident-action", incident_id=iid, action="close", back=f"/evidence/{iid}")
     assert err and s.store.incident(iid)["status"] == S.ESCALATED
