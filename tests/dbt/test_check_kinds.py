@@ -73,7 +73,8 @@ def both(tmp_path_factory):
 def test_the_fixture_covers_every_kind():
     assert {c["type"] for c in CHECKS} == KINDS
     from pipeline_agent.contracts import checktypes
-    assert KINDS == set(checktypes.CHECK_TYPES)
+    # `reconcile` compares with the cleaned table, which only a dbt pipeline has: test_x8_numbers.py makes it fail and pass
+    assert KINDS | {"reconcile"} == set(checktypes.CHECK_TYPES)
 
 
 @pytest.mark.parametrize("check", [c for c in CHECKS], ids=[c["id"] for c in CHECKS])
