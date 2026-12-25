@@ -148,7 +148,7 @@ def static_prefix(pattern: str) -> str:
 
 def list_matches(pattern: str, data_root: Path, restricted=()) -> list:
     """[(relative posix path, FilePeriod)] of every file under the data root matching the pattern,
-    sorted by path. File names matching ``restricted`` globs are skipped by name, never opened."""
+    sorted by the period they name. File names matching ``restricted`` globs are skipped by name, never opened."""
     from ..workspace import is_restricted
     root = Path(data_root)
     rx = compile_pattern(pattern)
@@ -165,6 +165,8 @@ def list_matches(pattern: str, data_root: Path, restricted=()) -> list:
             per = parse(pattern, rel, rx)
             if per is not None:
                 out.append((rel, per))
+    # in the order of what the names say: with the day or the month first, the names' own order is another
+    out.sort(key=lambda x: (x[1].iso_week or (0, 0), x[1].day or dt.date.min, -1 if x[1].hour is None else x[1].hour, x[0]))
     return out
 
 
@@ -201,6 +203,38 @@ def infer_pattern(name: str) -> tuple[str, str | None, str | None]:
             if _plausible(kind, m.groups()):
                 return name[:m.start()] + template + name[m.end():], kind, m.group(0)
     return name, None, None
+
+
+# The day or the month first: which of the two is which, no single name can say (03-04-2027).
+_YEAR_LAST = re.compile(r"(?<!\d)(\d{2})([-_. ]?)(\d{2})\2((?:19|20)\d{2})(?!\d)")
+
+
+def year_last(name: str) -> tuple | None:
+    """(start, end, first number, separator, second number, year) of a date that ends with its year, or None.
+    Asked only of a name without a date the year of which comes first."""
+    m = _YEAR_LAST.search(name)
+    if not m or not (1 <= int(m.group(1)) <= 31 and 1 <= int(m.group(3)) <= 31):
+        return None
+    return m.start(), m.end(), int(m.group(1)), m.group(2), int(m.group(3)), int(m.group(4))
+
+
+def order_of(pairs) -> tuple:
+    """("day" | "month" | None, why not) from every (first, second, year) of one source's names: certain only
+    when a number above 12 stands in one of the two places, and only in that one, and every name is a date."""
+    pairs = list(pairs)
+    a, b = any(x > 12 for x, _, _ in pairs), any(y > 12 for _, y, _ in pairs)
+    if a and b:
+        return None, "some of their names have the day first and others the month"
+    if not a and not b:
+        return None, ("their names have the year last, and none of them shows which number is the day and which the "
+                      "month (no number is above 12)")
+    first = "day" if a else "month"
+    for x, y, year in pairs:
+        try:
+            dt.date(year, *((y, x) if first == "day" else (x, y)))
+        except ValueError:
+            return None, f"one of their names is no date ({x:02d}, {y:02d}, {year})"
+    return first, ""
 
 
 GRANULARITY_CADENCE = {"hour": "hourly", "day": "daily", "week": "weekly", None: "static"}

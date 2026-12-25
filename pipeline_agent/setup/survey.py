@@ -71,6 +71,11 @@ def _shape(name: str) -> str:
 
 def _unsupported_schedule(names: list) -> str:
     """Why files whose names differ only by digits carry no period the system can read."""
+    late = [P.year_last(n) for n in names]
+    if all(late):
+        why = P.order_of((x[2], x[4], x[5]) for x in late)[1]
+        if why:
+            return why + ". Rename them with the year first (2027-03-04) and they are read"
     if all(_MONTH.search(n) for n in names) and not any(P.infer_pattern(n)[2] for n in names):
         return "their names carry a month (one file a month)"
     if all(_QUARTER.search(n) for n in names):

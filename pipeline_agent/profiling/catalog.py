@@ -96,6 +96,7 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
     root = Path(data_root)
     groups: dict[str, dict] = {}
     tables = []
+    late: dict[tuple, list] = {}
     for rel in _files(root, restricted):
         folder, name = rel.rsplit("/", 1) if "/" in rel else ("", rel)
         if Path(name).suffix.lower() in SQLITE_EXT:
@@ -113,6 +114,10 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
                 folder, pattern = head.rstrip("/"), f"*{tail}/{name}"
                 key = f"{head}{pattern}"
                 tokenised = f"{ftok[len(head):]}/{name}"
+        if not text and (y := P.year_last(name)):      # 31-12-2027 or 12-31-2027: the whole set decides, below
+            a, z, d1, sep, d2, year = y
+            late.setdefault((folder, name[:a], sep, name[z:]), []).append((rel, (d1, d2, year)))
+            continue
         g = groups.setdefault(key, {"key": key, "kind": "files", "folder": folder, "name": pattern,
                                     "path_pattern": "${DATA_ROOT}/" + (f"{folder}/{tokenised}" if folder
                                                                         else tokenised),
@@ -120,9 +125,25 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
                                     "files": [], "dates": []})
         g["files"].append(rel)
         g["dates"] += [text] if text else []
+    for (folder, head, sep, tail), found in late.items():
+        first, why = P.order_of(p for _, p in found)
+        if first is None:                             # each file by itself, with the reason (setup/survey.py says it)
+            for rel, _ in found:
+                name = rel.rsplit("/", 1)[-1]
+                groups[rel] = {"key": rel, "kind": "files", "folder": folder, "name": name, "path_pattern": "${DATA_ROOT}/" + rel,
+                               "cadence_hint": "static", "files": [rel], "dates": [], "no_date": why}
+            continue
+        tok = sep.join(("{DD}", "{MM}", "{YYYY}") if first == "day" else ("{MM}", "{DD}", "{YYYY}"))
+        pre = f"{folder}/" if folder else ""
+        groups[f"{pre}{head}*{tail}"] = {
+            "key": f"{pre}{head}*{tail}", "kind": "files", "folder": folder, "name": f"{head}*{tail}",
+            "path_pattern": "${DATA_ROOT}/" + f"{pre}{head}{tok}{tail}", "cadence_hint": "daily", "files": [r for r, _ in found],
+            "dates": [f"{y:04d}-{b:02d}-{a:02d}" if first == "day" else f"{y:04d}-{a:02d}-{b:02d}" for _, (a, b, y) in found]}
     out = []
     for g in groups.values():
         d = sorted(g.pop("dates"))
+        if g["cadence_hint"] == "daily" and _weekly(d):
+            g["cadence_hint"] = "weekly"
         g["count"] = len(g["files"])
         g["date_range"] = (d[0], d[-1]) if d else None
         out.append(g)
@@ -135,6 +156,13 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
         s["suggest"] = suggest_id(s)
     out.sort(key=lambda s: (bool(s["covered_by"]), s["key"]))
     return out
+
+
+def _weekly(dates: list) -> bool:
+    """Whether files named by a day come on one weekday only (three files at least, whole weeks apart)."""
+    import datetime as dt
+    days = sorted({dt.date(int(x[:4]), int(x[4:6]), int(x[6:8])) for d in dates if len(x := re.sub(r"\D", "", d)) == 8})
+    return len(days) > 2 and all((b - a).days % 7 == 0 for a, b in zip(days, days[1:]))
 
 
 _NESTED = re.compile(r"(?:^|(?<=/))(\d{4})/(\d{2})/(\d{2})(?:/(\d{2}))?(?=/|$)")

@@ -113,7 +113,35 @@ def _encoding(name: str | None) -> str:
     return "utf-8-sig" if enc == "utf-8" else enc
 
 
-def _read_csv(raw: bytes, spec: SourceSpec) -> tuple[list, list, str, str]:
+def _others_end_with_a_break(path: Path | None) -> bool:
+    """Whether other files beside this one, of the same kind and shape of name, do end with a line break: then
+    a last line without one was most likely cut inside its last value."""
+    if path is None:
+        return False
+    shape = re.sub(r"\d+", "#", path.name)
+    try:
+        beside = sorted(p for p in path.parent.iterdir() if p != path and re.sub(r"\d+", "#", p.name) == shape and p.is_file())
+    except OSError:
+        return False
+    seen = 0
+    for p in reversed(beside):
+        try:
+            with open(p, "rb") as fh:
+                fh.seek(0, 2)
+                if fh.tell() == 0:
+                    continue
+                fh.seek(-1, 2)
+                if fh.read(1) == b"\n":
+                    return True
+        except OSError:
+            continue
+        seen += 1
+        if seen == 5:
+            break
+    return False
+
+
+def _read_csv(raw: bytes, spec: SourceSpec, path: Path | None = None) -> tuple[list, list, str, str]:
     """Return (columns, records, status, detail) for CSV bytes, per the contract's reader options
     (delimiter, quotechar, encoding, header; without a header the columns are expected_schema's,
     in order)."""
@@ -136,8 +164,8 @@ def _read_csv(raw: bytes, spec: SourceSpec) -> tuple[list, list, str, str]:
         if ragged == [len(body) - 1] or not raw.endswith(b"\n"):
             return header, [], "truncated", "last record cut mid-row"
         return header, [], "unreadable", f"{len(ragged)} ragged rows"
-    if not raw.endswith(b"\n"):
-        return header, [], "truncated", "no trailing newline"
+    if not raw.endswith(b"\n") and _others_end_with_a_break(path):
+        return header, [], "truncated", "no line break after the last row, and the other files of this source have one"
     return header, [dict(zip(header, r)) for r in body], "ok", ""
 
 
@@ -312,7 +340,7 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
         return p                                   # existence/size/mtime only
     meta: dict = {}
     if spec.format == "csv":
-        cols, recs, p.status, p.detail = _read_csv(slot.path.read_bytes(), spec)
+        cols, recs, p.status, p.detail = _read_csv(slot.path.read_bytes(), spec, slot.path)
     elif spec.format == "json":
         cols, recs, p.status, p.detail, meta = _read_json(slot.path.read_bytes(), spec)
     elif spec.format == "jsonl":
