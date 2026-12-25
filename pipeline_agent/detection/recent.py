@@ -133,6 +133,8 @@ def bands(ctx, spec, kind: str, check_id: str, value, min_periods: int, own_marg
     k = ("recent.bands", spec.fingerprint, kind, check_id)
     if k in ctx.cache:
         return ctx.cache[k]
+    if spec.source_id not in (ctx.config.get("learned") or {}):   # no check of this kind runs before `pa learn` has
+        return ctx.cache.setdefault(k, {})                         # looked at the source once, as ever
     cfg = ctx.cfg(spec)
     span = 7 if spec.cadence == "weekly" else 1
     pts = [Point(day, float(v), rel, span, hour) for day, hour, rel, f in history(spec, ctx) if (v := value(f)) is not None]
