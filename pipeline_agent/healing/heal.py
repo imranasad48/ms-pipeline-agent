@@ -320,6 +320,21 @@ def one_stage(staging: Path, pid: str, dest: Path) -> Path:
     return Path(dest)
 
 
+def changed_shared(case: Case) -> set:
+    """The shared sources whose declaration the staged patch changes, where this case may change one. The load
+    of all the files then reads the proposed declaration; whether every other reader is proven is the verdict's
+    to say, not this load's."""
+    from ..contracts import shared as SH
+    from .case import may_change_shared
+    if not may_change_shared(case.targets or [case.incident]):
+        return set()
+    try:
+        new, old = SH.declarations(case.staging / "contracts"), SH.declarations(case.originals / "contracts")
+    except SH.SharedError:
+        return set()
+    return {sid for sid in new if sid in old and SH.comparable(new[sid]) != SH.comparable(old[sid])}
+
+
 def full_load(settings: Settings, case: Case, stop=None):
     """The proposed pipeline loaded from ALL the files into the proposal's ``preview`` scope of the
     test area and compared with the table in live (generation/validate.py). Its report."""
@@ -332,7 +347,8 @@ def full_load(settings: Settings, case: Case, stop=None):
             contracts = settings.contracts_dir or settings.live_path(case.contract_rel).parent
             return validate_staged(stage, case.pipeline_id, contracts, settings.data_root, settings.restricted_files,
                                    warehouse=settings.warehouse_db, replacing=case.pipeline_id,
-                                   python=settings.python, trial=_trial(settings, case.work, "preview"), stop=stop)
+                                   python=settings.python, trial=_trial(settings, case.work, "preview"), stop=stop,
+                                   shared_proven=changed_shared(case))
         finally:
             shutil.rmtree(stage, ignore_errors=True)
 

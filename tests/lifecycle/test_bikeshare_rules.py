@@ -345,7 +345,7 @@ def _share_rides(s):
     return SH
 
 
-def test_a_heal_works_on_a_shared_source_and_cannot_change_its_declaration(system):
+def test_a_heal_works_on_a_shared_source_and_a_wrong_change_of_its_declaration_is_refused(system):
     s = system
     SH = _share_rides(s)
     assert s.detect()["raised"] == 0                            # where it is declared changes nothing detection sees
@@ -364,8 +364,12 @@ def test_a_heal_works_on_a_shared_source_and_cannot_change_its_declaration(syste
     inc = s.inc(RENAMED)
     assert inc["status"] == "heal_failed", inc["reason"]
     [p] = list(s.svc.settings.proposals_dir.glob("p-*"))
-    assert "policy:shared_sources_unchanged" in json.loads((p / "validation.json").read_text())["regressions"]
+    # a renamed column is answered in the shared declaration (X8, C2), and only a right change passes: this one
+    # leaves the contract naming a column the declaration no longer has
+    v = json.loads((p / "validation.json").read_text())
+    assert v["verdict"] == "FAILED_VALIDATION" and "detect:contract:invalid" in v["regressions"]
     live = SH.path(s.ws.contracts).read_text()
+    assert "fare_eur: float64" in live                          # nothing of it reached the workspace
     s.agent = alias_agent                                       # the fix in the pipeline's own code is fine
     s.store.transition(inc["incident_id"], "open", "again", needs_human=0)
     s.svc.life._after_raise({("rides", DAY): [inc["incident_id"]]}, PassSummary())
@@ -376,6 +380,29 @@ def test_a_heal_works_on_a_shared_source_and_cannot_change_its_declaration(syste
     s.work()
     assert s.inc(RENAMED)["status"] == "resolved" and SH.path(s.ws.contracts).read_text() == live
     assert "{shared: rides}" in (s.ws.contracts / "trips.yaml").read_text()
+
+
+def test_a_heal_of_a_finding_about_values_cannot_change_a_shared_declaration(system):
+    s = system
+    SH = _share_rides(s)
+    s.detect()
+    live = SH.path(s.ws.contracts).read_text()
+    rows = s.world.ride_rows(TEST_DAY)
+    rows[5]["dock_from"] = "DK-999"
+    s.world.write_rides(TEST_DAY, rows)
+    s.detect()
+
+    def edits_the_shared_declaration(settings, case):
+        sh = SH.path(case.staging / "contracts")
+        sh.write_text(sh.read_text().replace("fare_eur: float64", "fare_eur: string"))
+        return alias_agent(settings, case)
+
+    s.agent = edits_the_shared_declaration
+    s.work()
+    assert s.agent_ran
+    [p] = list(s.svc.settings.proposals_dir.glob("p-*"))
+    assert "policy:shared_sources_unchanged" in json.loads((p / "validation.json").read_text())["regressions"]
+    assert SH.path(s.ws.contracts).read_text() == live
 
 
 # ------------------------------------------------------------------ a held run is not a success
