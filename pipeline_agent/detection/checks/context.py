@@ -24,6 +24,7 @@ class Context:
     # not profiled; freshness reports the ones whose tolerance has passed as incomplete.
     arriving: dict = field(default_factory=dict)
 
+    limits: dict = field(default_factory=dict)  # what the deliveries before each file say (recent.py): never pushed out
     facts_dir: Path | None = None               # where the numbers read from each file are kept (recent.py)
 
     def cfg(self, spec) -> dict:

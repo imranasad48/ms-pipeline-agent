@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 from .limits import Point, Rule, walk
-from .readers import CONTENT_FORMATS, cached_profile
+from .readers import CONTENT_FORMATS, profile_file
 from .schedule import due_dates, expected_files
 
 VERSION = 1
@@ -40,13 +40,21 @@ def _tag(spec, tokens) -> str:
     return hashlib.sha1(json.dumps([VERSION, spec.fingerprint, list(tokens)], default=str).encode()).hexdigest()[:16]
 
 
+def _read(slot, spec, tokens, cache: dict):
+    """A file of the history. The one the checks have open is not read twice, and reading a long history does not
+    push out what the checks keep (the cache holds the newest 200 files only)."""
+    st = slot.path.stat()
+    kept = cache.get((spec.fingerprint, str(slot.path), st.st_mtime_ns, st.st_size))
+    return kept if kept is not None else profile_file(slot, spec, tokens)
+
+
 def history(spec, ctx) -> list:
     """[(day, hour | None, rel, facts)] of every readable, arrived file of the source, oldest first."""
     if not spec.dated or spec.format not in CONTENT_FORMATS:
         return []
-    k = ("recent.history", spec.fingerprint)
-    if k in ctx.cache:
-        return ctx.cache[k]
+    k = ("history", spec.fingerprint)
+    if k in ctx.limits:
+        return ctx.limits[k]
     tokens = ctx.cfg(spec)["nulls"]["null_tokens"]
     store = Path(ctx.facts_dir) / f"{spec.source_id}.json" if ctx.facts_dir else None
     tag, kept = _tag(spec, tokens), {}
@@ -70,7 +78,7 @@ def history(spec, ctx) -> list:
             sig = [st.st_size, st.st_mtime_ns]
             hit = kept.get(slot.rel)
             if hit is None or hit[0] != sig:
-                p = cached_profile(slot, spec, tokens, ctx.cache)
+                p = _read(slot, spec, tokens, ctx.cache)
                 hit, fresh = [sig, _facts_of(p, spec) if p.readable else None], True
             now[slot.rel] = hit
             if hit[1] is not None:
@@ -84,7 +92,7 @@ def history(spec, ctx) -> list:
             tmp.replace(store)
         except OSError:
             pass                                     # read again next time
-    ctx.cache[k] = out
+    ctx.limits[k] = out
     return out
 
 
@@ -130,11 +138,11 @@ def first_history(ctx, spec) -> dt.date | None:
 
 def bands(ctx, spec, kind: str, check_id: str, value, min_periods: int, own_margin: float | None = None) -> dict:
     """{file: Band | None} for one number of every delivery. ``value(facts)``: the number, or None."""
-    k = ("recent.bands", spec.fingerprint, kind, check_id)
-    if k in ctx.cache:
-        return ctx.cache[k]
+    k = ("bands", spec.fingerprint, kind, check_id)
+    if k in ctx.limits:
+        return ctx.limits[k]
     if spec.source_id not in (ctx.config.get("learned") or {}):   # no check of this kind runs before `pa learn` has
-        return ctx.cache.setdefault(k, {})                         # looked at the source once, as ever
+        return ctx.limits.setdefault(k, {})                        # looked at the source once, as ever
     cfg = ctx.cfg(spec)
     span = 7 if spec.cadence == "weekly" else 1
     pts = [Point(day, float(v), rel, span, hour) for day, hour, rel, f in history(spec, ctx) if (v := value(f)) is not None]
@@ -143,8 +151,8 @@ def bands(ctx, spec, kind: str, check_id: str, value, min_periods: int, own_marg
         from dataclasses import replace
         rule = replace(rule, margin=own_margin)
     ok = {p.ref for p in pts if p.ref.split("#", 1)[0] in accepted(ctx, spec, check_id)}
-    ctx.cache[k] = walk(pts, rule, ok, min_periods, first=first_history(ctx, spec), bad=_bad(ctx, spec))
-    return ctx.cache[k]
+    ctx.limits[k] = walk(pts, rule, ok, min_periods, first=first_history(ctx, spec), bad=_bad(ctx, spec))
+    return ctx.limits[k]
 
 
 def band(ctx, spec, kind: str, check_id: str, rel: str, value, learned_periods: int, own_margin: float | None = None):
