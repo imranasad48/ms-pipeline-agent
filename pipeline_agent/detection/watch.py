@@ -190,7 +190,7 @@ def build_units(manifests, ctx: Context, files: dict, listing: dict, as_of: dt.d
         parts["deps"] = _sha(deps)
         if spec.dated and day is not None and spec.format in CONTENT_FORMATS:
             # its limits come from the deliveries before it and from what was said to be normal among them
-            said = {c: sorted(f for f, per in fs.items() if per <= period) for c, fs in
+            said = {c: sorted(f for f, (per, _) in fs.items() if per <= period) for c, fs in
                     ((ctx.config.get("accepted") or {}).get(spec.source_id) or {}).items()}
             parts["limits"] = _sha([prefix[spec.source_id].upto(day - _DAY), {c: f for c, f in said.items() if f}])
         units[(spec.source_id, period)] = {
@@ -298,6 +298,9 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
         ctx.arriving = {rel: r for rel, (_, r) in R.assess_all(specs, gate, restricted, listing).items()}
     else:
         ctx.arriving = {}
+    # an answer is about the file as it was: another file of the same name is judged afresh
+    ctx.config["accepted"] = {sid: {c: {f: v for f, v in fs.items() if v[1] is None or (files.get(f) or [0, 0, v[1]])[2] == v[1]}
+                                    for c, fs in checks.items()} for sid, checks in (ctx.config.get("accepted") or {}).items()}
     units = build_units(manifests, ctx, files, listing, as_of)
     known = (ledger or {}).get("units") or {}
     todo: dict = {}

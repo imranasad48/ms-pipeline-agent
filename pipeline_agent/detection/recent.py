@@ -100,7 +100,10 @@ def rule_for(kind: str, spec, cfg: dict) -> Rule:
                     floor_share=lim["floor_share"], fence_min_scale=lrn["fence_min_scale"], **common)
     if kind in ("low", "high"):
         return Rule(margin=cfg["value_range"]["margin"], fence_min_scale=lrn["fence_min_scale"], side=kind, **common)
-    return Rule(scale="share", margin=0.0, fence_min_scale=lim["share_min_scale"], side="high", **common)
+    if kind == "repeats":
+        return Rule(scale="share", margin=cfg["hygiene"]["rate_margin"], relative=True, fence_min_scale=lim["share_min_scale"],
+                    side="high", **common)
+    return Rule(scale="share", margin=cfg["nulls"]["abs_delta"], fence_min_scale=lim["share_min_scale"], side="high", **common)
 
 
 def accepted(ctx, spec, check_id: str) -> frozenset:
@@ -113,14 +116,6 @@ def _bad(ctx, spec) -> frozenset:
     prov = ((ctx.config.get("learned") or {}).get(spec.source_id) or {}).get("provenance") or {}
     out = set(prov.get("excluded_confirmed_incident_periods") or ())
     return frozenset(rel for day, _, rel, _ in history(spec, ctx) if period_key(spec, day) in out) if out else frozenset()
-
-
-def widened(ctx, spec, check_id: str, kind: str, value) -> float:
-    """The largest share an accepted delivery of this check had, 0 when none was accepted: for the checks whose
-    limit is a share of the rows and not a band."""
-    ok = accepted(ctx, spec, check_id)
-    xs = [v for _, _, rel, f in history(spec, ctx) if rel.split("#", 1)[0] in ok and (v := value(f)) is not None] if ok else []
-    return max(xs, default=0.0)
 
 
 def first_history(ctx, spec) -> dt.date | None:

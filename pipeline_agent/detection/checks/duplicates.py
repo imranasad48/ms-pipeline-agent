@@ -34,8 +34,7 @@ def _usual_share(spec, ctx, rel: str) -> float:
     from .. import recent as RC
     b = RC.bands(ctx, spec, "repeats", "duplicates.row", lambda f: f.get("repeats"),
                  RC.min_need(ctx, spec, "repeats")).get(rel)
-    share = max(b.hi if b is not None else 0.0, RC.widened(ctx, spec, "duplicates.row", "repeats", lambda f: f.get("repeats")))
-    return share * (1 + ctx.cfg(spec)["hygiene"]["rate_margin"])
+    return max(b.hi, 0.0) if b is not None else 0.0
 
 
 def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) -> list:

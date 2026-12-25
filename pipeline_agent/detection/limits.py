@@ -23,7 +23,7 @@ import calendar
 import datetime as dt
 import math
 import statistics
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 def slog(x: float) -> float:
@@ -82,6 +82,7 @@ class Rule:
     rhythm_min: int = 2
     rhythm_days: int = 800
     side: str = "both"          # both | high | low
+    relative: bool = False      # scale share: the margin is a share of the limit itself, not points
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,7 @@ def band_at(base: dict, at: Point, rule: Rule, places: dict) -> Band:
     lo, hi, level, basis = base["lo"], base["hi"], base["level"], list(base["basis"])
 
     def wide(v: float, up: bool) -> float:
-        m = rule.margin * abs(v) if rule.scale == "log" else rule.margin
+        m = rule.margin * abs(v) if rule.scale == "log" or rule.relative else rule.margin
         return v + max(m, 0) + rule.slack if up else v - m - rule.slack
     low, high = wide(lo, False), wide(hi, True)
     # rhythm: what the same place in the week, month or year was, seen from the level of its own time
@@ -211,15 +212,22 @@ def walk(points: list, rule: Rule, accepted=frozenset(), min_periods: int = 7, f
             if base is None or p.hour is None or base_day != p.day:
                 base, base_day = base_of(before, rule, accepted, places), p.day       # an hour's file: once a day
             b = band_at(base, p, rule, places)
+        if b is not None and p.ref in accepted and b.outside(p.value):       # said to be right: no limit speaks against it
+            b = replace(b, lo=None if b.lo is None else min(b.lo, p.value), hi=None if b.hi is None else max(b.hi, p.value),
+                        basis=b.basis + "+accepted")
         out[p.ref] = b
         if p.ref in bad and p.ref not in accepted:
             continue
-        if b is not None and b.outside(p.value) and p.ref not in accepted and (first is None or p.day > first):
-            continue
+        aside = b is not None and b.outside(p.value) and p.ref not in accepted and (first is None or p.day > first)
         if len(before) >= 3:
             if level is None or p.hour is None or len(before) % 6 == 0:
                 level = statistics.median([to(q.value) for q in before[-rule.level_window:]])
-            for ph in (EVERY, *phases(p)):
-                places.setdefault(ph, []).append((p.day, to(p.value) - level))
+            # a month's end or a time of the year that comes back is known by coming back, answered or not; a
+            # weekday or an hour is not: a fault that lasts for weeks would make itself normal
+            for ph in phases(p) if aside else (EVERY, *phases(p)):
+                if not aside or ph[0] not in ("weekday", "hour"):
+                    places.setdefault(ph, []).append((p.day, to(p.value) - level))
+        if aside:
+            continue
         before.append(p)
     return out

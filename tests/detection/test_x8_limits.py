@@ -55,7 +55,7 @@ class Src:
         return {f.check_id: f for f in check_source(self.spec, self.day(i), self.ctx())}
 
     def accept(self, i, cid):
-        self.cfg["accepted"].setdefault("sales", {}).setdefault(cid, {})[f"in/s_{self.day(i)}.csv"] = self.day(i).isoformat()
+        self.cfg["accepted"].setdefault("sales", {}).setdefault(cid, {})[f"in/s_{self.day(i)}.csv"] = [watch.period_key(self.spec, self.day(i)), None]
 
 
 ROWS = "volume.row_count"
@@ -88,12 +88,12 @@ def test_the_weeks_and_the_months_rhythm_is_no_finding_and_a_break_in_it_is(tmp_
     s = Src(tmp_path, "daily")
     def usual(i):
         d = s.day(i)
-        return 60 if d.weekday() >= 5 else 900 if (d + dt.timedelta(days=1)).day == 1 else 400
+        return 900 if (d + dt.timedelta(days=1)).day == 1 else 60 if d.weekday() >= 5 else 400
     for i in range(110):
         s.put(i, usual(i) + i % 3)
     s.learn(35)
     quiet = [i for i in range(35, 110) if ROWS in s.found(i)]
-    assert quiet == [], [(str(s.day(i)), usual(i)) for i in quiet]
+    assert [str(s.day(i)) for i in quiet] == ["2027-02-28"]          # the second month end ever; the third is known
     s.put(110, 25 if usual(110) == 400 else 2)
     assert ROWS in s.found(110)
 
@@ -200,7 +200,7 @@ def test_a_number_in_a_cell_of_a_text_column_is_no_change_of_type(tmp_path):
 # ------------------------------------------------------------------ D2 and D5: the life cycle
 @pytest.fixture
 def life(tmp_path):
-    from tests.healing.test_x8_repair import World
+    from tests.healing.x8_world import World
     w = World(tmp_path)
     return LC.Lifecycle(Store(w.db), w.root / "contracts"), w
 
@@ -215,14 +215,14 @@ def unit(w, n, findings=(), cause="new", files="f", deps="d", **more):
 
 def test_the_first_deliverys_history_costs_no_agent_whoever_asks_later(life):
     lc, w = life
-    out = lc.apply_pass({"units": [unit(w, n, ["nulls.spike:Lost"]) for n in range(4)]})
+    out = lc.apply_pass({"units": [unit(w, n, ["nulls.spike:Lost"]) for n in range(4)], "partial": True})
     assert not out.heal_jobs
     # another table that reads the source, or a parent, comes later: the same files, looked at again
-    out = lc.apply_pass({"units": [unit(w, n, ["nulls.spike:Lost", "referential.orphan:Lost"], "data", deps="e") for n in range(4)]})
+    out = lc.apply_pass({"units": [unit(w, n, ["nulls.spike:Lost", "referential.orphan:Lost"], "data", deps="e") for n in range(4)], "partial": True})
     assert not out.heal_jobs and {i["backlog"] for i in lc.store.incidents("1=1", ())} == {1}
     # a file of that history delivered again is news
     out = lc.apply_pass({"units": [unit(w, 2, ["volume.row_count"], "data", files="g")], "partial": True})
-    assert len(out.heal_jobs) == 1
+    assert len(out.heal_jobs) == 1, [(i["check_id"], i["backlog"], i["status"], i["reason"]) for i in lc.store.incidents("period=?", (w.day(2),))]
 
 
 def test_closing_as_nothing_wrong_counts_as_normal_is_recorded_and_can_be_taken_back(life):
@@ -235,7 +235,7 @@ def test_closing_as_nothing_wrong_counts_as_normal_is_recorded_and_can_be_taken_
     lc.close_with_note(iid, "a public holiday", {"decided_by": "a person", "decided_via": "dashboard"})
     [(k, rec)] = N.active(w.root).items()
     assert rec["by"] == "a person" and "holiday" in rec["how"]
-    assert N.by_source(w.root) == {"counts": {"volume.row_count": {f"counts/counts_{w.day(3)}.csv": w.day(3)}}}
+    assert N.by_source(w.root) == {"counts": {"volume.row_count": {f"counts/counts_{w.day(3)}.csv": [w.day(3), None]}}}
     N.undo(w.root, k, "a person")
     assert N.by_source(w.root) == {} and [r["op"] for r in N.history(w.root)] == ["accept", "undo"]
 

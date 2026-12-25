@@ -981,7 +981,9 @@ class Lifecycle:
         the Rules page and the decision record show it, and where it can be taken back."""
         from . import normal
         try:
-            if normal.accept(self.root, inc, by, how) is not None:
+            files = [f.split("#", 1)[0] for f in json.loads(inc.get("affected_files_json") or "[]")]
+            shas = {r["rel"]: r["sha"] for r in self.store.query("SELECT rel, sha FROM files")} if files else {}
+            if normal.accept(self.root, inc, by, how, {f: shas.get(f) for f in files}) is not None:
                 self.log(f"incident {inc['incident_id']}: {inc['check_id']} of {inc['source_id']} {inc['period']} counts as "
                          f"normal from now on (Rules page, to undo)")
         except OSError as ex:

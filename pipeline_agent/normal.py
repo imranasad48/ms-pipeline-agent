@@ -51,16 +51,18 @@ def key(source: str, check_id: str, period: str) -> str:
     return f"{source}|{check_id}|{period}"
 
 
-def accept(root, inc: dict, by: str, how: str, seen: str = "") -> dict | None:
-    """One finding's delivery is normal for its check. Said once: a second time changes nothing."""
+def accept(root, inc: dict, by: str, how: str, shas: dict | None = None) -> dict | None:
+    """One finding's delivery is normal for its check. Said once: a second time changes nothing. ``shas``: what
+    was in its files, so that another file of the same name is not covered by the answer."""
     if root is None or not moves(inc["check_id"]):
         return None
     k = key(inc["source_id"], inc["check_id"], inc["period"])
-    if k in active(root):
-        return None
     files = inc.get("files") or json.loads(inc.get("affected_files_json") or "[]")
+    old = active(root).get(k)
+    if old is not None and old.get("shas") == {f: s for f, s in (shas or {}).items() if s}:
+        return None
     return _add(root, {"op": "accept", "key": k, "source": inc["source_id"], "check_id": inc["check_id"],
-                       "period": inc["period"], "files": files, "incident": inc.get("incident_id"), "seen": seen,
+                       "period": inc["period"], "files": files, "shas": {f: s for f, s in (shas or {}).items() if s}, "incident": inc.get("incident_id"),
                        "by": by, "how": how, "at": dt.datetime.now().isoformat(timespec="seconds")})
 
 
@@ -88,10 +90,11 @@ def history(root) -> list:
 
 
 def by_source(root) -> dict:
-    """{source: {check id: {file: period}}} for detection."""
+    """{source: {check id: {file: [period, what was in it | None]}}} for detection."""
     out: dict = {}
     for r in active(root).values():
         d = out.setdefault(r["source"], {}).setdefault(r["check_id"], {})
         for f in r.get("files") or []:
-            d[f.split("#", 1)[0]] = r["period"]
+            f = f.split("#", 1)[0]
+            d[f] = [r["period"], (r.get("shas") or {}).get(f)]
     return out

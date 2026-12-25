@@ -78,12 +78,13 @@ def check_volume_nulls(spec: SourceSpec, profiles: list[FileProfile],
             if col not in spec.expected_schema:
                 continue
             nb = RC.band(ctx, spec, "nulls", f"nulls.spike:{col}", p.rel, lambda f, col=col: (f.get("nulls") or {}).get(col),
-                         nulls["periods"] if col in baselines else 0)
+                         nulls["periods"] if col in baselines else 0,
+                         spec.null_tolerance.get(col, cfg["nulls"]["abs_delta"]))
             if nb is None and col not in baselines:
                 continue
             judged = True
-            base = min(max(nb.hi, 0.0), 1.0) if nb is not None else baselines[col]
-            thr = null_threshold(base, p.row_count, cfg, spec, col)
+            base = min(max(nb.base_hi, 0.0), 1.0) if nb is not None else baselines[col]
+            thr = max(null_threshold(base, p.row_count, cfg, spec, col), nb.hi if nb is not None else 0.0)
             rate = p.null_counts.get(col, 0) / p.row_count
             ctx.stats.evaluate("nulls.spike")
             if rate > thr:
