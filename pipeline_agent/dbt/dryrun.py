@@ -1,11 +1,12 @@
-"""Is every model and every check of a dbt pipeline SQL the warehouse accepts, before anything is built
-(docs/dbt.md).
+"""Is every model of a dbt pipeline, and every check an agent wrote for it, SQL the warehouse accepts, before
+anything is built (docs/dbt.md).
 
 What an agent writes is tried on this computer's own engine. A warehouse that builds the tables itself reads
 the same text by its own rules, and may refuse what the other took (a column and a named query of one name, a
 function's arguments). The warehouse is therefore asked to CHECK each query without running it: a dry run reads
 no data and is not billed. The queries stand alone: the cleaned tables are empty stand-ins with the declared
-columns, and every table of the pipeline is written into the query that reads it, so nothing needs to be there."""
+columns, and every table of the pipeline is written into the query that reads it, so nothing needs to be there.
+The platform's own checks are not asked: they look up the columns of the finished table, which is not there yet."""
 from __future__ import annotations
 
 import json
@@ -40,7 +41,7 @@ def queries(project: Path, pid: str, raw: dict, folder: Path, env: dict, variabl
     ready = sorted((project / "models" / "ready" / pid).glob("*.sql"))
     for p in ready:
         p.write_text("{{ config(materialized='ephemeral') }}\n" + p.read_text())
-    checks = {n: c for n, c in made["checks"].items() if c["pipeline_id"] == pid}
+    checks = {n: c for n, c in made["checks"].items() if c["pipeline_id"] == pid and c["type"] == "custom"}
     got = E.run_dbt(project, ["compile", "--select", f"path:models/ready/{pid}", *checks, "--quiet"], env, variables, log,
                     timeout=600)
     if got["code"]:

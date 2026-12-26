@@ -23,6 +23,9 @@ def made(tmp_path_factory):
     TT.build(tmp / "ws")
     raw = SH.load(tmp / "ws" / "contracts" / "counts.yaml")
     raw["validation_checks"].append({"id": "some_pieces", "type": "custom", "description": "a day has pieces", "params": {}})
+    raw["validation_checks"].append({"id": "all_there", "type": "row_count", "description": "one row per delivered row",
+                                     "params": {"equals_distinct_of": {"source": raw["sources"][0]["id"], "columns": ["sale_no"],
+                                                                       "one_per_record": True}}})
     folder = tmp / "ws" / "pipelines" / "counts"
     (folder / "tests").mkdir()
     (folder / "tests" / "some_pieces.sql").write_text("select day from {{ ref('counts') }} where pieces <= 0\n")
@@ -36,7 +39,8 @@ def made(tmp_path_factory):
 
 
 def test_every_model_and_check_stands_alone(made):
-    assert set(made.found) == {"models/counts.sql", "check keyed", "check some_pieces"}, sorted(made.found)
+    # what an agent wrote; the platform's own checks look at the finished table's columns, and there is no table yet
+    assert set(made.found) == {"models/counts.sql", "check some_pieces"}, sorted(made.found)
     for sql in made.found.values():                      # it names no table that would have to be there
         assert "{{" not in sql and "raw." not in sql and "limit 0" in sql
 
