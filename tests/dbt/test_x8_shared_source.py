@@ -164,7 +164,8 @@ def test_an_older_build_never_replaces_a_newer_cleaned_table(tmp_path, monkeypat
 def test_a_missing_column_stops_every_table_that_needs_it_not_only_the_one_that_landed_the_file(tmp_path):
     T.build(tmp_path)
     T.deliver(tmp_path / "data", 0)
-    assert all(c == 0 for c, _ in T.together(tmp_path, "arrival__0").values())
+    first = T.together(tmp_path, "arrival__0")
+    assert all(c == 0 for c, _ in first.values()), [t[-1500:] for _c, t in first.values()]
     p = tmp_path / "data" / "sales" / f"sales_{T.day(1):%Y-%m-%d}.csv"
     p.write_text("sale_no,shop\nS001-001,shop1\n")
     for run in ("arrival__1", "arrival__1"):                     # and again, as Airflow tries it a second time

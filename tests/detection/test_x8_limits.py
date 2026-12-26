@@ -154,7 +154,7 @@ def test_the_numbers_of_a_file_are_read_once_and_kept(tmp_path, monkeypatch):
     ctx = Context(tmp_path, "", s.cfg, facts_dir=tmp_path / "facts")
     first = RC.history(s.spec, ctx)
     assert len(first) == 12 and (tmp_path / "facts" / "sales.json").is_file()
-    monkeypatch.setattr(RC, "cached_profile", lambda *a, **k: pytest.fail("read again"))
+    monkeypatch.setattr(RC, "profile_file", lambda *a, **k: pytest.fail("read again"))
     again = Context(tmp_path, "", s.cfg, facts_dir=tmp_path / "facts")
     assert RC.history(s.spec, again) == [tuple(x) for x in first]
 
