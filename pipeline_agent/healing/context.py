@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import shutil
+from collections import Counter
 from pathlib import Path
 
 from ..contracts import rowrules as RR
@@ -48,7 +49,8 @@ def _flagged(settings, case) -> list:
 # ------------------------------------------------------------------ business events
 def business_events(settings, case) -> dict:
     """{"events": [{file, row, rule, name, entity, value}], "rows": how many rows are flagged, "all": is every
-    flagged row such an event (and every finding of the case about values), "why"}.
+    flagged row such an event (and every finding of the case about values), "findings": the incidents of which
+    every flagged row is such an event, "why"}.
 
     A flagged row is an event when a business rule, asked of the table the unpatched pipeline built from the
     case's files, reports a row whose value is the flagged one and whose identity (every column the rule names
@@ -56,7 +58,7 @@ def business_events(settings, case) -> dict:
     from .. import business as B
     from ..contracts import shared as SH
     from ..runtime import storage as ST
-    none = {"events": [], "rows": 0, "all": False, "why": ""}
+    none = {"events": [], "rows": 0, "all": False, "findings": [], "why": ""}
     root = getattr(settings, "workspace_root", None)
     if not root or not case.runtime:
         return none
@@ -93,11 +95,14 @@ def business_events(settings, case) -> dict:
         have = {RR._key(v) for v in rec.values() if v is not None}
         hit = next(((r, m) for ent, r, m in seen.get(round(value, 6), []) if all(x in have for x in ent)), None)
         if hit:
-            events.append({"file": rel, "row": i, "check_id": inc["check_id"], "rule": hit[0]["id"], "name": hit[0]["name"],
+            events.append({"file": rel, "row": i, "check_id": inc["check_id"],
+                           "incident_id": inc["incident_id"], "rule": hit[0]["id"], "name": hit[0]["name"],
                            "entity": hit[1]["entity"], "value": rec.get(rule["column"])})
     others = [t for t in case.targets or [case.incident] if (T.rule_of(t) or {}).get("rule") != "out_of_range"]
     names = sorted({x["name"] for x in events})
+    rows, hits = Counter(x[0]["incident_id"] for x in flagged), Counter(x["incident_id"] for x in events)
     return {"events": events, "rows": len(flagged), "all": bool(events) and len(events) == len(flagged) and not others,
+            "findings": [i for i in rows if hits[i] == rows[i]],
             "why": (f"{len(events)} of the {len(flagged)} flagged row(s) are reported by your business rule"
                     f"{'s' if len(names) > 1 else ''} " + ", ".join(f"“{n}”" for n in names)
                     + ": they are events, and the data is right") if events else ""}
@@ -105,8 +110,9 @@ def business_events(settings, case) -> dict:
 
 def contained_events(settings, case) -> str:
     """Why a proposal may not set the findings' rows aside: '' or the reason (some are business events)."""
-    told = business_events(settings, case)
-    if not told["events"]:
+    told = case.told or business_events(settings, case)
+    rows, _ = T.expected_rows(settings, case)
+    if not any(e["row"] in (rows.get(e["file"]) or {}).get("rows", []) for e in told["events"]):
         return ""
     return told["why"] + ". A row a business rule reports as an event is not set aside as a fault of the data"
 

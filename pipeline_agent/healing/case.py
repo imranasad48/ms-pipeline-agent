@@ -44,6 +44,7 @@ class Case:
     day: dt.date               # the calendar day of the incident's source period (the case data's scope)
     runtime: bool = False      # a runtime contract: staged as pipelines/ + contracts/, run by the runtime
     targets: list = field(default_factory=list)   # every incident this heal covers (the first is `incident`)
+    told: dict = field(default_factory=dict)      # flagged rows of the same file already known as business events
 
     @property
     def affected_files(self) -> list:
@@ -206,12 +207,13 @@ def quarantine_files(incident: dict, mine: set | None = None, targets: set = fro
     return {_clean_rel(f) for f in out - mine}
 
 
-def build_scoped_root(settings: Settings, det_manifest, day: dt.date,
+def build_scoped_root(settings: Settings, sources: list, day: dt.date,
                       dest: Path, quarantine: set) -> dict:
-    """Copy the day's files for the pipeline's sources into `dest`."""
+    """Copy the day's files of ``sources`` into `dest`: every source of every table of the case. A table that
+    reads one more source than the finding's own cannot be built without that source's files."""
     dcfg_ = settings.detection_config()
     copied, quarantined = [], []
-    for spec in det_manifest.sources:
+    for spec in sources:
         for slot in expected_files(spec, day, settings.data_root, dcfg_):
             rel = _clean_rel(slot.rel)
             _guard(slot.path, settings.restricted_files)
@@ -278,6 +280,7 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
     mpath = settings.live_path(manifest_rel)
     raw_manifest = SH.load(mpath)
     live = {manifest_rel}
+    others: list = []
     if runtime:
         from pipeline_agent.runtime.context import PHASES
         steps = list(PHASES)
@@ -285,6 +288,7 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
         for t in targets:
             for other in readers(settings, t):
                 if other != pid and is_runtime(settings, other):
+                    others += [other] if other not in others else []
                     live |= own_files(settings, other, SH.load(settings.live_path(contract_rel(other, True))))
     else:
         steps = []
@@ -328,7 +332,10 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
     case.work.mkdir(parents=True, exist_ok=True)
     (case.staging / "agent_out" / "work").mkdir(parents=True, exist_ok=True)
 
-    scope = build_scoped_root(settings, det_manifest, case.day, case.scoped_root,
+    sources = {s.source_id: s for o in reversed(others)
+               for s in load_manifest(settings.live_path(contract_rel(o, True)), settings.detection_config()).sources}
+    sources.update({s.source_id: s for s in det_manifest.sources})          # its own reading of a source comes first
+    scope = build_scoped_root(settings, list(sources.values()), case.day, case.scoped_root,
                               quarantine_files(inc, set(case.affected_files), {t["incident_id"] for t in targets}))
     raw_dir = case.staging / "case" / "raw_files"      # there, and empty, when no file is named (brief X8, C6)
     raw_dir.mkdir(parents=True, exist_ok=True)

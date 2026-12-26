@@ -765,17 +765,35 @@ def redefined_by(case: Case) -> dict:
     return out
 
 
+PART_EVENTS = "PART_EVENTS"      # between heal_table and run_heal only: some findings are events, go on with the rest
+
+
 def triage_dir(settings: Settings):
     """Triage evidence is a record like a proposal's: kept with the tracked proposal records."""
     return (settings.records_dir or settings.proposals_dir) / "_triage"
 
 
-def record_triage(settings: Settings, case: Case, rec: dict) -> None:
+def recorded_events(settings: Settings, incidents: list, since: str) -> set:
+    """The ids of those of ``incidents`` that a heal begun at ``since`` recorded as business events."""
+    out = set()
+    for i in incidents:
+        try:
+            rec = json.loads((triage_dir(settings) / f"{i['incident_id']}.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if rec.get("outcome") == "business_event" and rec.get("occurrence") == i.get("occurrence") and str(rec.get("at") or "") >= since:
+            out.add(i["incident_id"])
+    return out
+
+
+def record_triage(settings: Settings, case: Case, rec: dict, only: list | None = None) -> None:
     """The triage evidence, one file per incident (the dashboard shows it on the incident)."""
     import datetime as dt
     d = triage_dir(settings)
     d.mkdir(parents=True, exist_ok=True)
     for t in case.targets or [case.incident]:
+        if only is not None and t["incident_id"] not in only:
+            continue
         (d / f"{t['incident_id']}.json").write_text(json.dumps(
             {**rec, "incident_id": t["incident_id"], "occurrence": t.get("occurrence"),
              "pipeline_id": case.pipeline_id, "period": t["period"], "day": case.day.isoformat(),
@@ -783,15 +801,21 @@ def record_triage(settings: Settings, case: Case, rec: dict) -> None:
 
 
 def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
-             policy_quarantine: dict | None = None) -> tuple[Case, str]:
+             policy_quarantine: dict | None = None, told: dict | None = None) -> tuple[Case, str]:
     """One heal for one finding, whatever number of tables read its source (brief X8, D3). "Nothing needs to
     change" is said only when the triage shows it for every one of them; the first table it cannot be shown for
-    is the one the agent starts from, and the others are part of the same case."""
+    is the one the agent starts from, and the others are part of the same case.
+    A finding of which every row is an event a business rule reports is closed as that, by itself, and the heal
+    begins again with the findings that are left (``told``: the events, so that none is set aside after all)."""
     ids = [incident_id] if isinstance(incident_id, str) else list(incident_id)
     first = load_incident(settings, ids[0])
     pids = readers(settings, first) if is_runtime(settings, first["pipeline_id"]) else [first["pipeline_id"]]
     for n, pid in enumerate(pids):
-        case, verdict = heal_table(settings, incident_id, agent_fn, on_case, agent, policy_quarantine, pid)
+        case, verdict = heal_table(settings, incident_id, agent_fn, on_case, agent, policy_quarantine, pid, told)
+        if verdict == PART_EVENTS:
+            left = [i for i in ids if i not in case.told["findings"]]
+            print(f"[triage] {len(ids) - len(left)} finding(s) recorded as business events; going on with the other {len(left)}")
+            return run_heal(settings, left, agent_fn, on_case, agent, policy_quarantine, case.told)
         if verdict != NO_CHANGE or case.root.exists() or n + 1 == len(pids):
             break                                              # an agent's answer is kept: it is the answer for all
         print(f"[triage] nothing needs to change for {pid}; next, the table {pids[n + 1]} that reads the same source")
@@ -799,7 +823,8 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
 
 
 def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
-               policy_quarantine: dict | None = None, pipeline_id: str | None = None) -> tuple[Case, str]:
+               policy_quarantine: dict | None = None, pipeline_id: str | None = None,
+               told: dict | None = None) -> tuple[Case, str]:
     """Run the whole flow for one incident, or for every incident of one group and pipeline (a list
     of ids: all of them are the heal's targets). `agent_fn(settings, case)` is injectable (tests use
     a fake); `on_case(case)` is called as soon as the proposal folder exists.
@@ -819,6 +844,7 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
     from .. import timeline as TL
     with TL.span("heal: case assembled"):
         case = assemble_case(settings, incident_id, pipeline_id=pipeline_id)
+        case.told = told or {}
     incident_id = case.incident["incident_id"]
     if on_case:
         on_case(case)
@@ -886,6 +912,14 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
     with TL.span("heal: business events and earlier rows"):
         told = CX.business_events(settings, case)
         CX.write_context(settings, case, told)
+    if told["findings"] and not told["all"] and not reported and not instructed and \
+            len(told["findings"]) < len(case.targets):
+        why = told["why"]
+        record_triage(settings, case, {"outcome": "business_event", "why": why, "events": told["events"]}, only=told["findings"])
+        case.told = told
+        shutil.rmtree(case.root, ignore_errors=True)
+        clean_trials(settings, case.proposal_id)
+        return case, PART_EVENTS
     if told["all"] and not reported and not instructed:
         rec = {**triaged.get("rec", {}), "outcome": "business_event", "why": told["why"], "events": told["events"]}
         record_triage(settings, case, rec)

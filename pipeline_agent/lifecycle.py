@@ -895,8 +895,10 @@ class Lifecycle:
                                       f"(attempt {job['attempts']} of {job['max_attempts']})")
             return [i["incident_id"] for i in targets]
 
-    def heal_finished(self, job: dict, proposal_id: str | None, verdict: str) -> None:
-        """The heal ended with a verdict: the job succeeds, its incidents move on, the group may alert."""
+    def heal_finished(self, job: dict, proposal_id: str | None, verdict: str, events: set = frozenset()) -> None:
+        """The heal ended with a verdict: the job succeeds, its incidents move on, the group may alert.
+        ``events``: the incidents of which every row is an event a business rule reports; they end as that,
+        whatever the verdict on the others."""
         to, human, why = {
             READY_VERDICT: (S.PROPOSAL_READY, 0, "a fix is staged for approval"),
             ESCALATED_VERDICT: (S.ESCALATED, 1, "the healing agent escalated: a human must decide"),
@@ -906,6 +908,10 @@ class Lifecycle:
                              f"safely ({verdict}): a person has to decide")
             to = S.ESCALATED if verdict == ESCALATED_VERDICT else to
         with self.store.tx():
+            targets = self._targets(job, (S.HEALING, S.HEAL_QUEUED))
+            for inc in targets if verdict != EVENT_VERDICT else []:
+                if inc["incident_id"] in events and not by_person(inc) and not self.owned(inc):
+                    self._is_event(inc)
             targets = self._targets(job, (S.HEALING, S.HEAL_QUEUED))
             if verdict == NO_CHANGE_VERDICT and targets and all(by_person(i) or self.owned(i) for i in targets):
                 # a person reported it, or asked for another treatment: "nothing to change" is the
@@ -924,10 +930,7 @@ class Lifecycle:
                 if verdict == NO_CHANGE_VERDICT:
                     self._no_change(inc, proposal_id)
                 elif verdict == EVENT_VERDICT:
-                    self.store.transition(inc["incident_id"], S.RESOLVED, "recorded only: every flagged row is an event one of "
-                                          "your business rules reports; the data is right and is not changed",
-                                          severity="info", resolution=S.RECORDED, accepted_fingerprint=inc["fingerprint"],
-                                          needs_human=0)
+                    self._is_event(inc)
                 elif verdict == POLICY_VERDICT:
                     self.store.transition(inc["incident_id"], S.ESCALATED, POLICY_REASON
                                           + " (triage could not show that nothing needs to change)", needs_human=1)
@@ -936,6 +939,11 @@ class Lifecycle:
                                           needs_human=human, proposal_id=proposal_id)
             self.store.finish_job(job["job_id"], S.SUCCEEDED, {"proposal_id": proposal_id, "verdict": verdict})
             self._group_outcome(job["payload"]["group_id"], job["payload"]["occurrence"])
+
+    def _is_event(self, inc: dict) -> None:
+        self.store.transition(inc["incident_id"], S.RESOLVED, "recorded only: every flagged row is an event one of "
+                              "your business rules reports; the data is right and is not changed",
+                              severity="info", resolution=S.RECORDED, accepted_fingerprint=inc["fingerprint"], needs_human=0)
 
     def _no_change(self, inc: dict, proposal_id: str | None) -> None:
         """Close an incident as "no change needed": resolved, informational, no alert. The same

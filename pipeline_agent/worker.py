@@ -185,6 +185,7 @@ class Worker:
             self.store.finish_job(job["job_id"], S.CANCELLED, error="nothing left to heal: the incidents moved on")
             self.life._group_outcome(job["payload"]["group_id"], job["payload"]["occurrence"])
             return
+        began = dt.datetime.now().isoformat(timespec="seconds")
         try:
             proposal_id, verdict = self.heal_fn(job, ids)
         except Interrupted:
@@ -194,7 +195,9 @@ class Worker:
             retried = self.life.heal_crashed(job, f"{type(ex).__name__}: {ex}")
             self.log(f"worker: heal {job['job_id']} crashed: {ex}" + ("; queued again" if retried else "; needs a human"))
             return
-        self.life.heal_finished(job, proposal_id, verdict)
+        from .healing.heal import recorded_events
+        self.life.heal_finished(job, proposal_id, verdict,
+                                events=recorded_events(self.settings, [self.store.incident(i) for i in ids], began))
         pq = job["payload"].get("policy_quarantine")
         if pq and verdict == "READY_FOR_APPROVAL" and proposal_id:
             ok = self.life.policy_apply(proposal_id, pq, busy=bool(self.jobs is not None and self.jobs.active()))
