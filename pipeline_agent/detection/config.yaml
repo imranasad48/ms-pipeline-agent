@@ -110,7 +110,7 @@ loading:
 running:                         # when a chart may not add a number up (dashboards/running.py)
   agree_share: 0.95              # a running total may be corrected downwards now and then: one move in twenty
   moves_min: 30                  # fewer moves than this happen to go one way by chance
-  sum_tolerance: 0.001           # a tenth of a percent: what rounding of the parts can add up to, and nobody reads
+  sum_tolerance: 1.0e-5          # what the rounding of many small parts can add up to; a real gap, however small, is said
 
 severity:
   schema.missing_column: {key: critical, other: warn}

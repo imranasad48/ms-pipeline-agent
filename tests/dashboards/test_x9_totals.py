@@ -73,6 +73,17 @@ def test_the_changes_are_added_up_only_when_they_lead_to_the_running_total(shop)
     assert CK.run(ch(), cat, st)["passed"]                     # one a person accepted already still shows
 
 
+def test_a_small_gap_between_the_changes_and_the_total_is_a_gap(shop):
+    st, cat, renamed = shop
+    if renamed:
+        return
+    f = meters(False)
+    f.loc[(f.meter == "m0") & (f.read_on == DAY0.isoformat()), "used"] -= 1.0         # one of about a thousand
+    f["stands_at"], f["used"] = f.stands_at + 1000.0, f.used + (f.read_on == DAY0.isoformat()) * 1000.0
+    st.replace_table("meters", f, load_time_column=LTC)
+    assert not CK.run(ch(), cat, st, drafting=True)["passed"]
+
+
 def test_a_running_total_is_taken_on_one_day_or_drawn_by_day(shop):
     st, cat, _ = shop
     r = CK.run(ch("stands_at"), cat, st, drafting=True)
