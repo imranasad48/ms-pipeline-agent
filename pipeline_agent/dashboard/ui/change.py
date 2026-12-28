@@ -70,6 +70,14 @@ def records(paths, ws, proposal_id: str) -> dict:
     return out
 
 
+def decision(paths, ws, proposal_id: str) -> dict:
+    """What the agent stated with its change (decision.json), {} when there is none."""
+    dirs = folders(paths, ws, proposal_id)
+    f = _first(dirs, "decision.json") or _first(dirs, "staging/agent_out/decision.json")
+    got = _json(f) if f else None
+    return got if isinstance(got, dict) else {}
+
+
 # ------------------------------------------------------------------ what the fix is for
 def purpose(inc: dict, contain: bool, pending: bool, table: str) -> str:
     """One sentence: what the change is meant to achieve, from the kind of finding."""
@@ -93,11 +101,19 @@ def purpose(inc: dict, contain: bool, pending: bool, table: str) -> str:
 
 
 # ------------------------------------------------------------------ which parts change
-def parts(files: list, table: str) -> list:
-    """The parts of the pipeline the changed files are, in words (each once, in a stable order)."""
+def pipeline_of(f: str) -> str:
+    """The pipeline a changed file belongs to ("" for a file several share)."""
+    m = re.match(r"(?:contracts/([^/]+)\.ya?ml|pipelines/([^/]+)/)", f)
+    return (m.group(1) or m.group(2)) if m else ""
+
+
+def parts(files: list, first: str, table_of=None) -> list:
+    """The parts of the pipeline the changed files are, in words (each once, in a stable order). ``first``: the
+    table the fix was made for; ``table_of(pipeline)`` names the table of any other the fix changes."""
     said = []
     for f in files:
         f = re.sub(r"^(?:a|b|live|staged)/", "", str(f))
+        table = (table_of(pipeline_of(f)) if table_of and pipeline_of(f) else "") or first
         if re.search(r"(^|/)shared/[^/]+\.ya?ml$", f):
             s = "what several tables expect of the sources they share"
         elif f.startswith("contracts/") or f.endswith((".yaml", ".yml")):
@@ -270,13 +286,88 @@ def check_words(key: str, source_name, descriptions: dict) -> str:
     if kind == "optional":
         return f"the column “{rest.split(':', 1)[0]}” may be absent from earlier files"
     if kind == "shared":
-        return f"{source_name(rest.split(':', 1)[0])} is unchanged"
+        return "every other table that reads the source stays as it is" if rest.endswith(":table_unchanged") else \
+            "what several tables expect of a source they share stays as it is"
+    if kind == "table":
+        return "another table that reads the source loads with the change and passes its checks"
+    if kind == "stated":
+        return "the change does to the table what it was said to do, and nothing else"
     if kind == "contract":
         return "the description of the table can be read"
     return W.name(rest or kind).lower()
 
 
-def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_failed: bool) -> list:
+def _names(text: str, table_of) -> str:
+    """The pipelines named in a recorded reason, by their tables' names."""
+    s = W.scrub(text)
+    for pid, name in sorted((table_of or {}).items(), key=lambda x: -len(x[0])):
+        s = re.sub(rf"(?<![\w.]){re.escape(pid)}(?![\w])", lambda _: name, s)
+    return s
+
+
+def refused(v: dict, source_name, descriptions: dict, tables: dict | None = None) -> list:
+    """Why a change that was tried is not offered: the true reasons, most telling first, as sentences somebody who
+    never sees the system's files can answer with other words (brief X9, A4). ``tables``: {pipeline: table name}."""
+    out, told = [], set()
+    before, after, proofs = v.get("before") or {}, v.get("after") or {}, v.get("proofs") or {}
+    bad = [*(v.get("regressions") or []), *(v.get("unresolved_targets") or []), *(v.get("unmasked_failures") or [])]
+    say = lambda text: _names(str(text or ""), tables).rstrip(". ")                       # noqa: E731
+    words = lambda k: check_words(k, source_name, descriptions)                           # noqa: E731
+    steps = [k for k, r in after.items() if k.startswith("step:") and r == "fail"]
+    for k in steps:
+        out.append(f"With the change the load stops while {words(k)}: {say((v.get('errors_after') or {}).get(k) or 'no reason was recorded')}.")
+        told.add(k)
+    if steps:                                             # what comes after the step that stopped was never reached
+        told |= {k for k in bad if after.get(k) != "fail"}
+    for pid, p in (proofs.get("shared") or {}).items():
+        told.add(f"shared:{pid}:table_unchanged")
+        if not p.get("ok"):
+            out.append(f"It would also change the table {say(pid)}, and that was not part of the change: {say(p.get('why'))}.")
+    for pid, p in (proofs.get("tables") or {}).items():
+        told.add(f"table:{pid}")
+        if not p.get("ok"):
+            why = ("these do not come out right there: " + "; ".join(words(k) for k in p["keys"][:4])) if p.get("keys") else say(p.get("why"))
+            out.append(f"For the table {say(pid)}, which reads the same source: {why}.")
+    for name, label, prefix in (("column", "The new column", "load_column:"), ("identifier", "What identifies a record", "identifier"),
+                                ("optional", "A column that may be absent", "optional:")):
+        told |= {k for k in bad if k.startswith(prefix)} if proofs.get(name) else set()
+        for _, p in (proofs.get(name) or {}).items():
+            if isinstance(p, dict) and not p.get("ok"):
+                out.append(f"{label}: {say(p.get('why'))}.")
+    for name, label, prefix in (("stated", "What the change was said to do does not match what it does", "stated:"),
+                                ("containment", "The rows it sets aside", "contain"), ("basis", "The values it changes", "fix:"),
+                                ("whole", "On all the files", "whole_data")):
+        p = proofs.get(name)
+        told |= {k for k in bad if k.startswith(prefix)} if p else set()
+        if p and not p.get("ok"):
+            out.append(f"{label}: {say(p.get('why') or 'it is not what the finding selects')}.")
+    msgs = {f"validate:{c.get('check_id')}": c for c in v.get("checks_after") or []}
+    for k in dict.fromkeys(bad):
+        if k in told:
+            continue
+        c = msgs.get(k) or {}
+        more = f" ({W.count(int(c['failing_rows']), 'row')} fail it)" if c.get("failing_rows") else ""
+        if k in (v.get("regressions") or []):
+            out.append(f"It breaks what held before: {words(k)}{more}.")
+        elif k in (v.get("unresolved_targets") or []):
+            out.append(f"What had to come right did not: {words(k)}{more}.")
+        else:
+            out.append(f"It brought to light what could not be checked before: {words(k)}{more}.")
+    for r in v.get("model_rules") or []:
+        out.append(f"It breaks a rule every pipeline follows: {say(r)}.")
+    return list(dict.fromkeys(out))
+
+
+def warned(dec: dict | None, tables: dict | None = None) -> list:
+    """What the system wrote down as a warning about its own change, as it wrote it."""
+    from ...healing.claims import stated, warnings
+    out = [_names(x, tables) for x in warnings(dec)]
+    if str((dec or {}).get("decision") or "") == "FIX" and stated(dec) is None:
+        out.append("The system did not state which tables its change alters. Compare the tables below yourself.")
+    return out
+
+
+def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_failed: bool, tables: dict | None = None) -> list:
     """How the fix was tried in the test area and what came out, as sentences."""
     out = []
     if trial is not None:
@@ -337,7 +428,10 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
                       "The delivery does not state the basis for that."))
     for name, p in (proofs.get("column") or {}).items():
         if isinstance(p, dict) and p.get("why"):
-            out.append(f"The new column: {W.scrub(p['why'])}.")
+            out.append(f"The new column: {_names(p['why'], tables)}.")
+    for pid, p in (proofs.get("shared") or {}).items():
+        out.append(f"The table {_names(pid, tables)}, which reads the same source, was built with and without the change: "
+                   f"{_names(p.get('why'), tables)}.")
     for sid, p in (proofs.get("identifier") or {}).items():
         if isinstance(p, dict) and p.get("why"):
             out.append(f"What identifies a record of {source_name(sid)} was tried with one more record that shares "
@@ -390,7 +484,44 @@ def compared(cmp: dict | None, table: str) -> list:
     if keyed:
         counts.append(f"{W.count(int(cmp.get('changed') or 0), 'row')} changed")
     out.append(f"Rows{on}: " + ", ".join(counts) + f", {W.count(int(cmp.get('same') or 0), 'row')} the same.")
+    out += figures(cmp)
     if not keyed:
         out.append("No column names a row in this table, so a row with other values counts as one removed and one "
                    "added.")
+    return out
+
+
+def _num(v) -> str:
+    return f"{v:,.0f}" if float(v).is_integer() or abs(v) >= 1000 else f"{v:,.4g}"
+
+
+def figures(cmp: dict) -> list:
+    """The key figures of a table before and after, as sentences: what one delivery brings, and for each column of
+    numbers its total and whether the new rows hold values the table never held. A check says whether a rule holds;
+    whether these are the numbers one expects is for a person to see."""
+    out = []
+    p = cmp.get("per_delivery") or {}
+    if p:
+        out.append(f"Rows per delivery: about {_num(round(p['rows_old']))} in each of the {W.count(p['old'], 'delivery', 'deliveries')} "
+                   f"before, about {_num(round(p['rows_new']))} in " + ("the new one." if p["new"] == 1 else f"each of the {p['new']} new ones."))
+    for f in cmp.get("figures") or []:
+        new = f.get("new_rows") or 0
+        far = [f"{f[k]:,} of the {new:,} new rows are {w} everything it held" for k, w in (("below", "below"), ("above", "above")) if f.get(k)]
+        if f["total_live"] != f["total_test"] or far:
+            out.append(f"{f['column']}: total {_num(f['total_live'])} now, {_num(f['total_test'])} with the fix"
+                       + (f" ({' and '.join(far)}, {_num(f['min_live'])} to {_num(f['max_live'])})" if far else "") + ".")
+    return out
+
+
+def all_compared(cmp: dict | None, table: str, tables: dict | None = None) -> list:
+    """[(table, its sentences)] for every table that reads the source, the one the fix was made for first."""
+    if not cmp:
+        return []
+    out = [(table, compared(cmp, table))]
+    for pid, c in (cmp.get("others") or {}).items():
+        name = (tables or {}).get(pid) or W.name(pid)
+        lines = compared(c, name) if c.get("test_rows") is not None else [str(c.get("text") or "It could not be compared.")]
+        if not c.get("ok", True):
+            lines.append(f"Its load of all the files with the fix did not pass: {_names(c.get('why'), tables)}.")
+        out.append((name, lines))
     return out

@@ -87,8 +87,8 @@ def moves(tmp_path, monkeypatch, rule=True):
     (w.root / "pipelines" / "moves_dag.py").write_text(dag_file_text("moves"))
     (w.data / "moves").mkdir()
     (w.data / "accounts.csv").write_text("acc\n77\n78\n")
-    for n, rows in enumerate(([["m1", "77", 100, 9000], ["m2", "78", 5, 50]], [["m3", "77", 27399.9, -18399.9]],
-                              [["m4", "78", 5, 45]], [["m5", "77", 5600, -23999.9], ["m6", "78", 5, 40]])):
+    for n, rows in enumerate(([["m1", "77", 100, 300], ["m2", "78", 5, 50]], [["m3", "77", 412.5, -112.5]],
+                              [["m4", "78", 5, 45]], [["m5", "77", 88, -200.5], ["m6", "78", 5, 40]])):
         (w.data / "moves" / f"moves_{w.day(n)}.csv").write_text(
             "move_no,acc,amount,balance\n" + "".join(",".join(map(str, r)) + "\n" for r in rows))
     from pipeline_agent import business as B
@@ -98,13 +98,13 @@ def moves(tmp_path, monkeypatch, rule=True):
     Store(w.db).insert_incident(
         pipeline_id="moves", source_id="moves", check_id="value_range:balance", period=w.day(3), severity="warn",
         check_family="value_range", files=[f"moves/moves_{w.day(3)}.csv"], incident_id_=iid, detected_at="2027-04-01T00:00:00",
-        observed={"row_rule": {"rule": "out_of_range", "column": "balance", "min": -21288}})
+        observed={"row_rule": {"rule": "out_of_range", "column": "balance", "min": -150}})
     return w, iid
 
 
 def set_aside(settings, case):
     edit(case.staging / "contracts" / "moves.yaml", lambda c: c.update(quarantine=[
-        {"id": "low", "source": "moves", "rule": "out_of_range", "column": "balance", "min": -21288, "max_fraction": 0.6}]))
+        {"id": "low", "source": "moves", "rule": "out_of_range", "column": "balance", "min": -150, "max_fraction": 0.6}]))
     return done(case, "CONTAIN_PENDING")
 
 

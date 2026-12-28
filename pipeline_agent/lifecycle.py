@@ -94,8 +94,9 @@ NO_CHANGE_VERDICT, POLICY_VERDICT = "NO_CHANGE_NEEDED", "ESCALATED_BY_POLICY"
 EVENT_VERDICT = "BUSINESS_EVENT"            # healing/verdict.py: every flagged row is an event a business rule reports
 POLICY_REASON = "policy: this check is not healed automatically"
 # Checks that never go to the agent: they are about the schedule (a file that is absent, late or a
-# re-send), not about content a patch or a quarantine rule could handle.
-DEFAULT_NO_AGENT = ("freshness.", "stale.")
+# re-send), not about content a patch or a quarantine rule could handle. A check that could not run says
+# nothing of the data: a person decides what it should look at.
+DEFAULT_NO_AGENT = ("freshness.", "stale.", "checks.")
 # Checks that hold the loads of the pipelines reading the source while their incident is open: a
 # source period that is missing, incomplete or stale (the circuit breaker).
 DEFAULT_HOLD = ("freshness.missing_file", "freshness.incomplete_file", "freshness.empty_file",
@@ -166,6 +167,7 @@ def person_can(inc: dict, owned: dict | None) -> dict:
 OWNED = "owned:"                              # meta key prefix: this occurrence is a person's to close
 ASKED_REASON = "a person asked for this to be treated differently"
 NEW_COLUMN = "schema.new_column"
+REPEATS = "duplicates."                       # the checks whose id names what identifies a row
 ASK_NOTE = "says to ask first"                # in the reason of an incident that waits because the policy asks
 BLOCK_NOTE = "the load is blocked until a person decides"
 # appended to the reason of an incident that was a person's to decide when its condition went away
@@ -567,6 +569,7 @@ class Lifecycle:
         raised, gone = [], []
         existing = {i["check_id"]: i for i in self.store.incidents(
             "pipeline_id=? AND source_id=? AND period=?", (pid, src, period)) if not by_person(i)}
+        self._same_repeat(existing, findings)
         for f in findings:
             cid, fp = f["check_id"], f["fingerprint"]
             cur = existing.get(cid)
@@ -626,6 +629,20 @@ class Lifecycle:
                     "config": ": the contract, thresholds or learned values changed"}.get(cause, ""))
                 gone.append(cur["incident_id"])
         return raised, gone
+
+    def _same_repeat(self, existing: dict, findings: list) -> None:
+        """What identifies a row was changed (a new key in the contract), and rows of this delivery are still
+        repeated under it: the open finding goes on under the new key. The check's id names the key, so it
+        would otherwise close as "the condition is gone" although the repeat is still there."""
+        found = {f["check_id"] for f in findings}
+        fresh = [c for c in found if c.startswith(REPEATS) and c not in existing]
+        open_ = [c for c, i in existing.items() if c.startswith(REPEATS) and c not in found and i["status"] != S.RESOLVED]
+        for old, new in zip(sorted(open_), sorted(fresh)):
+            inc = existing.pop(old)
+            self.store.update_incident(inc["incident_id"], check_id=new)
+            self.store.note(inc["incident_id"], f"what identifies a row was changed from {old.partition(':')[2]} to "
+                            f"{new.partition(':')[2]}; rows are still repeated under it, so this finding stays open")
+            existing[new] = {**inc, "check_id": new}
 
     def _new_occurrence(self, cur: dict, fp: str, evidence: dict, backlog: bool, reason: str) -> None:
         self.store.transition(cur["incident_id"], S.OPEN, reason, occurrence=cur["occurrence"] + 1,
@@ -990,6 +1007,20 @@ class Lifecycle:
         except OSError as ex:
             self.log(f"incident {inc['incident_id']}: not written to the list of what is normal: {ex}")
 
+    def _layouts(self, incs: list, proposal_id: str, taken_back: str = "") -> None:
+        """An approved change to how a source's file is read makes that file's layout the expected one: the files
+        after it are laid out the same way, and are not reported for it every day (brief X9, A6). Taken back when
+        the change does not hold."""
+        from . import normal
+        for inc in {(i["source_id"], i["period"]): i for i in incs if i["check_id"].startswith("schema.")}.values():
+            seen = {**inc, "check_id": normal.LAYOUT}
+            if not taken_back:
+                self._normal(seen, "the system", f"the change that reads this file was approved ({proposal_id})")
+                continue
+            k = normal.key(inc["source_id"], normal.LAYOUT, inc["period"])
+            if proposal_id and proposal_id in str((normal.active(self.root).get(k) or {}).get("how")):
+                normal.undo(self.root, k, f"the system: {taken_back}"[:200])
+
     def not_normal(self, key: str, by: str) -> dict:
         """A person takes one back: the limit is as before, and the finding it closed may be raised again by
         the next check of the file (its evidence is no longer accepted)."""
@@ -1068,6 +1099,7 @@ class Lifecycle:
             for inc in incs:
                 self.store.transition(inc["incident_id"], S.APPLIED, f"proposal {proposal_id} approved and installed",
                                       confirmed=1)
+            self._layouts(incs, proposal_id)
             return self.store.enqueue(
                 "verify", {"proposal_id": proposal_id, "pipeline_id": pipeline_id,
                            "incident_ids": [i["incident_id"] for i in incs],
@@ -1104,6 +1136,7 @@ class Lifecycle:
             self.store.finish_job(job["job_id"], S.SUCCEEDED if ok else S.FAILED,
                                   {"verified": ok, "detail": detail}, "" if ok else detail)
             if not ok:
+                self._layouts(targets, str(job["payload"].get("proposal_id") or ""), "the approved change did not hold")
                 for gid, occ in sorted({(i["group_id"], i["group_occurrence"]) for i in targets if i["group_id"]}):
                     self._alert(gid, occ, "verified", HUMAN, detail=detail,
                                 proposal_id=job["payload"].get("proposal_id"))
@@ -1196,18 +1229,37 @@ class Lifecycle:
             raise ValueError(f"{incident_id} is {inc['status']}: a decision about it is already being carried out")
         return inc, col
 
-    def load_column(self, incident_id: str, decided: dict | None = None) -> dict:
+    def column_tables(self, inc: dict) -> list:
+        """The pipelines whose tables could take a new column: all that read its source and do not leave this
+        column out already."""
+        return self.readers(inc)
+
+    def load_column(self, incident_id: str, decided: dict | None = None, tables=None) -> dict:
         """"Load it": the agent proposes adding the column through contract, pipeline and
-        destination; a person approves the proposal like any other."""
+        destination; a person approves the proposal like any other. ``tables``: the pipelines whose tables
+        take it. With several tables of one source a person is asked which (the pages and ``pa`` pass what they
+        said, an empty list when nothing: refused); a caller that knows of no choice (None) means the table the
+        finding was raised for."""
         inc, col = self.new_column(incident_id)
+        could = self.column_tables(inc)
+        tables = [inc["pipeline_id"]] if tables is None else list(dict.fromkeys(t for t in tables if t))
+        if not tables and len(could) > 1:
+            raise ValueError(f"{len(could)} tables read this source: say which of them should have the column {col} "
+                             f"({', '.join(could)})")
+        strange = [t for t in tables if t not in could]
+        if strange:
+            raise ValueError(f"{', '.join(strange)} does not read this source (these do: {', '.join(could)})")
+        tables = tables or could
+        others = [t for t in could if t not in tables]
         self._own(inc, "ask", decided)                    # so a finding that was only recorded can be sent on too
         return self.treat_differently(
             incident_id,
             f"Load the new column `{col}` of source `{inc['source_id']}`: declare it in the contract, carry it "
-            "through the pipeline and add it to the destination table with the values exactly as delivered. Files "
+            f"through the pipeline and add it to the destination table of {' and of '.join(tables)}, with the values "
+            "exactly as delivered. " + (f"The table of {' and of '.join(others)} does not get it and stays as it is. " if others else "") + "Files "
             "delivered before the column appeared do not have it: for their rows the column is empty, and that must "
             "not be raised as a missing column. Change nothing else about the table.", decided,
-            pressed=f"Load it (the new column {col})")
+            pressed=f"Load it (the new column {col})", tables=tables)
 
     def column_ignored(self, incident_id: str, decided: dict | None = None, detail: str = "") -> dict:
         """"Ignore it" was carried out (healing/column.py recorded the column in the contract as
@@ -1299,7 +1351,7 @@ class Lifecycle:
         return n
 
     def treat_differently(self, incident_id: str, instruction: str, decided: dict | None = None,
-                          pressed: str = "") -> dict:
+                          pressed: str = "", tables=None) -> dict:
         """A person does not agree with how the system handled something it ended or only recorded
         by itself: they say what they want instead. A new occurrence of the incident goes to the
         agent with that instruction and ends in a normal proposal (or an escalation that says why it
@@ -1323,7 +1375,8 @@ class Lifecycle:
                                   accepted_fingerprint=None, resolved_at=None, proposal_id=None, group_id=None,
                                   group_occurrence=None, severity="warn" if inc["severity"] == "info" else inc["severity"])
             cur = self.store.incident(incident_id)
-            self._own(cur, "instruction", decided, instruction=text, **({"pressed": pressed} if pressed else {}))
+            self._own(cur, "instruction", decided, instruction=text, **({"pressed": pressed} if pressed else {}),
+                      **({"tables": list(tables)} if tables else {}))
             gid, occ = self.store.bump_group(cur["source_id"], cur["period"])
             self.store.update_incident(incident_id, group_id=gid, group_occurrence=occ)
             jid = self.store.enqueue(

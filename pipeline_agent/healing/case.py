@@ -169,6 +169,7 @@ def load_incident(settings: Settings, incident_id: str) -> dict:
         obs["instruction"] = {"text": doc["instruction"], "by": doc.get("by", ""), "at": doc.get("at", "")}
         inc["observed_json"] = json.dumps(obs, sort_keys=True, default=str)
         inc["instruction"] = doc["instruction"]
+        inc["instruction_tables"] = list(doc.get("tables") or [])      # the tables the person chose, if they were asked
     inc["same_period"] = read_only(
         settings.incidents_db, "SELECT * FROM incidents WHERE period=? AND pipeline_id=? AND incident_id<>? "
         "AND status<>'resolved'", (inc["period"], inc["pipeline_id"], incident_id))

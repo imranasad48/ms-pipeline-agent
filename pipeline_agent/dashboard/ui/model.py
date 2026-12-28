@@ -423,6 +423,8 @@ class World:
         for inc in self.open:
             if inc["incident_id"] in taken or int(inc.get("backlog") or 0) or str(inc.get("status")) not in self.WORKING:
                 continue
+            if str(inc.get("status")) == "open" and str(inc.get("severity")) == "info":
+                continue                              # noted and nothing more: no job works on it (brief X9, A6)
             out.append({"key": "working:" + inc["incident_id"], "kind": "working",
                         "title": f"{P.name(inc.get('check_id') or '')}: being worked on",
                         "text": f"{self.said(inc)} Found in {self.where(inc)}. The system is working on it; "
@@ -503,6 +505,9 @@ class World:
                    "are asked to approve it; nothing is changed until then. If the cause goes away first (for example "
                    "the source sends the file again, corrected), it closes by itself.")
             return {"word": word, "next": nxt, "review": review, "need": None}
+        if str(inc.get("status")) == "open" and str(inc.get("severity")) == "info" and not int(inc.get("backlog") or 0):
+            return {"word": "noted: nothing is being done about it, and nothing has to be", "next": P.goes_away(inc),
+                    "review": review, "need": None}
         return {"word": P.state(inc), "next": P.goes_away(inc), "review": review, "need": None}
 
     def _needs(self) -> list:
@@ -561,9 +566,25 @@ class World:
             out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text, "related": rel_at,
                         "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": None,
-                        "choices": choices, "hold": hold[1] if hold else None})
+                        "choices": choices, "hold": hold[1] if hold else None,
+                        **({"tables": self.could_take(inc)} if ("load_column", "column") in choices else {})})
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
         return out
+
+    def could_take(self, inc: dict) -> list:
+        """[(pipeline, its table's name)] of every table that could take a new column of this source: those that
+        read it and do not leave the column out already (brief X9, A2)."""
+        from ...lifecycle import optional_columns
+        col, sid = P.column_of(inc.get("check_id") or ""), str(inc.get("source_id") or "")
+        if getattr(self, "paths", None) is None:
+            return []
+        try:
+            ign = optional_columns(self.paths.manifests, "ignored_columns")
+        except (OSError, ValueError):
+            ign = {}
+        pids = [p["pipeline_id"] for p in self.pipelines if sid in (p.get("sources") or [])
+                and col not in ((ign.get(p["pipeline_id"]) or {}).get(sid) or [])]
+        return [(p, self.table_name(self.pipeline_table(p))) for p in pids]
 
     def _ignoring(self, inc: dict) -> str:
         """Which other tables of the source leave this column out already: loading it for one table changes
@@ -654,17 +675,21 @@ class World:
         base = {"key": "incident:" + iid, "at": back.get("at") or seen_at(inc),
                 "pipeline_id": inc.get("pipeline_id"), "source_id": inc.get("source_id") or "", "incident": inc,
                 "proposal": None, "hold": None, "instruction": back.get("pressed") or back.get("instruction") or ""}
+        choices, rest = [("resolve", "sent_back"), ("treat", "sent_back")], "You can close this, or send it back with different words."
+        if str(inc.get("check_id") or "").startswith("schema.new_column:"):      # its two decisions stay open (brief X9, A8)
+            base["also"] = [("load_column", "column"), ("ignore_column", "column")]
+            rest = "You can still have it loaded or ignore the column, close this, or send it back with different words."
+            base["tables"] = self.could_take(inc)
         if status in ("heal_failed", "escalated"):
             why = self.trial_why(inc.get("proposal_id"), status)
-            return {**base, "kind": "sent_back_ended", "choices": [("resolve", "sent_back"), ("treat", "sent_back")],
+            return {**base, "kind": "sent_back_ended", "choices": choices,
                     "title": f"What you asked for in {self.where(inc)} could not be offered as a change",
-                    "text": f"{asked} {why} Nothing was changed. You can close this, or send it back with "
-                            "different words."}
+                    "text": f"{asked} {why} Nothing was changed. {rest}"}
         if status == "open" and int(inc.get("needs_human") or 0):        # the change it led to was rejected: nothing runs
-            return {**base, "kind": "sent_back_ended", "choices": [("resolve", "sent_back"), ("treat", "sent_back")],
+            return {**base, "kind": "sent_back_ended", "choices": choices,
                     "title": f"You rejected the change for {self.where(inc)}: say what should happen instead",
                     "text": f"{asked} The change that came of it was rejected, so nothing was changed and nothing is "
-                            "being worked on. You can close this, or send it back with different words."}
+                            f"being worked on. {rest}"}
         return {**base, "kind": "sent_back", "choices": [],
                 "title": f"You sent back {self.where(inc)}: the system is working on it",
                 "text": f"{asked} It is writing a change and trying it in the test area; when it is ready you are "
@@ -698,6 +723,10 @@ class World:
             dec = {}
         if str(dec.get("decision") or "").upper().startswith("NO_CHANGE"):
             said = str(dec.get("root_cause") or "").strip()
+            left = (v or {}).get("no_change") or {}
+            if status == "heal_failed" and left:
+                return ("The system looked at it and would change nothing" + (f": “{W.scrub(said)}”" if said else "") + ". But the "
+                        f"pipeline as it is does not get through all the files: {W.scrub(left.get('why') or 'no reason was recorded')}.")
             return ("The system looked at it again and recommends changing nothing"
                     + (f": “{said}”" if said else "") + ".")
         if str(dec.get("decision") or "").upper().startswith("ESCALATE"):
@@ -710,18 +739,28 @@ class World:
         if v.get("skipped") == "changed meanwhile":
             return ("This table was changed by an approval while the system worked on it, so the change was made for an earlier "
                     "version of the table and was not tried. Send it back to have it worked on again.")
-        if v.get("errors_after") or v.get("errors_before"):
-            return "The trial of the change could not run to the end."
-        if v.get("regressions"):
-            return f"The change was tried in the test area, but it broke {W.count(len(v['regressions']), 'check')} that passed before."
-        if v.get("unmasked_failures"):
-            return "The change was tried in the test area, but it brought other problems to light."
-        if v.get("unresolved_targets"):
-            return "The change was tried in the test area, but the problem was still there afterwards."
+        from . import change as C
+        pid = self._pipeline_of_proposal(d)
+        desc = {str(c.get("id")): str(c.get("description") or "") for c in (self.contracts.get(pid) or {}).get("checks") or []
+                if isinstance(c, dict) and c.get("description")}
+        why = C.refused(v, self.source_name, desc, self.tables_by_pipeline())
+        if why:
+            return "The change was tried in the test area and is not offered. " + " ".join(why[:4]) + (
+                f" And {len(why) - 4} more." if len(why) > 4 else "")
         if not v.get("target_keys"):
             return ("The change was written, but the trial had nothing to prove it on: the files the system tested "
                     "with do not show the problem, so every check passed before the change as well as after it.")
         return "The trial of the change did not pass."
+
+    def _pipeline_of_proposal(self, folder: Path) -> str:
+        try:
+            return str(json.loads((folder / "case.json").read_text())["pipeline_id"])
+        except (OSError, ValueError, KeyError):
+            return ""
+
+    def tables_by_pipeline(self) -> dict:
+        """{pipeline: the name its table is shown under}."""
+        return {p["pipeline_id"]: self.table_name(p.get("destination") or p["pipeline_id"]) for p in self.pipelines}
 
     def needs_for(self, pid: str = "", sid: str = "") -> list:
         return [n for n in self.needs if (pid and (n["pipeline_id"] == pid or pid in concerned(n.get("incident"))))

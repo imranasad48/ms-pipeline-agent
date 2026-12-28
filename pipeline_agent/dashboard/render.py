@@ -11,6 +11,7 @@ from __future__ import annotations
 from ..dashboard.ui.words import count as _count
 
 import datetime as dt
+import json
 from html import escape as e
 
 from .. import plain as P
@@ -160,7 +161,7 @@ def incident_choices(r: dict) -> list:
     return []
 
 
-def incident_action(r: dict) -> Raw:
+def incident_action(r: dict, tables=()) -> Raw:
     """What a person can decide about one incident, as forms (the live server; lifecycle.py says
     what each does). Empty when there is nothing to decide here."""
     iid = e(str(r["incident_id"]))
@@ -168,6 +169,9 @@ def incident_action(r: dict) -> Raw:
     def form(action: str, label: str, text: str, note: str | None, cls: str = "secondary") -> str:
         field = "" if note is None else (
             f'<textarea name="note" placeholder="{e(note)}"{" required" if action == "release" else ""}></textarea>')
+        if action == "load_column" and len(tables) > 1:
+            field += "<p>Which table(s) should have it?</p>" + "".join(
+                f'<label class="tick"><input type="checkbox" name="table" value="{e(t)}"> {e(t)}</label>' for t in tables)
         return (f'<details class="confirm"><summary class="btn {cls}">{e(label)}&hellip;</summary>'
                 f'<div class="confirm-box"><p>{text}</p><form method="post" action="/incident-action">'
                 f'<input type="hidden" name="incident_id" value="{iid}">'
@@ -210,11 +214,20 @@ def incident_action(r: dict) -> Raw:
     return Raw("".join(out))
 
 
+def _json_tables(r: dict) -> list:
+    """The pipelines a finding concerns, as it recorded them."""
+    try:
+        return list((json.loads(r.get("observed_json") or "{}") or {}).get("tables") or [])
+    except (ValueError, AttributeError):
+        return []
+
+
 def decisions_card(records: list, links: Links, live: bool) -> str:
     """The open incidents a person can decide something about, each with its actions."""
     items = []
     for r in records:
-        act = incident_action(r)
+        tables = r.get("tables") or _json_tables(r)
+        act = incident_action(r, tables)
         if not str(act):
             continue
         items.append('<div class="decision"><div class="what">'

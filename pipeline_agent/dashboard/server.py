@@ -895,10 +895,11 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                           "only a person closes it.")
                 action, iid = f("action"), f("incident_id")
                 if service is not None:
-                    out = service.incident_action(action, iid, note=f("note"), channel="dashboard")
+                    out = service.incident_action(action, iid, note=f("note"), channel="dashboard", tables=form.get("table") or [])
                 elif lifecycle is not None:
                     from ..service import incident_action
-                    out = incident_action(settings, lifecycle, action, iid, note=f("note"), channel="dashboard")
+                    out = incident_action(settings, lifecycle, action, iid, note=f("note"), channel="dashboard",
+                                          tables=form.get("table") or [])
                 else:
                     return self._redirect("No life cycle in this process: use `pa heal`.", True)
                 said = {"heal_this": "The system is looking into it. You are asked before anything is changed.",

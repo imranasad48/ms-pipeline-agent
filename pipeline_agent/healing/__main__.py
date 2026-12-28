@@ -79,6 +79,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("column", help="decide about a new column: load it (the agent proposes adding it; you "
                                       "approve) or ignore it (recorded in the contract; not raised again)")
     p.add_argument("incident_id"); p.add_argument("decision", choices=["load", "ignore"])
+    p.add_argument("--table", action="append", default=[], metavar="PIPELINE",
+                   help="load: the pipeline whose table gets the column (repeat for more); needed when several read the source")
     p = sub.add_parser("table", help="decide about a table that is not what its loads wrote: rebuild it from its "
                                      "sources (a normal load), or say the change was made on purpose (the next full "
                                      "load replaces it)")
@@ -168,13 +170,14 @@ def main(argv=None) -> int:
         note = getattr(a, "note", "")
         via = _service(a)
         if via is not None:
-            out = via.post("/internal/incidents/action", {"action": action, "incident_id": a.incident_id, "note": note})
+            out = via.post("/internal/incidents/action", {"action": action, "incident_id": a.incident_id, "note": note,
+                                                              "tables": getattr(a, "table", None) or []})
         else:
             from ..service import incident_action
             if action in ("release", "ignore_column"):
                 from pipeline_agent.dashboard.jobs import refuse_if_generating
                 refuse_if_generating(s.proposals_dir.parent / "jobs")
-            out = incident_action(s, s.lifecycle(), action, a.incident_id, note, "cli")
+            out = incident_action(s, s.lifecycle(), action, a.incident_id, note, "cli", tables=getattr(a, "table", []))
         print({"heal_this": f"{a.incident_id}: queued for healing ({len(out.get('heal_jobs') or [])} job(s)); "
                             f"status {out['status']}" + ("" if via is not None else "; it runs when the service is up"),
                "confirm": f"{a.incident_id}: confirmed bad; the rows stay set aside; resolved",

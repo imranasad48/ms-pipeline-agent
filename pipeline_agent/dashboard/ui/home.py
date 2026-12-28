@@ -31,12 +31,18 @@ def need_actions(n: dict, back: str) -> str:
     if n.get("related"):                                # the open finding this failed load comes from (X4, 4.2)
         out.append(f'<a class="btn" href="{e(n["related"])}" data-related>See what caused it</a>')
     col = e(P.column_of(inc.get("check_id") or ""))
-    for action, case in n.get("choices") or []:
+    for action, case in [*(n.get("also") or []), *(n.get("choices") or [])]:
         f = {"incident_id": iid, "action": action}
         if (action, case) == ("load_column", "column"):
-            out.append(K.ask("Load it", K.Raw(f"I work out how to add <b>{col}</b> to the table, with the values exactly as "
+            tables = n.get("tables") or []
+            which = "" if len(tables) < 2 else (
+                f"<p>{len(tables)} tables read this source. Which should have it?</p>"
+                + "".join(f'<label class="tick"><input type="checkbox" name="table" value="{e(pid)}"> {e(name)}</label>'
+                          for pid, name in tables))
+            out.append(K.ask("Load it", K.Raw(f"I work out how to add <b>{col}</b> to the table" + ("s you choose" if which else "")
+                             + ", with the values exactly as "
                              "delivered, and show you the change. Nothing is changed until you approve it."),
-                             "/incident-action", f, back, "Yes, work out how to load it", primary=True))
+                             "/incident-action", f, back, "Yes, work out how to load it", primary=True, extra=which))
         elif (action, case) == ("ignore_column", "column"):
             out.append(K.ask("Ignore it", K.Raw(f"<b>{col}</b> is written down as known and is not loaded. Your tables stay "
                              "as they are, and you are not asked about it again. Recorded with your name."),

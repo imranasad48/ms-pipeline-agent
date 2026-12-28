@@ -42,7 +42,8 @@ def person_actions(w, inc: dict, back: str, need: dict | None = None) -> str:
         out.append(K.ask("Close with a note",
                          "Nothing in your data or your pipelines is changed. It is closed with your name and your note"
                          + ("." if mine else ", and the same finding is not raised again for the same data."
-                            + (" From now on this much counts as normal for this check; the Rules page lists it and can "
+                            + ((" From now on the file's layout is the expected one" if N.subject(inc.get("check_id") or "") == N.LAYOUT
+                                else " From now on this much counts as normal for this check") + "; the Rules page lists it and can "
                                "take it back." if N.moves(inc.get("check_id") or "") else "")),
                          "/incident-action", {"incident_id": iid, "action": "close"}, back,
                          "Close it", note="Why it can be closed (kept in the decision record)",

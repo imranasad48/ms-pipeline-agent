@@ -42,12 +42,15 @@ def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | 
     desc = {str(c.get("id")): str(c.get("description") or "") for c in (w.contracts.get(pid) or {}).get("checks") or []
             if isinstance(c, dict) and c.get("description")}
     period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
-    return {"proposal": r, "incident": inc, "pipeline_id": pid, "table": table, "contain": contain, "pending": pending,
+    names = w.tables_by_pipeline()
+    dec = C.decision(w.paths, w.ws, proposal_id)
+    return {"warnings": C.warned(dec, names), "tables": C.all_compared(rec["compare"], table, names),
+            "proposal": r, "incident": inc, "pipeline_id": pid, "table": table, "contain": contain, "pending": pending,
             "files": files, "redefined": red, "need": redefined_names(red), "records": rec,
             "seen": P.seen(inc, w.names), "found_in": w.where(inc), "period": period, "seen_when": seen_line(inc, w.now),
-            "purpose": C.purpose(inc, contain, pending, table), "changes": C.parts(files, table),
+            "purpose": C.purpose(inc, contain, pending, table), "changes": C.parts(files, table, names.get),
             "rewrites": C.rewritten(red, table, w.source_name, desc),
-            "tested": C.tested(rec["validation"], rec["trial"], w.source_name, desc, rec["full_load_failed"]),
+            "tested": C.tested(rec["validation"], rec["trial"], w.source_name, desc, rec["full_load_failed"], names),
             "compared": C.compared(rec["compare"], table)}
 
 
@@ -78,8 +81,11 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                   + f'<p class="sm-note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ". "
                   + e(seen_line(inc, w.now)) + "</p>"
                   + (f'<p><b>What the system found:</b> {e(found)}</p>' if (found := w.diagnosis_of(r["proposal_id"])) else "")
-                  + U.for_engineers(f'<p>The agent\'s diagnosis, as written:</p><div class="md">{_md(r.get("diagnosis"))}</div>'
-                                    if r.get("diagnosis") else "", eng, "For engineers: the diagnosis"))
+                  + (f'<details data-diagnosis><summary>Everything the system wrote about it</summary><div class="md">'
+                     f'{_md(r.get("diagnosis"))}</div></details>' if r.get("diagnosis") else ""))
+    warn = "" if not f["warnings"] else U.card(
+        "Before you decide: what the system warns about", "<ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in f["warnings"]) + "</ul>",
+        lead="Written by the system about its own change. No check can judge these points for you.")
     what = f["changes"]
     rules = ("" if not rewrites else
              f"<p><b>The fix also changes {W.count(len(rewrites), 'rule')} that the data is checked against.</b> "
@@ -107,10 +113,12 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                     lead="The fix was tried in the test area first, on a copy. Your live tables were not touched.")
     cmp_lines = f["compared"]
     compared = U.card("Compared with the table in use",
-                      sentences(cmp_lines) if cmp_lines else
+                      "".join((f"<p><b>{e(name)}</b></p>" if len(f["tables"]) > 1 else "") + sentences(x) for name, x in f["tables"])
+                      if cmp_lines else
                       '<p class="empty">The fixed table was not compared with the table in use.</p>',
-                      lead=f"The fix was also loaded from all the files in the test area, as {table} would be loaded "
-                           "after you approve." if cmp_lines else "")
+                      lead=("The fix was also loaded from all the files in the test area, as "
+                            + (f"every one of the {len(f['tables'])} tables that read this source" if len(f["tables"]) > 1 else table)
+                            + " would be loaded after you approve.") if cmp_lines else "")
     if generating:
         approve = ('<p class="sm-note warn">A new pipeline is being built right now. You can approve when it has finished; '
                    "rejecting is possible now.</p>")
@@ -138,7 +146,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
         eng)
     body = (U.heading("A rule to set rows aside, for your approval" if contain else "A fix, for your approval",
                       f"{P.name(inc.get('check_id') or '')} in {w.where(inc)}.")
-            + seen + change + tested + compared + decide + engineer)
+            + seen + warn + change + tested + compared + decide + engineer)
     return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now, refresh=True,
                   crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
 

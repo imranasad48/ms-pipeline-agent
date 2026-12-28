@@ -704,91 +704,125 @@ def _text(v) -> str:
     return text
 
 
-def column_proof(settings, case, run_pipeline=None) -> dict:
-    """A proposal that starts loading a new column (the finding is that the column appeared) proves:
-    the destination the patched pipeline builds is the one it built before, row for row, in every
-    column it had; it has at least one column more; and what the added column(s) hold is what the
-    files deliver in the new column, nothing else, and not nothing. {source.column: {ok, why}}.
+def column_proof(settings, case, run_pipeline=None, claims: dict | None = None) -> dict:
+    """A proposal that starts loading a new column (the finding is that the column appeared) proves, for EVERY
+    table of the source that gains a column, that the table is the one it was, row for row, in every column it
+    had, and that what the added column holds is what the files deliver in the new column, nothing else, and not
+    nothing. The table(s) a person chose, and those the fix states it changes (healing/claims.py), must gain it;
+    at least one must. That a table which gains none stays as it is is the proof of the other tables' to show.
+    {source.column: {"ok", "why", "tables": {pipeline: {...}}}}.
 
-    The records that carry the column may not reach the destination on the case data at all (they
-    join to rows of a period outside it). Then the column is empty there whatever the pipeline
-    does, and the proof is made with a probe: the patched pipeline is run again with a delivered
-    value of the column written into every record of its source; every check must pass, the columns
-    the destination had must still be unchanged, and the added column must hold that value and no
-    other."""
-    from pipeline_agent.detection.manifest import load_manifest
-    from pipeline_agent.detection.readers import profile_file
-    from pipeline_agent.detection.schedule import _slot
+    A table that could not be loaded with the new files before the change (they stopped the load) is compared on
+    the files without them.
+
+    The records that carry the column may not reach a table on the case data at all (they join to rows of a
+    period outside it). Then the column is empty there whatever the pipeline does, and the proof is made with a
+    probe: the patched pipeline is run again with a delivered value of the column written into every record of
+    its source; every check must pass, the columns the table had must still be unchanged, and the added column
+    must hold that value and no other."""
+    from . import claims as CL
     added = set(added_columns(case))
     wanted = [(t["source_id"], t["check_id"].split(":", 1)[1], t) for t in case.targets or [case.incident]
               if t["check_id"].startswith("schema.new_column:")]
     wanted = [w for w in wanted if (w[0], w[1]) in added]
     if not wanted:
         return {}
+    claims = claims or {}
+    must = CL.chosen(case) or [p for p, c in claims.items() if c["columns_added"]]
+    seen_as = {case.pipeline_id: case, **{o: case.of(o) for o in case.others}}
+    out = {}
+    for n, (sid, col, inc) in enumerate(wanted):
+        per = {}
+        for pid, one in seen_as.items():
+            rec = _column_in(settings, one, sid, col, inc, run_pipeline, n)
+            if rec["gains"] or pid in must:
+                per[pid] = rec
+        bad = {p: r for p, r in per.items() if not r["ok"]}
+        why = ("; ".join(f"{p}: {r['why']}" for p, r in (bad or per).items()) if len(seen_as) > 1 else next(iter(per.values()))["why"]
+               ) if per else "no table has the new column with the change"
+        first = next(iter((bad or per).values()), {})
+        out[f"{sid}.{col}"] = {**{k: v for k, v in first.items() if k not in ("ok", "why", "gains")}, "ok": bool(per) and not bad,
+                               "why": why, "tables": {p: {k: r[k] for k in ("ok", "why", "gains")} for p, r in per.items()}}
+    return out
+
+
+def _before_and_after(settings, one, run_pipeline, table, ignore) -> tuple:
+    """(the table as it is, with the change) on the same files: the case's, or, where the pipeline as it is
+    cannot load those, the case's without the files the finding is about."""
+    old = table_rows(_trial(settings, one.work, "baseline"), table, ignore)
+    new = table_rows(_trial(settings, one.work, "patched"), table, ignore)
+    if old is not None or new is None or run_pipeline is None or not settings.data_root:
+        return old, new
+    from .heal import files_without
+    root = files_without(settings.data_root, one.work / "files_before", {f.split("#", 1)[0] for f in one.affected_files})
+    for tag, stage in (("column_before", one.originals), ("column_after", one.staging)):
+        run_pipeline(settings, stage, one.pipeline_id, one.steps, root, one.work, tag)
+    return (table_rows(_trial(settings, one.work, "column_before"), table, ignore),
+            table_rows(_trial(settings, one.work, "column_after"), table, ignore))
+
+
+def _column_in(settings, one, sid: str, col: str, inc: dict, run_pipeline, n: int) -> dict:
+    """The column proof for one table: {"ok", "why", "gains": the columns it has more}."""
+    from pipeline_agent.detection.manifest import load_manifest
+    from pipeline_agent.detection.readers import profile_file
+    from pipeline_agent.detection.schedule import _slot
     cfg = settings.detection_config()
     tokens = tuple(cfg["nulls"]["null_tokens"])
-    specs = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
-    table, ignore = destination(case.staging / case.contract_rel)
-    old = table_rows(_trial(settings, case.work, "baseline"), table, ignore)
-    new = table_rows(_trial(settings, case.work, "patched"), table, ignore)
-    out = {}
-    for sid, col, inc in wanted:
-        name = f"{sid}.{col}"
-        if old is None or new is None:
-            out[name] = {"ok": False, "why": "a destination table is missing"}
-            continue
-        extra = [c for c in new[0] if c not in old[0]]
-        if [c for c in old[0] if c not in new[0]] or not extra:
-            out[name] = {"ok": False, "why": "the destination must keep every column it had and gain the new one "
-                                             f"(had {old[0]}, has {new[0]})"}
-            continue
-        keep = [new[0].index(c) for c in old[0]]
-        lost, fresh = unmatched(old[1], [tuple(r[i] for i in keep) for r in new[1]])
-        if lost or fresh:
-            out[name] = {"ok": False, "why": "the columns the destination already had changed: "
-                                             f"{len(lost)} row(s) lost, {len(fresh)} new"}
-            continue
-        delivered, raw = set(), {}
-        for rel in files_of(inc):
-            path = case.scoped_root / rel
-            if path.exists() and sid in specs:
-                prof = profile_file(_slot(specs[sid], case.scoped_root, rel, None, None), specs[sid], tokens)
-                for r in prof.records:
-                    v = r.get(col)
-                    if v is not None and _text(v) not in tokens and _text(v) != "":
-                        delivered.add(_text(v))
-                        raw.setdefault(_text(v), v)
-        idx = [new[0].index(c) for c in extra]
-        loaded = {_text(r[i]) for r in new[1] for i in idx if r[i] is not None and _text(r[i]) != ""}
-        ok = loaded <= delivered and (bool(loaded) or not delivered)
-        if delivered and not loaded and run_pipeline is not None:
-            probe = sorted(delivered)[0]
-            plan_path = case.work / f"column_probe_{len(out)}.json"
-            plan_path.write_text(json.dumps([{"op": "fill_column", "source": sid, "column": col, "value": raw[probe]}]))
-            tag = f"column_probe_{len(out)}"
-            r = run_pipeline(settings, case.staging, case.pipeline_id, case.steps, case.scoped_root, case.work, tag,
-                             rewrite=plan_path)
-            got = table_rows(_trial(settings, case.work, tag), table, ignore) if all_pass(r["results"]) else None
-            if got is not None and all(c in got[0] for c in new[0]):
-                gkeep = [got[0].index(c) for c in old[0]]
-                gidx = [got[0].index(c) for c in extra]
-                same_old = unmatched(old[1], [tuple(x[i] for i in gkeep) for x in got[1]]) == ([], [])
-                filled = {_text(x[i]) for x in got[1] for i in gidx if x[i] is not None and _text(x[i]) != ""}
-                if same_old and filled == {probe}:
-                    out[name] = {"ok": True, "added_columns": extra, "delivered_values": len(delivered),
-                                 "loaded_values": 0, "by_probe": True,
-                                 "why": ("on this data no record that carries the column reaches the destination, so the "
-                                         "column is empty here; with a delivered value written into every record of the "
-                                         "source, every check passes, the columns the destination had are unchanged and "
-                                         "the added column holds exactly that value")}
-                    continue
-        out[name] = {"ok": ok, "added_columns": extra, "delivered_values": len(delivered), "loaded_values": len(loaded),
-                     "why": ("every column the destination had is unchanged, and the added column holds the delivered "
-                             "values") if ok else
-                            ("the added column is empty although the files deliver values" if not loaded else
-                             "the added column holds values the files do not deliver: "
-                             + ", ".join(sorted(loaded - delivered)[:5]))}
-    return out
+    specs = {s.source_id: s for s in load_manifest(one.originals / one.contract_rel, cfg).sources}
+    table, ignore = destination(one.staging / one.contract_rel)
+    new = table_rows(_trial(settings, one.work, "patched"), table, ignore)
+    was = table_rows(_trial(settings, one.work, "baseline"), table, ignore)
+    if new is not None and was is not None and not [c for c in new[0] if c not in was[0]]:
+        return {"ok": False, "gains": [], "why": f"the table does not gain the new column (it has {', '.join(new[0])})"}
+    old, same_files = _before_and_after(settings, one, run_pipeline, table, ignore)
+    if old is None or new is None or same_files is None:
+        return {"ok": False, "gains": [], "why": "the table could not be built " + ("with the change" if new is None else
+                                                                                      "without the new files, so there is nothing to compare it with")}
+    extra = [c for c in new[0] if c not in old[0]]
+    if [c for c in old[0] if c not in new[0]] or not extra:
+        return {"ok": False, "gains": extra, "why": "the table must keep every column it had and gain the new one "
+                                                    f"(it had {', '.join(old[0])}; it has {', '.join(new[0])})"}
+    keep = [same_files[0].index(c) for c in old[0]]
+    lost, fresh = unmatched(old[1], [tuple(r[i] for i in keep) for r in same_files[1]])
+    if lost or fresh:
+        return {"ok": False, "gains": extra, "why": "the columns the table already had changed: "
+                                                    f"{len(lost)} row(s) lost, {len(fresh)} new"}
+    delivered, raw = set(), {}
+    for rel in files_of(inc):
+        path = one.scoped_root / rel
+        if path.exists() and sid in specs:
+            prof = profile_file(_slot(specs[sid], one.scoped_root, rel, None, None), specs[sid], tokens)
+            for r in prof.records:
+                v = r.get(col)
+                if v is not None and _text(v) not in tokens and _text(v) != "":
+                    delivered.add(_text(v))
+                    raw.setdefault(_text(v), v)
+    idx = [new[0].index(c) for c in extra]
+    loaded = {_text(r[i]) for r in new[1] for i in idx if r[i] is not None and _text(r[i]) != ""}
+    ok = loaded <= delivered and (bool(loaded) or not delivered)
+    if delivered and not loaded and run_pipeline is not None:
+        probe = sorted(delivered)[0]
+        plan_path = one.work / f"column_probe_{n}.json"
+        plan_path.write_text(json.dumps([{"op": "fill_column", "source": sid, "column": col, "value": raw[probe]}]))
+        tag = f"column_probe_{n}"
+        r = run_pipeline(settings, one.staging, one.pipeline_id, one.steps, one.scoped_root, one.work, tag, rewrite=plan_path)
+        got = table_rows(_trial(settings, one.work, tag), table, ignore) if all_pass(r["results"]) else None
+        if got is not None and all(c in got[0] for c in new[0]):
+            gkeep, nkeep = [got[0].index(c) for c in old[0]], [new[0].index(c) for c in old[0]]
+            gidx = [got[0].index(c) for c in extra]
+            same_old = unmatched([tuple(x[i] for i in nkeep) for x in new[1]], [tuple(x[i] for i in gkeep) for x in got[1]]) == ([], [])
+            filled = {_text(x[i]) for x in got[1] for i in gidx if x[i] is not None and _text(x[i]) != ""}
+            if same_old and filled == {probe}:
+                return {"ok": True, "gains": extra, "added_columns": extra, "delivered_values": len(delivered),
+                        "loaded_values": 0, "by_probe": True,
+                        "why": ("on this data no record that carries the column reaches the destination, so the "
+                                "column is empty here; with a delivered value written into every record of the "
+                                "source, every check passes, the columns the destination had are unchanged and "
+                                "the added column holds exactly that value")}
+    return {"ok": ok, "gains": extra, "added_columns": extra, "delivered_values": len(delivered), "loaded_values": len(loaded),
+            "why": ("every column the destination had is unchanged, and the added column holds the delivered values") if ok else
+                   ("the added column is empty although the files deliver values" if not loaded else
+                    "the added column holds values the files do not deliver: " + ", ".join(sorted(loaded - delivered)[:5]))}
 
 
 PROBE = {"string": "optional-column-probe", "int64": 1, "float64": 1.5, "bool": True,

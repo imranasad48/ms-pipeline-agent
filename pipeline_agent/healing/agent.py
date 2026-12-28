@@ -47,9 +47,9 @@ CASE FILES (all under ./case/)
   pipeline runs against (the files of the incident's source period; other incidents' files removed).
 - earlier_rows.json (when a finding flags values): for each flagged row, the last rows delivered BEFORE it
   for the same thing (the same account, device, customer), newest first; earlier_files/ holds the source's
-  files delivered just before. Before you call a value wrong, check it against them: a running figure that
-  follows from the row before it and this row's own amounts (balance before, less this withdrawal) is TRUE
-  however far outside its usual range it lies. A value the earlier rows explain is never CONTAIN or
+  files delivered just before. Before you call a value wrong, check it against them: a value that
+  follows from the rows before it and from the other values of its own row is TRUE however far outside its
+  usual range it lies. A value the earlier rows explain is never CONTAIN or
   CONTAIN_PENDING: it is a real event (ESCALATE), or NO_CHANGE when the pipeline loads it rightly.
 - business_events.json (when present): flagged rows a business rule of this workspace already reports as
   something that happened. They may not be set aside: validation refuses it.
@@ -85,8 +85,8 @@ WORKFLOW
                filling in, correcting) is a fix only when the delivery itself states the
                basis: a column of the same records that says so (a unit, a scale, a format
                or version marker) and that sets the affected rows apart from the others. A
-               pattern you infer ("these look like Fahrenheit", "this device is always off by
-               ten") is not a stated basis, however convincing. If you change values, name the
+               pattern you infer from the values themselves is not a stated basis, however
+               convincing. If you change values, name the
                stating column in decision.json as `"basis": {{"column": "<source column>"}}`;
                validation checks that this column is not the flagged one, does not merely
                identify the entity or the time, and takes on the flagged rows only values no
@@ -149,7 +149,10 @@ WORKFLOW
    re-evaluated on the destination table your patched pipeline builds; a CONTAIN or
    CONTAIN_PENDING must set aside exactly the rows the findings select, and the rest of the
    table must be unchanged; a FIX for a finding about cell values must name a stated basis
-   (above). A proposal that changes no file is never accepted as FIX, CONTAIN or CONTAIN_PENDING.
+   (above). Every table that reads the source is built with and without your change, and the difference
+   must be exactly what you state under `tables` in decision.json: a table you do not name must stay as it
+   is, row for row, and a named one gains exactly the named columns and new values only in the named ones.
+   A proposal that changes no file is never accepted as FIX, CONTAIN or CONTAIN_PENDING.
 4. SELF-TEST (FIX, CONTAIN and CONTAIN_PENDING; max {max_attempts} attempts): run exactly this command from the staging dir
    and read its output; iterate until every phase and every validation check passes:
    {selftest}
@@ -160,7 +163,13 @@ WORKFLOW
      changed and why (plain language, a human reads it in a minute).
    - agent_out/decision.json : {{"decision": "FIX"|"CONTAIN"|"CONTAIN_PENDING"|"NO_CHANGE"|"ESCALATE",
      "root_cause": "<one sentence>", "attempts": <int>, "files_changed": ["<staged path>", ...]}}
-     (plus `"basis": {{"column": ...}}` for a FIX that changes values)
+     (plus `"basis": {{"column": ...}}` for a FIX that changes values), and always for a FIX:
+     `"tables": {{"<pipeline id>": {{"columns_added": ["<table column>"], "columns_changed": ["<table column>"]}}}}`
+     for every table whose columns or EARLIER values the change alters ({{}} when it alters none: rows of the
+     new files are no alteration), and
+     `"warnings": ["<sentence>"]`: whatever the person who approves must know and no check can show them
+     (figures of the new files that mean something else than before, a table this leaves wrong or
+     incomplete, an assumption you made). They are shown to that person word for word; [] when there is none.
 6. Final line of your reply: `DECISION: FIX`, `DECISION: CONTAIN`, `DECISION: CONTAIN_PENDING`,
    `DECISION: NO_CHANGE` or `DECISION: ESCALATE`.
 """
@@ -231,9 +240,9 @@ def shared_rule(case: Case) -> str:
                 "   contracts/shared/sources.yaml is staged and you MAY change the shared declaration when the\n"
                 "   treatment needs it, and only what it needs. A renamed column: `aliases` there. A new column to\n"
                 "   load: declare it in the shared declaration's expected_schema AND its own `optional_columns`\n"
-                "   list, since the files from before it appeared lack it for every reader. A renamed column that\n"
-                "   the files after the change split into more rows (a finer level of detail) also needs this\n"
-                "   pipeline's model to add them up: look at what one row of the new file is.\n"
+                "   list, since the files from before it appeared lack it for every reader.\n"
+                "   When a file changed its form, establish what ONE ROW of it stands for before and after, and\n"
+                "   whether each table still holds one row for what its own checks say identifies a row.\n"
                 "   Validation then builds EVERY pipeline that reads the source and requires each of their\n"
                 "   tables to be unchanged, except what the person asked for; one approval applies it for all.\n"
                 "   What another pipeline's own model needs for the new files is that pipeline's finding, not yours:\n"

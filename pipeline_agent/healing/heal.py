@@ -17,6 +17,7 @@ from . import redefined as R
 from .proposals import (manifest_policy, render_proposal, unified_diff, update_index,
                         changed_files)
 from .settings import Settings
+from . import claims as CL
 from . import triage as T
 from ..runtime import quarantine as Q
 from .verdict import (BASIS_KEY, BUSINESS_EVENT, CLOCK_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
@@ -24,10 +25,11 @@ from .verdict import (BASIS_KEY, BUSINESS_EVENT, CLOCK_KEY, COLUMN_KEY, CONTAIN_
                       decide, excused_targets, merge_detection, select_targets, table_rows)
 
 
-def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipeline) -> dict:
+def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipeline, claims: dict | None = None) -> dict:
     """{pipeline: {"ok", "why", "sources"}} for every OTHER pipeline that reads a shared source whose
     declaration the proposal changed: it is built on the whole data root with the shared file as it
-    is and as proposed (in the test area), and its destination table must be the same.
+    is and as proposed (in the test area), and its destination table must be the same, but for what the fix
+    states it changes there (``claims``, healing/claims.py) or a person asked for.
 
     When it cannot be built as it is, because it too is stopped by the files the finding is about, there is
     no table to compare on all the files (brief X8, C2). Then the comparison is made on all the OTHER files,
@@ -42,6 +44,7 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
     da, db = decl(a), decl(b)
     changed = {sid for sid in set(da) | set(db) if da.get(sid) != db.get(sid)}
     live_contracts = settings.live_path(case.contract_rel).parent
+    claims, wanted = claims or {}, CL.chosen(case)
     out = {}
     for c in sorted(live_contracts.glob("*.yaml")):
         other = c.stem
@@ -82,13 +85,13 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
             continue
         if not ok_before or own_changed:
             out[other] = {"sources": reads, "table": table,
-                          **_shared_without(settings, case, other, table, ignore, built["after"], run_pipeline)}
+                          **_shared_without(settings, case, other, table, ignore, built["after"], run_pipeline,
+                                           claims.get(other), other in wanted)}
             continue
-        cmp_ = T.compare(trial(settings, case.work, f"shared_{other}_before"),
-                         trial(settings, case.work, f"shared_{other}_after"), table, ignore)
-        out[other] = {"ok": bool(cmp_.get("equal")), "sources": reads, "table": table, **cmp_,
-                      "why": "the same table with and without the change" if cmp_.get("equal") else
-                             f"its table {table} differs: {cmp_.get('why') or cmp_}"}
+        out[other] = {"sources": reads, "table": table,
+                      **CL.against(trial(settings, case.work, f"shared_{other}_before"),
+                                   trial(settings, case.work, f"shared_{other}_after"), table, ignore,
+                                   claims.get(other), other in wanted)}
     return out
 
 
@@ -111,7 +114,8 @@ def files_without(data_root: Path, dest: Path, leave_out: set) -> Path:
     return dest
 
 
-def _shared_without(settings: Settings, case: Case, other: str, table: str, ignore, after: dict, run_pipeline) -> dict:
+def _shared_without(settings: Settings, case: Case, other: str, table: str, ignore, after: dict, run_pipeline,
+                    claim: dict | None = None, chosen: bool = False) -> dict:
     from .checks import trial
     left = {f.split("#", 1)[0] for f in case.affected_files}
     root = files_without(settings.data_root, case.work / "shared_proof" / "files_before", left)
@@ -124,16 +128,16 @@ def _shared_without(settings: Settings, case: Case, other: str, table: str, igno
                if k.startswith("step:") and v != PASS]
         if bad:
             return {"ok": False, "why": f"{on}, it does not load {what}: " + "; ".join(bad)[:400]}
-    cmp_ = T.compare(trial(settings, case.work, f"shared_{other}_before_without"),
-                     trial(settings, case.work, f"shared_{other}_after_without"), table, ignore)
-    if not cmp_.get("equal"):
-        return {**cmp_, "ok": False, "why": f"{on}, its table {table} differs: {cmp_.get('why') or cmp_}"}
+    cmp_ = CL.against(trial(settings, case.work, f"shared_{other}_before_without"),
+                      trial(settings, case.work, f"shared_{other}_after_without"), table, ignore, claim, chosen)
+    if not cmp_["ok"]:
+        return {**cmp_, "why": f"{on}, {cmp_['why']}"}
     if after["results"].get("step:extract") != PASS:
         return {**cmp_, "ok": False, "why": "with the proposed declaration it still cannot read the new files: "
                                             + str((after.get("errors") or {}).get("step:extract", ""))[:300]}
     stops = {k: v for k, v in (after.get("errors") or {}).items()} if after["results"].get("step:load") != PASS else {}
     return {**cmp_, "ok": True, "loads_new_files": not stops,
-            "why": f"{on}, its table is the same with and without the change; with it, "
+            "why": f"{on}: {cmp_['why']}; with the change, "
                    + ("it loads the new files too" if not stops else
                       "it reads the new files but does not accept them yet, for a reason of its own ("
                       + "; ".join(f"{k}: {v}" for k, v in list(stops.items())[:2])[:300] + ")")}
@@ -335,11 +339,14 @@ def changed_shared(case: Case) -> set:
     return {sid for sid in new if sid in old and SH.comparable(new[sid]) != SH.comparable(old[sid])}
 
 
-def full_load(settings: Settings, case: Case, stop=None):
+def full_load(settings: Settings, case: Case, stop=None, other: str | None = None):
     """The proposed pipeline loaded from ALL the files into the proposal's ``preview`` scope of the
-    test area and compared with the table in live (generation/validate.py). Its report."""
+    test area and compared with the table in live (generation/validate.py). Its report. ``other``: the same
+    for another table that reads the source, in a scope of its own."""
     from ..generation.validate import validate_staged
-    stage = case.work / "preview_staging"
+    tag = f"preview_{other}" if other else "preview"
+    case = case.of(other) if other else case
+    stage = case.work / f"{tag}_staging"
     with slot(settings, stop):
         shutil.rmtree(stage, ignore_errors=True)
         try:
@@ -347,7 +354,7 @@ def full_load(settings: Settings, case: Case, stop=None):
             contracts = settings.contracts_dir or settings.live_path(case.contract_rel).parent
             return validate_staged(stage, case.pipeline_id, contracts, settings.data_root, settings.restricted_files,
                                    warehouse=settings.warehouse_db, replacing=case.pipeline_id,
-                                   python=settings.python, trial=_trial(settings, case.work, "preview"), stop=stop,
+                                   python=settings.python, trial=_trial(settings, case.work, tag), stop=stop,
                                    shared_proven=changed_shared(case))
         finally:
             shutil.rmtree(stage, ignore_errors=True)
@@ -385,6 +392,45 @@ class FullLoadAhead:
         self.thread.join()
 
 
+def compare_others(settings: Settings, case: Case) -> dict:
+    """{pipeline: how its table would differ from the one in use} for every OTHER table that reads the source:
+    a check says whether a rule holds, not whether the numbers are the ones somebody expects, so a person sees
+    the rows and the figures of all of them before they approve (brief X9, A3)."""
+    out = {}
+    for other in case.others:
+        try:
+            rep = full_load(settings, case, other=other)
+            cmp_ = rep.compare or {"identical": False, "text": "It could not be compared with the table in use."}
+            out[other] = {**cmp_, "ok": rep.ok, "why": "; ".join(map(str, rep.errors[:2]))[:400], **per_delivery(settings, case, cmp_)}
+        except Exception as ex:                               # noqa: BLE001  (said, never left out)
+            out[other] = {"ok": False, "identical": False, "why": f"{type(ex).__name__}: {str(ex)[:200]}",
+                          "text": "It could not be loaded from all the files in the test area."}
+    return out
+
+
+def per_delivery(settings: Settings, case: Case, cmp_: dict) -> dict:
+    """How many rows the delivery (or deliveries) this is about would bring, beside what one delivery brought so
+    far: a file with another level of detail shows there although every check passes. {} when it cannot be said
+    (the source does not come in one file after another, or nothing is added)."""
+    from ..detection.manifest import load_manifest
+    from ..detection.schedule import listing
+    try:
+        spec = next(s for s in load_manifest(case.originals / case.contract_rel, settings.detection_config()).sources
+                    if s.source_id == case.incident["source_id"])
+        if not spec.dated or spec.delivery != "incremental" or not cmp_.get("added") or not cmp_.get("live_rows"):
+            return {}
+        rels = [r for r, _ in listing(spec, settings.data_root, {})]
+        mine = {f.split("#", 1)[0] for f in case.affected_files}
+        since = min(mine, default="")
+        fresh, old = [r for r in rels if r >= since], [r for r in rels if r < since]
+        if not fresh or not old:
+            return {}
+        return {"per_delivery": {"new": len(fresh), "rows_new": cmp_["added"] / len(fresh), "old": len(old),
+                                 "rows_old": cmp_["live_rows"] / len(old)}}
+    except Exception:                                          # noqa: BLE001  (evidence, not a gate)
+        return {}
+
+
 def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullLoadAhead | None = None) -> list:
     """What this proposal did in the workspace's test area, in plain sentences: the test loads it
     ran there, and (for a proposal a person can approve) the proposed pipeline loaded from ALL the
@@ -419,7 +465,12 @@ def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullL
     if rep.compare:
         lines.append("The proposed pipeline was then loaded from ALL the files, as live would be loaded after "
                      "approval. " + rep.compare["text"])
-        (case.root / "preview_compare.json").write_text(json.dumps(rep.compare, indent=1, default=str))
+        first = {**rep.compare, "ok": rep.ok, **per_delivery(settings, case, rep.compare)}
+        others = compare_others(settings, case)
+        (case.root / "preview_compare.json").write_text(json.dumps({**first, "others": others}, indent=1, default=str))
+        for other, c in others.items():
+            lines.append(f"The table of {other}, which reads the same source: {c['text']}"
+                         + ("" if c.get("ok") else " Its load of all the files did not pass: " + str(c.get("why") or "")[:300]))
     if not rep.ok:
         lines.append("That full test load did not pass (" + "; ".join(rep.errors[:3])[:400] + "). Approving runs the "
                      "same load again and refuses the change while it fails.")
@@ -481,7 +532,7 @@ def contract_only(settings: Settings, case: Case) -> bool:
 
 
 def run_validation(settings: Settings, case: Case, baseline: dict, decision: str = "FIX",
-                   basis: dict | None = None) -> dict:
+                   basis: dict | None = None, claims: dict | None = None) -> dict:
     """Step 4: same checks on the staged (patched) copy; decide the verdict.
 
     The targets are the checks failing at baseline; when nothing was failing, the incident's own
@@ -500,13 +551,14 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
             ahead.start(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
                         "without_rows", rewrite=contain_plan["plan"])
     try:
-        return _validation(settings, case, baseline, decision, basis, ahead)
+        return _validation(settings, case, baseline, decision, basis, ahead, claims)
     finally:
         ahead.drop()                     # nothing of this proposal is still loading when its verdict is used
 
 
 def _validation(settings: Settings, case: Case, baseline: dict, decision: str, basis: dict | None,
-                ahead: Ahead) -> dict:
+                ahead: Ahead, claims: dict | None) -> dict:
+    said, claims = claims is not None, claims or {}
     res = ahead.run(settings, case.staging, case.pipeline_id, case.steps,
                     case.scoped_root, case.work, "patched")
     mrel = case.contract_rel
@@ -556,12 +608,6 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         proofs["optional"] = T.optional_proof(settings, case, ahead.run)
         for name, p in proofs["optional"].items():
             before[f"optional:{name}:unused"], after[f"optional:{name}:unused"] = PASS, PASS if p["ok"] else FAIL
-    if decision == FIX and case.runtime and res["results"].get("step:load") == PASS:
-        proofs["column"] = T.column_proof(settings, case, ahead.run)
-        if not proofs["column"]:
-            proofs.pop("column")
-        for name, p in (proofs.get("column") or {}).items():
-            before[f"{COLUMN_KEY}:{name}"], after[f"{COLUMN_KEY}:{name}"] = FAIL, PASS if p["ok"] else FAIL
     if decision == FIX and case.runtime:
         proofs["identifier"] = T.identifier_proof(settings, case, ahead.run)
         if not proofs["identifier"]:
@@ -580,8 +626,8 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         others_changed = any(r.split("/")[1].removesuffix(".yaml") in case.others and
                              (case.staging / r).read_bytes() != (case.originals / r).read_bytes()
                              for r in case.live_files if (case.staging / r).is_file())
-        if ((not same and allowed) or others_changed) and sh_new.is_file():
-            proofs["shared"] = shared_proof(settings, case, sh_old, sh_new, ahead.run)
+        if ((not same and allowed) or others_changed) and sh_new.is_file() and not isinstance(case, _OneOf):
+            proofs["shared"] = shared_proof(settings, case, sh_old, sh_new, ahead.run, claims)
             for other, p in proofs["shared"].items():
                 key = f"shared:{other}:table_unchanged"
                 before[key], after[key] = PASS, PASS if p["ok"] else FAIL
@@ -592,9 +638,20 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         proofs["tables"] = {}
         for other in case.others:
             rec = other_table(settings, case, other, decision, basis,
-                              as_delivered=bool((proofs.get("basis") or {}).get("values_unchanged")))
-            proofs["tables"][other] = {k: rec[k] for k in ("ok", "why", "left")}
+                              as_delivered=bool((proofs.get("basis") or {}).get("values_unchanged")), claims=claims)
+            proofs["tables"][other] = {k: rec[k] for k in ("ok", "why", "left", "keys") if k in rec}
             before[f"table:{other}"], after[f"table:{other}"] = PASS, PASS if rec["ok"] else FAIL
+    if decision == FIX and case.runtime and res["results"].get("step:load") == PASS and not isinstance(case, _OneOf):
+        # asked last: it judges the column in every table that gains it, so each must have been built
+        got = T.column_proof(settings, case, ahead.run, claims)
+        if got:
+            proofs["column"] = got
+        for name, p in got.items():
+            before[f"{COLUMN_KEY}:{name}"], after[f"{COLUMN_KEY}:{name}"] = FAIL, PASS if p["ok"] else FAIL
+    if decision == FIX and case.runtime and res["results"].get("step:load") == PASS and not isinstance(case, _OneOf) \
+            and (said or CL.chosen(case)):
+        p = proofs["stated"] = first_as_stated(settings, case, claims.get(case.pipeline_id), ahead.run)
+        before[STATED_KEY], after[STATED_KEY] = PASS, PASS if p["ok"] else FAIL
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
     before["policy:manifest_versioned"], after["policy:manifest_versioned"] = PASS, pol_status
@@ -656,7 +713,7 @@ def other_baseline(settings: Settings, case: Case, other: str) -> dict:
 
 
 def other_table(settings: Settings, case: Case, other: str, decision: str, basis: dict | None,
-                as_delivered: bool = False) -> dict:
+                as_delivered: bool = False, claims: dict | None = None) -> dict:
     """The same proof for another table that reads the source. {"ok", "why", "left"}. Not ok: a check that
     passed fails now, or what was found is still in the table the change leaves behind (closing the one finding
     would hide that); a flagged VALUE that the change is proven to leave as delivered (``as_delivered``) is no
@@ -675,16 +732,35 @@ def other_table(settings: Settings, case: Case, other: str, decision: str, basis
                                                     f"the change concerns it ({', '.join(damaged)})"}
         return {"ok": True, "left": failing, "why": "it needs no change: what was found does not reach its table"
                 if not failing else "nothing of the change concerns it, and its load does not pass on these files"}
-    v = run_validation(settings, one, base, decision, basis)
+    v = run_validation(settings, one, base, decision, basis, claims)
     still = [k for k in v["unresolved_targets"] if k.startswith(("output:", "contain")) and k not in values]
     left = [k for k in v["unresolved_targets"] if k.startswith(("step:", "validate:"))]
     still += [k for k in damaged if v["after"].get(k) != PASS and k not in still] if not left else []
     bad = v["regressions"] + still + ([] if left else v["unmasked_failures"])
     errs = "; ".join(f"{k}: {e}" for k, e in list((v.get("errors_after") or {}).items())[:2])[:300]
-    return {"ok": not bad, "left": left,
+    return {"ok": not bad, "left": left, "keys": bad[:8],
             "why": (f"with the change it fails: {', '.join(bad[:5])}" if bad else
                     f"the change is right for it as far as it goes, and its load still stops for a reason of its own ({errs or ', '.join(left[:3])})"
                     if left else "with the change it loads these files and passes every check")}
+
+
+STATED_KEY = "stated:first_table"
+
+
+def first_as_stated(settings: Settings, case: Case, claim: dict | None, run) -> dict:
+    """The table the finding was raised for, against what the fix states of it: it has the columns it is said to
+    gain, loses none, and every row it had is still there with the same values, but for the columns said to
+    change. Rows more are what a fix may bring, and are shown to the person."""
+    table, ignore = T.destination(case.staging / case.contract_rel)
+    scope = lambda tag: _trial(settings, case.work, tag)                                    # noqa: E731
+    tags = ("baseline", "patched")
+    if T.table_rows(scope("baseline"), table, ignore) is None:
+        T._before_and_after(settings, case, run, table, ignore)
+        tags = ("column_before", "column_after")
+    got = CL.against(scope(tags[0]), scope(tags[1]), table, ignore, claim, any_new=case.pipeline_id in CL.chosen(case))
+    if got["ok"] or "lost" not in got or got["lost"] or got["gone"] or got["missing"] or got["unsaid"]:
+        return got
+    return {**got, "ok": True, "why": f"its table {table} differs as stated, and {got['new']} row(s) are new"}
 
 
 UNREADABLE_COLUMNS = ("schema.renamed", "schema.missing_column")
@@ -726,6 +802,18 @@ def whole_proof(settings: Settings, case: Case, validation: dict, full: "FullLoa
         validation["verdict"], validation["target_resolved"] = FAILED, False
         validation["unresolved_targets"] = [*validation["unresolved_targets"], WHOLE_KEY]
     return rec
+
+
+def passes_on_all_files(settings: Settings, case: Case) -> dict:
+    """Does the pipeline as it is load every file and pass every one of its checks? What "nothing needs to
+    change" is judged by when a check fails on the files of the one period alone: a period may hold nothing for
+    a table, and a table of one period is then empty although nothing is wrong. {"ok", "why", "left"}."""
+    if not case.runtime or settings.data_root is None or not Path(settings.data_root).is_dir():
+        return {"ok": False, "why": "there are no other files to judge it by", "left": []}
+    res = run_pipeline(settings, case.originals, case.pipeline_id, case.steps, settings.data_root, case.work, "as_it_is")
+    left = [k for k, v in res["results"].items() if v != PASS]
+    return {"ok": T.all_pass(res["results"]), "left": left,
+            "why": "; ".join(f"{k}: {res['errors'].get(k, res['results'][k])}" for k in left[:3])[:600]}
 
 
 def own_clock_only(case: Case) -> bool:
@@ -978,14 +1066,20 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         if changed_files(settings, case.root):
             verdict = FAILED
             notes.append("Agent chose NO_CHANGE but also modified staged files.")
-        elif not T.all_pass(baseline["pipeline"]):
+        elif not T.all_pass(baseline["pipeline"]) and not (as_it_is := passes_on_all_files(settings, case))["ok"]:
             verdict = FAILED
+            (case.root / "validation.json").write_text(json.dumps(
+                {"skipped": "no change proposed", "no_change": {"ok": False, **as_it_is}}, indent=1))
             notes.append("Agent chose NO_CHANGE but the unpatched pipeline does not pass on the incident's data: "
                          + ", ".join(sorted(k for k, v in baseline["pipeline"].items() if v != PASS)[:6]))
         else:
             verdict = NO_CHANGE
-            notes.append("The agent found nothing to change: the unpatched pipeline passes every phase and "
-                         "check on the incident's data. Its reasoning is the diagnosis below.")
+            notes.append("The agent found nothing to change: the unpatched pipeline passes every phase and check "
+                         + ("on the incident's data." if T.all_pass(baseline["pipeline"]) else
+                            "on all the files (on this period's files alone "
+                            + ", ".join(sorted(k for k, v in baseline["pipeline"].items() if v != PASS)[:6])
+                            + " fails, because one period is not the whole table).")
+                         + " Its reasoning is the diagnosis below.")
         print(f"[4/5] no change proposed ({verdict})")
     else:
         print("[4/5] validating patched pipeline ...")
@@ -994,7 +1088,8 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
             full = FullLoadAhead(settings, case, later=decision["decision"] in CONTAINS)
         try:
             with TL.span("heal: validation", decision=decision["decision"]):
-                validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"))
+                validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"),
+                                            CL.stated(decision))
             if validation["verdict"] == READY and validation.get("needs_whole"):
                 with TL.span("heal: the whole data"):
                     whole_proof(settings, case, validation, full)
