@@ -377,6 +377,23 @@ def save(ws, backend: str | None = None, bigquery: dict | None = None):
 
 
 # ------------------------------------------------------------------ a test table beside live
+def _figures(cols: list, test: list, live: list, new: list, key: list) -> list:
+    """The key figures of a table before and after: for every column that holds numbers (and names no row) its
+    total, lowest and highest value now and in the test load, and how many of the new rows lie below or above
+    everything the table held. A person sees there what a count of rows does not show."""
+    def numbers(rows, i):
+        return [r[i] for r in rows if r[i] is not None]
+    out = []
+    for i, c in enumerate(cols):
+        a, b = numbers(live, i), numbers(test, i)
+        if c in key or not a or not b or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in a + b):
+            continue
+        lo, hi, fresh = min(a), max(a), numbers(new, i)
+        out.append({"column": c, "total_live": sum(a), "total_test": sum(b), "min_live": lo, "max_live": hi, "min_test": min(b),
+                    "max_test": max(b), "new_rows": len(fresh), "below": sum(v < lo for v in fresh), "above": sum(v > hi for v in fresh)})
+    return out
+
+
 def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(), key=None) -> dict:
     """How ``table`` in a test scope differs from the same table in live, both read through their
     storage. ``ignore``: columns left out (the load-time column). ``key``: the columns that name a
@@ -414,6 +431,7 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
         changed = sum((tk & lk).values())
     added, removed = len(only_t) - changed, len(only_l) - changed
     identical = not (added or removed or changed or added_cols or removed_cols)
+    figures = _figures(shared, [tuple(r[i] for i in ti) for r in t[1]], [tuple(r[i] for i in li) for r in lv[1]], only_t, key)
     bits = [f"In the test area {table} has {_count(len(t[1]), 'row')}; live has {len(lv[1]):,}."]
     if identical:
         bits.append("The two hold exactly the same rows and columns.")
@@ -433,4 +451,4 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
     return {"test_rows": len(t[1]), "live_rows": len(lv[1]), "columns_added": added_cols,
             "columns_removed": removed_cols, "added": added, "removed": removed, "changed": changed, "same": same,
             "columns_empty": [c for c in added_cols if t[1] and all(r[t[0].index(c)] is None for r in t[1])],
-            "identical": identical, "text": " ".join(bits)}
+            "identical": identical, "text": " ".join(bits), "figures": figures}

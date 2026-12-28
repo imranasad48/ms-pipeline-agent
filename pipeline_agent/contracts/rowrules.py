@@ -89,15 +89,21 @@ def _key(v):
     return str(v).strip() if isinstance(v, str) else str(v)
 
 
+def key_of(key, r: dict) -> tuple | None:
+    """A record's values of a key of several columns. An empty part is a value like any other ("no such
+    part"): two records with the same filled parts and the same empty ones share the key. None when every
+    part is empty: such a record has no key at all."""
+    vals = tuple(None if (v := r.get(c)) is None or (isinstance(v, str) and not v.strip()) else v for c in key)
+    return None if all(v is None for v in vals) else vals
+
+
 def _ident(rule: dict, r: dict):
-    """The identity a repeat rule compares: the key's values (None if one is empty), or the whole
+    """The identity a repeat rule compares: the key's values (None if all are empty), or the whole
     record for the key ["*"]."""
     if rule["key"] == ["*"]:
         return json.dumps(r, sort_keys=True, default=str)
-    vals = tuple(r.get(c) for c in rule["key"])
-    if any(v is None or v == "" for v in vals):
-        return None
-    return json.dumps(vals, default=str)
+    vals = key_of(rule["key"], r)
+    return None if vals is None else json.dumps(vals, default=str)
 
 
 def period_of(ts: dt.datetime, like: str | None) -> str | None:

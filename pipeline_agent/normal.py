@@ -14,11 +14,19 @@ FILE = "normal.jsonl"
 
 # the checks that have a limit an accepted delivery can move; any other finding is only closed
 MOVES = ("volume.row_count", "nulls.spike", "value_range.out_of_bounds", "duplicates.row", "hygiene.padding",
-         "hygiene.format_drift")
+         "hygiene.format_drift", "schema.layout")
+# how a file is laid out (the order of its columns, its header row, its sheet): one answer for all three
+LAYOUT = "schema.layout"
+LAYOUTS = ("schema.column_order", "schema.header_row_shift", "schema.sheet_renamed")
+
+
+def subject(check_id: str) -> str:
+    """The check id an answer is written under."""
+    return LAYOUT if str(check_id) in LAYOUTS else str(check_id)
 
 
 def moves(check_id: str) -> bool:
-    return str(check_id).split(":", 1)[0] in MOVES
+    return subject(check_id).split(":", 1)[0] in MOVES
 
 
 def path(root) -> Path:
@@ -56,6 +64,7 @@ def accept(root, inc: dict, by: str, how: str, shas: dict | None = None) -> dict
     was in its files, so that another file of the same name is not covered by the answer."""
     if root is None or not moves(inc["check_id"]):
         return None
+    inc = {**inc, "check_id": subject(inc["check_id"])}
     k = key(inc["source_id"], inc["check_id"], inc["period"])
     files = inc.get("files") or json.loads(inc.get("affected_files_json") or "[]")
     old = active(root).get(k)

@@ -36,9 +36,13 @@ def _date(period) -> str:
     return str(period or "").split("T", 1)[0]
 
 
-def apply(plan_path, files: dict, tokens=()) -> None:
+def apply(plan_path, files: dict, tokens=(), specs: dict | None = None) -> None:
+    from ..detection.readers import by_declared_names
     for op in json.loads(Path(plan_path).read_text()):
         fl = files.get(op["source"], [])
+        aliases = getattr((specs or {}).get(op["source"]), "aliases", None)
+        for f in fl if aliases else []:              # an operation names a column as the contract declares it
+            f.columns, f.records = by_declared_names(f.columns, f.records, aliases)
         kind = op["op"]
         if kind == "drop_column":
             for f in fl:

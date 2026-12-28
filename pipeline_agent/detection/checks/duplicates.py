@@ -3,7 +3,8 @@
 Keys come from the contract's ``unique`` declarations.
 The day's data is every file the calendar expects for that date, so a row delivered twice
 across two hourly pages is caught as well as one repeated inside a single file. With no
-declared key the check falls back to fully identical rows.
+declared key the check falls back to fully identical rows. A key of several columns may have an empty
+part: the records that share its filled parts and have the same ones empty share the key.
 """
 from __future__ import annotations
 
@@ -54,8 +55,8 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
                 if key == ("*",):
                     ident = json.dumps(rec, sort_keys=True, default=str)
                 else:
-                    vals = tuple(rec.get(c) for c in key)
-                    if any(v is None or v == "" for v in vals):
+                    vals = RR.key_of(key, rec)       # part of a key may be empty; a record without any part has no key
+                    if vals is None:
                         continue
                     ident = vals
                 if ident in seen:

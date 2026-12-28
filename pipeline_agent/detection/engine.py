@@ -6,6 +6,7 @@ import datetime as dt
 from .checks.context import Context
 from .checks.duplicates import check_duplicates
 from .checks.freshness import check_freshness, check_silence
+from .checks.not_run import check_not_run
 from .checks.ordering import check_ordering
 from .checks.referential import check_referential
 from .checks.run_health import check_run_health
@@ -61,6 +62,7 @@ def check_source(spec: SourceSpec, business_date: dt.date, ctx: Context,
         findings += check_value_range(spec, profiles, ctx)
         findings += check_series(spec, profiles, ctx)
         findings += check_hygiene(spec, profiles, ctx)
+        findings += check_not_run(spec, profiles, ctx)
     return findings
 
 

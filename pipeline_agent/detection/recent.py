@@ -14,7 +14,7 @@ from .limits import Point, Rule, walk
 from .readers import CONTENT_FORMATS, profile_file
 from .schedule import due_dates, expected_files
 
-VERSION = 1
+VERSION = 2          # 2: columns known by their declared names, whatever name the file gives them
 
 
 def _facts_of(p, spec) -> dict:

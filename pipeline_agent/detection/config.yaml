@@ -10,7 +10,11 @@ freshness:
 
 schema:
   type_bad_rate_tolerance: 0.0   # share of non-null values allowed to fail the declared type
-  rename_min_name_similarity: 0.6
+  rename_min_name_similarity: 0.6   # two names this alike may be one column under two spellings
+  rename_min_values: 5           # fewer different values than this are shared by unrelated columns by chance
+  rename_min_shared: 0.5         # the new column holds at least half of what the old one held: more like it than not
+  rename_clear_by: 0.2           # of two candidates neither is taken unless one is clearly the better match
+  rename_look_back: 3            # earlier files opened to find one that still has the old column
 
 volume:
   row_count_margin: 0.25         # widen the learned [min,max] by 25% ...
@@ -95,6 +99,8 @@ severity:
   schema.type_change:    {key: critical, other: warn}
   schema.new_column:     info
   schema.column_order:   info
+  checks.not_run:        warn    # a check could not run: nobody knows what it would have found
+  checks.waits:          info    # a check waits for another file, whose own finding is the one to act on
   volume.row_count:      warn
   nulls.spike:           {key: critical, other: warn}
   freshness.missing_file:    critical

@@ -81,7 +81,8 @@ class FileProfile:
     size: int = 0
     mtime: dt.datetime | None = None
     generated_at: dt.datetime | None = None    # JSON: reader.generated_at_path, if declared
-    columns: list = field(default_factory=list)
+    columns: list = field(default_factory=list)      # under the names the contract declares (by_declared_names)
+    delivered: list = field(default_factory=list)    # the column names as the file itself writes them
     records: list = field(default_factory=list, repr=False)
     row_count: int = 0
     null_counts: dict = field(default_factory=dict)
@@ -164,9 +165,10 @@ def _read_csv(raw: bytes, spec: SourceSpec, path: Path | None = None) -> tuple[l
         if ragged == [len(body) - 1] or not raw.endswith(b"\n"):
             return header, [], "truncated", "last record cut mid-row"
         return header, [], "unreadable", f"{len(ragged)} ragged rows"
+    other = other_names_in(header, getattr(spec, "aliases", None))
     if not raw.endswith(b"\n") and body and any(
             not value_conforms(v, spec.expected_schema[c]) or (c in spec.formats and not re.match(spec.formats[c], v.strip()))
-            for c, v in zip(header, body[-1]) if v.strip() and c in spec.expected_schema):
+            for c, v in zip([other.get(h, h) for h in header], body[-1]) if v.strip() and c in spec.expected_schema):
         return header, [], "truncated", "last record cut inside a value"
     if not raw.endswith(b"\n") and _others_end_with_a_break(path):
         return header, [], "truncated", "no line break after the last row, and the other files of this source have one"
@@ -328,8 +330,41 @@ def _read_sqlite(path: Path, table: str) -> tuple[list, list, str, str]:
         return [], [], "unreadable", f"sqlite error: {e}"
 
 
+def other_names_in(columns, aliases) -> dict:
+    """{name in the file: declared name} of the columns this file delivers under a declared other name
+    (contract ``aliases``). The declared name wins where the file has it; of several other names, the one
+    named first."""
+    have, out = set(columns), {}
+    for col, names in (aliases or {}).items():
+        if col in have:
+            continue
+        got = next((n for n in ([names] if isinstance(names, str) else names) if n in have and n not in out), None)
+        if got is not None:
+            out[got] = col
+    return out
+
+
+def by_declared_names(columns: list, records: list, aliases) -> tuple[list, list]:
+    """The file's columns and records with every column that came under a declared other name under its
+    declared name: what the checks, the row rules and the learning ask for."""
+    names = other_names_in(columns, aliases)
+    if not names:
+        return columns, records
+    return ([names.get(c, c) for c in columns],
+            [{names.get(k, k): v for k, v in r.items()} for r in records])
+
+
+def as_delivered(p: FileProfile) -> tuple[list, list]:
+    """The profile's columns and records under the names the file itself writes: what the raw layer keeps."""
+    back = {c: d for c, d in zip(p.columns, p.delivered) if c != d}
+    if not back:
+        return list(p.columns), list(p.records)
+    return list(p.delivered), [{back.get(k, k): v for k, v in r.items()} for r in p.records]
+
+
 def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfile:
-    """Stat and (for csv/json/sqlite) parse one expected file."""
+    """Stat and (for csv/json/sqlite) parse one expected file. The columns are known by the names the contract
+    declares, whichever of its declared names the file uses (``as_delivered`` gives the file's own back)."""
     tokens = frozenset(null_tokens)
     p = FileProfile(slot)
     if not slot.path.exists():
@@ -361,9 +396,11 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
     p.window = (lo, hi) if lo and hi else None
     if p.status != "ok":
         return p
-    p.columns, p.records, p.row_count = cols, recs, len(recs)
+    p.delivered = list(cols)
+    cols, recs = by_declared_names(cols, recs, spec.aliases)
     p.content_hash = hashlib.sha1(
         json.dumps(recs, sort_keys=True, default=str).encode()).hexdigest() if recs else ""
+    p.columns, p.records, p.row_count = cols, recs, len(recs)
     strict, cells = spec.format in NATIVE_FORMATS, spec.format == "xlsx"
     for col in cols:
         vals = [r.get(col) for r in recs]

@@ -237,7 +237,7 @@ class Pipeline:
                     f"loaded ({', '.join(f.rel for f in gone[:3])}{' ...' if len(gone) > 3 else ''})")
         if loc.rewrite:
             from . import rewrite as RW
-            RW.apply(loc.rewrite, files, tokens)
+            RW.apply(loc.rewrite, files, tokens, specs)
         Q.apply(raw, specs, files, tokens)
         d = self._scratch(loc, run_id)
         with open(d / "extract.pkl", "wb") as fh:

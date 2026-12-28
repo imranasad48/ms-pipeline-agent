@@ -165,7 +165,7 @@ def list_files(spec, data_root: Path, restricted=()) -> list:
 def parse_file(spec, data_root: Path, rel: str, label, tokens, cache=None, digest: str | None = None) -> FileRead:
     """One file through the shared reader, or from the parse cache (runtime/cache.py) when a file
     with the same bytes was parsed with the same reader settings before."""
-    from ..detection.readers import profile_file
+    from ..detection.readers import as_delivered, profile_file
     from ..detection.schedule import _slot
     from . import cache as PC
     path = Path(data_root) / rel
@@ -184,8 +184,9 @@ def parse_file(spec, data_root: Path, rel: str, label, tokens, cache=None, diges
                             hit["columns"], hit["records"], corrupt=hit["corrupt"],
                             rows_as_read=hit["rows_as_read"], digest=digest)
     prof = profile_file(_slot(spec, Path(data_root), rel, None, None), spec, tokens)
+    columns, records = as_delivered(prof)
     f = FileRead(prof.rel, label, prof.status, prof.detail, prof.row_count, prof.size,
-                 list(prof.columns), list(prof.records),
+                 columns, records,
                  corrupt=_raw_lines(path, prof.corrupt_lines, spec),
                  rows_as_read=prof.row_count + len(prof.corrupt_lines), digest=digest)
     if skey is not None and prof.status != "missing":

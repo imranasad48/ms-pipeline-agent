@@ -26,6 +26,7 @@ from ..status import column_learned
 from .common import emit
 from .context import Context
 from .hygiene import Known, value_findings
+from .not_run import KNOWN, WAITS, not_run
 
 
 def _file_keys(spec, slot, col: str, ctx: Context) -> tuple:
@@ -38,7 +39,8 @@ def _file_keys(spec, slot, col: str, ctx: Context) -> tuple:
         return False, frozenset(), ""
     if key not in ctx.cache:
         p = profile_file(slot, spec, ctx.cfg(spec)["nulls"]["null_tokens"])
-        ctx.cache[key] = (p.readable, frozenset(r.get(col) for r in p.records
+        # without the key column the file says nothing of the keys: like a file that cannot be read
+        ctx.cache[key] = (p.readable and (col in p.columns or not p.records), frozenset(r.get(col) for r in p.records
                                                 if r.get(col) is not None), p.content_hash)
     return ctx.cache[key]
 
@@ -106,7 +108,13 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
     parent_keys = None
     orphans = {}
     values: set = set()
+    absent: dict = {}
     for p in profiles:
+        if ccol not in p.columns:
+            if ccol not in child.expected_schema:       # else the missing column is the schema family's finding
+                absent[p.rel] = {"why": "the file has no such column, and the source does not declare one",
+                                 "checks_not_run": [KNOWN]}
+            continue
         ctx.stats.evaluate("referential.orphan")
         vals = [r.get(ccol) for r in p.records if r.get(ccol) not in (None, "")]
         if not vals:
@@ -117,8 +125,11 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
                 k, ok = _parent_keys(spec, pcol, business_date, ctx, cfg)
                 parent_keys |= k
                 reliable = reliable and ok
-            if not reliable:            # parent file missing/stale: cannot judge orphans
+            if not reliable or not parent_keys:      # parent file missing/stale, or never there: cannot judge orphans
                 ctx.stats.evaluate("referential.skipped_unreliable_parent")
+                why = f"a recent file of {ref.label} is missing, empty, unreadable, without that column or the same as the one before"
+                out[child.fingerprint].append(not_run(ctx, child, ccol, {
+                    q.rel: {"why": why, "checks_not_run": [KNOWN]} for q in profiles}, WAITS))
                 parent_keys = None
                 break
         bad = [v for v in vals if v not in parent_keys]
@@ -128,6 +139,8 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
             orphans[p.rel] = {"orphans": len(bad), "of": len(vals),
                               "examples": sorted(set(map(str, bad)))[:3]}
             values |= set(bad)
+    if absent:
+        out[child.fingerprint].append(not_run(ctx, child, ccol, absent))
     if parent_keys:
         # which of the unknown values are a known key written differently or mistyped (hygiene.py)
         out[child.fingerprint] += value_findings(ctx, child, ccol, Known(parent_keys), profiles,
