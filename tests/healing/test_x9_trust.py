@@ -265,3 +265,22 @@ def test_a_key_that_is_only_exchanged_for_another_is_refused(tmp_path):
     w, iid = _parted(tmp_path)
     _, verdict, v = _heal(w, iid, [["Part", "Head Count", "Lost"]])
     assert verdict != "READY_FOR_APPROVAL" and "nothing would say so" in v["proofs"]["declared_key"]["counts"]["why"]
+
+
+@pytest.mark.parametrize("left, status", [(1, S.ESCALATED), (0, S.RESOLVED)])
+def test_a_repeat_the_approved_key_leaves_is_not_closed_by_the_verification(tmp_path, left, status):
+    """The person was told that the finding stays open for what is still repeated."""
+    from pipeline_agent.worker import still_repeated
+    w = World(tmp_path)
+    check = "duplicates.key:Land/Area+Place/Name"
+    iid = w.finding(check, 3, family="duplicates")
+    store = Store(w.db)
+    store.transition(iid, S.PROPOSAL_READY, "x", proposal_id="p-1")
+    life = LC.Lifecycle(store, w.root / "contracts")
+    job = life.applied("p-1", "lands")
+    v = {"proofs": {"declared_key": {"counts": {"ok": True, "left": left, "why": f"{left} are repeated", "new_check": check,
+                                                "old_check": "duplicates.key:Place/Name"}}}}
+    life.verify_finished(store.job(job), True, "it loaded", stays=still_repeated(v))
+    inc = store.incident(iid)
+    assert inc["status"] == status and bool(inc["needs_human"]) == bool(left)
+    assert not left or "1 are repeated" in inc["reason"]

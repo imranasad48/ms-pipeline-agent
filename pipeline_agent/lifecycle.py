@@ -1115,9 +1115,10 @@ class Lifecycle:
                 self.store.transition(inc["incident_id"], S.VERIFYING, f"verify job {job['job_id']}")
             return [i["incident_id"] for i in targets]
 
-    def verify_finished(self, job: dict, ok: bool, detail: str) -> None:
+    def verify_finished(self, job: dict, ok: bool, detail: str, stays: dict | None = None) -> None:
         """verifying -> resolved (fix_verified) when the Airflow run and the periods are clean,
-        else back to open, needing a human, with one "needs a human" alert."""
+        else back to open, needing a human, with one "needs a human" alert. ``stays``: {(source, check): why}
+        the approved proposal said would still be there: the change holds, the finding stays a person's."""
         with self.store.tx():
             targets = self._targets(job, (S.VERIFYING, S.APPLIED))
             for inc in targets:
@@ -1127,6 +1128,9 @@ class Lifecycle:
                 elif ok and job["payload"].get("pending"):
                     self.store.transition(inc["incident_id"], S.CONTAINED, f"{PENDING_REASON} (verified: {detail})"[:400],
                                           needs_human=1)
+                elif ok and (inc["source_id"], inc["check_id"]) in (stays or {}):
+                    self.store.transition(inc["incident_id"], S.ESCALATED, "the approved change is in place and holds; "
+                                          f"{stays[(inc['source_id'], inc['check_id'])]}"[:600], needs_human=1)
                 elif ok:
                     self.store.transition(inc["incident_id"], S.RESOLVED, f"fix verified: {detail}",
                                           resolution=S.FIXED, accepted_fingerprint=inc["fingerprint"], needs_human=0)

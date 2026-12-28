@@ -57,6 +57,13 @@ def _alive(pid) -> bool:
         return False
 
 
+def still_repeated(validation: dict) -> dict:
+    """{(source, check): why} of the repeats an approved wider key leaves, as its proposal said."""
+    keys = (validation.get("proofs") or {}).get("declared_key") or {}
+    return {(sid, check): p["why"] for sid, p in keys.items() if p.get("ok") and p.get("left")
+            for check in (p["old_check"], p["new_check"])}
+
+
 class Worker:
     def __init__(self, ws, store: S.Store, lifecycle, settings, jobs=None, airflow=None, heal_fn=None,
                  detect_fn=None, log=print, poll_s: float = 1.0, airflow_poll_s: float = 5.0):
@@ -361,7 +368,8 @@ class Worker:
                                   f"{_count(len(units), 'source period')} re-evaluated with nothing new"
                                   + (f" beyond what the proposal said would be seen, which stays on record ({', '.join(seen)})"
                                      if seen else "")
-                                  + (f"; {proven}" if proven else "") + "".join(f"; {m}" for m in more))
+                                  + (f"; {proven}" if proven else "") + "".join(f"; {m}" for m in more),
+                                  stays=still_repeated(self._validation(proposal)))
 
     def _validation(self, proposal: str | None) -> dict:
         """What the approved proposal's own test said ({} when it cannot be read)."""
