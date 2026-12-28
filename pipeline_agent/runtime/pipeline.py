@@ -183,6 +183,10 @@ class Pipeline:
     def _request(self, loc):
         return INC.request_of(loc, self.id)
 
+    def _replan(self, plan, files, state, loc):
+        """The plan as this kind of load means it (a landing states its own)."""
+        return plan
+
     def _file_checks(self, raw, files) -> list:
         return Q.check_results(raw, files)
 
@@ -218,6 +222,7 @@ class Pipeline:
         state = INC.read_state(loc.warehouse, self.id)
         plan = INC.make_plan(raw, specs, files, state, self._fingerprint(loc), self._request(loc),
                              INC.current_check(loc.warehouse, raw["destination"]["table"]), bool(loc.rewrite))
+        plan = self._replan(plan, files, state, loc)
         for sid, fl in files.items():
             spec = specs[sid]
             for i, f in enumerate(fl):

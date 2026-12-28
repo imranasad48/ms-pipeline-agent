@@ -72,6 +72,17 @@ class Landing(Pipeline):
     def _request(self, loc):
         return self.request
 
+    def _replan(self, plan, files, state, loc):
+        """A source that is not delivered by period is read again only when a file of it changed: what raw
+        holds of it is what the files hold, so there is nothing to take in."""
+        meta = state["meta"]
+        if (plan.mode == INC.FULL and meta and not loc.rewrite and not plan.request_id and not plan.new_files
+                and not INC.changed_files(files, state) and meta.get("fingerprint") == plan.fingerprint
+                and {f.rel for fl in files.values() for f in fl} == {f for _s, f in state["files"]}
+                and meta.get("table_check") == INC.current_check(loc.warehouse, self.id)):
+            plan.kind, plan.reason = "none", "no file is new or changed since the last load"
+        return plan
+
     def _file_checks(self, raw, files) -> list:
         return []                                # a line that cannot be parsed is landed as a row, not refused
 

@@ -214,7 +214,8 @@ def load_entries(w: M.World) -> list:
                                    if again else "A later load reads the same files.")})
         elif r.get("status") == "failed":
             out.append({"at": t, "tag": "Load failed", "title": f"A run of {name} failed", "quiet": False,
-                        "text": f"The table keeps what the run before left. {P.run_failed(err)}"
+                        "text": ("The table holds the new data: it had been written before that. " if "it holds this load" in err
+                                 else "The table keeps what the run before left. ") + P.run_failed(err)
                                 + (" The system started the load again by itself." if _AGAIN.search(err) else ""), "raw": err})
         elif r.get("status") != "succeeded":
             continue

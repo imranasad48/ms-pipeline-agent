@@ -85,6 +85,11 @@ def record_periods(con, table: str, parts: list, types: list, replace_all: bool)
     return out
 
 
+def by_period(con, table: str, cols) -> None:
+    from .changes import by_period as made
+    made(con, table, cols)
+
+
 def build_and_swap(con, table: str, defs: str, cols: list, frame, parts, after, shared: bool = False) -> None:
     """The full load on an open connection: build aside, then swap in one IMMEDIATE transaction in
     which ``after(con, ranges)`` runs. ``frame`` (or ``parts``: {period: frame}) holds the rows;
@@ -118,6 +123,7 @@ def build_and_swap(con, table: str, defs: str, cols: list, frame, parts, after, 
             fill()
         con.execute(f'DROP TABLE IF EXISTS "{table}"')
         con.execute(f'ALTER TABLE "{build}" RENAME TO "{table}"')
+        by_period(con, table, cols)
         after(con, {})
         con.execute("COMMIT")
     except Exception:
@@ -161,6 +167,7 @@ def swap_periods(con, table: str, parts: list, verify, after) -> dict:
             if rows and len(rows[0]) != len(cols):
                 raise Changed(f"period {p} has other columns than {table}")
             insert_rows(con, table, cols, rows)
+        by_period(con, table, cols)
         periods = record_periods(con, table, parts, types, replace_all=False)
         after(con, periods)
         con.execute("COMMIT")
@@ -354,7 +361,21 @@ class LocalStorage(Storage):
                 run_statements(c, doc.get("record") or [], check)
                 if record_fn:
                     record_fn(c, periods, check)
-            if doc["op"] == "table":
+            if doc["op"] == "rows":
+                from . import changes as CH
+                con.isolation_level = None
+                con.execute("BEGIN IMMEDIATE")
+                try:
+                    if doc["expect"] is not None and table_check(con, table) != doc["expect"]:
+                        raise Changed(f"{table} changed while the run was building; nothing was loaded (the next "
+                                      "run rebuilds it)")
+                    CH.apply(con, doc)
+                    after(con, {})
+                    con.execute("COMMIT")
+                except Exception:
+                    con.execute("ROLLBACK")
+                    raise
+            elif doc["op"] == "table":
                 check_names(table, cols)
                 defs = ", ".join(f'"{c}" {t}' for c, t in zip(cols, types))
 

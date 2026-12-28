@@ -589,8 +589,18 @@ def load_full(db, pid: str, run_id: str, table: str, together: pd.DataFrame, par
     the same transaction where the storage can (``atomic_run_record``), right after the load where
     it cannot."""
     st = M.storage(db)
+    record = full_record(pid, run_id, table, _columns(together, st, load_time_column), parts, sigs, plan, files, entries,
+                         load_time)
+    st.execute([], ddl=M.DDL + DDL)
+    return st.replace_table(table, together, record, parts, load_time_column)
+
+
+def full_record(pid: str, run_id: str, table: str, columns: list, parts, sigs: dict, plan: Plan, files: dict,
+                entries: list, load_time: str | None) -> list:
+    """The statements that record a load after which the table holds all the files (written with the table).
+    ``columns``: [[name, stored type]]."""
     at = M.utc_now()
-    columns_json = json.dumps(_columns(together, st, load_time_column))
+    columns_json = json.dumps(columns)
     record = [["DELETE FROM _pa_load_periods WHERE pipeline_id=?", [pid]],
               ["INSERT INTO _pa_load_periods VALUES (?,?,?,?,?,?,?,?,?)",
                [[pid, p, sigs.get(p), None, None, len(fr), run_id, at, load_time] for p, fr in sorted((parts or {}).items())],
@@ -600,8 +610,7 @@ def load_full(db, pid: str, run_id: str, table: str, together: pd.DataFrame, par
                [list(r) for r in _file_rows(pid, run_id, files, at)], "many"]]
     record += _quarantine(pid, run_id, entries, at)
     record.append(_state_statement(pid, table, plan.mode, plan, columns_json, run_id, at, True))
-    st.execute([], ddl=M.DDL + DDL)
-    return st.replace_table(table, together, record, parts, load_time_column)
+    return record
 
 
 def load_periods(db, pid: str, run_id: str, table: str, parts: dict, sigs: dict, plan: Plan,

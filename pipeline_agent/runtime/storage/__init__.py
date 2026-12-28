@@ -262,6 +262,69 @@ class Storage:
         doc["warehouse"] = self._send_periods(table, parts, expect, kinds, write_id=doc["write_id"])
         return self._land_or_send(doc, record)
 
+    def change_rows(self, table: str, columns: list, *, added, n_added: int, gone=None, n_gone: int = 0,
+                    expect: str | None = None, stamp=None, record=None, made_there: str | None = None,
+                    hand: Path | None = None) -> int:
+        """Change some rows of a table, or (``expect`` None) put a whole table in place, from files of rows
+        (storage/changes.py). ``columns``: [[name, contract type]] of the table, the load-time column last
+        when ``stamp`` gives its value. ``made_there``: a query of the warehouse itself that gives the
+        table as it will be, for a warehouse that can write it without the rows passing through this
+        computer. ``hand``: where files are handed to the process that writes the record. All or
+        nothing, like every load; ``Changed`` when the table is not the one the rows were worked out from."""
+        doc = {"op": "rows", "table": table, "columns": [list(c) for c in columns], "whole": expect is None,
+               "added": str(added) if added else None, "n_added": int(n_added), "gone": str(gone) if gone else None,
+               "n_gone": int(n_gone), "expect": expect, "stamp": stamp}
+        doc["write_id"] = self._announce(doc)
+        doc["warehouse"] = self._send_rows(doc, made_there)
+        if self.writes_here() or hand is None:
+            return self._land_or_send(doc, record)
+        from . import changes as CH
+        sent = CH.hand_over(doc, Path(hand))
+        try:
+            return self._land_or_send(sent, record)
+        finally:
+            CH.cleared(sent, Path(hand))
+
+    def _send_rows(self, doc: dict, made_there: str | None = None) -> dict:
+        """As ``_send_table`` for a load of some rows."""
+        return {}
+
+    def period_file(self, table: str, periods, path) -> dict | None:
+        """The rows of these deliveries (None: every row) as JSON lines, one object per row, written as they
+        are read: {"columns", "rows"}; None when the table is not there."""
+        import json
+
+        def q(con):
+            cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
+            if not cols:
+                return None
+            n, names = 0, [json.dumps(c, ensure_ascii=False) for c in cols]
+            wanted = [None] if periods is None else [list(periods)[i:i + 500] for i in range(0, len(periods), 500)]
+            with open(path, "w") as fh:
+                for part in wanted:
+                    cur = con.execute(f'SELECT * FROM "{table}"' + ("" if part is None else
+                                      f" WHERE _period IN ({','.join('?' * len(part))})"), part or [])
+                    for r in cur:
+                        fh.write("{" + ", ".join(f"{c}: {json.dumps(v, ensure_ascii=False)}" for c, v in zip(names, r)) + "}\n")
+                        n += 1
+            return {"columns": cols, "rows": n}
+        try:
+            return self.read(q, tables=[table], timeout_s=120)
+        except FileNotFoundError:
+            return None
+
+    def parts(self, table: str) -> dict:
+        """{period: [rows, fingerprint]} the table's loads recorded, without the keys of every row."""
+        def q(con):
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_period_rows'").fetchone():
+                return {}
+            return {r[0]: [r[1], r[2]] for r in con.execute(
+                "SELECT period, rows, fingerprint FROM _pa_period_rows WHERE table_name=?", (table,))}
+        try:
+            return self.read(q, timeout_s=30)
+        except FileNotFoundError:
+            return {}
+
     def _kinds_of(self, table, parts) -> list:
         """[(column, contract type)] of the table as stored (for a load of periods into it);
         ``Changed`` when it is not there."""

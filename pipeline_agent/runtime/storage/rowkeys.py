@@ -97,6 +97,27 @@ def fingerprint(keys) -> str:
     return hashlib.blake2b(a.tobytes(), digest_size=16).hexdigest()
 
 
+def change(blob, out, new) -> tuple:
+    """(the packed keys, how many, their fingerprint) after the keys ``out`` left and ``new`` came. The keys
+    are kept as one array of numbers, not as Python objects: a table of a million rows is eight megabytes."""
+    import numpy as np
+    raw = zlib.decompress(blob) if blob else b""
+    have = np.frombuffer(raw, dtype="<i8")
+    if out:
+        gone = np.sort(np.array(out, dtype="<i8"))
+        # the i-th copy of a key takes the i-th place that key has in the sorted array
+        at = np.searchsorted(have, gone) + np.arange(len(gone)) - np.searchsorted(gone, gone)
+        if at.max() >= len(have) or (have[at] != gone).any():
+            raise KeyError(int(len(gone)))
+        keep = np.ones(len(have), dtype=bool)
+        keep[at] = False
+        have = have[keep]
+    if new:
+        have = np.concatenate([have, np.array(new, dtype="<i8")])
+    data = np.sort(have).astype("<i8").tobytes()
+    return zlib.compress(data, 6), len(data) // 8, hashlib.blake2b(data, digest_size=16).hexdigest()
+
+
 def take(have: dict, wanted) -> list:
     """Take the keys ``wanted`` (a multiset) out of ``have`` ({key: [positions]}) and return their
     positions; ``KeyError`` naming how many were not there when the table does not hold them all."""

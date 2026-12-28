@@ -27,7 +27,7 @@ from .. import workspace as W
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULTS_FILE = PACKAGE_DIR / "config.yaml"
-NOT_PER_SOURCE = ("limits", "learning", "severity", "run_health", "referential")
+NOT_PER_SOURCE = ("loading", "limits", "learning", "severity", "run_health", "referential")
 
 
 class ThresholdsError(ValueError):

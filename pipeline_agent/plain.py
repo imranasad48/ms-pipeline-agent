@@ -54,6 +54,7 @@ KINDS = {
     "run_health.load_stale": ("A table was not refreshed", "The table of this pipeline was not refreshed when its schedule says it should be."),
     "run_health.table_missing": ("A table is missing", "The table of this pipeline is not in the warehouse."),
     "run_health.table_empty": ("A table is empty", "The table of this pipeline holds no rows."),
+    "run_health.sums_differ": ("A table was not what a full rebuild gives", "The table did not have the counts and sums of a full rebuild."),
     "run_health.warehouse_unavailable": ("The warehouse cannot be read", "The warehouse could not be opened."),
     "warehouse.changed_outside_load": ("A table changed outside a load", "The table in the warehouse was changed, and no load of this system did it."),
     "warehouse.content_differs": ("A table holds other rows than its loads wrote", "The rows of the table in the warehouse are not the rows its loads wrote."),
@@ -144,7 +145,7 @@ def seen(inc: dict, names=None) -> str:
         if k == OUTSIDE:
             return f"{watched(names, key)} was changed in the warehouse, and no load of this system did it."
         return re.sub(rf"(?<![\w.]){re.escape(key)}(?![\w])", lambda _: watched(names, key), str(obs["text"]))
-    if k == "run_health.airflow_run_failed" and obs.get("text"):
+    if k in ("run_health.airflow_run_failed", "run_health.sums_differ") and obs.get("text"):
         return str(obs["text"])                       # the run record says where the load stopped and why
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
     if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": both real names (X4, 4.4)
@@ -205,12 +206,13 @@ FAILED_BECAUSE = (
      "The warehouse could not be reached, or did not answer in time.",
      "The next load tries again."),
     (r"never finished its record|it was stopped, killed or ran out of memory",
-     "The load was stopped part-way, and nothing says why.",
+     "The load was stopped part-way: the program that ran it ended before it could write down why (the computer was "
+     "switched off or slept, or the system's own programs were stopped).",
      "The system starts such a load again by itself, up to three times in a row."),
     (r"cannot see the workspace's clock",
      "The load could not see which day this workspace is on, so it did not guess.",
      "Loads stop the same way until the workspace is stopped and started again."),
-    (r"MemoryError|out of memory|(?-i:\bOOM\b)|(?-i:\bKilled\b)|SIGKILL|exit code -9|negsignal",
+    (r"MemoryError|out of memory|(?-i:\bOOM\b)|(?-i:\bKilled\b)|SIGKILL|(?:exit|return) code -9|negsignal",
      "This computer ran out of memory while the load ran, and the load was stopped.",
      "The next load tries again; it may fail the same way while the computer is busy."),
     (r"FileNotFoundError|No such file",
@@ -338,9 +340,13 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
     big = table[:1].upper() + table[1:]
     unchanged = (f"{big} in use is unchanged: it still holds what its last good load left, without the data "
                  "this load would have added.")
+    if "it holds this load" in raw:                          # it ended badly after the table was written
+        unchanged = f"{big} in use holds the new data: it had been written before the load was stopped."
     if inc.get("status") == "resolved":                      # over: said in the past, without what comes next
         later = " until a later load succeeded" if inc.get("resolution") == "condition_gone" else ""
         past = f"{big} in use was not changed by the failed load: it kept what its last good load left{later}."
+        if "it holds this load" in raw:
+            past = unchanged
         f = load_failure({**inc, "status": "open"}, table)
         return {**f, "means": past}
     m = re.search(r"stopped at its checks: (\d+) of (\d+) failed \((.*)\)\. Nothing was loaded", raw, re.S)
@@ -352,7 +358,7 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
                 "the new data.")
         return {"what": what, "means": unchanged + " The next load stops the same way until the data or the checks "
                 "change.", "checks": ids, "raw": raw}
-    m = re.search(r"failed while ([a-z ]+): (.*) Nothing was loaded", raw, re.S)
+    m = re.search(r"failed while ([a-z ]+): (.*) (?:Nothing was loaded|The table had been written)", raw, re.S)
     if m:
         step, err = m.group(1), m.group(2)
         step = {"reading the sources": STEPS["extract"]}.get(step, step)
@@ -586,6 +592,7 @@ def goes_away(inc: dict) -> str:
         "run_health.load_stale": "the table is loaded by a successful run (its next scheduled run, or a run you start).",
         "run_health.table_missing": "the table is loaded again.",
         "run_health.table_empty": "the table is loaded with rows.",
+        "run_health.sums_differ": "the next load leaves a table with the counts and sums of a full rebuild.",
         "freshness.missing_file": "the file arrives: it is looked for at every check.",
         "freshness.late_file": "never by itself: a late file stays late. Close it with a note when it does not matter.",
         "freshness.silence": "the source delivers again.",

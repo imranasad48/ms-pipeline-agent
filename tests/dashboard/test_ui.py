@@ -595,7 +595,7 @@ FAILURES = [   # (where it stopped, what the warehouse or the step said, what a 
     ("transform", "MemoryError", "ran out of memory"),
     # brief X6: "stopped, killed or ran out of memory" was told as "ran out of memory" (nothing had said so)
     ("extract", "Airflow reports this run failed, but it never finished its record: the extract step finished, and the transform "
-                "step ended as 'failed' before it began (it was stopped, killed or ran out of memory)", "nothing says why"),
+                "step ended as 'failed' before it began (it was stopped, killed or ran out of memory)", "ended before it could write down why"),
     ("transform", "ClockError: this load cannot see the workspace's clock, so it does not know what today is",
      "could not see which day this workspace is on"),
     ("extract", "FileNotFoundError: [Errno 2] No such file or directory: '/Users/someone/data/x_2027-04-26.csv'",

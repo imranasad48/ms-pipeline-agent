@@ -207,14 +207,19 @@ def test_a_load_that_fails_can_be_tried_again(rig, monkeypatch):
         pipe = pipeline_object("trips")
         for ph in ("extract", "transform", "validate"):
             pipe.run_phase(ph, "r1", rig.loc, origin="runner", log=lambda t: None)
-        real, calls = DP.INC.load_full, []
+        calls = []
 
-        def once(*a, **kw):
-            calls.append(1)
-            if len(calls) == 1:
-                raise ConnectionError("the storage did not answer")
-            return real(*a, **kw)
-        monkeypatch.setattr(DP.INC, "load_full", once)
+        def failing_first(real):
+            def once(*a, **kw):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise ConnectionError("the storage did not answer")
+                return real(*a, **kw)
+            return once
+        from pipeline_agent.runtime.storage import bigquery, local
+        monkeypatch.setattr(DP.INC, "load_full", failing_first(DP.INC.load_full))      # wherever a load writes its table
+        for cls in (bigquery.BigQueryStorage, local.LocalStorage):
+            monkeypatch.setattr(cls, "change_rows", failing_first(cls.change_rows))
         with pytest.raises(ConnectionError):
             pipe.run_phase("load", "r1", rig.loc, origin="runner", log=lambda t: None)
         out = pipe.run_phase("load", "r1", rig.loc, origin="runner", log=lambda t: None)

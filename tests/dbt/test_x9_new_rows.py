@@ -1,0 +1,207 @@
+"""Brief X9, stage B: a load takes in only the new rows, and the table equals a full rebuild after every one."""
+from __future__ import annotations
+
+import os
+import signal
+import sqlite3
+import sys
+
+import pytest
+
+from pipeline_agent.dbt import compare as CP
+from pipeline_agent.dbt import onlynew as ON
+from pipeline_agent.runtime import child
+from pipeline_agent.runtime import metadata as M
+from pipeline_agent.runtime.holds import Held
+from pipeline_agent.runtime.storage import open_storage
+from pipeline_agent.runtime.storage import watch as WC
+from tests.bikeshare.world import D
+from tests.dbt.rig import DbtRig
+
+
+def same_as_a_full_rebuild(r) -> bool:
+    """The table against the Python pipeline built from every file, and each layer against its own record."""
+    open_storage(r.ref.warehouse).destroy()
+    assert r.run(r.ref)["ok"]
+    cols, rows = open_storage(r.ref.warehouse).fetch("trips")
+    keep = [i for i, c in enumerate(cols) if c != "ingested_at"]
+    want = ([cols[i] for i in keep], sorted((tuple(x[i] for i in keep) for x in rows), key=repr))
+    for layer, t in (("raw", "rides"), ("cleaned", "rides"), ("ready", "trips")):
+        st = r.layer(layer)
+        assert WC.full(st, t, WC.expectations(st)[t], st.periods(t))["same"], (layer, t)
+    return r.table("ready", "trips", without=("ingested_at",)) == want
+
+
+class Rig(DbtRig):
+    def pipeline(self):
+        """The pipeline as the scheduler's task loads it."""
+        from pipeline_agent.runtime.dag import pipeline_object
+        while str(self.py_pipes) in sys.path:
+            sys.path.remove(str(self.py_pipes))
+        if str(self.pipes) not in sys.path:
+            sys.path.insert(0, str(self.pipes))
+        for m in [m for m in sys.modules if m.split(".")[0] == "trips"]:
+            del sys.modules[m]
+        return pipeline_object("trips")
+
+
+def work(r) -> dict:
+    return ON.work_of(M.storage(r.loc.warehouse), "trips")
+
+
+@pytest.fixture
+def loaded(tmp_path):
+    r = Rig(tmp_path, days=5)
+    assert r.run()["ok"]
+    return r
+
+
+def test_a_new_day_reads_and_writes_only_its_own_rows(loaded):
+    r = loaded
+    all_of_it = work(r)["rows_read"]
+    r.arrive(D(5))
+    res = r.run()
+    assert res["ok"], res["errors"]
+    w = work(r)
+    assert w["how"] in (ON.RL.APPEND, ON.RL.KEYS) and w["rows_removed"] == 0 and w["same"] == 1
+    assert w["rows_read"] < all_of_it / 2                                 # not the history again
+    assert same_as_a_full_rebuild(r)
+
+
+def test_a_day_delivered_again_makes_the_table_whole_again(loaded):
+    r = loaded
+    r.arrive(D(5))
+    assert r.run()["ok"]
+    r.rewrite_rides(D(1), lambda rows: rows.pop())
+    assert r.run()["ok"]
+    w = work(r)
+    assert w["how"] == ON.RL.REBUILD and "changed or were replaced" in w["why"] and w["rows_removed"] >= 1
+    assert same_as_a_full_rebuild(r)
+
+
+def test_a_model_that_changed_makes_the_table_whole_again(loaded):
+    r = loaded
+    [model] = (r.pipes / "trips" / "models").glob("trips.sql")
+    model.write_text(model.read_text().rstrip() + "\n-- another version\n")
+    r.arrive(D(5))
+    assert r.run()["ok"]
+    assert work(r)["how"] in (ON.RL.REBUILD, "whole") and same_as_a_full_rebuild(r)
+
+
+def test_a_table_that_was_changed_from_outside_is_not_built_on(loaded):
+    r = loaded
+    con = sqlite3.connect(r.loc.warehouse)
+    con.execute("DELETE FROM trips WHERE rowid IN (SELECT rowid FROM trips LIMIT 2)")
+    con.commit()
+    con.close()
+    r.arrive(D(5))
+    assert r.run()["ok"]
+    assert work(r)["how"] in (ON.RL.REBUILD, "whole") and same_as_a_full_rebuild(r)
+
+
+def test_a_difference_is_told_and_the_same_load_builds_the_table_whole(loaded, monkeypatch):
+    """The proof is given a table that lacks what it should hold: the load must see it, repair it and say it."""
+    from pipeline_agent.dbt.additions import Additions
+    r, real = loaded, Additions._reconcile
+    monkeypatch.setattr(Additions, "_reconcile", lambda self, *a: real(self, *a) or [["2027-01-01", 9, 8]])
+    r.arrive(D(5))
+    assert r.run()["ok"]
+    w = work(r)
+    assert w["same"] == 0 and w["how"] == ON.RL.REBUILD and same_as_a_full_rebuild(r)
+    f = CP.finding(r.loc.warehouse, "trips", "trips")
+    assert f["check_id"] == CP.CHECK and "2027-01-01" in f["observed"]["text"]
+    monkeypatch.undo()
+    r.arrive(D(6))
+    assert r.run()["ok"] and CP.finding(r.loc.warehouse, "trips", "trips") is None      # over with the next good load
+
+
+@pytest.mark.parametrize("when, table", [("before", "rides"), ("after", "rides"), ("before", "trips"), ("after", "trips")])
+@pytest.mark.parametrize("again", ["the same run", "another run"])
+def test_a_load_killed_while_it_writes_leaves_a_whole_table_and_is_finished_by_the_next(loaded, when, table, again):
+    """Killed before or after it wrote the cleaned or the ready table: the table is the old one or the new one,
+    never a part, and the next try (Airflow's second one, or a later load) brings everything up to date."""
+    r = loaded
+    before = r.table("ready", "trips")
+    r.arrive(D(5))
+    Local = type(r.layer("ready"))
+    real = Local.change_rows
+
+    def dies(self, name, *a, **k):
+        if name == table and when == "before":
+            os.kill(os.getpid(), signal.SIGKILL)
+        n = real(self, name, *a, **k)
+        if name == table:
+            os.kill(os.getpid(), signal.SIGKILL)
+        return n
+
+    def load():
+        Local.change_rows = dies
+        r.run()
+    assert child.run(load)["code"] == -9
+    written = (when, table) == ("after", "trips")
+    assert (r.table("ready", "trips") == before) != written
+    assert M.holds_load(r.loc.warehouse, "trips", "r002") == written      # what the pages say of the table
+    if again == "another run":                 # the one that watched the step frees what it held (child.run_phase)
+        r.pipeline().give_up("r002", r.loc)
+        r.n += 1
+    res = r.run()
+    assert res["ok"], res["errors"]
+    assert same_as_a_full_rebuild(r)
+
+
+# ------------------------------------------------------------------ B7
+def test_a_killed_step_has_its_reason():
+    def refused():
+        raise ValueError("a told reason")
+
+    def held():
+        raise Held("on hold")
+    assert child.run(lambda: None)["answer"] == {"ok": True}
+    assert child.run(refused)["answer"] == {"error": "ValueError: a told reason"}
+    assert child.run(held)["answer"] == {"held": "on hold"}
+    got = child.run(lambda: os.kill(os.getpid(), signal.SIGKILL))
+    assert got["answer"] == {} and "return code -9" in child.killed_words("transform", got)
+
+
+def test_a_step_that_is_killed_is_on_record_with_what_it_took_and_frees_what_it_held(loaded, monkeypatch):
+    from pipeline_agent.dbt import cleaned as CL
+    r = loaded
+    r.arrive(D(5))
+    p, quiet = r.pipeline(), lambda *_: None
+    child.run_phase(p, "extract", "k", quiet, r.loc)
+    assert CL.claims(r.layer("cleaned"))
+    monkeypatch.setattr(type(p), "_transform_phase", lambda self, *a, **k: os.kill(os.getpid(), signal.SIGKILL))
+    with pytest.raises(child.StepFailed, match="return code -9"):
+        child.run_phase(p, "transform", "k", quiet, r.loc)
+    monkeypatch.undo()
+    assert not CL.claims(r.layer("cleaned"))
+    run = M.run_of(r.loc.warehouse, "trips", "k")
+    assert run["status"] == "failed" and "killed by the operating system" in run["error"]
+    use = M.phases_of(r.loc.warehouse, "trips", "k")
+    assert [u["phase"] for u in use] == ["extract", "transform"] and use[0]["ended"] == "" and use[0]["peak_mb"] > 0
+    for ph in ("transform", "validate", "load"):                         # the second try of the same run
+        child.run_phase(p, ph, "k", quiet, r.loc)
+    run = M.run_of(r.loc.warehouse, "trips", "k")
+    assert run["status"] == "succeeded" and "return code -9" in run["tries"][0]["error"]      # the first is not forgotten
+    assert same_as_a_full_rebuild(r)
+
+
+# ------------------------------------------------------------------ the same on a warehouse without row statements
+def test_on_a_warehouse_without_row_statements_new_rows_are_appended_by_a_load_job(tmp_path, fake_project):
+    import dataclasses
+
+    from pipeline_agent.runtime.storage import bigquery as BQ
+    r = Rig(tmp_path, days=5)
+    bq = BQ.BigQueryStorage("fake-project", "pa_ws_live", tmp_path / "bigquery_live.db", "EU", "", 60)
+    bq.ensure()
+    r.loc = dataclasses.replace(r.loc, warehouse=bq.address)
+    assert r.run()["ok"]
+    first = work(r)["rows_read"]
+    r.arrive(D(5))
+    res = r.run()
+    assert res["ok"], res["errors"]
+    w = work(r)
+    assert w["how"] in (ON.RL.APPEND, ON.RL.KEYS) and w["same"] == 1 and w["rows_read"] < first / 2
+    assert same_as_a_full_rebuild(r)
+    r.rewrite_rides(D(1), lambda rows: rows.pop())
+    assert r.run()["ok"] and work(r)["how"] == ON.RL.REBUILD and same_as_a_full_rebuild(r)

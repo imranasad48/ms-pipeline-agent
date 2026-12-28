@@ -61,10 +61,17 @@ class BuildFailed(RuntimeError):
     """dbt could not build a model (the message is the model and dbt's own words)."""
 
 
+from . import areas as A  # noqa: E402
+from . import onlynew as ON  # noqa: E402
+from .additions import WORK, Additions  # noqa: E402
+
+
 DAY_MARK = "@"              # in a fingerprint: the day a table that counts from today was built for
 
 
-class DbtPipeline(Pipeline):
+class DbtPipeline(Additions, Pipeline):
+    BuildFailed = BuildFailed
+
     def __init__(self, pipeline_id: str, file):
         super().__init__(pipeline_id)
         self.folder = Path(file).resolve().parent
@@ -115,11 +122,16 @@ class DbtPipeline(Pipeline):
         try:
             return super().run_phase(phase, run_id, locations, origin, log)
         except BaseException:
-            try:                                              # a claim on a cleaned table is given up at once
-                CL.release(self.stores(C.for_run(C.resolve(locations), run_id))[K.CLEANED], CL.owner(self.id, run_id))
-            except Exception:                                 # noqa: BLE001  (an old claim expires by itself)
-                pass
+            self.give_up(run_id, locations)
             raise
+
+    def give_up(self, run_id, locations=None) -> None:
+        """What a step that ended badly held is free at once: its claim on a cleaned table (other loads wait
+        for it). Also called by the one that watched a step that was killed (runtime/child.py)."""
+        try:
+            CL.release(self.stores(C.for_run(C.resolve(locations), run_id))[K.CLEANED], CL.owner(self.id, run_id))
+        except Exception:                                     # noqa: BLE001  (an old claim expires by itself)
+            pass
 
     def _fingerprint(self, loc) -> str:
         return self._fp
@@ -211,6 +223,8 @@ class DbtPipeline(Pipeline):
         if plan.kind == "none" and build:
             CL.release(stores[K.CLEANED], CL.owner(self.id, run_id))
             build = {}
+        if plan.kind != "none":
+            self._decide(loc, raw, run_id, stores, project, build, state, plan, log)
         d = self._scratch(loc, run_id)
         (d / "cleaned.json").write_text(json.dumps({"build": build, "kept": kept}))
         with open(d / "extract.pkl", "wb") as fh:
@@ -248,6 +262,13 @@ class DbtPipeline(Pipeline):
             M.update_run(loc.warehouse, self.id, run_id, rows_built=0, load_time=M.utc_now())
             return {"rows_built": 0}
         self._verdict(loc, run_id).unlink(missing_ok=True)     # what is built now is judged anew
+        work = self._work(loc, run_id)
+        if work:
+            try:
+                return self._build_new(loc, raw, run_id, work, log)
+            except A.Misfit as ex:
+                (self._scratch(loc, run_id) / WORK).unlink()
+                log(f"[transform] {ex}: this load reads every row again")
         project, made = self._project(loc, raw, run_id)
         cl = self._cleaned(loc, run_id)
         eng = self._engine(loc, run_id, cl["kept"])
@@ -450,7 +471,11 @@ class DbtPipeline(Pipeline):
         # the sources whose cleaned table it built; a table read as kept is not tested again
         names = sorted(n for n, c in checks.items()
                        if c["pipeline_id"] == self.id or (c["pipeline_id"] is None and c["table"] in cl["build"]))
-        eng = self._engine(loc, run_id, cl["kept"])
+        work = self._work(loc, run_id)
+        eng = self._engine(loc, run_id, () if work else cl["kept"])
+        area = self._area(loc, raw, run_id, work, eng) if work else None
+        if work:
+            eng.extra = {**(area.raw_place() if isinstance(eng, E.WarehouseEngine) else {}), "pa_places": area.places(tests=True)}
         with TL.span("tests: asked", tests=len(names)) as note:
             answers, results, asked = CHK.run(project, names, eng, log)
             note["queries"] = asked
@@ -462,7 +487,8 @@ class DbtPipeline(Pipeline):
             key = (c["layer"], c["table"])
             if key not in rows:
                 try:
-                    rows[key] = (eng.rows(*key) if c["layer"] != K.RAW else
+                    rows[key] = (work["done"]["rows"] if work and c["layer"] == K.READY else
+                                 eng.rows(*key) if c["layer"] != K.RAW else
                                  (self.stores(loc)[K.RAW].info(c["table"]) or {}).get("rows"))
                 except Exception:                             # noqa: BLE001  (a count is not worth failing a check)
                     rows[key] = None
@@ -529,8 +555,12 @@ class DbtPipeline(Pipeline):
             built = json.loads((d / "built.json").read_text())
             cl = self._cleaned(loc, run_id)
             eng = self._engine(loc, run_id, cl["kept"])
-            if True:      # a load that fails keeps the build area: Airflow tries the load again, and
+            work = self._work(loc, run_id)
+            if work:
+                n = self._publish_new(loc, raw, run_id, work, plan, files, log)
+            else:         # a load that fails keeps the build area: Airflow tries the load again, and
                           # the next run of the pipeline clears the area before it builds
+                stores[K.READY].execute([["DELETE FROM _pa_table_rule WHERE pipeline_id=?", [self.id]]], ddl=ON.DDL)
                 with TL.span("publish: built tables read back", tables=sum(len(built["tables"][x]) for x in (K.CLEANED, K.READY))):
                     frames = [(layer, t, eng.frame(layer, t)) for layer in (K.CLEANED, K.READY)
                               for t in built["tables"][layer]]
@@ -553,6 +583,8 @@ class DbtPipeline(Pipeline):
                 with TL.span("publish: table loaded", table=f"{K.READY}.{table}", rows=len(frame)):
                     n = INC.load_full(loc.warehouse, self.id, run_id, table, frame, None, {}, plan, files,
                                       self._quarantine(loc, run_id)["entries"], built["load_time"], ltc)
+                why = ON.allowed(loc, raw, run_id) or "what an earlier load kept is not what its record says"
+                stores[K.READY].execute(ON.whole_record(self.id, table, run_id, why, n, M.utc_now()), ddl=ON.DDL)
                 log(f"[load] {n} row(s) now in {table}")
             eng.finish()
             M.record_table_state(loc.warehouse, self.id, run_id, table, raw.get("version"))

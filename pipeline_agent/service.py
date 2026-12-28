@@ -792,7 +792,13 @@ class Service:
                         f["observed"]["text"] = words
             from .dbt import ownclock as OC
             own = OC.finding(m.pipeline_id, self.ws.pipelines / m.pipeline_id)     # a model on the warehouse's clock
-            self.life.apply_run_health(m.pipeline_id, found + ([own] if own else []),
+            from .dbt import compare as CP
+            try:                                              # the last load's proof, or a full comparison since
+                off = CP.finding(self.ws.warehouse, m.pipeline_id, m.dest_table)
+            except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
+                self.log(f"airflow-poller: {m.pipeline_id}'s last proof could not be read: {type(ex).__name__}: {ex}")
+                off = None
+            self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off) if f],
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}",
                                                 OC.SOURCE_PREFIX + m.pipeline_id))
         self.deliver_alerts()

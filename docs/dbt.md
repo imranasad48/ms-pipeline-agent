@@ -169,6 +169,40 @@ quarter of an hour, so the card shows what the whole project was billed, whoever
 `manifest.json`) in `_pa_dbt_lineage`; the pipeline's page lists its raw, cleaned and ready tables
 with their rows at the last load, and what each is built from.
 
+### Only the new rows (brief X9)
+
+A load does work for the rows a delivery brings, not for all that came before them.
+
+| layer | what a load does |
+|---|---|
+| raw | appends the new deliveries; history is not read |
+| cleaned | runs the cleaned model on the new raw rows alone and appends what it gives |
+| ready | what a fixed rule says, read from the structure of the model's own SQL (`dbt/rule.py`; no agent, no name, no data): **append** (each row comes from one new row), **keys** (only the values of a key that the new rows touch are worked out again), or **rebuild** (the rule cannot prove that less is enough) |
+
+A rebuild runs inside the engine that builds: only rows that differ leave it. The rule, its reason and
+what the last load read, added and removed are on the table's page and in `_pa_table_rule` and
+`_pa_load_work` of the run record.
+
+**A full rebuild happens** on the first load; when the model, the contract, a declaration or the day the
+table counts from changed; when a delivery was changed, replaced or removed; when a table is not as its
+last load left it; when a person asks (`pa pipelines backfill ID`); and whenever the rule is unsure.
+**These always build everything**, and their page says so: a pipeline with rules that set rows aside, one
+that keeps several ready tables, and every try in the test area.
+
+**The proof.** Before publishing, the counts and sums per period of the table as it will be are compared
+with those of the whole query over the cleaned layer. A difference is a finding (`run_health.sums_differ`)
+and the same load builds the table whole. It compares counts and sums, not every value: `pa pipelines
+compare ID` builds the whole table in the test area and compares row by row; a difference asks for a full
+rebuild.
+
+**A step that is killed.** Each step runs in a program of its own, watched by the task that started it
+(`runtime/child.py`). How every try ended, its seconds and the memory its largest program held are in
+`_pa_phase_use`; a return code of -9 is written as the reason of the failed try. The table is the old one
+or the new one, never a part, and the page says which.
+
+On BigQuery new rows go in by a load job that appends (not billed) or a query with a destination table;
+`INSERT`, `UPDATE`, `DELETE` and `MERGE` are not used. Every query counts at least 10 MiB.
+
 ### Before the build, where the warehouse builds
 
 An agent tries its SQL on this computer's own engine. A warehouse that builds the tables itself may

@@ -325,13 +325,14 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
             f'{K.icon("arrow", "arrow")}<div class="node out"><div class="n">{e(t["name"])}</div><div class="s">{e(w.names.row("table", t["table"]) or "Ready to use")}</div></div></div>')
     sched = (w.contracts.get(t["pipeline_id"]) or {}).get("schedule") or {}
     cadence = sched.get("cadence") if isinstance(sched, dict) else None
-    runs_line = (f"Runs {W.cadence(cadence)}. " if cadence else "") + "It is rebuilt only when something new has come in."
+    runs_line = (f"Runs {W.cadence(cadence)}. " if cadence else "") + "It is brought up to date only when something new has come in."
+    how_line = brought_up_to_date(w, t)
     names = [w.source_name(x["source_id"]) for x in steps]
     built = ("Built from " + (", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]) + ". "
              if names else "")
     overview = K.section("Overview", f'<div style="border-top:1px solid var(--line)"><div class="bd">{flow}'
                          f'<p class="muted" style="margin-top:14px">{e(built + runs_line)} {used_by(w, t["table"])}</p>'
-                         '</div></div>', open_=True)
+                         f'{how_line}</div></div>', open_=True)
 
     def check_cell(col):
         return _check_cell(by_col.get(col, []), result, said)
@@ -362,6 +363,35 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
     body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + preview + overview + columns
             + whole_sec + recent + engineer)
     return K.shell(t["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data")])
+
+
+def brought_up_to_date(w: M.World, t: dict) -> str:
+    """How this table takes in new rows, with the reason, and what the last load did and proved. '' for a
+    table whose loads keep no such record."""
+    from ...dbt import onlynew as ON
+    from ...runtime import metadata as RM
+    try:
+        st = RM.storage(w.paths.warehouse)
+        rule, work = ON.rule_of(st, t["pipeline_id"]), ON.work_of(st, t["pipeline_id"], loads_only=True)
+    except Exception as ex:                                            # noqa: BLE001  (the page is shown without it)
+        return f'<p class="muted" id="how">How it is brought up to date could not be read just now ({type(ex).__name__}).</p>'
+    out = []
+    if rule:
+        out.append(f"<b>How new rows come in.</b> {e(rule['words'])}")
+    if work:
+        did = {"whole": "worked the whole table out", ON.RL.REBUILD: "worked the whole table out again",
+               ON.RL.APPEND: "only added the new rows", ON.RL.KEYS: "worked out again only what the new rows touch"}.get(work["how"], work["how"])
+        line = f"The last load {did}" + (f" ({work['why']})" if work.get("why") else "")
+        line += (f": {W.count(int(work['rows_read']), 'row')} read, {int(work['rows_added'] or 0):,} came and "
+                 f"{int(work['rows_removed'] or 0):,} went." if work["rows_read"] is not None else
+                 f": {W.count(int(work['rows_added'] or 0), 'row')} in the table.")
+        if work["same"] == 1:
+            line += " Its counts and sums per period are those of a full rebuild."
+        elif work["same"] == 0:
+            line += " With only the new rows added its counts and sums were not those of a full rebuild, so the same load built it whole."
+        out.append(e(line))
+    return "".join(f'<p class="muted" style="margin-top:8px">{x}</p>' for x in out) and (
+        '<div id="how">' + "".join(f'<p class="muted" style="margin-top:8px">{x}</p>' for x in out) + "</div>")
 
 
 # ------------------------------------------------------------------ preview rows (D6)

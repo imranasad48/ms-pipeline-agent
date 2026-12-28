@@ -405,6 +405,24 @@ class GoogleApi:
         return {"columns": cols, "rows": rows[:row_limit], "cut_off": len(rows) > row_limit,
                 "bytes_processed": int(job.total_bytes_processed or 0), "bytes_billed": int(job.total_bytes_billed or 0)}
 
+    def into(self, name: str, sql: str, labels: dict | None = None) -> dict:
+        """Write what a query gives as the whole table ``name``, inside the warehouse: a query with a
+        destination table, which a project without billing allows. The table is replaced in one step or
+        left as it was. {"rows", "bytes_processed", "bytes_billed"}."""
+        bq = self.bq
+        cfg = bq.QueryJobConfig(destination=self.ref.table(name), write_disposition=bq.WriteDisposition.WRITE_TRUNCATE,
+                                create_disposition=bq.CreateDisposition.CREATE_IF_NEEDED, labels=dict(labels or {}))
+        return self._ran(self.client.query(sql, job_config=cfg))
+
+    def run(self, sql: str) -> dict:
+        """One statement of a build in its build area (a view, a small table)."""
+        return self._ran(self.client.query(sql))
+
+    @staticmethod
+    def _ran(job) -> dict:
+        job.result()
+        return {"bytes_processed": int(job.total_bytes_processed or 0), "bytes_billed": int(job.total_bytes_billed or 0)}
+
     def row_level_allowed(self, name: str) -> tuple:
         """(allowed, why not): try a row-level statement that matches no row."""
         try:
@@ -809,6 +827,21 @@ class BigQueryStorage(Storage):
         import secrets
         from . import rowkeys as RK
         table, types = doc["table"], [T.LOCAL[k] for _, k in doc["columns"]]
+        if doc["op"] == "rows":
+            from . import changes as CH
+            given = doc["columns"][:-1] if doc.get("stamp") is not None else doc["columns"]
+            new = [RK.key(RK.canon_row(r, types)) for r in CH.rows(doc.get("added"), given, doc.get("stamp"))]
+            out = [] if doc["whole"] or not doc["n_gone"] else self._keys_leaving(doc, types)
+            blob = None if doc["whole"] else self._held(table)
+            try:
+                _b, n, fp = RK.change(blob, out, new)
+            except KeyError:
+                raise Changed(f"{table} does not hold the row(s) this load takes out; nothing was loaded and the next "
+                              "run rebuilds it") from None
+            write_id = secrets.token_hex(12)
+            self.execute([W.write_of(write_id, table, [[c, T.BIGQUERY[k]] for c, k in doc["columns"]], n, fp)],
+                         ddl=W.WRITES_DDL)
+            return write_id
         keys = [k for _p, rows in doc["parts"] for k in RK.keys_of(rows, types)]
         if doc["op"] == "periods":
             new = {p for p, _ in doc["parts"]}
@@ -817,6 +850,23 @@ class BigQueryStorage(Storage):
         self.execute([W.write_statement(write_id, table, [[n, T.BIGQUERY[k]] for n, k in doc["columns"]], keys)],
                      ddl=W.WRITES_DDL)
         return write_id
+
+    def _held(self, table: str):
+        """The packed keys of the rows the last load of the table recorded."""
+        from . import rowkeys as RK
+
+        def q(con):
+            r = con.execute("SELECT keys FROM _pa_period_rows WHERE table_name=? AND period=?", (table, RK.WHOLE)).fetchone() \
+                if con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_period_rows'").fetchone() else None
+            return r[0] if r else None
+        return self.copy.read(q, timeout_s=60) if self.companion.exists() else None
+
+    def _keys_leaving(self, doc: dict, types: list) -> list:
+        """The keys of the rows a load takes out. They leave by their whole content here (the load time
+        included), so the file says each as often as the table holds it."""
+        from . import changes as CH
+        from . import rowkeys as RK
+        return [RK.key(RK.canon_row(r, types)) for r in CH.rows(doc["gone"], doc["columns"])]
 
     def last_change(self, table: str, modified_ms: int | None) -> dict | None:
         if not modified_ms:
@@ -916,6 +966,59 @@ class BigQueryStorage(Storage):
         used.append(self._use_statement("load job", sent_rows, int((sent or {}).get("bytes") or 0)))
         return {"info": info2, "used": used}
 
+    def _send_rows(self, doc: dict, made_there: str | None = None) -> dict:
+        """Rows that only come are appended by a load job (nothing is billed for one). Where rows leave, or a
+        whole table is put in place, the table is written again: by the warehouse itself from
+        ``made_there`` where it runs SQL (a query with a destination, billed for what it reads), else
+        from the read copy and the files."""
+        from . import changes as CH
+        name, given = self._name(doc["table"]), doc["columns"]
+        ks = [k for _, k in given]
+        schema = [[c, T.BIGQUERY[k]] for c, k in given]
+        labels = {WRITE_LABEL: doc["write_id"]} if doc.get("write_id") else None
+        info = self.api.get_table(name)
+        if not doc["whole"] and identity_of(info) != doc["expect"]:
+            raise Changed(f"{doc['table']} changed while the run was building; nothing was loaded (the next run "
+                          "rebuilds it)")
+        if not doc["whole"] and not doc["n_gone"] and not doc["n_added"]:
+            return {"info": info, "used": []}
+        plain = given[:-1] if doc.get("stamp") is not None else given
+
+        def new():
+            for r in CH.rows(doc.get("added"), plain, doc.get("stamp")):
+                yield tuple(T.to_bigquery(v, k) for v, k in zip(r, ks))
+        used, asked = [], None
+        if not doc["whole"] and not doc["n_gone"]:
+            sent, n = self.api.load(name, schema, new(), replace=False, labels=labels), doc["n_added"]
+        elif made_there and getattr(self.api, "runs_sql", False):
+            asked = self.api.into(name, made_there, labels=labels)
+            sent, n = None, None
+        elif doc["whole"]:
+            sent, n = self.api.load(name, schema, new(), replace=True, labels=labels), doc["n_added"]
+        else:
+            local = [T.LOCAL[k] for k in ks]
+            now, how = self._current_rows(doc["table"], info, local)
+            if how == "listed":
+                used.append(self._use_statement("rows listed", len(now), int(info.get("bytes") or 0)))
+            leave = {tuple(r) for r in CH.rows(doc["gone"], given)}
+            stay = [r for r in now if tuple(r) not in leave]
+            if len(now) - len(stay) != doc["n_gone"]:
+                raise Changed(f"{doc['table']} holds {len(now) - len(stay)} of the {doc['n_gone']} row(s) this load takes "
+                              "out; nothing was loaded and the next run rebuilds it")
+
+            def both():
+                for r in stay:
+                    yield tuple(T.to_bigquery(v, k) for v, k in zip(r, ks))
+                yield from new()
+            sent, n = self.api.load(name, schema, both(), replace=True, labels=labels), len(stay) + doc["n_added"]
+        self._renew(name)
+        after = self.api.get_table(name)
+        if asked is None:
+            used.append(self._use_statement("load job", n, int((sent or {}).get("bytes") or 0)))
+        else:
+            used.append(self._use_statement("query", int(after["rows"]), int(asked.get("bytes_billed") or 0)))
+        return {"info": after, "used": used, "bytes_billed": int((asked or {}).get("bytes_billed") or 0)}
+
     def land(self, doc, record_fn=None) -> int:
         """What a load did, into the companion (its writer only): the read copy, the rows each
         period holds, the load state and the counters, in one transaction. The copy is brought up
@@ -941,7 +1044,8 @@ class BigQueryStorage(Storage):
             types = [T.LOCAL[k] for _, k in doc["columns"]]
 
             def after(c, replace_all):
-                periods = record_periods(c, table, doc["parts"], types, replace_all=replace_all)
+                periods = {} if doc["op"] == "rows" else record_periods(c, table, doc["parts"], types,
+                                                                        replace_all=replace_all)
                 W.record_expect(c, table, [[n, T.BIGQUERY[k]] for n, k in doc["columns"]], ident,
                                 info.get("expires_ms"))
                 W.write_landed(c, table, doc.get("write_id"))
@@ -950,7 +1054,9 @@ class BigQueryStorage(Storage):
                 run_statements(c, doc.get("record") or [], ident)
                 if record_fn:
                     record_fn(c, periods, ident)
-            if doc["op"] == "table":
+            if doc["op"] == "rows":
+                self._land_rows(con, doc, ident, after)
+            elif doc["op"] == "table":
                 defs = ", ".join(f'"{c}" {t}' for c, t in zip(cols, types))
                 build_and_swap(con, table, defs, cols, None, doc["parts"], lambda c, _r: after(c, True), shared=True)
             else:
@@ -988,6 +1094,46 @@ class BigQueryStorage(Storage):
             return int(info.get("rows") or 0)
         finally:
             con.close()
+
+    def _land_rows(self, con, doc: dict, ident: str, after) -> None:
+        """The read copy after a load of some rows: changed in the same way when it was in step before the
+        load; else dropped, and fetched again at the next read. The record of which rows the table holds
+        is changed either way: it is worked out from the record, not from the copy."""
+        from . import changes as CH
+        from . import rowkeys as RK
+        table = doc["table"]
+        types = [T.LOCAL[k] for _, k in doc["columns"]]
+        con.isolation_level = None
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            r = con.execute("SELECT identity FROM _pa_copy_state WHERE table_name=?", (table,)).fetchone()
+            there = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+            in_step = False
+            if doc["whole"] or (there and r and r[0] == doc["expect"]):
+                con.execute("SAVEPOINT copy")
+                try:
+                    CH.apply(con, doc)
+                    con.execute("RELEASE copy")
+                    in_step = True
+                except Changed:
+                    con.execute("ROLLBACK TO copy")
+                    con.execute("RELEASE copy")
+            if not in_step:
+                given = doc["columns"][:-1] if doc.get("stamp") is not None else doc["columns"]
+                new = [RK.key(RK.canon_row(x, types)) for x in CH.rows(doc.get("added"), given, doc.get("stamp"))]
+                out = self._keys_leaving(doc, types) if doc["n_gone"] else []
+                got = con.execute("SELECT keys FROM _pa_period_rows WHERE table_name=? AND period=?",
+                                  (table, RK.WHOLE)).fetchone()
+                CH.record(con, table, RK.change(got[0] if got else None, out, new))
+                if not (there and r and r[0] == ident):       # a fetch may have brought it up to date already
+                    con.execute(f'DROP TABLE IF EXISTS "{table}"')
+            after(con, False)
+            if not in_step and not (there and r and r[0] == ident):
+                self._set_state(con, table, None)
+            con.execute("COMMIT")
+        except Exception:
+            con.execute("ROLLBACK")
+            raise
 
     def period_rows(self, table, period):
         import pandas as pd

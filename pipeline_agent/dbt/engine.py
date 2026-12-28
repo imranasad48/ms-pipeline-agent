@@ -35,12 +35,29 @@ DUCK_TYPES = {"string": "VARCHAR", "int64": "BIGINT", "float64": "DOUBLE", "bool
 SECRET_ENV = "PA_DBT_TOKEN"
 
 
+def kind_of_duck(type_name: str) -> str:
+    """The contract type of one of the local engine's column types."""
+    t = str(type_name).upper()
+    kind = {v: k for k, v in DUCK_TYPES.items()}.get(t) or (
+        "int64" if "INT" in t else "float64" if t in ("FLOAT", "REAL") or t.startswith("DECIMAL") else "string")
+    return "string" if kind == "timestamp" else kind
+
+
 class DbtMissing(RuntimeError):
     """dbt is not installed where this system looks for it."""
 
 
 class DbtFailed(RuntimeError):
     """dbt stopped without a result this system can read (the message is dbt's own last lines)."""
+
+
+class Stopped(RuntimeError):
+    """A program of the build was stopped from outside (it could not say so itself)."""
+
+
+def stopped_words(what: str, code: int) -> str:
+    return (f"{what} was killed by the operating system (return code {code})"
+            + (": that is what happens when the computer runs out of memory" if code == -9 else ""))
 
 
 # ---------------------------------------------------------------------------------- starting dbt
@@ -86,6 +103,8 @@ def run_dbt(project: Path, command: list, env: dict, variables: dict, log=print,
                                text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise DbtFailed(f"dbt {command[0]} did not finish in {timeout:.0f} seconds") from None
+        if p.returncode < 0:                   # it cannot say this itself
+            raise Stopped(stopped_words(f"dbt ({command[0]})", p.returncode))
         out = scrub((p.stdout or "") + (p.stderr or ""), full_env)
         doc = None
         if results.exists():
@@ -146,6 +165,7 @@ class Engine:
         self.stores, self.pid, self.scratch = stores, pipeline_id, Path(scratch)
         self.kept = sorted(kept)
         self.day = ""                            # the workspace's day of the run (macro pa_today)
+        self.extra: dict = {}                    # what else dbt is told (where a load of new rows reads: dbt/areas.py)
 
     def start(self, sources: dict, log=print) -> None:
         """Make the raw tables of these sources ({id: declaration}), and the kept cleaned tables,
@@ -186,6 +206,8 @@ class DuckEngine(Engine):
         spec_file.write_text(json.dumps({**spec, "file": str(self.file), "result": str(result)}))
         p = subprocess.run([str(dbt_home() / "bin" / "python"), "-I", str(HELPER), str(spec_file)],
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3600)
+        if p.returncode < 0:
+            raise Stopped(stopped_words("the local build engine", p.returncode))
         if p.returncode != 0:
             raise DbtFailed(f"the local build engine failed: {(p.stderr or p.stdout).strip()[-800:]}")
         return json.loads(result.read_text()) if result.exists() else {}
@@ -231,7 +253,7 @@ class DuckEngine(Engine):
 
     def variables(self) -> dict:
         return {"pa_raw_schema": "raw", "pa_raw_prefix": "", "pa_cleaned_schema": "cleaned", "pa_cleaned_prefix": "",
-                "pa_ready_schema": "ready", "pa_ready_prefix": "", "pa_today": self.day}
+                "pa_ready_schema": "ready", "pa_ready_prefix": "", "pa_today": self.day, **self.extra}
 
     def rows(self, layer: str, table: str) -> int | None:
         return self._helper({"op": "count", "tables": [{"schema": layer, "name": table}]})[f"{layer}.{table}"]["rows"]
@@ -292,7 +314,7 @@ class WarehouseEngine(Engine):
             live = self.stores[K.CLEANED].place()
             out["pa_places"] = {cleaned_name(sid): {"schema": live["schema"], "prefix": live["prefix"]}
                                 for sid in self.kept}
-        return out
+        return {**out, **self.extra}
 
     def rows(self, layer: str, table: str) -> int | None:
         info = self.builds[layer].info(table)

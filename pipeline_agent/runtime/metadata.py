@@ -76,6 +76,9 @@ CREATE TABLE IF NOT EXISTS _pa_run_tries (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, try INTEGER NOT NULL, status TEXT, phase TEXT,
   started_at TEXT, finished_at TEXT, checks_total INTEGER, checks_failed INTEGER, error TEXT,
   PRIMARY KEY (pipeline_id, run_id, try));
+CREATE TABLE IF NOT EXISTS _pa_phase_use (
+  pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, phase TEXT NOT NULL, started_at TEXT NOT NULL, seconds REAL,
+  peak_mb REAL, ended TEXT);
 CREATE TABLE IF NOT EXISTS _pa_run_sources (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, source_id TEXT NOT NULL, files INTEGER,
   rows INTEGER, bad_files INTEGER, PRIMARY KEY (pipeline_id, run_id, source_id));
@@ -129,7 +132,8 @@ def _exec(db, statements: list) -> None:
     storage(db).execute(statements, ddl=DDL)
 
 
-STOPPED_TRY = "the try was stopped before it could say why (killed, or out of memory)"
+STOPPED_TRY = ("the program that ran the try was stopped with it, so nothing was left to record how it ended (the system's "
+               "own programs were stopped, or the computer was)")
 
 
 def _keep_try(pid: str, run_id: str, statuses: tuple) -> list:
@@ -150,6 +154,44 @@ def next_try(db, pid: str, run_id: str, phase: str) -> None:
                 "error=CASE status WHEN 'failed' THEN NULL ELSE error END, "
                 "status=CASE status WHEN 'failed' THEN 'running' ELSE status END WHERE pipeline_id=? AND run_id=?",
                 [phase, pid, run_id]]])
+
+
+def record_phase(db, pid: str, run_id: str, phase: str, at: str, seconds: float, peak_mb: float, ended: str) -> None:
+    """What one try of a step took, and how it ended ("" = well): kept for every try."""
+    _exec(db, [["INSERT INTO _pa_phase_use VALUES (?,?,?,?,?,?,?)", [pid, run_id, phase, at, seconds, peak_mb, ended[:2000]]]])
+
+
+def phases_of(db, pid: str, run_id: str) -> list:
+    """Every try of every step of one run, in order: [{"phase", "started_at", "seconds", "peak_mb", "ended"}]."""
+    st = storage(db)
+    if not st.exists():
+        return []
+
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_phase_use'").fetchone():
+            return []
+        return [dict(zip(("phase", "started_at", "seconds", "peak_mb", "ended"), r)) for r in con.execute(
+            "SELECT phase, started_at, seconds, peak_mb, ended FROM _pa_phase_use WHERE pipeline_id=? AND run_id=? "
+            "ORDER BY rowid", (pid, run_id))]
+    return st.read(q, timeout_s=10)
+
+
+# in the error of a run that ended badly after its table was written: the table holds its rows
+WRITTEN = "The table had been written before that: it holds this load."
+
+
+def holds_load(db, pid: str, run_id: str) -> bool:
+    """Does the live table hold what this run loaded (whatever became of the run after that)?"""
+    st = storage(db)
+    if not st.exists():
+        return False
+
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_load_state'").fetchone():
+            return None
+        return con.execute("SELECT last_run_id, table_name, table_check FROM _pa_load_state WHERE pipeline_id=?", (pid,)).fetchone()
+    r = st.read(q, timeout_s=10)
+    return bool(r and r[0] == run_id and st.identity(r[1]) == r[2])
 
 
 def tries(db, pid: str | None = None) -> list:
@@ -338,7 +380,14 @@ def failure_words(db, pid: str, run_id: str | None, log=None) -> str:
                 + more)
     step = {"extract": "reading the sources", "transform": "building the table", "validate": "checking the table",
             "load": "loading the table"}.get(str(run.get("phase")), "running")
-    return (f"The load of {table} failed while {step}: {str(run.get('error') or 'no reason was recorded')[:600]} "
+    try:
+        there = holds_load(db, pid, str(run.get("run_id")))
+    except Exception:                                     # noqa: BLE001  (the record of the run says what it knew)
+        there = False
+    said = str(run.get("error") or "no reason was recorded")
+    if there or WRITTEN in said:
+        return f"The load of {table} failed while {step}: {said.replace(WRITTEN, '').strip()[:600]} {WRITTEN}"
+    return (f"The load of {table} failed while {step}: {said[:600]} "
             "Nothing was loaded: the table is as its last good load left it.")
 
 
@@ -357,7 +406,7 @@ def run_times(db: Path, pid: str, limit: int = 10) -> list:
     def q(con):
         if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_pa_runs'").fetchone():
             return []
-        return con.execute("SELECT started_at, finished_at FROM _pa_runs WHERE pipeline_id=? AND status='success' AND finished_at IS NOT NULL "
+        return con.execute("SELECT started_at, finished_at FROM _pa_runs WHERE pipeline_id=? AND status='succeeded' AND finished_at IS NOT NULL "
                            "ORDER BY started_at DESC, rowid DESC LIMIT ?", (pid, int(limit))).fetchall()
     t = dt.datetime.fromisoformat
     return [(t(b) - t(a)).total_seconds() for a, b in st.read(q, timeout_s=10)]

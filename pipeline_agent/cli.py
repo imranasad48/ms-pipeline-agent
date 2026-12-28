@@ -13,6 +13,7 @@
     pa pipelines remove ID --yes                                    DAG, files, table; recorded in the history
     pa pipelines load-mode ID incremental|full   switch to incremental only if the independence test passes
     pa pipelines load-mode --all                 the independence test of every pipeline (changes nothing)
+    pa pipelines compare ID ... | --all          each table against a full rebuild made in the test area
     pa pipelines backfill ID [--periods P ...]   reprocess periods (default: all) in the pipeline's next run, now
     pa contracts validate [--all | ID]       contracts against the schema and the data; exit 1 on errors
     pa contracts migrate [--dry-run]         rewrite contracts of an older format (deterministic, validated, logged)
@@ -612,6 +613,24 @@ def _backfill(ws, a, ids) -> int:
     return 0
 
 
+def _compare(ws, a, ids) -> int:
+    """The full comparison: each table against a full rebuild made in the test area. 0: every one is equal."""
+    from .dbt import compare as CP
+    targets = ids if a.all else a.ids
+    if not targets or any(p not in ids for p in targets):
+        print("usage: pa pipelines compare ID ...   (or --all)")
+        return 2
+    worst = 0
+    for pid in targets:
+        try:
+            got = CP.full(ws, pid, log=lambda _line: None)
+        except Exception as ex:                                  # noqa: BLE001
+            got = {"ok": False, "same": None, "text": f"{type(ex).__name__}: {ex}"}
+        print(f"{pid}: " + ("EQUAL. " if got["same"] else "DIFFERENT. " if got["ok"] else "NOT COMPARED. ") + got["text"])
+        worst = max(worst, 0 if got["same"] else 1)
+    return worst
+
+
 def held_run(warehouse, pid: str, run_id: str) -> str | None:
     """Why the pipeline's run `run_id` was held (the circuit breaker: nothing was loaded), or None
     when it was not. Airflow reports such a run as a success: its task did what it should."""
@@ -673,6 +692,8 @@ def cmd_pipelines(a) -> int:
         return _load_mode(ws, a, ids)
     if a.action == "backfill":
         return _backfill(ws, a, ids)
+    if a.action == "compare":
+        return _compare(ws, a, ids)
     targets = ids if a.all else a.ids
     unknown = [p for p in targets if p not in ids]
     if unknown or not targets:
@@ -1222,7 +1243,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_clock)
     p = sub.add_parser("pipelines", help="list / enable / generate / replace / remove workspace pipelines")
     p.add_argument("action", choices=["list", "enable", "generate", "replace", "convert", "remove", "load-mode",
-                                      "backfill", "messy"])
+                                      "backfill", "compare", "messy"])
     p.add_argument("--local", action="store_true",
                    help="messy: compare on this machine only (no test load on the warehouse)")
     p.add_argument("--kind", choices=["python", "dbt"], help="generate: the kind of pipeline (default python)")

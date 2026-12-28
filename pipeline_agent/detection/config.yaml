@@ -93,6 +93,12 @@ limits:
   rhythm_days: 800               #   month or year (looking back this far) were as low
   share_min_scale: 0.01          # shares (0..1): the smallest spread the contamination fence assumes
 
+loading:
+  engine_memory_mb: 2048         # the local build engine works in this much memory and uses the disk beyond it:
+                                 #   a load must fit beside the other programs of a small computer
+  reconcile_tolerance: 1.0e-9    # two sums of the same numbers added in another order differ in the last digits;
+                                 #   a double carries about 16, so nine that agree are the same sum
+
 severity:
   schema.missing_column: {key: critical, other: warn}
   schema.renamed:        {key: critical, other: warn}

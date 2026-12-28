@@ -146,11 +146,16 @@ def table_of(source_id: str) -> str:
 def record_expect(con, table: str, columns: list, identity: str, expires_ms=None) -> None:
     """In the load's transaction, after its periods were recorded: what the table now holds."""
     import datetime as dt
-    keys = []
-    for (blob,) in con.execute("SELECT keys FROM _pa_period_rows WHERE table_name=?", (table,)):
-        keys.extend(RK.unpack(blob))
+    held = con.execute("SELECT rows, fingerprint FROM _pa_period_rows WHERE table_name=?", (table,)).fetchall()
+    if len(held) == 1:
+        n, fp = held[0]                             # one part: what is recorded of it is the table's
+    else:
+        keys = []
+        for (blob,) in con.execute("SELECT keys FROM _pa_period_rows WHERE table_name=?", (table,)):
+            keys.extend(RK.unpack(blob))
+        n, fp = len(keys), RK.fingerprint(keys)
     con.execute("INSERT OR REPLACE INTO _pa_table_expect VALUES (?,?,?,?,?,?,?)",
-                (table, json.dumps(columns), len(keys), RK.fingerprint(keys), identity,
+                (table, json.dumps(columns), n, fp, identity,
                  dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(), expires_ms))
 
 
@@ -161,8 +166,12 @@ def _utc(days_ago: float = 0) -> str:
 
 def write_statement(write_id: str, table: str, columns: list, keys: list) -> list:
     """The statement that puts a write on record before it is made."""
+    return write_of(write_id, table, columns, len(keys), RK.fingerprint(keys))
+
+
+def write_of(write_id: str, table: str, columns: list, rows: int, fingerprint: str) -> list:
     return ["INSERT INTO _pa_table_writes VALUES (?,?,?,?,?,?,NULL)",
-            [write_id, table, _utc(), json.dumps(columns), len(keys), RK.fingerprint(keys)]]
+            [write_id, table, _utc(), json.dumps(columns), rows, fingerprint]]
 
 
 def write_landed(con, table: str, write_id: str | None) -> None:

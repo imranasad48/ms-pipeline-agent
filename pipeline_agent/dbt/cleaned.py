@@ -134,11 +134,22 @@ def tests_of(store, table: str) -> dict:
         return {}
 
 
-def record(store, table: str, key: str, run_id: str, tests: dict | None = None) -> None:
-    """The table is published, built from ``key``, with what its tests found; the claim is done."""
-    store.execute([["INSERT OR REPLACE INTO _pa_cleaned_state VALUES (?,?,?,?,?)",
-                    [table, key, run_id, _now(), json.dumps(tests or {}, default=str)]],
-                   ["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?", [table, run_id]]], ddl=DDL)
+def record(store, table: str, key: str, run_id: str, tests: dict | None = None, parts: dict | None = None,
+           shape: str = "") -> None:
+    """The table is published, built from ``key``, with what its tests found; the claim is done. ``parts``
+    ({delivery: [rows, fingerprint]}) and ``shape``: what a later load may add its new rows to
+    (dbt/onlynew.py); without them the next load builds the table whole."""
+    from .onlynew import PARTS_DDL
+    store.execute(record_statements(table, key, run_id, tests, parts, shape), ddl=DDL + PARTS_DDL)
+
+
+def record_statements(table, key, run_id, tests=None, parts=None, shape="") -> list:
+    return [["INSERT OR REPLACE INTO _pa_cleaned_state VALUES (?,?,?,?,?)",
+             [table, key, run_id, _now(), json.dumps(tests or {}, default=str)]],
+            ["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?", [table, run_id]],
+            ["DELETE FROM _pa_cleaned_parts WHERE table_name=?", [table]],
+            *([["INSERT INTO _pa_cleaned_parts VALUES (?,?,?)", [table, shape, json.dumps(parts, sort_keys=True)]]]
+              if parts is not None else [])]
 
 
 def may_publish(raw_store, store, table: str, key: str, owner: str, project: Path) -> bool:

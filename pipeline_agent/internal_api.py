@@ -92,7 +92,11 @@ def storage_call(ws, what: str, body: dict) -> dict:
             st.execute(list(body.get("statements") or []), ddl=str(body.get("ddl") or ""))
             return {"result": None}
         if what == "land":
-            return {"result": st.land(body.get("doc") or {})}
+            doc = body.get("doc") or {}
+            if doc.get("op") == "rows":                      # its rows are in files the load handed over
+                from .runtime.storage import changes as CH
+                doc = CH.received(doc, ws.state / "runtime" / CH.SENT)
+            return {"result": st.land(doc)}
         if what == "refresh":
             tables = body.get("tables")
             return {"result": st.refresh(tables if tables not in (None, "*") else "*", body.get("max_age"))}
