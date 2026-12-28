@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 from . import checks as CK
@@ -378,6 +379,49 @@ def _publish(root, doc: dict, drawn: dict) -> None:
     p = _drawn(root, doc["id"])
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(drawn, ensure_ascii=False, sort_keys=True))
+
+
+def follow(root) -> list:
+    """After a load: the time range of every accepted dashboard ends on the newest day its charts over time show
+    (brief X9, E1: it was fixed on the day of acceptance, and the lines never went on). Only the end moves, and only
+    forwards; its start, its charts and a person's own copy in Grafana stay as they are. Returns the ids moved."""
+    from . import catalog as DC, grafana as GF, serve as SV
+    from .. import workspace as W
+    from ..dashboard.data import Paths
+    from ..dashboard.ui import model as M
+    from ..runtime.storage import workspace as SW
+    docs = [d for d in D.all_(root) if d.get("status") == "live" and any((c.get("group") or {}).get("by") == "time" for c in d.get("charts") or [])]
+    if not docs:
+        return []
+    ws = W.load(root)
+    w = M.world(Paths.from_workspace(ws))
+    live, cat = DC.for_world(w, lambda: SW.live(ws))
+    moved = []
+    for d in docs:
+        charts = []
+        for c in d["charts"]:
+            if (c.get("group") or {}).get("by") == "time":
+                rows = SV.chart_rows(root, live, cat, d["id"], c["id"])["rows"]
+                if rows:
+                    c = {**c, "checks": {**(c.get("checks") or {}), "span": [str(rows[0][0]), str(rows[-1][0])]}}
+            charts.append(c)
+        fresh = _grafana_json(root, {**d, "charts": charts}, types.SimpleNamespace(catalog=cat, world=w))["time"]["to"]
+        done = False
+        for f in (GF.dashboards_dir(root) / f"{d['id']}.json", _drawn(root, d["id"])):
+            try:
+                have = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if str(have["time"]["to"]) < str(fresh):
+                have["time"]["to"] = fresh
+                if f.parent == GF.dashboards_dir(root):
+                    GF.publish(root, d, have)
+                else:
+                    f.write_text(json.dumps(have, ensure_ascii=False, sort_keys=True))
+                done = True
+        if done:
+            moved.append(d["id"])
+    return moved
 
 
 def republish_all(root) -> int:

@@ -240,3 +240,5 @@ the warehouse and is kept. `pa workspaces add FOLDER` puts an existing workspace
 - **"latest"** and "latest-7" in a condition are the newest day the data has, and days before it. A new chart that asks
   for "= today-1" on a column that never goes past today is refused. The draft says which day "latest" is.
 - The numbers behind this are in `thresholds.yaml` under `running`. Dashboards a person accepted before are not judged again.
+- **The time range of an accepted dashboard goes on with the data.** After a load the service moves its end to the newest day the
+  charts show, forwards only (`dashboards/agent.py` `follow`), and logs it. Nothing else of what a person accepted changes.

@@ -114,6 +114,10 @@ class Service:
             self.business_tick()
         except Exception as ex:                                       # noqa: BLE001
             self.log(f"business rules: evaluation failed: {type(ex).__name__}: {ex}")
+        try:                                                          # accepted dashboards go on to the newest day
+            self.dashboards_tick()
+        except Exception as ex:                                       # noqa: BLE001
+            self.log(f"dashboards: the time range could not be moved: {type(ex).__name__}: {ex}")
         if self.alerter is None:
             return 0
         try:                                                          # the daily digest, when its time has come
@@ -205,6 +209,21 @@ class Service:
             self.log(f"business rules: {len(out['raised'])} new alert(s), {out['existing']} already in the data, "
                      f"{out['closed']} closed because their rows are gone")
         return out
+
+    def dashboards_tick(self) -> list:
+        """The time range of accepted dashboards follows the loaded data (dashboards/agent.py ``follow``)."""
+        from . import clock as CK
+        from .dashboards import agent as AG
+        if not self.ws.storage.exists():
+            return []
+        key = (self.ws.storage.change_key(), CK.load(self.ws.root).now().date().isoformat())
+        if key == getattr(self, "_dashboards_key", None):
+            return []
+        moved = AG.follow(self.ws.root)
+        self._dashboards_key = key
+        if moved:
+            self.log("dashboards: the time range now ends on the newest day of the data: " + ", ".join(moved))
+        return moved
 
     def close_business_alerts(self, alert_ids, rule_id: str = "", note: str = "", channel: str = "dashboard") -> int:
         """A person closes business alerts (some, or every open one of a rule)."""

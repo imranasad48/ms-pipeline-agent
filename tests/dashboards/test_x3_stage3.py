@@ -323,3 +323,26 @@ def test_a_live_dashboard_is_drawn_again_when_the_system_starts(system, agent, m
     f.write_text("{}")
     monkeypatch.setattr(AG, "context", lambda root: type("C", (), {"catalog": {"tables": {}, "links": []}})())
     assert s.svc.redraw_dashboards() == 0 and f.read_text() == "{}"
+
+
+def test_the_time_range_of_an_accepted_dashboard_goes_on_with_the_data(system, agent):
+    """Brief X9, E1: the range was fixed on the day of acceptance, and the lines never went on."""
+    s = system
+    agent(s, [{"title": "Trips", "sentence": "How the trips go.", "charts": [FARE, DAY]}])
+    AG.start_draft(s.ws.root, "How are the trips going?", "Ada")
+    _wait(s)
+    d = _draft(s)
+    post(s, f"/dashboards/{d['id']}/accept")
+    f, kept = GF.dashboards_dir(s.ws.root) / f"{d['id']}.json", AG._drawn(s.ws.root, d["id"])
+    now = json.loads(f.read_text())
+    for p in (f, kept):                                              # accepted when the data ended a week earlier
+        old = json.loads(p.read_text())
+        old["time"]["to"] = "2000-01-08T23:59:59.000Z"
+        p.write_text(json.dumps(old))
+    s.svc._dashboards_key = None
+    s.svc.deliver_alerts()
+    for p in (f, kept):
+        assert json.loads(p.read_text()) == now                       # the end moved, and nothing else
+    late = {**now, "time": {**now["time"], "to": "2999-01-01T23:59:59.000Z"}}
+    f.write_text(json.dumps(late))
+    assert AG.follow(s.ws.root) == [] and json.loads(f.read_text()) == late       # never backwards

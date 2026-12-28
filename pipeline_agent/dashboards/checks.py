@@ -41,7 +41,7 @@ CHECKS = (
     ("runs", f"Its query runs read-only and returns between 1 and {ROW_LIMIT} rows"),
     ("filled", "The measured column is not entirely empty"),
     ("reconciles", "Its numbers reconcile: the groups add up to the total, a count is never more than the "
-                   "table's rows, a share is between 0 and 100"),
+                   "table's rows, a share is between 0 and 100, and a running total is not added up over days"),
 )
 SAID = dict(CHECKS)
 
