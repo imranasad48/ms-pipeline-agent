@@ -234,6 +234,25 @@ def _seconds(a, b) -> float | None:
 
 
 # ---------------------------------------------------------------- 1. ingestion
+def arrivals(paths: Paths) -> tuple:
+    """When something last came into, or went out of, the data folder and the folders two levels into it: a file
+    that arrives changes the time of its folder. A few stats, no listing of the files' own."""
+    data = getattr(paths, "data_root", None)
+    out, level = [], [str(data)] if data else []
+    for depth in range(3):
+        below: list = []
+        for d in level:
+            try:
+                out.append((d, os.stat(d).st_mtime_ns))
+                if depth < 2:
+                    with os.scandir(d) as it:
+                        below += sorted(e.path for e in it if e.is_dir())
+            except OSError:
+                pass
+        level = below
+    return tuple(out)
+
+
 def source_files(paths: Paths, spec) -> list:
     """[(rel, FilePeriod | None, bytes, arrived)] of the files of one source present in the data
     root, by listing only. `arrived` is the file's modification time (naive local), which is what
@@ -258,7 +277,7 @@ def source_files(paths: Paths, spec) -> list:
                 continue
             out.append((rel, per, st.st_size, dt.datetime.fromtimestamp(st.st_mtime).replace(microsecond=0)))
         return out
-    return cached(("files", str(paths.data_root), spec.fingerprint, tuple(paths.restricted)), build, ttl=3)
+    return cached(("files", str(paths.data_root), spec.fingerprint, tuple(paths.restricted), arrivals(paths)), build, ttl=3)
 
 
 def _tolerance(model: Model, spec) -> dt.timedelta:

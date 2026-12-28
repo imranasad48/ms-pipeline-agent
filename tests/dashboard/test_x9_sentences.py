@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import types
 
 import pytest
@@ -124,6 +125,23 @@ def test_a_file_that_came_after_the_last_check_is_known_as_not_checked(tmp_path,
     assert HD.not_checked_yet(paths, model) == {"s": ["a.csv"]}
     put("a.csv", f.stat().st_size, f.stat().st_mtime_ns)
     assert HD.not_checked_yet(paths, model) == {}
+
+
+@pytest.mark.parametrize("where", ["", "in", "in/2026"])
+def test_a_page_looked_at_twice_sees_the_file_that_arrived_in_between(tmp_path, monkeypatch, where):
+    """Two looks a moment apart share one gathering; not when a file came between them."""
+    from pipeline_agent.dashboard.ui import model as M
+    data = tmp_path / "data"
+    (data / where).mkdir(parents=True)
+    paths = types.SimpleNamespace(manifests=tmp_path / "m", incidents=tmp_path / "state" / "incidents.db", data_root=data, root=None,
+                                  warehouse="", pipelines_dir=None, learned=None, proposals=None, history=None, eval_summary=None, thresholds=None)
+    monkeypatch.setattr(M, "World", lambda p, now: types.SimpleNamespace(files=sorted(f.name for f in data.rglob("*.csv"))))
+    first = M.world(paths)
+    assert M.world(paths) is first                                    # nothing came: the same gathering
+    os.utime(data / where, ns=(1, 1))                                 # (a clock coarser than this test)
+    first = M.world(paths)
+    (data / where / "a.csv").write_text("x\n1\n")
+    assert first.files == [] and M.world(paths).files == ["a.csv"]
 
 
 def _put(toy, rel, size, ns):

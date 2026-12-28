@@ -56,7 +56,8 @@ _build_locks: dict = {}
 
 def world(paths: Paths, now: dt.datetime | None = None) -> "World":
     """The one gathering of the records the pages read (brief X1, speed). Younger than KEEP_S it is
-    reused. Older, up to STALE_S, it is shown at once only if nothing it was gathered from has
+    reused, unless a file came since (brief X9, C5: "up to date" is never said over a file that is
+    there). Older, up to STALE_S, it is shown at once only if nothing it was gathered from has
     changed since (the times of its files, ``inputs``), while a fresh one is gathered in the
     background; the clock moving on alone does not make a page wait for a gathering (1-5 s on
     supply_chain). When anything it read has changed (a load, a detection pass, a build, a
@@ -69,7 +70,7 @@ def world(paths: Paths, now: dt.datetime | None = None) -> "World":
         hit = HD._cache.get(key)
     if hit is not None:
         age = time.monotonic() - hit[0]
-        if age < KEEP_S:
+        if age < KEEP_S and getattr(hit[1], "_arrived", None) == HD.arrivals(paths):
             return hit[1]
         if age < STALE_S and getattr(hit[1], "_inputs", None) == inputs(paths):
             _refresh(key, paths)
@@ -190,13 +191,7 @@ def inputs(paths: Paths) -> tuple:
               state / "internal" / "loads.json"):              # a load asked for that has not begun yet (X8)
         if f:
             out.append((str(f), _stat(f)))
-    if paths.data_root:
-        try:
-            for f in sorted(Path(paths.data_root).iterdir()):
-                if f.is_dir():
-                    out.append((f.name, _stat(f)))
-        except OSError:
-            pass
+    out.append(("data", HD.arrivals(paths)))
     return tuple(out)
 
 
@@ -237,9 +232,9 @@ def _refresh(key, paths) -> None:
 
     def run():
         try:
-            seen = inputs(paths)                          # taken before: a change meanwhile is seen next time
+            came, seen = HD.arrivals(paths), inputs(paths)                          # taken before: a change meanwhile is seen next time
             w = World(paths, None)
-            w._inputs = seen
+            w._inputs, w._arrived = seen, came
             _store(key, w, gen)
         except Exception:                                 # noqa: BLE001  (the next page gathers it itself)
             pass
@@ -256,12 +251,12 @@ def _gather_now(key, paths) -> "World":
     with lock:
         with HD._cache_lock:
             hit = HD._cache.get(key)
-        if hit is not None and time.monotonic() - hit[0] < KEEP_S:
+        if hit is not None and time.monotonic() - hit[0] < KEEP_S and getattr(hit[1], "_arrived", None) == HD.arrivals(paths):
             return hit[1]
         gen = HD.GENERATION[0]
-        seen = inputs(paths)
+        came, seen = HD.arrivals(paths), inputs(paths)
         w = World(paths, None)
-        w._inputs = seen
+        w._inputs, w._arrived = seen, came
         _store(key, w, gen)
         return w
 
@@ -284,9 +279,9 @@ def keep_fresh(paths: Paths, stop: threading.Event, every: float = 5.0, log=None
                 lock = _build_locks.setdefault(key, threading.Lock())
             with lock:                                     # a page asking meanwhile waits for this one
                 gen = HD.GENERATION[0]
-                seen = inputs(paths)
+                came, seen = HD.arrivals(paths), inputs(paths)
                 w = World(paths, None)
-                w._inputs = seen
+                w._inputs, w._arrived = seen, came
                 _store(key, w, gen)
         except Exception as ex:                            # noqa: BLE001  (a page gathers for itself then)
             if log:
