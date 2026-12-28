@@ -24,6 +24,8 @@ import threading
 import time
 from pathlib import Path
 
+from .workspace import share_thresholds
+
 
 AGAIN_LIMIT = 3                # a stopped load is started again at most this often in a row
 
@@ -479,6 +481,8 @@ class Service:
         idle = max(0.2, float(self.ws.detection.get("watch_seconds", 2)))
         while not self._stop.is_set():
             try:
+                if share_thresholds(self.ws.root):
+                    self.log("thresholds.yaml has changed: the next check and the next load use it")
                 self.watch_files()
             except Exception as ex:                                   # noqa: BLE001  (a part never ends the service)
                 self.log(f"file-watcher: {type(ex).__name__}: {ex}")

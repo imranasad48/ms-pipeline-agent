@@ -190,8 +190,9 @@ def write_in_progress(path: Path) -> str:
     return ""
 
 
-def structure(path: Path, spec, tokens=(), cache: dict | None = None) -> tuple[bool, str]:
-    """(complete, why not): can the shared reader read the file whole?"""
+def structure(path: Path, spec, tokens=(), cache: dict | None = None, rel: str | None = None) -> tuple[bool, str]:
+    """(complete, why not): can the shared reader read the file whole? ``rel``: its name below the data root, the
+    name every check knows it by (what is read here is kept in ``cache`` for them)."""
     from .detection.readers import CONTENT_FORMATS, cached_profile, profile_file
     from .detection.schedule import ExpectedFile
     table = getattr(spec, "table", None)
@@ -199,7 +200,7 @@ def structure(path: Path, spec, tokens=(), cache: dict | None = None) -> tuple[b
         why = write_in_progress(path)
         if why:
             return False, why
-    slot = ExpectedFile(path, path.name + (f"#{table}" if table else ""), table, None)
+    slot = ExpectedFile(path, (rel or path.name) + (f"#{table}" if table else ""), table, None)
     try:
         prof = cached_profile(slot, spec, tokens, cache) if cache is not None else profile_file(slot, spec, tokens)
     except Exception as ex:                                           # noqa: BLE001  (half a file can break any parser)
@@ -293,7 +294,7 @@ class Gate:
             return Readiness(INCOMPLETE if overdue else ARRIVING, why, since, False)
         if overdue:
             return Readiness(READY, "", since, True, ready_at)       # no longer waited for: read as it is
-        ok, detail = structure(path, spec, self.tokens, self.cache)
+        ok, detail = structure(path, spec, self.tokens, self.cache, rel)
         if ok:
             return Readiness(READY, "", since, True, ready_at)
         return Readiness(ARRIVING, f"not complete yet: {detail}", since, True)

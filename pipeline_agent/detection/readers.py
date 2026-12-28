@@ -10,7 +10,7 @@ import math
 import re
 import sqlite3
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .manifest import SourceSpec
@@ -439,4 +439,6 @@ def cached_profile(slot: ExpectedFile, spec: SourceSpec, null_tokens, cache: dic
         while len(cache) >= keep:
             cache.pop(next(iter(cache)))
         cache[key] = profile_file(slot, spec, null_tokens)
-    return cache[key]
+    p = cache[key]
+    # whoever read it first may have asked with other due times or another name: the answer is about THIS slot
+    return p if p.slot == slot else replace(p, slot=slot)

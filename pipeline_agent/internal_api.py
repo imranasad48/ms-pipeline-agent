@@ -123,6 +123,8 @@ def ensure(ws, port: int | None = None) -> dict:
         os.replace(tmp, f)
     from . import clock as CK
     CK.share(ws.root)                                   # a load in Airflow counts from the same day
+    from .workspace import share_thresholds
+    share_thresholds(ws.root)                           # and works with the same numbers
     return new
 
 

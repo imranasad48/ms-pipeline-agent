@@ -197,7 +197,15 @@ class Workspace:
     pipelines = property(lambda self: self.root / "pipelines")
     contracts = property(lambda self: self.root / "contracts")
     learned = property(lambda self: self.root / "learned")
-    thresholds = property(lambda self: self.root / "thresholds.yaml")
+    policy_dir = property(lambda self: self.root / "policy")                  # what a person decided (treatment.py, normal.py)
+
+    @property
+    def thresholds(self) -> Path:
+        """The workspace's own numbers. A run inside Airflow reads the copy the service shares (share_thresholds):
+        the file itself is mounted there alone, and is gone for the container once an editor replaces it."""
+        copy = self.internal_dir / "thresholds.yaml"
+        return copy if os.environ.get("PA_IN_CONTAINER") and copy.is_file() else self.root / "thresholds.yaml"
+
     proposals = property(lambda self: self.root / "proposals")
     history = property(lambda self: self.root / "history" / "generation_history.jsonl")
     state = property(lambda self: self.root / "state")
@@ -276,6 +284,23 @@ def write_settings(root, text: str) -> None:
         h.truncate()
         h.flush()
         os.fsync(h.fileno())
+
+
+def share_thresholds(root) -> bool:
+    """Give a run inside Airflow the thresholds as they are now, in the folder it is given for this (at the start
+    of the service and whenever the file has changed). True when something was new."""
+    src, dst = Path(root) / "thresholds.yaml", Path(root) / "state" / "internal" / "thresholds.yaml"
+    try:
+        text = src.read_text()
+    except OSError:
+        return False
+    if dst.is_file() and dst.read_text() == text:
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}")
+    tmp.write_text(text)
+    os.replace(tmp, dst)
+    return True
 
 
 def load(root) -> Workspace:

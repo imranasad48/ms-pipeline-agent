@@ -10,7 +10,7 @@ Container layout (host -> container):
     data_root                -> /opt/pa/data                  (ro)  = DATA_ROOT = PA_DATA_ROOT
     <warehouse dir>          -> /opt/pa/warehouse             (ro)  WAREHOUSE_DB = PA_WAREHOUSE; the service
                                                                    writes it (runtime/storage/owner.py)
-    <ws>/workspace.yaml, thresholds.yaml, contracts/, learned/ -> /opt/pa/workspace/... (ro)
+    <ws>/workspace.yaml, thresholds.yaml, contracts/, learned/, policy/ -> /opt/pa/workspace/... (ro)
     <ws>/state               -> /opt/pa/workspace/state       (rw; incidents.db, airflow_runs.json)
     <ws>/logs/airflow        -> /opt/airflow/logs             (rw)
 
@@ -134,6 +134,7 @@ def render(ws) -> str:
         "WS_THRESHOLDS": str(ws.thresholds),
         "WS_CONTRACTS": str(ws.contracts),
         "WS_LEARNED": str(ws.learned),
+        "WS_POLICY": str(ws.policy_dir),
         "WS_RUNTIME": str(ws.runtime_scratch),
         "WS_INTERNAL": str(ws.internal_dir),
         "PIPELINES": str(ws.pipelines),
@@ -176,7 +177,7 @@ def services(ws) -> list:
 
 def write(ws) -> Path:
     """(Re)generate the compose file. Creates the host folders the mounts need."""
-    for d in (ws.pipelines, ws.contracts, ws.learned, ws.state, ws.runtime_scratch, ws.internal_dir,
+    for d in (ws.pipelines, ws.contracts, ws.learned, ws.policy_dir, ws.state, ws.runtime_scratch, ws.internal_dir,
               ws.warehouse_dir, ws.logs / "airflow", ws.airflow_dir):
         d.mkdir(parents=True, exist_ok=True)
     if not ws.thresholds.exists():

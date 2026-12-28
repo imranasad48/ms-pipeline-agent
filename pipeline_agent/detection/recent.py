@@ -1,6 +1,6 @@
 """The limits of each delivery of a source, from the deliveries before it (limits.py): what is read from the
 files and kept, and which rule belongs to which check. The numbers of a file are read once and kept in
-``<workspace>/state/facts/<source>.json`` under the file's name, size and time; losing that file costs one
+``<workspace>/state/runtime/facts/<source>.json`` under the file's name, size and time; losing that file costs one
 more reading, nothing else."""
 from __future__ import annotations
 

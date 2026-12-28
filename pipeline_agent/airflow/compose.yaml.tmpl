@@ -58,6 +58,11 @@ x-airflow-common: &airflow-common
       source: @@WS_LEARNED@@
       target: /opt/pa/workspace/learned
       read_only: true
+    # what a person decided (what counts as normal, the treatments): the checks run in here and must know it
+    - type: bind
+      source: @@WS_POLICY@@
+      target: /opt/pa/workspace/policy
+      read_only: true
     # The service on the host owns the workspace state. Airflow gets a scratch folder for the
     # pipelines it runs and, read-only, where to reach the service's internal API (and its token).
     - type: bind
