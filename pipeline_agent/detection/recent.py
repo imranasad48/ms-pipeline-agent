@@ -102,10 +102,11 @@ def rule_for(kind: str, spec, cfg: dict) -> Rule:
     window = lim["window"].get(spec.cadence, lim["window"]["other"])
     level = lim["level_window"] * (24 if spec.cadence == "hourly" else 1)
     common = dict(window=window, level_window=level, fence_k=lrn["fence_k"], rhythm_min=lim["rhythm_min"],
-                  rhythm_days=lim["rhythm_days"])
+                  rhythm_days=lim["rhythm_days"], rhythm_last=lim["rhythm_last"], growth_share=lim["growth_share"])
     if kind == "rows":
         return Rule(margin=cfg["volume"]["row_count_margin"], slack=cfg["volume"]["row_count_abs_slack"], noise=True,
-                    floor_share=lim["floor_share"], fence_min_scale=lrn["fence_min_scale"], **common)
+                    moves=True, notable_k=lim["notable_k"], ordinary_share=lim["ordinary_share"],
+                    ordinary_min=lim["ordinary_min"], fence_min_scale=lrn["fence_min_scale"], **common)
     if kind in ("low", "high"):
         return Rule(margin=cfg["value_range"]["margin"], fence_min_scale=lrn["fence_min_scale"], side=kind, **common)
     if kind == "repeats":

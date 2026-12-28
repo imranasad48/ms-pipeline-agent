@@ -12,6 +12,7 @@ from urllib.parse import quote
 from ... import business as B
 from ... import plain as P
 from ... import treatment as T
+from ... import worth as WO
 from . import frame as U
 from . import kit as K
 from . import home as H
@@ -21,7 +22,7 @@ from . import words as W
 DAYS = 14                    # how far back the list goes
 MOST = 250                   # and how many entries at most
 FILTERS = (("all", "Everything"), ("needs", "Needs you"), ("handled", "Handled for you"), ("loads", "Loads"),
-           ("business", "In your business"), ("decisions", "Your decisions"))
+           ("business", "In your business"), ("worth", "Worth knowing"), ("decisions", "Your decisions"))
 
 
 PILL = {"needs": "needs", "handled": "handled", "loads": "loaded", "business": "business", "decisions": "approved"}
@@ -54,6 +55,8 @@ def entries(w: M.World) -> list:
             out[-1]["raw"] = x["raw"]
     for x in business_entries(w):
         add(x["at"], "business", x["tag"], x["title"], x["text"], x["actions"])
+    for n in w.worth():
+        add(n["at"], "worth", "Worth knowing", n["title"], n["text"])
     for r in w.d.get("audit") or []:
         if not r.get("human_decision"):
             continue
@@ -65,6 +68,8 @@ def entries(w: M.World) -> list:
     for h in T.history(w.root):
         add(h.get("at"), "decisions", "Rule changed", f"{h.get('by') or 'A person'} changed a rule",
             W.scrub(str(h.get("change") or "")))
+    for h in WO.history(w.root):
+        add(h.get("at"), "decisions", "Rule changed", f"{h.get('by') or 'A person'} changed a rule", str(h.get("change") or ""))
     for h in _settings_history(w):
         add(h.get("at"), "decisions", "Setting changed", f"{h.get('by') or 'A person'} changed a setting", str(h.get("change") or ""))
     out.sort(key=lambda x: x["at"], reverse=True)
@@ -194,8 +199,7 @@ def load_entries(w: M.World) -> list:
         if t is not None:
             name = w.table_name(w.pipeline_table(r["pipeline_id"]))
             out.append({"at": t, "tag": "Load failed", "title": f"A load of {name} failed at try {r['try']}", "quiet": False,
-                        "text": "It was tried again by itself. " + P.run_failed(str(r.get("error") or "")).replace(
-                            " The next load tries again.", ""), "raw": str(r.get("error") or "")})
+                        "text": "It was tried again by itself. " + P.run_failed(str(r.get("error") or "")), "raw": str(r.get("error") or "")})
     for r in rows:
         t = W.parse_time(r.get("started_at"))
         if t is None:

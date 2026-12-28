@@ -111,6 +111,17 @@ PENDING_REASON = ("contained pending confirmation: the rows are set aside; a per
                   "releases them into the table")
 
 
+def settling(inc: dict) -> bool:
+    """A failed load the system tries again by itself shortly (service.poll_airflow, runtime/settle.py): it is on
+    record and shown, and nobody is called for it yet."""
+    if inc.get("check_id") != "run_health.airflow_run_failed":
+        return False
+    try:
+        return bool((json.loads(inc.get("observed_json") or "{}") or {}).get("settling"))
+    except ValueError:
+        return False
+
+
 def by_person(inc: dict) -> bool:
     return (inc.get("check_family") or "") == PERSON_FAMILY
 
@@ -382,6 +393,8 @@ class Lifecycle:
                                               verifying or set())
                     raised_by_unit.setdefault((src, period), []).extend(r)
                     out.resolved += gone
+                if "notes" in u:
+                    self._keep_notes(con, src, period, u["notes"] or [], told=src in seen and cause != "config" and bool(pids))
                 con.execute("INSERT OR REPLACE INTO units VALUES (?,?,?,?,?)",
                             (src, period, u["signature"], json.dumps(u.get("parts") or {}), S.now_iso()))
             if not result.get("partial"):
@@ -395,6 +408,7 @@ class Lifecycle:
                             self._resolve_gone(inc, "the condition is gone: the period is no longer expected")
                             out.resolved.append(inc["incident_id"])
                         con.execute("DELETE FROM units WHERE source_id=? AND period=?", (r["source_id"], r["period"]))
+                        con.execute("DELETE FROM notes WHERE source_id=? AND period=?", (r["source_id"], r["period"]))
                 con.execute("DELETE FROM files")
                 at = S.now_iso()
                 con.executemany("INSERT INTO files VALUES (?,?,?,?,?)",
@@ -406,6 +420,21 @@ class Lifecycle:
             self._after_resolved(out.resolved)
         self.publish_holds()
         return out
+
+    @staticmethod
+    def _keep_notes(con, src: str, period: str, notes: list, told: bool) -> None:
+        """What is worth knowing about one delivery (detection/notable.py). The history a source came with is not
+        news (``told``: a delivery made it); a line that no longer holds goes, one that holds keeps its time."""
+        keys = {(n["kind"], n.get("column") or "") for n in notes}
+        old = {(r[0], r[1]) for r in con.execute("SELECT kind, col FROM notes WHERE source_id=? AND period=?", (src, period))}
+        for k in old - keys:
+            con.execute("DELETE FROM notes WHERE source_id=? AND period=? AND kind=? AND col=?", (src, period, *k))
+        for n in notes:
+            k = (n["kind"], n.get("column") or "")
+            if k in old:
+                con.execute("UPDATE notes SET data_json=? WHERE source_id=? AND period=? AND kind=? AND col=?", (S._dump(n), src, period, *k))
+            elif told:
+                con.execute("INSERT INTO notes VALUES (?,?,?,?,?,?)", (src, period, *k, S._dump(n), S.now_iso()))
 
     def _old_and_unchanged(self, src: str, period: str, parts: dict) -> bool:
         """A period of the source's first delivery whose own files are as they were when it was first looked
@@ -590,6 +619,9 @@ class Lifecycle:
                     continue                    # the same evidence a verified fix, a triage or a person's decision absorbs
                 self._new_occurrence(cur, fp, evidence, backlog, "reopened: the condition returned")
                 raised.append(iid)
+            elif settling(cur) and not (f.get("observed") or {}).get("settling"):
+                self._new_occurrence(cur, fp, evidence, False, "the system tried the load again and it still fails")
+                raised.append(iid)              # nobody was called while it was being tried again: now it needs one
             elif cur["fingerprint"] == fp:
                 self.store.update_incident(iid, **({k: v for k, v in evidence.items() if k != "severity"}
                                                    if self.owned(cur) else evidence))
@@ -663,8 +695,8 @@ class Lifecycle:
                 continue
             incs = [self.store.incident(i) for i in iids]
             out.raised += iids
-            live = [i for i in incs if not i["backlog"]]
-            out.backlog += len(incs) - len(live)
+            live = [i for i in incs if not i["backlog"] and not settling(i)]
+            out.backlog += sum(1 for i in incs if i["backlog"])
             if not live:
                 continue
             gid, occ = self.store.bump_group(src, period)

@@ -27,11 +27,33 @@ from .. import workspace as W
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULTS_FILE = PACKAGE_DIR / "config.yaml"
-NOT_PER_SOURCE = ("loading", "limits", "learning", "severity", "run_health", "referential")
+NOT_PER_SOURCE = ("loading", "learning", "severity", "run_health", "referential")
 
 
 class ThresholdsError(ValueError):
     pass
+
+
+# The sections whose fixed numbers a new workspace carries in its own thresholds.yaml, each with its reason
+STARTER = ("schema", "volume", "nulls", "value_range", "hygiene", "learning", "limits", "loading")
+
+
+def starter() -> str:
+    """The thresholds.yaml of a new workspace: every fixed number of the checks and the loads, with its reason from
+    the package's settings, under ``defaults:``. Any of them can be changed there, and most of them for one source
+    under ``sources: {<id>: ...}``, without a change of the code."""
+    text, doc = DEFAULTS_FILE.read_text().splitlines(), _yaml(DEFAULTS_FILE)
+    lines, section = [], None
+    for ln in text:
+        if ln and not ln[0].isspace() and not ln.startswith("#"):
+            section = ln.split(":", 1)[0]
+        if section in STARTER and ln.strip() and not ln.startswith("#"):
+            lines.append("# " + ln)
+    return ("# The fixed numbers of this workspace's checks and loads. Change a value under `defaults:` for every source,\n"
+            "# or give one source its own under `sources: {<id>: {<section>: {<name>: value}}}` (not for: "
+            + ", ".join(k for k in STARTER if k in NOT_PER_SOURCE) + ").\n"
+            "# What each number is and why it is so:\n#\n" + "\n".join(lines) + "\n#\n"
+            + yaml.safe_dump({"defaults": {k: doc[k] for k in STARTER}}, sort_keys=False, allow_unicode=True))
 
 
 def merge(base: dict, over: dict) -> dict:

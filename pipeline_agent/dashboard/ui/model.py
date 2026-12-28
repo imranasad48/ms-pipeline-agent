@@ -425,6 +425,16 @@ class World:
                 continue
             if str(inc.get("status")) == "open" and str(inc.get("severity")) == "info":
                 continue                              # noted and nothing more: no job works on it (brief X9, A6)
+            if settling(inc):
+                after = P.next_try(P._obs(inc)) or "The system tries it again by itself."
+                out.append({"key": "working:" + inc["incident_id"], "kind": "working",
+                            "title": f"{self.where(inc)}: a load failed and is tried again",
+                            "text": f"{self.said(inc)} {after} Nothing is needed from you.",
+                            "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"), "source_id": inc.get("source_id") or "",
+                            "incident": inc})
+                continue
+            if self.nobody_works_on(inc):
+                continue
             out.append({"key": "working:" + inc["incident_id"], "kind": "working",
                         "title": f"{P.name(inc.get('check_id') or '')}: being worked on",
                         "text": f"{self.said(inc)} Found in {self.where(inc)}. The system is working on it; "
@@ -433,6 +443,19 @@ class World:
                         "incident": inc})
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
         return out
+
+    def nobody_works_on(self, inc: dict) -> bool:
+        """An open finding that no job has or will take up: it is never said to be worked on (brief X9, C5). The jobs
+        are read from the state itself; where they cannot be read nothing is claimed here."""
+        if str(inc.get("status")) != "open" or settling(inc) or getattr(self, "paths", None) is None:
+            return False
+        if getattr(self, "_jobs_of", None) is None:
+            from ...state import read_only
+            def read():
+                rows = read_only(self.paths.incidents, "SELECT payload_json FROM jobs WHERE status IN ('queued','running')")
+                return {i for r in rows for i in json.loads(r["payload_json"] or "{}").get("incident_ids") or []}
+            self._jobs_of = _safe(read, False)
+        return self._jobs_of is not False and inc["incident_id"] not in self._jobs_of
 
     def related_finding(self, inc: dict) -> dict | None:
         """For a failed load: the OPEN finding whose source and column its recorded reason names (brief
@@ -453,6 +476,8 @@ class World:
         for other in sorted(self.open, key=lambda o: str(o.get("pipeline_id") or "") != mine):
             if other.get("incident_id") == inc.get("incident_id") or str(other.get("source_id") or "") != src:
                 continue
+            if P.kind_of(str(other.get("check_id") or "")) not in ("schema.renamed", "schema.missing_column"):
+                continue                              # only these say that a column is not there under its name
             named = P.column_of(str(other.get("check_id") or ""))
             expected = {}
             try:
@@ -496,6 +521,9 @@ class World:
                         "a rule to set rows aside is ready for your approval",
                         "next": "It waits for you: open the review, then approve or reject the change. Nothing is changed "
                                 "until you approve it.", "review": review, "need": need}
+            if need.get("kind") == "sent_back":           # it stays on the person's list, and the system has it now
+                return {"word": "being worked on, as you asked", "next": "The system is writing a change and trying it in the "
+                        "test area; when it is ready you are asked to approve it.", "review": review, "need": need}
             return {"word": "waiting for you", "next": P.goes_away(inc), "review": review, "need": need}
         if any((x.get("incident") or {}).get("incident_id") == iid for x in self.working):
             st = str(inc.get("status") or "")
@@ -795,6 +823,7 @@ class World:
         brief, sources, run, checks: (passed, total)}."""
         out, making = [], self._being_built()
         problem = {s["id"]: s["state"] for s in self.sources if s["state"] in (W.MISSING, W.INCOMPLETE)}
+        unseen = self.not_checked
         for p in self.pipelines:
             if p.get("landing"):                         # it only lands sources: it keeps no ready-to-use table
                 continue
@@ -815,7 +844,10 @@ class World:
                 state, why = W.LOADING, "new files are here and their load is under way"
             else:
                 owed = [self.source_name(s) for s in p.get("sources") or [] if s in problem]
-                if owed:
+                new = [s for s in p.get("sources") or [] if s in unseen]
+                if new:
+                    state, why = W.LOADING, WAITS_FOR_CHECK
+                elif owed:
                     state, why = W.BEHIND, f"a file of {', '.join(owed)} is {problem[next(s for s in p['sources'] if s in problem)]}"
             out.append({"table": p.get("destination") or pid, "name": self.table_name(p.get("destination") or pid),
                         "pipeline_id": pid, "state": state, "why": why, "rows": p.get("rows"),
@@ -836,6 +868,13 @@ class World:
         t = W.parse_time(at)
         return "its last load failed; the system tries it again " + (
             f"by itself, at {t:%H:%M} at the latest" if t and t > dt.datetime.now() else "by itself, now")
+
+    @property
+    def not_checked(self) -> dict:
+        """{source: [file]} that arrived since the last check (health_data.not_checked_yet)."""
+        if getattr(self, "_not_checked", None) is None:
+            self._not_checked = _safe(lambda: HD.not_checked_yet(self.paths, self.ing["model"]), {}) if self.ing.get("model") else {}
+        return self._not_checked
 
     def _loading(self, pid: str, run: dict | None) -> bool:
         """Are new files of this table here whose load has not ended? A load that runs (unless it already
@@ -919,6 +958,16 @@ class World:
         from ... import business as B
         rules = {r["id"]: r for r in _safe(lambda: B.load(self.root)["rules"], [])}
         return B.details(a, rules.get(a.get("rule_id")), self.names)
+
+    def worth(self) -> list:
+        """What is worth knowing and told (worth.py): [{at, title, text, key, kind}], newest first."""
+        from ... import worth as WO
+        out = []
+        for n in _safe(lambda: WO.told(self.paths.incidents, self.root), []):
+            title, text = WO.says(n, self.source_name(n["source_id"]),
+                                  self.column_name("source", n["source_id"], n["column"]) if n["column"] else "")
+            out.append({"at": n["at"], "title": title, "text": text, "key": n["key"], "kind": n["kind"]})
+        return out
 
     def business_news(self) -> str:
         """What happened in the business in the last days and is still open, for the headline: ""
@@ -1199,7 +1248,14 @@ class World:
         making = [t["name"] for t in tables if t["state"] == W.BUILDING]
         if making:
             fresh += f" {', '.join(making)} {'is' if len(making) == 1 else 'are'} being built."
-        loading = [t["name"] for t in tables if t["state"] == W.LOADING]
+        waiting = [t["name"] for t in tables if t["state"] == W.LOADING and t["why"] == WAITS_FOR_CHECK]
+        if waiting:
+            files = sorted({f for fs in self.not_checked.values() for f in fs})
+            fresh += (f" {W.count(len(files), 'new file')} {'has' if len(files) == 1 else 'have'} arrived and "
+                      f"{'waits' if len(files) == 1 else 'wait'} to be checked; until then "
+                      + ", ".join(waiting[:3]) + (f" and {len(waiting) - 3} more" if len(waiting) > 3 else "")
+                      + f" {'holds' if len(waiting) == 1 else 'hold'} what came before.")
+        loading = [t["name"] for t in tables if t["state"] == W.LOADING and t["why"] != WAITS_FOR_CHECK]
         if loading:
             fresh += f" New files of {', '.join(loading[:3])}" + (f" and {len(loading) - 3} more" if len(loading) > 3 else "") \
                 + " are being loaded now."
@@ -1218,7 +1274,7 @@ class World:
             return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "bad": bad,
                     "text": fresh.strip() + (f" The system is working on {W.count(busy, 'finding')}; nothing is needed "
                                              "from you yet." if busy else "")}
-        if making or loading:
+        if making or loading or waiting:
             return {"healthy": True, "tone": "ok", "title": "Your data is healthy", "text": fresh.strip(), "bad": []}
         all_ = "The one table is" if len(tables) == 1 else f"All {len(tables)} tables are"
         # brief X4, 4.7: Home lists what is low priority (a dashboard draft) and what the system is working
@@ -1240,6 +1296,15 @@ class World:
                     "text": f"{all_} up to date. Nothing is urgent: " + " and ".join(said) + "."}
         return {"healthy": True, "tone": "ok", "title": "Your data is healthy",
                 "text": f"{all_} up to date and nothing needs you.", "bad": []}
+
+
+WAITS_FOR_CHECK = "a new file is here and waits to be checked"
+
+
+def settling(inc: dict) -> bool:
+    """Is this a failed load the system tries again by itself shortly (lifecycle.settling)?"""
+    from ...lifecycle import settling as is_settling
+    return is_settling(inc)
 
 
 def needs_you(n: int) -> str:

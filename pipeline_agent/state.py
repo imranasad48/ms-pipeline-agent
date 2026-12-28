@@ -115,6 +115,9 @@ CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs(status, created_at);
 CREATE TABLE IF NOT EXISTS alert_intents (
     group_id TEXT NOT NULL, occurrence INTEGER NOT NULL, stage TEXT NOT NULL, trigger TEXT NOT NULL,
     payload_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (group_id, occurrence, stage));
+CREATE TABLE IF NOT EXISTS notes (
+    source_id TEXT NOT NULL, period TEXT NOT NULL, kind TEXT NOT NULL, col TEXT NOT NULL DEFAULT '',
+    data_json TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (source_id, period, kind, col));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS feed_acks (
     key TEXT PRIMARY KEY, at TEXT NOT NULL, by TEXT NOT NULL DEFAULT '', via TEXT NOT NULL DEFAULT '');

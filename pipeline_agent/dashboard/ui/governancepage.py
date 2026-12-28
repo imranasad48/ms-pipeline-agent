@@ -182,7 +182,7 @@ def normal_part(w: M.World, back: str) -> str:
     for k, r in reversed(list(N.active(w.root).items())):
         col = r["check_id"].partition(":")[2]
         rows.append([f'{P.name(r["check_id"])}' + (f", column {col}" if col else "") + f', in {w.source_name(r["source"])}',
-                     r["period"], f'{r.get("by") or "unknown"} · {W.scrub(str(r.get("how") or ""))[:160]}',
+                     r["period"], N.says(r), f'{r.get("by") or "unknown"} · {W.scrub(str(r.get("how") or ""))[:160]}',
                      K.when(r.get("at"), w.now) or "", K.Raw(K.post_button("/policy/normal-undo", "Take it back", {"key": k}, back, sm=True))])
     n = len(rows)
     return K.section("What counts as normal by now",
@@ -190,8 +190,23 @@ def normal_part(w: M.World, back: str) -> str:
                      "closed because nothing was wrong, that delivery counts as normal for its check. Take one back and the "
                      "limit is as if it had not been accepted.</p>"
                      + (f'<details{" open" if n <= 20 else ""}><summary class="faint">{n:,} in the list</summary>' if n else "")
-                     + K.table(["What was seen", "Delivery", "Accepted by", "When", ""], rows, "Nothing was accepted so far.")
+                     + K.table(["What was seen", "Delivery", "What it moved", "Accepted by", "When", ""], rows, "Nothing was accepted so far.")
                      + ("</details>" if n else "") + "</div>", hid="normal")
+
+
+def worth_part(w: M.World, back: str) -> str:
+    """The kinds of what is worth knowing (worth.py), each with its switch and how many were recorded."""
+    from ... import worth as WO
+    no, n = WO.off(w.root), WO.counts(w.paths.incidents)
+    rows = [[name, K.Raw(K.status("Not told", "mut") if k in no else K.status("Told", "ok")),
+             f"{n.get(k, 0):,}" + (" (recorded, not told)" if k in no and n.get(k) else ""),
+             K.Raw(K.post_button("/policy/worth", "Tell me again" if k in no else "Do not tell me",
+                                 {"kind": k, "told": "1" if k in no else "0"}, back, sm=True))] for k, name in WO.KINDS.items()]
+    return K.section("Worth knowing",
+                     '<div class="bd vstack"><p class="muted">Unusual and still valid: a delivery with far fewer or more rows '
+                     "than this source usually has, or a value larger or smaller than every one before it. It is one line in "
+                     "Activity and in the daily summary. It never holds a load, asks for a decision or counts as a fault.</p>"
+                     + K.table(["What", "Now", "Recorded so far", ""], rows, "") + "</div>", hid="worth")
 
 
 def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str:
@@ -248,7 +263,7 @@ def rules_tab(w: M.World, query: dict, eng: bool, on_rules: bool = False) -> str
             f'<div class="bd prose">{means}<p class="faint">A load that fails, or a table that is missing, is not in this '
             'list: you are always told about those at once.</p></div></details>'
             f'{filt}</div>{lst}'
-            + normal_part(w, back)
+            + normal_part(w, back) + worth_part(w, back)
             + K.section("Exceptions and rows set aside", f'<div class="bd vstack">{exceptions}{rows_form}</div>', hid="set-aside")
             + (f'<div class="bd faint" style="font-size:12.5px">The policy file and every version: <a href="/rules?tab=policy">'
                "Rules, for engineers</a>.</div>" if eng and not on_rules else ""))

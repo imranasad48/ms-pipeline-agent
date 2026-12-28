@@ -790,6 +790,14 @@ class Service:
                                                              f.get("fingerprint") or "")
                     if words:
                         f["observed"]["text"] = words
+                    run = SE.run_of(self.ws.warehouse, m.pipeline_id, f["observed"].get("run_id"))
+                    if run:
+                        nxt = SE.next_try(self.ws.warehouse, run)
+                        if dags[m.pipeline_id].get("paused"):
+                            nxt["again"] = None               # nothing is started while it is paused
+                        soon = float((cfg.get("loading") or {}).get("tell_after_minutes") or 0)
+                        f["observed"].update(next_try=nxt["again"], same_answer=nxt["same"],
+                                             settling=SE.within(run, nxt["again"], soon))
             from .dbt import ownclock as OC
             own = OC.finding(m.pipeline_id, self.ws.pipelines / m.pipeline_id)     # a model on the warehouse's clock
             from .dbt import compare as CP

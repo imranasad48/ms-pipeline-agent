@@ -34,6 +34,7 @@ from .checks.context import Context
 from .checks.freshness import check_silence
 from .checks.hygiene import merge
 from .checks.referential import check_referential
+from . import notable as NOTABLE
 from .engine import check_source, profile_source
 from .readers import CONTENT_FORMATS
 from .manifest import sources_by_id
@@ -244,9 +245,10 @@ def _finding(f) -> dict:
             "expected": f.expected, "observed": f.observed, "files": sorted(f.files)}
 
 
-def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime) -> tuple[dict, list]:
+def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime, notes: dict | None = None) -> tuple[dict, list]:
     """{(source_id, period): [finding dict]} for the units in `todo`, and the errors of units that
-    could not be evaluated (they are left out, so the next pass tries again)."""
+    could not be evaluated (they are left out, so the next pass tries again). ``notes``: filled with what is
+    worth knowing about each unit (notable.py)."""
     out: dict = {}
     errors: list = []
     by_day: dict = {}
@@ -281,6 +283,11 @@ def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime) -> tuple[d
                 errors.append(f"{key[0]} {key[1]}: {type(ex).__name__}: {ex}")
                 continue
             out[key] = [_finding(f) for f in found if not (f.check_id == "freshness.silence")]
+            if notes is not None:
+                try:
+                    notes[key] = NOTABLE.of_delivery(spec, ctx, profiles_of(spec), found)
+                except Exception as ex:                               # noqa: BLE001  (a line less, never a finding less)
+                    errors.append(f"{key[0]} {key[1]}: what is worth knowing: {type(ex).__name__}: {ex}")
     return out, errors
 
 
@@ -318,7 +325,8 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
         + (f", {len(ctx.arriving)} file(s) not ready" if ctx.arriving else ""))
     for rel, r in sorted(ctx.arriving.items()):
         log(f"  {r.state}: {rel} ({r.reason})")
-    found, errors = evaluate(manifests, ctx, todo, as_of)
+    notes: dict = {}
+    found, errors = evaluate(manifests, ctx, todo, as_of, notes)
     old_files = (ledger or {}).get("files") or {}
     out_units = []
     for key in sorted(found):
@@ -326,7 +334,8 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
         out_units.append({"source_id": key[0], "period": key[1],
                           "day": u["day"].isoformat() if u["day"] else None,
                           "signature": u["signature"], "parts": u["parts"], "cause": u["cause"],
-                          "evidence": u["evidence"], "extra": u["extra"], "findings": found[key]})
+                          "evidence": u["evidence"], "extra": u["extra"], "findings": found[key],
+                          "notes": notes.get(key) or []})
     return {"as_of": as_of.isoformat(), "replay": replay, "partial": only_units is not None,
             "files": files,
             "arriving": {rel: r.to_doc() for rel, r in sorted(ctx.arriving.items())},

@@ -296,7 +296,7 @@ SEEDED = [
     (seed_missing, {("rides", "freshness.missing_file")}),
     (seed_late, {("rides", "freshness.late_file")}),
     (seed_silence, {("safety_reports", "freshness.silence")}),
-    (seed_truncated, {("dock_feed", "freshness.truncated_file")}),
+    (seed_truncated, {("dock_feed", "freshness.truncated_file"), ("rides", "checks.waits:dock_from")}),
     (seed_rename, {("rides", "schema.renamed:fare_eur->fare")}),
     (seed_sheet, {("repairs", "schema.sheet_renamed")}),
     (seed_volume, {("rides", "volume.row_count")}),

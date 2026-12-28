@@ -59,6 +59,45 @@ def key(source: str, check_id: str, period: str) -> str:
     return f"{source}|{check_id}|{period}"
 
 
+def moved(inc: dict) -> dict:
+    """What the answer moves, for the Rules page: {"was": [low, high], "seen": [smallest, largest value outside]};
+    {} for a check without two limits."""
+    def doc(k):
+        v = inc.get(k)
+        try:
+            return v if isinstance(v, dict) else json.loads(v or "{}")
+        except ValueError:
+            return {}
+    exp, obs = doc("expected_json") or doc("expected"), doc("observed_json") or doc("observed")
+    exp = exp.get("rows_per_file") or exp
+    lo, hi = exp.get("min"), exp.get("max")
+    if not isinstance(lo, (int, float)) and not isinstance(hi, (int, float)):
+        return {}
+    seen = list((obs.get("per_file_rows") or {}).values())
+    for d in (obs.get("per_file") or {}).values():
+        seen += (d.get("examples") or []) if isinstance(d, dict) else []
+    seen = [x for x in seen if isinstance(x, (int, float))]
+    out = [x for x in seen if (isinstance(lo, (int, float)) and x < lo) or (isinstance(hi, (int, float)) and x > hi)]
+    return {"was": [lo, hi], "seen": [min(out), max(out)]} if out else {}
+
+
+def says(rec: dict) -> str:
+    """How far one answer moves the limit, in a sentence ("" when the record does not say)."""
+    if not rec.get("was") or not rec.get("seen"):
+        return ""
+    num = lambda x: f"{x:,.0f}" if float(x) == int(x) else f"{x:,.4f}".rstrip("0")      # noqa: E731
+    (lo, hi), (a, b) = rec["was"], rec["seen"]
+    out = []
+    if isinstance(lo, (int, float)) and a < lo:
+        out.append(f"the lower limit was {num(lo)} and reaches down to {num(a)}, no further")
+    if isinstance(hi, (int, float)) and b > hi:
+        out.append(f"the upper limit was {num(hi)} and reaches up to {num(b)}, no further")
+    if len(out) == 1:
+        out.append("the other limit is not moved by it")
+    text = "; ".join(out)
+    return text[:1].upper() + text[1:] + "." if text else ""
+
+
 def accept(root, inc: dict, by: str, how: str, shas: dict | None = None) -> dict | None:
     """One finding's delivery is normal for its check. Said once: a second time changes nothing. ``shas``: what
     was in its files, so that another file of the same name is not covered by the answer."""
@@ -71,7 +110,7 @@ def accept(root, inc: dict, by: str, how: str, shas: dict | None = None) -> dict
     if old is not None and old.get("shas") == {f: s for f, s in (shas or {}).items() if s}:
         return None
     return _add(root, {"op": "accept", "key": k, "source": inc["source_id"], "check_id": inc["check_id"],
-                       "period": inc["period"], "files": files, "shas": {f: s for f, s in (shas or {}).items() if s}, "incident": inc.get("incident_id"),
+                       "period": inc["period"], "files": files, "shas": {f: s for f, s in (shas or {}).items() if s}, "incident": inc.get("incident_id"), **moved(inc),
                        "by": by, "how": how, "at": dt.datetime.now().isoformat(timespec="seconds")})
 
 

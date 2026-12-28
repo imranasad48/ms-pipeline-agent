@@ -198,6 +198,36 @@ def again_at(run: dict, n: int) -> dt.datetime | None:
     return end + dt.timedelta(minutes=waits[i]) if i < len(waits) else None
 
 
+def run_of(db, pid: str, run_id) -> dict | None:
+    rows = _q(db, "SELECT pipeline_id, run_id, status, error, phase, started_at, finished_at FROM _pa_runs WHERE "
+                  "pipeline_id=? AND run_id=?", (pid, str(run_id or "")))
+    return rows[0] if rows else None
+
+
+def within(run: dict, again: str | None, minutes: float) -> bool:
+    """Is a failed load tried again at most this many minutes after it ended? Then nobody is needed for it. Not when
+    that time went by and nothing has started: then waiting is no answer."""
+    if not again:
+        return False
+    try:
+        end = dt.datetime.fromisoformat(str(run.get("finished_at") or run.get("started_at")))
+    except ValueError:
+        return True                                  # it left no record at all: it is started again at once
+    end = end if end.tzinfo else end.replace(tzinfo=dt.timezone.utc)
+    at, wait = dt.datetime.fromisoformat(again), dt.timedelta(minutes=minutes)
+    return at - end <= wait and dt.datetime.now(dt.timezone.utc) <= at + wait
+
+
+def next_try(db, run: dict) -> dict:
+    """What comes after a failed load, for every page and mail alike: {"again": time | None, "same": would the same
+    files fail the same way}."""
+    if not run or run.get("status") != "failed":
+        return {"again": None, "same": False}
+    stopped = any(x in str(run.get("error") or "") for x in (STOPPED_WORDS, NO_RECORD_WORDS))
+    at = again_at(run, times_again(db, run["run_id"]))
+    return {"again": at.isoformat(timespec="seconds") if at else None, "same": not stopped and same_answer(run.get("error"))}
+
+
 def failed_for_good(db) -> list:
     """The pipelines whose latest run failed (not: was stopped part-way, ``still_to_start_again``) and has not
     been started again."""

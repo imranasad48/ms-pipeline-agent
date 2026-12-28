@@ -6,6 +6,7 @@ One table of the kinds of finding (the part of a check id before the colon), use
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 
@@ -245,13 +246,30 @@ def because(err: str) -> tuple | None:
     return None
 
 
+NEXT = r" ?The (?:next load|system starts such a load)[^.]*\."
+
+
+def next_try(obs: dict) -> str | None:
+    """What comes after a failed load, from the schedule of the system's own tries (runtime/settle.py next_try); None:
+    the record is from before that was kept."""
+    if "next_try" not in obs:
+        return None
+    if obs.get("next_try"):
+        t = dt.datetime.fromisoformat(str(obs["next_try"]))
+        t = t.astimezone() if t.tzinfo else t
+        return f"The system tries it again by itself, at {t:%H:%M} at the latest."
+    return ("The same files would stop it the same way: it loads again when a file, a rule or the pipeline changes."
+            if obs.get("same_answer") else "The system's own tries are used up: it loads again as its schedule says.")
+
+
 def run_failed(err: str) -> str:
-    """Why a run failed, for an everyday page: never the recorded error itself."""
+    """Why a past run failed, for an everyday page: never the recorded error itself, and nothing about what came
+    next (the loads after it are in the same list)."""
     import re
     if re.search(r"checks? failed|validation", err or "", re.I):
         return "Its checks found a problem in the new data, so nothing was loaded."
     known = because(err)
-    return " ".join(known) if known else "It stopped with an error the system does not know how to put in plain words. The next load tries again."
+    return re.sub(NEXT, "", " ".join(known)).strip() if known else "It stopped with an error the system does not know how to put in plain words."
 
 
 # What the system recorded about a finding, as a person reads it: (pattern on the record, words). A name in
@@ -325,6 +343,14 @@ def event(text: str, table=lambda pid: pid) -> str:
 
 
 def load_failure(inc: dict, table: str | None = None) -> dict | None:
+    """``_load_failure``, with what comes next from the schedule of the system's own tries."""
+    import re
+    f = _load_failure(inc, table)
+    after = next_try(_obs(inc)) if f and inc.get("status") != "resolved" else None
+    return {**f, "means": f"{re.sub(NEXT, '', f['means']).strip()} {after}"} if after else f
+
+
+def _load_failure(inc: dict, table: str | None = None) -> dict | None:
     """A failed load, in plain words, for the everyday pages: {"what": what happened, "means":
     what it means for the data, "checks": the ids of the checks that stopped it ([] when none),
     "raw": the recorded text, for the engineer view}. None when ``inc`` is not a failed load.
@@ -347,7 +373,7 @@ def load_failure(inc: dict, table: str | None = None) -> dict | None:
         past = f"{big} in use was not changed by the failed load: it kept what its last good load left{later}."
         if "it holds this load" in raw:
             past = unchanged
-        f = load_failure({**inc, "status": "open"}, table)
+        f = _load_failure({**inc, "status": "open"}, table)
         return {**f, "means": past}
     m = re.search(r"stopped at its checks: (\d+) of (\d+) failed \((.*)\)\. Nothing was loaded", raw, re.S)
     if m:
@@ -481,6 +507,9 @@ def not_settled(inc: dict, found: str = "", tried: str = "") -> str:
     """What is said when the system could not settle something by itself: what the agent found, why no
     fix is offered, and what a person can do. Home's card, the evidence page and the email."""
     if str(inc.get("check_id") or "").startswith("run_health."):
+        after = next_try(_obs(inc)) if kind_of(inc.get("check_id") or "") == "run_health.airflow_run_failed" else None
+        if after:
+            return f"{after} It closes by itself once the table has loaded; the evidence shows the last load and why it stopped."
         return ("The system could not settle this by itself. It closes by itself once the table loads again as its "
                 "schedule says; the evidence shows the last load and why it did not refresh.")
     return " ".join(x for x in ("The system could not settle this by itself.", tried, f"What it found: {found}" if found else "",

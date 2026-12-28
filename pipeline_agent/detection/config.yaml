@@ -88,14 +88,22 @@ learning:
 limits:
   window: {hourly: 672, daily: 90, weekly: 52, other: 60}   # the newest deliveries the extremes come from
   level_window: 8                # the newest deliveries that say what is usual now (an hourly source: days)
-  floor_share: 0.6               # fewer rows than this share of the usual level is always a finding ...
-  rhythm_min: 2                  #   unless at least this many deliveries at the same place in the week,
-  rhythm_days: 800               #   month or year (looking back this far) were as low
+  # a number of rows is judged by the source's own ups and downs: the usual distance of its deliveries from the
+  # level of their time (learning.fence_k such distances away is a finding)
+  notable_k: 3.5                 # this many of them is worth a line (3.5: the usual cut-off of the modified z-score)
+  ordinary_share: 0.1            # what one delivery in ten did is ordinary for the source ...
+  ordinary_min: 3                #   and at least three did: one or two are no habit
+  rhythm_min: 2                  # a place in the week, month or year is known when it was so at least twice ...
+  rhythm_days: 800               #   looking back this far: two years and a margin, so that a yearly place can be
+  rhythm_last: 4                 # how far off it is comes from its newest four, so that an old habit fades
+  growth_share: 0.75             # the newest deliveries have a direction when three of four steps go one way
   share_min_scale: 0.01          # shares (0..1): the smallest spread the contamination fence assumes
 
 loading:
   engine_memory_mb: 2048         # the local build engine works in this much memory and uses the disk beyond it:
                                  #   a load must fit beside the other programs of a small computer
+  tell_after_minutes: 60         # a failed load the system tries again within the hour needs nobody; when the next
+                                 #   try is further away, or there is none, a person is told
   reconcile_tolerance: 1.0e-9    # two sums of the same numbers added in another order differ in the last digits;
                                  #   a double carries about 16, so nine that agree are the same sum
 
@@ -121,6 +129,7 @@ severity:
   run_health.airflow_run_failed: critical
   run_health.dag_paused:     info
   run_health.dag_never_run:  info
+  run_health.sums_differ:    info      # the load that saw it has built the whole table again
   schema.corrupt_line:       warn
   schema.sheet_renamed:      warn
   schema.header_row_shift:   warn

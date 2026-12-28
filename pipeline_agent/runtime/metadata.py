@@ -406,7 +406,7 @@ def run_times(db: Path, pid: str, limit: int = 10) -> list:
     def q(con):
         if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_pa_runs'").fetchone():
             return []
-        return con.execute("SELECT started_at, finished_at FROM _pa_runs WHERE pipeline_id=? AND status='succeeded' AND finished_at IS NOT NULL "
+        return con.execute("SELECT started_at, finished_at FROM _pa_runs WHERE pipeline_id=? AND status IN ('succeeded','success') AND finished_at IS NOT NULL "
                            "ORDER BY started_at DESC, rowid DESC LIMIT ?", (pid, int(limit))).fetchall()
     t = dt.datetime.fromisoformat
     return [(t(b) - t(a)).total_seconds() for a, b in st.read(q, timeout_s=10)]

@@ -370,10 +370,9 @@ def init(path, data_root, name: str | None = None, timezone: str | None = None,
         "# agent or component (glob patterns on file names).\n"
         + yaml.safe_dump(cfg, sort_keys=False))
     if not (root / "thresholds.yaml").exists():
+        from .detection.config import starter
         (root / "thresholds.yaml").write_text(
-            "# Overrides of the package's generic detection thresholds\n"
-            "# (pipeline_agent/detection/config.yaml), under `defaults:` or `sources: {<id>: ...}`.\n"
-            "# Empty = package defaults. Dataset-specific settings belong in the contracts.\n{}\n")
+            starter())
     ws = load(root)
     ws.ensure_dirs()
     for d in (ws.pipelines, ws.contracts, ws.learned, ws.proposals, ws.history.parent):

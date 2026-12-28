@@ -258,7 +258,7 @@ def source_files(paths: Paths, spec) -> list:
                 continue
             out.append((rel, per, st.st_size, dt.datetime.fromtimestamp(st.st_mtime).replace(microsecond=0)))
         return out
-    return cached(("files", str(paths.data_root), spec.fingerprint, tuple(paths.restricted)), build, ttl=30)
+    return cached(("files", str(paths.data_root), spec.fingerprint, tuple(paths.restricted)), build, ttl=3)
 
 
 def _tolerance(model: Model, spec) -> dt.timedelta:
@@ -342,7 +342,7 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
         st = state_of(slot, present)
         inc = incidents.get((spec.source_id, period), [])
         why = [i["check_id"] for i in inc]
-        if present is not None and any(c.startswith(INCOMPLETE_CHECKS) or c.startswith("volume.") for c in why):
+        if present is not None and any(c.startswith(INCOMPLETE_CHECKS) for c in why):    # an unusual count is no lateness
             st = INCOMPLETE
         out.append({"rel": rel, "ref": slot.rel, "period": period, "day": day, "hour": slot.start.hour if (
             slot.start is not None and spec.cadence == "hourly") else None,
@@ -372,6 +372,30 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
             if slot.start is None or slot.start <= now:
                 add(slot, day)
         day += dt.timedelta(days=1)
+    return out
+
+
+def _seen_now(paths: Paths, spec) -> int:
+    return hash(tuple((rel, size, at) for rel, _, size, at in source_files(paths, spec)))
+
+
+def _waiting_now(paths: Paths, model: Model, spec) -> tuple:
+    mine = {rel for rel, *_ in source_files(paths, spec)}
+    return tuple(sorted((rel, w["state"]) for rel, w in not_ready(paths, model).items() if rel in mine))
+
+
+def not_checked_yet(paths: Paths, model: Model) -> dict:
+    """{source id: [file]} of the files that are there and that no check has looked at yet as they are now (the
+    last pass keeps the size and the time of every file it saw). Before the first pass: nothing is said."""
+    rows = _state(paths, "SELECT rel, size, mtime_ns FROM files")
+    if not rows:
+        return {}
+    known = {r["rel"]: (int(r["size"]), int(r["mtime_ns"]) // 10 ** 9) for r in rows}
+    out: dict = {}
+    for sid, spec in model.specs.items():
+        new = [rel for rel, _, size, at in source_files(paths, spec) if known.get(rel) != (size, int(at.timestamp()))]
+        if new:
+            out[sid] = sorted(new)
     return out
 
 
@@ -479,7 +503,7 @@ def ingestion(paths: Paths, scope: Scope) -> dict:
     for sid in model.sources_in(scope):
         spec = model.specs[sid]
         slots = cached(("slots", str(paths.data_root), spec.fingerprint, scope.range, scope.clock_now.isoformat()[:13],
-                        _stat_key(paths.incidents), tuple(sorted(held))),
+                        _stat_key(paths.incidents), tuple(sorted(held)), _seen_now(paths, spec), _waiting_now(paths, model, spec)),
                        lambda spec=spec: source_slots(paths, model, spec, scope, incidents, held))
         counts = {s: 0 for s in ARRIVAL_ORDER}
         for s in slots:

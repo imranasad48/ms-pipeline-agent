@@ -28,7 +28,7 @@ DIGEST = "DIGEST"
 DEFAULT_TIME = "08:00"
 MAX_LISTED = 12                            # kinds in one section
 MORE = {"waiting": "/activity?show=needs", "business": "/activity?show=business",
-        "set_aside": "/activity?show=handled", "handled": "/activity?show=handled"}
+        "set_aside": "/activity?show=handled", "handled": "/activity?show=handled", "worth": "/activity?show=worth"}
 
 SCHEMA = ("CREATE TABLE IF NOT EXISTS digest_items (key TEXT PRIMARY KEY, digest TEXT NOT NULL, at TEXT NOT NULL)")
 
@@ -55,7 +55,7 @@ def collect(ws, store) -> dict:
     """Everything a digest would say now: {section: {"new": [item], "earlier": n}} (an item:
     {key, text, link}). "new": not in any digest yet."""
     sent = _sent(store)
-    out = {k: {"new": [], "earlier": 0} for k in ("handled", "set_aside", "business", "waiting")}
+    out = {k: {"new": [], "earlier": 0} for k in ("handled", "set_aside", "business", "waiting", "worth")}
 
     def add(section, key, text, link, kind=""):
         if key in sent:
@@ -83,6 +83,8 @@ def collect(ws, store) -> dict:
     for rid, n in B.beyond(ws.incidents_db).items():          # more than are listed one by one: said with the number
         add("business", f"beyond:{rid}:{n}", f"{names_of.get(rid, rid)}: {n:,} more, older ones, are counted and not listed one by one",
             f"/activity?show=business&rule={rid}")
+    for n in world.worth():
+        add("worth", n["key"], n["text"], "/activity?show=worth", n["title"])
     for n in world.needs:     # the one definition of "needs you" (brief X1, F5)
         inc, prop = n.get("incident") or {}, n.get("proposal") or {}
         if prop:
@@ -100,6 +102,8 @@ TITLES = (("waiting", "Waiting for your decision",
            "Events in the real world that the data reports correctly. They are not data errors; nothing was changed."),
           ("set_aside", "Rows that were set aside",
            "Rows a rule you approved keeps out of a table. They are kept, with the reason."),
+          ("worth", "Worth knowing",
+           "Unusual and still valid. No check speaks against these; nothing was held or changed."),
           ("handled", "Handled automatically",
            "What the system ended or only recorded without a person. Nothing here changed your data."))
 
@@ -112,6 +116,8 @@ def compose(sections: dict, dashboard: str, name: str, day: str) -> tuple[str, s
     lines = [f"This is the daily digest of {name} for {day}. Each item is listed once; the links open the evidence.", ""]
     for key, title, lead in TITLES:
         sec = sections[key]
+        if key == "worth" and not sec["new"]:                  # the quietest part: named only when it has something
+            continue
         lines += [title.upper(), lead]
         if not sec["new"]:
             lines.append("  Nothing new since the last digest.")

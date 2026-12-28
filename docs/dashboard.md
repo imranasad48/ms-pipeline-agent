@@ -201,3 +201,33 @@ a phone. It stays open from page to page in the same tab. Without a script, "Ask
 - `tools/ui_proof.py` also shoots the pages this brief added (the map with a pick, Preview rows, the
   assistant page, sorted Pipelines, the Business and Governance audit parts).
 - Results of the X2 proof: `../evaluation/ui_x2/`.
+
+## Brief X9: limits, what is worth knowing, and sentences from the state
+
+**Limits** (`detection/limits.py`, numbers and reasons in `detection/config.yaml`, all of them copied into a new
+workspace's `thresholds.yaml`). A source is judged against its own recent deliveries: the usual level follows a steady
+trend, and the distance allowed on either side is a multiple of how much this source goes up and down by itself (median
+distance, so one odd delivery does not widen it). No fixed share decides a fall. A value that a person accepts moves
+only the limit it was outside of, and exactly to itself; the Rules page shows from where to where, and takes it back.
+
+**Worth knowing** (`detection/notable.py`, `worth.py`). Unusual and still inside the limits: far fewer or more rows than
+usual, or a value larger or smaller than every one before it. One line in Activity and in the daily summary. No job, no
+hold, no colour, no count as a fault. Each kind can be switched off on Rules; it is still recorded and counted.
+
+**Sentences.** What a page or a mail says is read from the state it speaks of:
+
+| sentence | read from |
+|---|---|
+| a file is late, missing or incomplete | the file's own arrival, not whether something in it is being looked at |
+| every table is up to date | also whether a file is there that no check has looked at yet |
+| what comes after a failed load | the schedule of the system's own tries (`runtime/settle.py next_try`), the same on every page and in mails |
+| a person is needed for a failed load | only when no try comes within `loading.tell_after_minutes`, or the promised one did not start |
+| the system is working on it | a job that is queued or running |
+
+## A workspace that was moved or restored (brief X9)
+
+A workspace is a folder; the scheduler's database is a Docker volume of one computer. `pa up` asks the database itself
+whether Airflow was set up in it (`airflow/compose.py database_state`), not the mark in the folder. An empty one is set up,
+and the pipelines that were on when the service last saw the scheduler (`state/airflow_runs.json`) are switched on again;
+one that was off stays off. The runs the scheduler listed before are not in the new database; the loads' own record is in
+the warehouse and is kept. `pa workspaces add FOLDER` puts an existing workspace on this computer's list.
