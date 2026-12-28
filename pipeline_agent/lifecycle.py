@@ -1278,13 +1278,14 @@ class Lifecycle:
         """A person opens a closed finding again (brief X9, E2): it waits for them, nothing is started by it, and
         what its closing had made normal for the check is taken back."""
         from . import normal
+        from .plain import OPENED_AGAIN
         inc = self._mine(incident_id)
         why_not = person_can_also(inc, self.owned(inc))["reopen"]
         if why_not:
             raise ValueError(f"{incident_id} cannot be opened again: {why_not}")
         by = (decided or {}).get("decided_by") or "unknown"
         with self.store.tx():
-            self.store.transition(incident_id, S.OPEN, self._said("opened again by", decided, note), needs_human=1, backlog=0,
+            self.store.transition(incident_id, S.OPEN, self._said(OPENED_AGAIN, decided, note), needs_human=1, backlog=0,
                                   resolution=None, accepted_fingerprint=None, resolved_at=None, proposal_id=None)
             self._own(self.store.incident(incident_id), "ask", decided, opened_again=True)
         for k, rec in normal.active(self.root).items():

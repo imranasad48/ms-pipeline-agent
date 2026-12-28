@@ -10,6 +10,7 @@ import yaml
 
 from pipeline_agent import lifecycle as LC
 from pipeline_agent import normal
+from pipeline_agent import plain as P
 from pipeline_agent import state as S
 from pipeline_agent.contracts.schema import validate_contract
 from pipeline_agent.contracts import shared as SH
@@ -22,7 +23,7 @@ from pipeline_agent.runtime import quarantine as Q
 from pipeline_agent.service import incident_action
 from pipeline_agent.state import Store
 from pipeline_agent.worker import still_repeated
-from tests.healing.x8_world import World, said
+from tests.healing.x8_world import NEW, OLD, World, edit, said
 
 KEY = ["Place/Name", "Land/Area"]
 BY = {"decided_by": "Ada", "decided_via": "test"}
@@ -92,7 +93,18 @@ def test_a_file_delivered_anew_with_other_rows_there_is_loaded_whole_and_that_is
     [res] = Q.check_results(raw, other)
     assert res.passed and "no longer in the file" in res.message
     assert len(read(recs, "g.csv")["s"][0].records) == 3                       # another file is not concerned
-    assert Q.mark({"a": 3, "b": None}) == Q.mark({"a": 3, "b": ""}) == Q.mark({"a": 3})
+    assert Q.mark({"a": 3, "b": None}) == Q.mark({"a": 3, "b": ""}) == Q.mark({"A": "3"})      # whatever the column is called
+
+
+def test_the_rows_offered_are_right_when_the_file_writes_the_columns_under_other_names(tmp_path):
+    w = World(tmp_path)
+    rows = w.rows(2)
+    w.write(2, NEW, rows + [[*rows[0][:2], 999, 0]])
+    edit(w.root / "contracts" / "shared" / "sources.yaml", lambda d: d["sources"][0].update(
+        aliases={c: [NEW[OLD.index(c)]] for c in OLD[:3]}))
+    iid = repeated(w)
+    got = LO.offer(w.root / "contracts", w.data, Store(w.db).incident(iid))
+    assert [n for n, _ in got["rows"]] == [1, 7]
 
 
 @pytest.mark.parametrize("text, want", [("3, 7-9", [3, 7, 8, 9]), ("2", [2]), ("4 - 5;1", [1, 4, 5]), ("", [])])
@@ -134,6 +146,7 @@ def test_a_closed_finding_can_be_opened_again_and_only_a_person_closes_it_then(t
     inc = life.reopen(iid, "it was not fine", BY)
     assert (inc["status"], inc["needs_human"], inc["accepted_fingerprint"], inc["resolution"]) == ("open", 1, None, None)
     assert "Ada" in inc["reason"] and "it was not fine" in inc["reason"]
+    assert "only a person closes it" in P.goes_away(inc)
     life._reconcile("lands", "counts", w.day(2), [], False, "data", set())      # the condition is gone: still theirs
     assert life.store.incident(iid)["status"] == "open"
     assert life.close_with_note(iid, "now it is", BY)["status"] == S.RESOLVED

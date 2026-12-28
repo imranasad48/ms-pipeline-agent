@@ -601,6 +601,9 @@ def state(inc: dict) -> str:
     return "open"
 
 
+OPENED_AGAIN = "opened again by"                # how the reason of a finding a person opened again begins (lifecycle.reopen)
+
+
 def goes_away(inc: dict) -> str:
     """What would make this finding close by itself, in plain words (the Evidence page, brief X2):
     an incident is closed as "went away by itself" when the check that raised it no longer finds it."""
@@ -611,6 +614,8 @@ def goes_away(inc: dict) -> str:
         return "It is closed. If the same thing is seen in new data, it is raised again."
     if fam == "person":
         return "Nothing: a person reported it, so only a person closes it."
+    if s == "open" and str(inc.get("reason") or "").startswith(OPENED_AGAIN):
+        return "Nothing: a person opened it again, so only a person closes it."
     if s == "contained_pending":
         return "Nothing: the rows set aside wait for your answer (bad or real)."
     lead = "It closes by itself when "

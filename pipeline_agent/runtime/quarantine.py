@@ -56,7 +56,7 @@ def _select_rule(r: dict, spec) -> dict:
             "entity_column": spec.series["entity_column"], "time_column": spec.series["time_column"]}
 
 
-def _known_as(f, spec) -> list:
+def known_as(f, spec) -> list:
     """The records of a file under the names the contract declares, which are the names its rules use: a
     column that came under a declared other name is that column (detection/readers.py)."""
     from ..detection.readers import by_declared_names
@@ -84,10 +84,10 @@ def _repeated(files: list, picked: dict, r: dict) -> None:
 
 
 def mark(rec: dict) -> str:
-    """A short mark of a row's content as delivered (the empty cells are left out: a column no value stands in
-    says nothing about the row)."""
-    said = {str(k): str(v) for k, v in rec.items() if v is not None and str(v) != ""}
-    return hashlib.sha1(json.dumps(said, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    """A short mark of what a row holds: its values, whatever its columns are called (a column may be known by its
+    delivered or its declared name, and the raw table spells it a third way)."""
+    said = sorted({str(v) for v in rec.values() if v is not None and str(v) != ""})
+    return hashlib.sha1(json.dumps(said, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def _named(files: list, picked: dict, r: dict) -> None:
@@ -105,7 +105,7 @@ def _parent_keys(r: dict, files: dict, specs: dict) -> set:
     keys = set()
     for p in r["parent"]:
         for f in files.get(p["source"], []):
-            keys |= {rec.get(p["column"]) for rec in _known_as(f, specs.get(p["source"])) if rec.get(p["column"]) is not None}
+            keys |= {rec.get(p["column"]) for rec in known_as(f, specs.get(p["source"])) if rec.get(p["column"]) is not None}
     return keys
 
 
@@ -130,7 +130,7 @@ def apply(raw: dict, specs: dict, files: dict, tokens=()) -> None:
         for f in files.get(r["source"], []):
             if f.status != "ok" or not f.records:
                 continue
-            for i, why in RR.select(rule, _known_as(f, spec), tokens, parent_keys=parents).items():
+            for i, why in RR.select(rule, known_as(f, spec), tokens, parent_keys=parents).items():
                 picked.setdefault(id(f), {}).setdefault(i, (r, why))
     for sid, fl in files.items():
         for f in fl:

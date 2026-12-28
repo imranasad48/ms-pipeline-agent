@@ -20,7 +20,7 @@ import yaml
 
 from ..contracts import rowrules as RR
 from ..contracts import shared as SH
-from ..runtime.quarantine import mark
+from ..runtime.quarantine import known_as, mark
 from .policy_rule import with_rules
 
 SHOWN = 30                                  # rows offered to tick on the page (more can be typed)
@@ -45,17 +45,18 @@ def numbers(text) -> list:
     return sorted(set(out))
 
 
-def records(contracts: Path, pipeline_id: str, source_id: str, data_root: Path, rel: str, period=None) -> list:
-    """The rows of one file, as the loads read them."""
+def records(contracts: Path, pipeline_id: str, source_id: str, data_root: Path, rel: str, known: bool = False) -> list:
+    """The rows of one file, as the loads read them (``known``: under the names the contract declares, which are the
+    names a finding's rule uses)."""
     from ..detection.manifest import load_manifest
     from ..runtime.sources import null_tokens, parse_file
     spec = next((s for s in load_manifest(Path(contracts) / f"{pipeline_id}.yaml").sources if s.source_id == source_id), None)
     if spec is None:
         raise ValueError(f"{pipeline_id} does not read {source_id}")
-    got = parse_file(spec, Path(data_root), rel, period, null_tokens())
+    got = parse_file(spec, Path(data_root), rel, None, null_tokens())
     if got.status not in ("ok", "truncated"):
         raise ValueError(f"{Path(rel).name} cannot be read as it is")
-    return list(got.records or [])
+    return list((known_as(got, spec) if known else got.records) or [])
 
 
 def selected(inc: dict, recs: list) -> list:
@@ -141,7 +142,7 @@ def stage_named(settings, case, asked: dict) -> dict:
     (out / "decision.json").write_text(json.dumps(
         {"decision": "CONTAIN", "root_cause": f"a person chose to {asked['said']}", "attempts": 1,
          "warnings": ["While rows are left out, the tables that read this source are built whole at every load, not only from the "
-                      "new rows. If the same file is delivered again with other rows in these places, it is loaded whole."],
+                      "new rows. If the same file is delivered again with other content in these rows, it is loaded whole."],
          "files_changed": [f"contracts/{p.name}" for p in paths]}, ensure_ascii=False))
     return {"ok": True, "error": None}
 
@@ -161,7 +162,7 @@ def what_is_left(settings, case) -> dict:
         for rel in files_of(inc):
             if not (case.scoped_root / rel).exists():
                 continue
-            recs = records(case.staging / "contracts", case.pipeline_id, inc["source_id"], case.scoped_root, rel)
+            recs = records(case.staging / "contracts", case.pipeline_id, inc["source_id"], case.scoped_root, rel, known=True)
             if rel == case.left_out["file"]:
                 recs = [r for i, r in enumerate(recs) if i + 1 not in gone]
             rule = rule_of(inc)
@@ -191,7 +192,7 @@ def offer(contracts: Path, data_root, inc: dict, restricted=()) -> dict | None:
             recs = records(contracts, inc["pipeline_id"], inc["source_id"], data_root, rel)
         except Exception:                                     # noqa: BLE001  (a file that cannot be read has no rows to tick)
             continue
-        mine = selected(inc, recs)
+        mine = selected(inc, records(contracts, inc["pipeline_id"], inc["source_id"], data_root, rel, known=True))
         if mine or rel == names[-1]:
             return {"file": rel, "files": names, "of": len(recs), "rows": [(n, recs[n - 1]) for n in mine[:SHOWN]],
                     "more": max(0, len(mine) - SHOWN)}
