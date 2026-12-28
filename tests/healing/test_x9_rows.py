@@ -170,3 +170,21 @@ def test_the_page_offers_the_two_decisions_where_they_apply():
     assert LC.person_can_also(inc, None)["leave_out"] is None and LC.person_can_also(inc, None)["reopen"]
     assert LC.person_can_also({**inc, "check_id": "run_health.load_failed"}, None)["leave_out"]
     assert acts._leave_out
+
+
+def test_the_rows_a_person_left_out_are_not_told_to_wait_for_a_look(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from pipeline_agent import setaside as SA
+    from pipeline_agent.dashboard import setaside as page
+    rule = {"id": "left_out_1", "source": "s", "rule": "named", "file": "a/f.csv", "rows": [14], "same": ["x"], "max_fraction": 0.1}
+    monkeypatch.setattr(SA, "history", lambda w: [])
+    monkeypatch.setattr(SA, "now", lambda w, p="": [{"rule_id": "left_out_1", "rule": "named", "rows": 1, "source_id": "s"}])
+    monkeypatch.setattr(SA, "contract_rules", lambda c, p: {"left_out_1": rule})
+    monkeypatch.setattr(SA, "rows", lambda *a: [{"reason": "r", "source_file": "a/f.csv", "period": "p", "row": 13, "original": "{}"}])
+    monkeypatch.setattr(page, "_decided", lambda *a: None)
+    from types import SimpleNamespace as N
+    html = page.render_set_aside(N(warehouse=tmp_path, manifests=tmp_path, incidents=Path("x")), "t", ["t"])
+    assert "waiting for you to look" not in html and "Take these rows in again" in html and "These rows are bad" not in html
+    assert ">14<" in html and "row 14" in html
+    assert "none" not in SA.means({"rule": "named"}).lower()                    # the rule is gone, its history is not

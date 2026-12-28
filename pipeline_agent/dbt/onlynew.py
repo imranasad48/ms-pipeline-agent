@@ -145,7 +145,9 @@ def decide(stores: dict, raw: dict, project: Path, build: dict, state: dict, pla
            or not had["rule_sql"] else "")
     if plan.request_id or not live:
         kept = None
-    if kept and (kept.get("identity") != live):
+    # the copy is of the table one load wrote: a load that went the long way since then wrote another, also when a cheap
+    # identity (a local table's is its number of rows) cannot tell the two apart
+    if kept and (kept.get("identity") != live or not had or kept.get("run") != had["run_id"]):
         kept = None
     sources = {}
     for s in raw["sources"]:

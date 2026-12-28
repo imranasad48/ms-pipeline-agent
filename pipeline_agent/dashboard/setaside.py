@@ -42,10 +42,13 @@ def render_set_aside(paths: Paths, pid: str, pipelines: list, now=None, live: bo
         n = int((current.get(rid) or {}).get("rows") or 0)
         first = next((h for h in mine if int(h["rows"] or 0) > 0), None)
         d = _decided(paths, pid, rid)
+        named = rule.get("rule") == "named"                # a person chose these rows: nothing is left to look at
         if rid not in rules:
             status = tag("rule removed: the rows load again", "ok")
         elif d and d.get("decision") == "bad":
             status = tag("confirmed bad", "ok")
+        elif named and n:
+            status = tag("left out by a person's decision", "ok")
         elif n:
             status = tag("waiting for you to look", "warn")
         else:
@@ -60,14 +63,14 @@ def render_set_aside(paths: Paths, pid: str, pipelines: list, now=None, live: bo
                  f'<dt>Set aside now</dt><dd><b>{n:,}</b> row(s)'
                  + (f', first on {e(fmt_ts(first["at"]))}' if first else "") + "</dd>"
                  + (f'<dt>Safety limit</dt><dd>If one file ever holds more than {float(share):.0%} such rows, the load '
-                    'stops instead of setting them aside.</dd>' if isinstance(share, (int, float)) else "")
+                    'stops instead of setting them aside.</dd>' if isinstance(share, (int, float)) and not named else "")
                  + "</dl>")
         runs = table(["load finished", "rows set aside by this rule"],
                      [[fmt_ts(h["at"]), f'{int(h["rows"] or 0):,}'] for h in reversed(mine[-8:])], num={1},
                      empty="No load has used this rule yet.")
         sample = Q.rows(paths.warehouse, pid, rid, 12)
         rows_t = (table(["why", "file", "row", "the row as delivered"],
-                        [[r["reason"], Raw(f'<code>{e(str(r["source_file"]))}</code>'), r["row"], _original(r["original"])]
+                        [[r["reason"], Raw(f'<code>{e(str(r["source_file"]))}</code>'), r["row"] + 1 if named else r["row"], _original(r["original"])]
                          for r in sample], num={2})
                   + (f'<p><a href="/health/quarantine?pipeline={e(pid)}&rule={e(rid)}">All rows of this rule &rarr;</a></p>'
                      if live and n > len(sample) else "")) if sample else ""
@@ -82,12 +85,16 @@ def render_set_aside(paths: Paths, pid: str, pipelines: list, now=None, live: bo
                         f'<textarea name="note" placeholder="{e(placeholder)}"{" required" if required else ""}></textarea>'
                         f'<button class="{cls}" type="submit">{label}</button></form></div></details>')
             acts = '<div class="actions">' + form(
+                "real", "Take these rows in again", "<b>The rule is removed</b> from the pipeline's contract (checked on all "
+                "the data first) and the rows are loaded with the next run, into this table. Refused, with the reason, if "
+                "a check of the pipeline rejects them.", "Why (required)", True, "approve") + "</div>" if named else (
+                '<div class="actions">' + form(
                 "bad", "These rows are bad", "They stay out of the table, and rows like them will be set aside in "
                 "future loads too. Recorded with your name.", "Why (optional)", False, "secondary") + form(
                 "real", "These rows are real", "<b>The rule is removed</b> from the pipeline's contract (checked on all "
                 "the data first) and the rows are loaded with the next run. Refused, with the reason, if another check "
                 "of the pipeline rejects them.", "Your statement: why the values are real (required)", True,
-                "approve") + "</div>"
+                "approve") + "</div>")
         cards.append(f'<section class="card"><h2>{e(Q.means(rule).capitalize())} {status}</h2>'
                      f'<p class="sub">Rule <code>{e(rid)}</code> on {e(str(rule.get("source") or (current.get(rid) or {}).get("source_id") or ""))}'
                      f'{": " + e(str(rule["description"])) if rule.get("description") else ""}</p>'

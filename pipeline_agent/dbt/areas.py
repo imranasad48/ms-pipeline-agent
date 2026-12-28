@@ -311,11 +311,11 @@ class DuckArea(Area):
             local["attach"] = [{"path": str(self.keep), "alias": KEEP, "read_only": True}]
         p.write_text(head + "\n" + yaml.safe_dump(doc, sort_keys=False))
 
-    def remember(self, how: str, identity: str, stamp: str, added: Path | None, gone: bool) -> None:
+    def remember(self, run_id: str, how: str, identity: str, stamp: str, added: Path | None, gone: bool) -> None:
         """After the load: the engine's own copy holds what the layers hold, in one step. ``added``/``gone``
         are tables part.pa_added / part.pa_gone of the build; ``how`` "whole" copies the table."""
         self.keep.parent.mkdir(parents=True, exist_ok=True)
-        t, meta = self.live(K.READY, self.table), {"identity": identity, "table": self.table, "cleaned": {}}
+        t, meta = self.live(K.READY, self.table), {"run": run_id, "identity": identity, "table": self.table, "cleaned": {}}
         steps = [{"sql": f"set {k}='{v}'"} for k, v in self.settings.items()]
         steps += [{"sql": f"attach '{self._path(self.keep)}' as {KEEP}"}, {"sql": "begin"},
                   {"sql": f"create schema if not exists {KEEP}.cleaned"}, {"sql": f"create schema if not exists {KEEP}.ready"}]

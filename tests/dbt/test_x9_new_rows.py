@@ -279,3 +279,28 @@ def test_every_name_of_a_build_in_a_warehouse_is_of_one_thing(tmp_path):
         assert area.name(kind, "same") == f"`p.{at['schema']}.{at['prefix']}same`"
     at = area.places(True)["same"]
     assert area.name("will", "same") == f"`p.{at['schema']}.{at['prefix']}same`"
+
+
+def test_the_engine_s_own_copy_is_not_built_on_after_a_load_that_did_not_make_it(tmp_path):
+    """The storage's cheap identity of a local table is its number of rows. A load that goes the long way and leaves as
+    many rows with other values must not leave an older copy that counts as the live table: the next load compared
+    itself with that copy, saw no difference and left the live table wrong."""
+    from pipeline_agent.dbt import additions as AD
+    r = Rig(tmp_path, days=5)
+    [model] = (r.pipes / "trips" / "models").glob("trips.sql")
+    text = model.read_text()
+    assert r.run()["ok"]
+    right = r.table("ready", "trips", without=("ingested_at",))
+    real = ON.allowed
+    ON.allowed = AD.ON.allowed = lambda *a: "the long way"
+    try:
+        assert "r.minutes," in text
+        model.write_text(text.replace("r.minutes,", "r.minutes + 1 as minutes,"))
+        assert r.run()["ok"]
+    finally:
+        ON.allowed = AD.ON.allowed = real
+    other = r.table("ready", "trips", without=("ingested_at",))
+    assert len(other[1]) == len(right[1]) and other != right
+    model.write_text(text)
+    assert r.run()["ok"]
+    assert r.table("ready", "trips", without=("ingested_at",)) == right and same_as_a_full_rebuild(r)

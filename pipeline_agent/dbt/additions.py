@@ -334,7 +334,7 @@ class Additions:
             f.unlink(missing_ok=True)
         if eng.dialect == "duckdb":
             try:
-                area.remember("whole" if done["whole"] else done["how"], st.identity(table), stamp, None, bool(done["gone"]))
+                area.remember(run_id, "whole" if done["whole"] else done["how"], st.identity(table), stamp, None, bool(done["gone"]))
             except Exception as ex:                            # noqa: BLE001  (a copy: the next load makes it again)
                 self._keep_file(loc).unlink(missing_ok=True)
                 log(f"[load] the engine's own copy of {table} was not brought up to date and is made again by the next load "

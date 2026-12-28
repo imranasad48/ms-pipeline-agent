@@ -102,7 +102,7 @@ def means(rule: dict) -> str:
     col = rule.get("column") or ", ".join(rule.get("columns") or []) or "a column"
     text = RULE_MEANS.get(str(rule.get("rule") or ""), "rows a rule of the contract selects").replace("{col}", str(col))
     words = {"min": "below", "min_exclusive": "at or below", "max": "above", "max_exclusive": "at or above"}
-    if rule.get("rule") == "named":
+    if rule.get("rule") == "named" and rule.get("rows"):
         n = len(rule.get("rows") or [])
         return (f"the {_count(n, 'row')} of {Path(str(rule.get('file'))).name} a person chose to leave out "
                 f"(row {', '.join(str(x) for x in (rule.get('rows') or [])[:10])}{' and more' if n > 10 else ''})")
