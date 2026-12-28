@@ -167,8 +167,10 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
             for t in sorted(set(tables) | set(shared)):
                 L += [f"- `{t}`: " + "; ".join(x["why"] for x in (tables.get(t), shared.get(t)) if x) + "."]
             L += [""]
+        for sid, p in ((v.get("proofs") or {}).get("declared_key") or {}).items():
+            L += [f"**What identifies a row of `{sid}`**: {p['why']}.", ""]
         if v.get("surfaced"):
-            L += ["Seen only now that the file can be read (nothing this change caused): " + ", ".join(v["surfaced"]), ""]
+            L += ["Seen with the change, and nothing it caused: " + ", ".join(v["surfaced"]), ""]
         bp = (v.get("proofs") or {}).get("basis")
         if bp and bp.get("values_unchanged"):
             L += [f"**No flagged value is changed**: {bp['why']}.", ""]

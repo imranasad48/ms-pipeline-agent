@@ -652,6 +652,57 @@ def identifier_proof(settings, case, run_pipeline) -> dict:
     return out
 
 
+def declared_key_proof(settings, case) -> dict:
+    """A repeat finding answered by naming more columns in the source's declared key. The check under the new
+    key is another check, so neither its passing nor its failing says anything by itself. What can be counted is:
+    a row repeated under the wider key was repeated under the narrower one too, so nothing that held is broken;
+    the columns that are added must tell rows apart that the old key took for the same; and what is still
+    repeated stays a finding, with its count. {source: {"ok", "why", "old", "new", "repeats", "left",
+    "old_check", "new_check"}}; a source whose key was not changed in answer to its finding is not in it."""
+    from pipeline_agent.detection.manifest import load_manifest
+    from pipeline_agent.detection.readers import profile_file
+    from pipeline_agent.detection.schedule import _slot
+    prefix, cfg = "duplicates.key:", settings.detection_config()
+    try:
+        was = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
+        now = {s.source_id: s for s in load_manifest(case.staging / case.contract_rel, cfg).sources}
+    except Exception:                                      # noqa: BLE001  (a contract that is not valid is refused elsewhere)
+        return {}
+    tokens, out = tuple(cfg["nulls"]["null_tokens"]), {}
+    for inc in case.targets or [case.incident]:
+        sid, cid = inc["source_id"], str(inc["check_id"])
+        if not cid.startswith(prefix) or sid not in was or sid not in now or sid in out:
+            continue
+        before, after = [list(k) for k in was[sid].unique_keys], [list(k) for k in now[sid].unique_keys]
+        old = next((k for k in before if "+".join(k) == cid[len(prefix):]), None)
+        if old is None or old in after:
+            continue
+        rec = {"old": old, "new": None, "ok": False, "old_check": cid, "new_check": ""}
+        new = next((k for k in after if k not in before and set(old) < set(k)), None)
+        if new is None:
+            out[sid] = {**rec, "why": f"the key {' + '.join(old)} is taken away and no key that holds it and more is "
+                                      "put in its place: rows would be repeated and nothing would say so"}
+            continue
+        rows = []
+        for rel in files_of(inc):
+            if (case.scoped_root / rel).exists():
+                prof = profile_file(_slot(now[sid], case.scoped_root, rel, None, None), now[sid], tokens)
+                rows += prof.records or []
+
+        def copies(key):
+            seen = Counter(k for k in (RR.key_of(tuple(key), r) for r in rows) if k is not None)
+            return sum(n - 1 for n in seen.values() if n > 1)
+        n, left = copies(old), copies(new)
+        ok = left < n
+        out[sid] = {**rec, "new": new, "repeats": n, "left": left, "ok": ok, "new_check": prefix + "+".join(new),
+                    "why": (f"of {n} row(s) that repeat {' + '.join(old)}, {n - left} are told apart by "
+                            f"{' + '.join(c for c in new if c not in old)}; " + (
+                                f"{left} are repeated under the new key too: they stay as delivered, and the finding stays open for them"
+                                if left else "none is repeated under the new key"))
+                    if ok else f"the added column(s) tell none of the {n} repeated row(s) apart"}
+    return out
+
+
 def _loaded(res: dict) -> bool:
     return (res.get("results") or {}).get("step:load") == PASS
 

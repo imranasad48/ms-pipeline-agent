@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+import yaml
 
 from pipeline_agent import lifecycle as LC
 from pipeline_agent import normal
@@ -15,7 +16,7 @@ from pipeline_agent.dashboard.ui import change as C
 from pipeline_agent.healing import agent as A
 from pipeline_agent.healing.heal import run_heal
 from pipeline_agent.state import Store
-from tests.healing.x8_world import NEW, OLD, World, aliased, done, edit, said
+from tests.healing.x8_world import NAMES, NEW, OLD, World, aliased, done, edit, said
 
 WIDE = OLD + ["Weight"]
 
@@ -210,3 +211,57 @@ def test_the_instructions_describe_no_single_case():
     text = " ".join((A.SYSTEM + open(A.__file__).read()).split()).lower()
     for words in ("withdrawal", "fahrenheit", "always off by ten", "split into more rows"):
         assert words not in text
+
+
+# ------------------------------------------------------------------ what identifies a row
+def _parted(tmp_path, twice=1, rows=None):
+    """A file that gives every place in two parts, ``twice`` of them delivered twice with another figure."""
+    w = World(tmp_path)
+    for t in ("lands", "places"):                         # the tables add up or keep every row: no key of their own
+        p = w.root / "contracts" / f"{t}.yaml"
+        p.write_text(yaml.safe_dump({**yaml.safe_load(p.read_text()), "validation_checks": [
+            {"id": "filled", "type": "not_null", "description": "every row says its day", "params": {"columns": ["day"]}}]}, sort_keys=False))
+    edit(SH.path(w.root / "contracts"), lambda d: (
+        d["sources"][0].update(unique=[["Place/Name", "Land/Area"]], optional_columns=["Part"]),
+        d["sources"][0]["expected_schema"].update(Part="string")))
+    many = rows or [r + [part] for r in w.rows(3) for part in ("north", "south")]
+    w.write(3, OLD + ["Part"], many + [[*r[:3], 9, r[4]] for r in many[:twice]])
+    iid = w.finding("duplicates.key:Place/Name+Land/Area", 3, rule={"rule": "repeat", "key": ["Place/Name", "Land/Area"]},
+                    family="duplicates", asked="a place is its name, its area and its part")
+    return w, iid
+
+
+def _keyed(key):
+    def agent(settings, case):
+        edit(case.staging / "contracts" / "shared" / "sources.yaml", lambda d: d["sources"][0].update(unique=key))
+        for t in ("lands", "places"):
+            edit(case.staging / "contracts" / f"{t}.yaml", lambda d: None)
+        return done(case)
+    return agent
+
+
+def _heal(w, iid, key):
+    case, verdict = run_heal(w.settings, iid, agent_fn=_keyed(key))
+    return case, verdict, json.loads((case.root / "validation.json").read_text())
+
+
+def test_a_wider_key_is_offered_although_a_row_is_still_repeated_under_it(tmp_path):
+    w, iid = _parted(tmp_path)
+    case, verdict, v = _heal(w, iid, [["Place/Name", "Land/Area", "Part"]])
+    assert verdict == "READY_FOR_APPROVAL", (v["regressions"], v["unresolved_targets"], v["proofs"])
+    p = v["proofs"]["declared_key"]["counts"]
+    assert (p["repeats"], p["left"]) == (7, 1)
+    assert v["surfaced"] == ["detect:counts:duplicates.key:Place/Name+Land/Area+Part"]
+    assert "1 are repeated under the new key too" in said(case)          # the person reads what is left
+
+
+def test_a_key_that_tells_no_row_apart_is_refused(tmp_path):
+    w, iid = _parted(tmp_path, twice=0, rows=[[p, f"Land{i % 3}", 130 + i, i % 2, "whole"] for i, p in enumerate(NAMES)] * 2)
+    _, verdict, v = _heal(w, iid, [["Place/Name", "Land/Area", "Part"]])
+    assert verdict != "READY_FOR_APPROVAL" and not v["proofs"]["declared_key"]["counts"]["ok"]
+
+
+def test_a_key_that_is_only_exchanged_for_another_is_refused(tmp_path):
+    w, iid = _parted(tmp_path)
+    _, verdict, v = _heal(w, iid, [["Part", "Head Count", "Lost"]])
+    assert verdict != "READY_FOR_APPROVAL" and "nothing would say so" in v["proofs"]["declared_key"]["counts"]["why"]

@@ -20,7 +20,7 @@ from .settings import Settings
 from . import claims as CL
 from . import triage as T
 from ..runtime import quarantine as Q
-from .verdict import (BASIS_KEY, BUSINESS_EVENT, CLOCK_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
+from .verdict import (BASIS_KEY, BUSINESS_EVENT, CLOCK_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, DECLARED_KEY, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
                       carry_contained, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
                       decide, excused_targets, merge_detection, select_targets, table_rows)
 
@@ -614,6 +614,18 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             proofs.pop("identifier")
         for sid, p in (proofs.get("identifier") or {}).items():
             before[f"{IDENTIFIER_KEY}:{sid}"], after[f"{IDENTIFIER_KEY}:{sid}"] = FAIL, PASS if p["ok"] else FAIL
+    still_repeated = []
+    if decision == FIX and case.runtime:
+        # where the table itself has one row for the key, the probe above has tried the new one already
+        proofs["declared_key"] = {s: p for s, p in T.declared_key_proof(settings, case).items() if s not in (proofs.get("identifier") or {})}
+        for sid, p in proofs["declared_key"].items():
+            before[f"{DECLARED_KEY}:{sid}"], after[f"{DECLARED_KEY}:{sid}"] = FAIL, PASS if p["ok"] else FAIL
+            if p["ok"]:                      # the old key is no question any more, of the file or of the table
+                before.pop(f"output:{sid}:{p['old_check']}", None), after.pop(f"output:{sid}:{p['old_check']}", None)
+                if p["left"]:                # repeated before, and still: said with its count, and it stays a finding
+                    still_repeated.append(f"detect:{sid}:{p['new_check']}")
+        if not proofs["declared_key"]:
+            proofs.pop("declared_key")
     from ..contracts import shared as SH
     sh_new, sh_old = SH.path((case.staging / mrel).parent), SH.path((case.originals / mrel).parent)
     if sh_old.is_file() or sh_new.is_file():
@@ -631,7 +643,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             for other, p in proofs["shared"].items():
                 key = f"shared:{other}:table_unchanged"
                 before[key], after[key] = PASS, PASS if p["ok"] else FAIL
-    surfaced = surfaced_findings(before, after)
+    surfaced = sorted({*surfaced_findings(before, after), *(k for k in still_repeated if after.get(k) == FAIL)})
     for k in surfaced:                       # it was there before and could not be seen: no regression
         before[k] = FAIL
     if case.others:                          # what the change does for the other tables that read the source
@@ -669,7 +681,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     targets = select_targets(before, case.detection_keys)
     if decision in CONTAINS and CONTAIN_KEY[decision] in before and CONTAIN_KEY[decision] not in targets:
         targets = sorted(targets + [CONTAIN_KEY[decision]])
-    targets = sorted(set(targets) | {k for k in before if k.startswith((IDENTIFIER_KEY, CLOCK_KEY))})
+    targets = sorted(set(targets) | {k for k in before if k.startswith((IDENTIFIER_KEY, DECLARED_KEY, CLOCK_KEY))})
     # a pipeline without the runtime has no load of all the files to prove it on: it keeps the earlier
     # rule (``excuse_targets`` below, when its source had to be emptied for the control)
     excused = excused_targets(targets, after, baseline.get("scope_artifacts", [])) if case.runtime else []
@@ -733,6 +745,8 @@ def other_table(settings: Settings, case: Case, other: str, decision: str, basis
         return {"ok": True, "left": failing, "why": "it needs no change: what was found does not reach its table"
                 if not failing else "nothing of the change concerns it, and its load does not pass on these files"}
     v = run_validation(settings, one, base, decision, basis, claims)
+    answered = {f"output:{sid}:{p['old_check']}" for sid, p in (v["proofs"].get("declared_key") or {}).items() if p["ok"]}
+    damaged = [k for k in damaged if k not in answered]
     still = [k for k in v["unresolved_targets"] if k.startswith(("output:", "contain")) and k not in values]
     left = [k for k in v["unresolved_targets"] if k.startswith(("step:", "validate:"))]
     still += [k for k in damaged if v["after"].get(k) != PASS and k not in still] if not left else []

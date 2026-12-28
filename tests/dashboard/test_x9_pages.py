@@ -25,3 +25,10 @@ def test_a_finding_that_is_only_noted_is_not_said_to_be_worked_on():
     w.working = w._working()
     assert w.working == []
     assert "worked on" not in w.finding_state(w.open[0])["word"]
+
+
+def test_passed_checks_are_not_said_to_make_the_new_figures_right():
+    """A fix whose figures were wrong passed the checks its tables have; the page called that "every check passes"."""
+    from pipeline_agent.dashboard.ui import change as C
+    text = " ".join(C.tested({"proofs": {"whole": {"ok": True, "why": "x"}}, "target_keys": []}, None, lambda s: s, {}, False))
+    assert "every check passes" not in text and "compare the tables" in text
