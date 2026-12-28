@@ -354,7 +354,13 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
                     one_rounding(read_kept(pid, (folder / "tests" / f"{c['id']}.sql").read_text(), aside)))
         tables[pid] = K.tables(raw)
     (project / "pa_checks.json").write_text(json.dumps(checks, indent=1, sort_keys=True))
-    return {"checks": checks, "tables": tables, "fingerprint": fingerprint(project)}
+    # the rows a rule sets aside are written into the project only when it runs: the rules themselves are part of
+    # what a build depends on (brief X9, E2: a second rule for a source was no change, and nothing was built)
+    rules = {pid: raw["quarantine"] for pid, raw in sorted(contracts.items()) if raw.get("quarantine")}
+    fp = fingerprint(project)
+    if rules:
+        fp = hashlib.sha1((fp + json.dumps(rules, sort_keys=True, default=str)).encode()).hexdigest()
+    return {"checks": checks, "tables": tables, "fingerprint": fp}
 
 
 def fingerprint(project: Path) -> str:

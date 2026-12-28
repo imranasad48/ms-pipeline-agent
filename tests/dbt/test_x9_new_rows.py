@@ -304,3 +304,28 @@ def test_the_engine_s_own_copy_is_not_built_on_after_a_load_that_did_not_make_it
     model.write_text(text)
     assert r.run()["ok"]
     assert r.table("ready", "trips", without=("ingested_at",)) == right and same_as_a_full_rebuild(r)
+
+
+def test_a_second_rule_that_sets_rows_aside_is_a_change_and_the_table_is_built_again(tmp_path):
+    """The first such rule of a source was seen as a change, a second or another one was not: the load after its
+    approval said "nothing to build" and the rows stayed in the table."""
+    from pipeline_agent.runtime.quarantine import mark
+    r = Rig(tmp_path, days=3)
+    assert r.run()["ok"]
+    cols, rows = r.layer("raw").fetch("rides")
+    at = {c: i for i, c in enumerate(cols)}
+    first = min(rows, key=lambda x: (x[at["_source_file"]], int(x[at["_row"]])))[at["_source_file"]]
+    mine = sorted((x for x in rows if x[at["_source_file"]] == first), key=lambda x: int(x[at["_row"]]))
+    ref = [c for c in cols if "ref" in c][0]
+    n = len(r.table("ready", "trips")[1])
+
+    def rule(i):
+        rec = {c: mine[i][at[c]] for c in cols if not c.startswith("_")}
+        return {"id": f"left_out_{i + 1}", "source": "rides", "rule": "named", "file": first, "rows": [i + 1], "same": [mark(rec)],
+                "max_fraction": 0.5}
+    for k in (0, 1):
+        r.edit(lambda raw: raw.update(quarantine=[*(raw.get("quarantine") or []), rule(k)]))
+        assert r.run()["ok"]
+        got_cols, got = r.table("ready", "trips")
+        assert len(got) == n - k - 1, "the rule was not carried out"
+        assert mine[k][at[ref]] not in {x[got_cols.index("ride_ref")] for x in got}

@@ -363,7 +363,7 @@ class Worker:
         checks = ("nothing new to build; the checks of the load that built the table are carried" if carried else
                   f"{run['checks_total']} validation checks passed" if run else "the run succeeded")
         try:
-            proven = self._proven(proposal, pid)
+            proven = self._proven(proposal, pid, [o for o in p.get("also") or [] if o not in self._left(proposal)])
         except NotAsProven as ex:
             self._verify_failed(job, proposal, f"Airflow run {run_id} succeeded, but {ex}")
             return
@@ -403,7 +403,7 @@ class Worker:
                 self.log(f"verify {proposal}: test area: {type(ex).__name__}: {ex}")
         self.life.verify_finished(job, False, why)
 
-    def _proven(self, proposal: str | None, pid: str) -> str:
+    def _proven(self, proposal: str | None, pid: str, also=()) -> str:
         """Live beside the table the approval proved in the test area; the test area is then cleaned."""
         from .healing.proposals import NotAsProven
         settings = getattr(self.life, "settings", None)
@@ -411,7 +411,7 @@ class Worker:
             return ""
         try:
             from .healing.proposals import proven_beside_live
-            return proven_beside_live(settings, proposal, pid)
+            return proven_beside_live(settings, proposal, pid, also)
         except NotAsProven:
             raise
         except Exception as ex:                                       # noqa: BLE001  (evidence never fails a verify)

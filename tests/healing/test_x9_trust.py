@@ -284,3 +284,41 @@ def test_a_repeat_the_approved_key_leaves_is_not_closed_by_the_verification(tmp_
     inc = store.incident(iid)
     assert inc["status"] == status and bool(inc["needs_human"]) == bool(left)
     assert not left or "1 are repeated" in inc["reason"]
+
+
+# ------------------------------------------------------------------ what was proven is held beside live, for every table
+@pytest.mark.parametrize("wrong", [None, "a", "b"])
+def test_every_table_an_approval_is_for_is_held_beside_what_was_proven(tmp_path, monkeypatch, wrong):
+    """The approval's test loads of two tables shared one place: the second emptied the first, and nothing said that
+    the comparison with live could not be made."""
+    import sqlite3
+    from types import SimpleNamespace as N
+
+    from pipeline_agent.healing import proposals as PR
+    root = tmp_path / "proposals" / "p-1"
+    (root / "work").mkdir(parents=True)
+    (root / "case.json").write_text(json.dumps({"pipeline_id": "a"}))
+    (tmp_path / "contracts").mkdir()
+
+    def table(path, name, value):
+        con = sqlite3.connect(path)
+        con.execute(f"create table {name} (k integer, v integer)")
+        con.execute(f"insert into {name} values (1, ?)", (value,))
+        con.commit()
+        con.close()
+    for t in "ab":
+        (tmp_path / "contracts" / f"{t}.yaml").write_text(yaml.safe_dump({"pipeline_id": t, "sources": [], "destination": {"table": t}}))
+        table(tmp_path / "live.db", t, 5)
+        table(root / "work" / f"{PR._apply_tag(root, t)}_warehouse.db", t, 6 if t == wrong else 5)
+    s = N(proposals_dir=tmp_path / "proposals", warehouse_db=tmp_path / "live.db", workspace_root=None,
+          live_path=lambda r: tmp_path / r)
+    monkeypatch.setattr(PR, "same_input", lambda *a: True)
+    monkeypatch.setattr(PR, "proposal_dir", lambda *a: root)
+    if wrong:
+        with pytest.raises(PR.NotAsProven):
+            PR.proven_beside_live(s, "p-1", "a", ["b"])
+        return
+    said = PR.proven_beside_live(s, "p-1", "a", ["b"])
+    assert "exactly the table that was proven" in said and "b holds exactly" in said
+    (root / "work" / "apply_b_warehouse.db").unlink()
+    assert "b could not be held beside" in PR.proven_beside_live(s, "p-1", "a", ["b"])

@@ -345,6 +345,15 @@ def install_runtime_proposal(settings: Settings, root: Path, pid: str, checked: 
     return G.install(root, contracts.parent, pid)
 
 
+def _apply_tag(root: Path, pid: str) -> str:
+    """The test load of an approval, one per table it is for: each keeps its own until live was held beside it."""
+    try:
+        first = json.loads((root / "case.json").read_text())["pipeline_id"]
+    except (OSError, ValueError, KeyError):
+        first = pid
+    return "apply" if pid == first else f"apply_{pid}"
+
+
 def validate_runtime_proposal(settings: Settings, root: Path, pid: str) -> None:
     """One staged pipeline of a proposal against the live workspace and the full data root (contract set,
     data, code rules, a runtime run with every check). SystemExit with the reasons when it does not pass."""
@@ -356,13 +365,13 @@ def validate_runtime_proposal(settings: Settings, root: Path, pid: str) -> None:
     shutil.rmtree(alone, ignore_errors=True)
     rep = validate_staged(one_stage(root / "staging", pid, alone), pid, contracts, settings.data_root, settings.restricted_files,
                           warehouse=settings.warehouse_db, replacing=pid, python=settings.python,
-                          trial=trial(settings, root / "work", "apply") if settings.workspace_root else None,
+                          trial=trial(settings, root / "work", _apply_tag(root, pid)) if settings.workspace_root else None,
                           shared_proven=proven_shared(settings, root))
     shutil.rmtree(alone, ignore_errors=True)
     with open(root / "apply_validation.txt", "a") as fh:
         fh.write(rep.text() + "\n")
     if rep.compare:
-        (root / "apply_compare.json").write_text(json.dumps(rep.compare, indent=1, default=str))
+        (root / ("apply_compare.json" if _apply_tag(root, pid) == "apply" else f"apply_compare_{pid}.json")).write_text(json.dumps(rep.compare, indent=1, default=str))
     if not rep.ok:
         raise SystemExit("the staged pipeline does not pass validation on the live data; nothing was "
                          "applied:\n  " + "\n  ".join(rep.errors[:10]))
@@ -409,20 +418,35 @@ class NotAsProven(Exception):
     """The live table is not the one that was proven, although both were loaded from the same files."""
 
 
-def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str) -> str:
+def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str, also=()) -> str:
     """After an approved change was loaded into live: is live now the table the approval's test
     load built? One plain sentence; then the proposal's scopes of the test area are removed. Raises
-    NotAsProven when it is not and new files cannot be the reason."""
+    NotAsProven when it is not and new files cannot be the reason. ``also``: the other tables the change is for,
+    each held beside its own test load; one that could not be compared is said."""
     from ..generation.validate import beside_live
     from ..contracts import shared as SH
     from .checks import clean_trials, trial
-    text = ""
+    text, more = "", []
     try:
         root = proposal_dir(settings, proposal_id)
+        for other in also:
+            raw = SH.load(settings.live_path(f"contracts/{other}.yaml"))
+            tested = trial(settings, root / "work", _apply_tag(root, other))
+            cmp_ = beside_live(tested, settings.warehouse_db, raw)
+            if not cmp_ or cmp_.get("test_rows") is None:
+                more.append(f"{other} could not be held beside a table of the approval's test load")
+                continue
+            if not cmp_.get("identical") and same_input(tested, settings.warehouse_db, other):
+                raise NotAsProven(f"the live table of {other} is not the one that was proven in the test area, although both were "
+                                  "loaded from the same files: " + cmp_["text"])
+            more.append(f"{other} holds exactly the table that was proven" if cmp_.get("identical") else
+                        f"{other} differs from the table proven in the test area (files may have arrived since)")
         raw = SH.load(settings.live_path(f"contracts/{pipeline_id}.yaml"))
         tested = trial(settings, root / "work", "apply")
         cmp_ = beside_live(tested, settings.warehouse_db, raw)
-        if cmp_ and cmp_.get("test_rows") is not None:
+        if not cmp_ or cmp_.get("test_rows") is None:
+            text = "live could not be held beside the table of the approval's test load"
+        else:
             text = ("live now holds exactly the table that was proven in the test area" if cmp_.get("identical")
                     else "live differs from the table proven in the test area (files may have arrived since): "
                          + cmp_["text"])
@@ -434,7 +458,7 @@ def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str) -
         text = f"live could not be compared with the proven table ({type(ex).__name__})"
     finally:
         clean_trials(settings, proposal_id)
-    return text
+    return "; ".join([x for x in [text, *more] if x])
 
 
 def supersede_proposal(settings: Settings, proposal_id: str, reason: str) -> Path | None:
