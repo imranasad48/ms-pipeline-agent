@@ -921,6 +921,10 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
         if verdict != NO_CHANGE or case.root.exists() or n + 1 == len(pids):
             break                                              # an agent's answer is kept: it is the answer for all
         print(f"[triage] nothing needs to change for {pid}; next, the table {pids[n + 1]} that reads the same source")
+    if verdict == NO_CHANGE and n:                             # what was shown for each table, not only for the last
+        for f in (triage_dir(settings) / f"{t['incident_id']}.json" for t in case.targets or [case.incident]):
+            if f.is_file():
+                f.write_text(json.dumps({**json.loads(f.read_text()), "same_for": pids[:n + 1]}, indent=1, default=str))
     return case, verdict
 
 

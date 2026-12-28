@@ -129,6 +129,18 @@ def parts(files: list, first: str, table_of=None) -> list:
     return said
 
 
+def changed_tables(files: list, first: str, table_of=None) -> str:
+    """The tables whose own files the fix changes, named: a finding belongs to the first table that reads its
+    source, and the fix may be for another one."""
+    said = []
+    for f in files:
+        pid = pipeline_of(re.sub(r"^(?:a|b|live|staged)/", "", str(f)))
+        name = (table_of(pid) if table_of and pid else "") or ""
+        if name and name not in said:
+            said.append(name)
+    return joined(said) or first
+
+
 def joined(items: list) -> str:
     items = [str(x) for x in items]
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1] if items else ""
@@ -218,18 +230,21 @@ def differences(before: dict | None, after: dict | None, path: str = "") -> list
     return out
 
 
-def rewritten(red: dict, table: str, source_name, descriptions: dict) -> list:
+def rewritten(red: dict, table: str, source_name, descriptions: dict, table_of=None) -> list:
     """[(the name to confirm, as the form sends it; what it is; [what changes])] for each check or
     source declaration the fix rewrites."""
     from ..render import redefined_names
     out = []
     names = redefined_names(red or {})
     for c in (red or {}).get("checks") or []:
-        cid = c["id"]
+        whole = c["id"]                                       # "pipeline/check" for a check of another table
+        pid, _, cid = whole.rpartition("/")
+        other = (table_of(pid) if table_of and pid else "") or ""
+        cid, of = (cid, other) if other else (whole, table)
         b, a = _definition(c.get("before")), _definition(c.get("after"))
         desc = ((a or {}).get("description") or (b or {}).get("description") or descriptions.get(cid) or "")
-        label = ("every check of " + table if cid == "*" else
-                 f"The check of {table} “{desc or W.name(cid).lower()}”")
+        label = ("every check of " + of if cid == "*" else
+                 f"The check of {of} “{desc or W.name(cid).lower()}”")
         change = c.get("change") or "changed"
         if change == "added":
             what = ["a new check"]
@@ -242,7 +257,7 @@ def rewritten(red: dict, table: str, source_name, descriptions: dict) -> list:
             if (code_b or code_a) and str(c.get("before")).split("\n", 1)[1:] != str(c.get("after")).split("\n", 1)[1:]:
                 what.append("the way it is computed changes")
             what = what or ["its definition changes"]
-        out.append((cid, label, what))
+        out.append((whole, label, what))
     for s in (red or {}).get("sources") or []:
         b, a = _definition(s.get("before")), _definition(s.get("after"))
         what = differences(b, a) or ["what it is expected to deliver changes"]

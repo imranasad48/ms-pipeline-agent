@@ -48,8 +48,8 @@ def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | 
             "proposal": r, "incident": inc, "pipeline_id": pid, "table": table, "contain": contain, "pending": pending,
             "files": files, "redefined": red, "need": redefined_names(red), "records": rec,
             "seen": P.seen(inc, w.names), "found_in": w.where(inc), "period": period, "seen_when": seen_line(inc, w.now),
-            "purpose": C.purpose(inc, contain, pending, table), "changes": C.parts(files, table, names.get),
-            "rewrites": C.rewritten(red, table, w.source_name, desc),
+            "purpose": C.purpose(inc, contain, pending, C.changed_tables(files, table, names.get)), "changes": C.parts(files, table, names.get),
+            "rewrites": C.rewritten(red, table, w.source_name, desc, names.get),
             "tested": C.tested(rec["validation"], rec["trial"], w.source_name, desc, rec["full_load_failed"], names),
             "compared": C.compared(rec["compare"], table)}
 
@@ -213,7 +213,13 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     tri = ""
     recs = _triage(w.paths, iid)
     if recs:
-        proofs = P.triage_proofs(recs[0], w.table_name(w.pipeline_table(str(inc.get("pipeline_id") or ""))))
+        rec = recs[0]                                          # its figures are of the table it compared, which is named
+        judged = w.table_name(str((rec.get("comparison") or {}).get("table") or w.pipeline_table(
+            str(rec.get("pipeline_id") or inc.get("pipeline_id") or ""))))
+        all_ = [w.table_name(w.pipeline_table(p)) for p in rec.get("same_for") or []]
+        proofs = P.triage_proofs(rec, judged)
+        if len(all_) > 1:
+            proofs = [("Tables compared", f"{', '.join(all_)}: each was compared and is the same. The figures below are of {judged}.")] + proofs
         tri = U.card("The check the system ran", f'<p>{e(P.triage_words(recs[0]))}</p>'
                      + "".join(f'<div class="setting"><div><b>{e(k)}</b><div class="sm-note">{e(v)}</div></div></div>' for k, v in proofs)
                      + U.for_engineers(f'<p>{e(str(recs[0].get("why") or ""))}</p>', eng))
