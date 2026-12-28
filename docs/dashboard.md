@@ -109,6 +109,11 @@ They drive the Chrome already installed (`channel="chrome"`, Playwright from `..
   aside, a changed table). Closing changes nothing in the data; the same evidence is not raised again.
   The Evidence page also says what would close the finding by itself (`plain.goes_away`) and has one
   "For engineers" block.
+- **Leave out rows** on the Evidence page of an open finding about a file (`pa heal leave-out ID --rows "3, 7-9"`): the person
+  ticks rows or writes their numbers. No agent: the rule is staged for every table that reads the source, proven (exactly
+  these rows go, every other row stays) and waits for approval. What was found and not named stays open with its count.
+- **Open it again** on a closed finding (`pa heal reopen ID`): it waits for the person, only a person closes it, and what its
+  closing had made normal is taken back.
 - **Count boxes** (`kit.tile(..., href, on)`) filter the list below them, or open the page with the
   list; a box that leads nowhere is drawn flat.
 - **Lists**: "Load more" and "Load all" (`?all=1`); above 2,000 remaining rows "Load all" says how many

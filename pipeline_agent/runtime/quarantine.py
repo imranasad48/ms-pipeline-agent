@@ -27,6 +27,7 @@ reach a quarantined row, so a pipeline gains containment from its contract alone
 """
 from __future__ import annotations
 
+import hashlib
 import json
 
 from ..contracts import rowrules as RR
@@ -82,6 +83,24 @@ def _repeated(files: list, picked: dict, r: dict) -> None:
                 seen[same] = (f.rel, i)
 
 
+def mark(rec: dict) -> str:
+    """A short mark of a row's content as delivered (the empty cells are left out: a column no value stands in
+    says nothing about the row)."""
+    said = {str(k): str(v) for k, v in rec.items() if v is not None and str(v) != ""}
+    return hashlib.sha1(json.dumps(said, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def _named(files: list, picked: dict, r: dict) -> None:
+    """The rows of one file a person named, each only while it is what the person saw: a file delivered anew
+    with other rows in those places loads whole."""
+    for f in files:
+        if str(f.rel) != r["file"] or f.status != "ok":
+            continue
+        for n, same in zip(r["rows"], r["same"]):
+            if 0 < n <= len(f.records or []) and mark(f.records[n - 1]) == same:
+                picked.setdefault(id(f), {}).setdefault(n - 1, (r, f"row {n} of this file, left out by a person's decision"))
+
+
 def _parent_keys(r: dict, files: dict, specs: dict) -> set:
     keys = set()
     for p in r["parent"]:
@@ -101,6 +120,9 @@ def apply(raw: dict, specs: dict, files: dict, tokens=()) -> None:
             continue
         if r["rule"] == "repeated":
             _repeated(files.get(r["source"], []), picked, r)
+            continue
+        if r["rule"] == "named":
+            _named(files.get(r["source"], []), picked, r)
             continue
         spec = specs[r["source"]]
         rule = _select_rule(r, spec)
@@ -151,7 +173,8 @@ def outcomes(raw: dict, files: dict) -> list:
         out.append({"rule_id": r["id"], "rule": r["rule"], "source_id": r["source"],
                     "rows": sum(n for n, _ in per.values()), "files": len(per), "worst_fraction": round(worst, 6),
                     "max_fraction": float(r["max_fraction"]), "within_bound": worst <= float(r["max_fraction"]),
-                    "worst_file": max(per, key=lambda k: per[k][0] / max(per[k][1], 1)) if per else None})
+                    "worst_file": max(per, key=lambda k: per[k][0] / max(per[k][1], 1)) if per else None,
+                    **({"named": len(r["rows"])} if r["rule"] == "named" else {})})
     for rid, per in sorted(by_rule.items()):            # unparseable lines nobody declared a rule for
         worst = max((n / max(of, 1) for n, of in per.values()), default=0.0)
         out.append({"rule_id": rid, "rule": UNPARSEABLE, "source_id": rid.split(":", 1)[1],
@@ -175,6 +198,12 @@ def check_results(raw: dict, files: dict) -> list:
                                    "lines the reader cannot parse are never skipped silently"))
             continue
         ok = o["within_bound"]
+        if ok and o.get("named", o["rows"]) != o["rows"]:
+            res.append(CheckResult(
+                f"{BOUND}:{o['rule_id']}", BOUND, True, total, 0, [],
+                f"{o['named'] - o['rows']} of the {o['named']} row(s) a person left out are no longer in the file as they "
+                "were: what the file holds in their place is loaded", f"rule {o['rule_id']}: rows a person named"))
+            continue
         res.append(CheckResult(
             f"{BOUND}:{o['rule_id']}", BOUND, ok, total, 0 if ok else o["rows"], [],
             "" if ok else (f"rule {o['rule_id']} would set aside {o['worst_fraction']:.1%} of the rows of "

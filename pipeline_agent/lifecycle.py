@@ -175,6 +175,26 @@ def person_can(inc: dict, owned: dict | None) -> dict:
     return {"close": close, "send_back": back}
 
 
+def person_can_also(inc: dict, owned: dict | None) -> dict:
+    """The two decisions of brief X9, E2, in the same form: {"leave_out": rows of its file can be left out, "reopen":
+    it can be opened again}."""
+    status, check, out = str(inc.get("status") or ""), str(inc.get("check_id") or ""), None
+    if status == S.RESOLVED:
+        out = "it is closed: open it again first"
+    elif status in (S.HEAL_QUEUED, S.HEALING, S.APPLIED, S.VERIFYING, S.PROPOSAL_READY, S.CONTAINED):
+        out = person_can(inc, owned)["close"]
+    elif check.startswith(NEVER_HEALED) or not any("." in f and ":" not in f for f in _files(inc)):
+        out = "it is not about the rows of a file"
+    return {"leave_out": out, "reopen": None if status == S.RESOLVED else "it is not closed"}
+
+
+def _files(inc: dict) -> list:
+    try:
+        return [str(f).split("#", 1)[0] for f in json.loads(inc.get("affected_files_json") or "[]")]
+    except ValueError:
+        return []
+
+
 OWNED = "owned:"                              # meta key prefix: this occurrence is a person's to close
 ASKED_REASON = "a person asked for this to be treated differently"
 NEW_COLUMN = "schema.new_column"
@@ -652,6 +672,8 @@ class Lifecycle:
                 # even byte for byte, it is a new event and is raised again
                 self.store.update_incident(cur["incident_id"], accepted_fingerprint=None)
                 continue
+            if cid not in found and cur["status"] != S.RESOLVED and (self.owned(cur) or {}).get("opened_again"):
+                continue                        # a person opened it again: only a person closes it
             if cid not in found and cur["status"] != S.RESOLVED:
                 # also when it was a person's to decide: with the condition gone nothing is left to
                 # decide, and it must not wait forever; the feed says so (never quietly)
@@ -1251,6 +1273,53 @@ class Lifecycle:
                                   resolution=S.BY_PERSON, needs_human=0, accepted_fingerprint=inc["fingerprint"])
         self._normal(inc, (decided or {}).get("decided_by") or "unknown", "closed with a note: " + text)
         return self.store.incident(incident_id)
+
+    def reopen(self, incident_id: str, note: str = "", decided: dict | None = None) -> dict:
+        """A person opens a closed finding again (brief X9, E2): it waits for them, nothing is started by it, and
+        what its closing had made normal for the check is taken back."""
+        from . import normal
+        inc = self._mine(incident_id)
+        why_not = person_can_also(inc, self.owned(inc))["reopen"]
+        if why_not:
+            raise ValueError(f"{incident_id} cannot be opened again: {why_not}")
+        by = (decided or {}).get("decided_by") or "unknown"
+        with self.store.tx():
+            self.store.transition(incident_id, S.OPEN, self._said("opened again by", decided, note), needs_human=1, backlog=0,
+                                  resolution=None, accepted_fingerprint=None, resolved_at=None, proposal_id=None)
+            self._own(self.store.incident(incident_id), "ask", decided, opened_again=True)
+        for k, rec in normal.active(self.root).items():
+            if rec.get("incident") == incident_id:
+                normal.undo(self.root, k, by)
+                self.store.note(incident_id, "what its closing had made normal is taken back")
+        return self.store.incident(incident_id)
+
+    def leave_out(self, incident_id: str, asked: dict, decided: dict | None = None) -> dict:
+        """A person named rows of one file to leave out (healing/leave_out.py made ``asked``): the change is
+        prepared and proven without an agent, and waits for approval like any other."""
+        inc = self._mine(incident_id)
+        why_not = person_can_also(inc, self.owned(inc))["leave_out"]
+        if why_not:
+            raise ValueError(f"no rows can be left out for {incident_id}: {why_not}")
+        jobs, said = [], self._said(f"leave out {len(asked['rows'])} row(s) of {asked['file']}: chosen by", decided, asked.get("note") or "")
+        with self.store.tx():
+            self.store.update_incident(incident_id, occurrence=inc["occurrence"] + 1, needs_human=0, backlog=0, proposal_id=None,
+                                       **({"severity": "warn"} if inc["severity"] == "info" else {}))
+            self.store.note(incident_id, said)
+            cur = self.store.incident(incident_id)
+            self._own(cur, "instruction", decided, instruction=asked["said"], pressed="Leave out rows")
+            gid, occ = self.store.bump_group(cur["source_id"], cur["period"])
+            self.store.update_incident(incident_id, group_id=gid, group_occurrence=occ)
+            jid = self.store.enqueue(
+                "heal", {"group_id": gid, "occurrence": occ, "pipeline_id": cur["pipeline_id"], "source_id": cur["source_id"],
+                         "period": cur["period"], "incident_ids": [incident_id], "agent": False,
+                         "occurrences": {incident_id: cur["occurrence"]}, "leave_out": asked},
+                dedupe_key=f"heal:{gid}:{occ}:{cur['pipeline_id']}:rows",
+                max_attempts=self.policy.heal_max_attempts, timeout_s=self.policy.heal_timeout_s)
+            if jid:
+                jobs.append(jid)
+                self.store.transition(incident_id, S.HEAL_QUEUED, f"job {jid} queued: the rows a person named are left out and "
+                                      "the change is tried")
+        return {"incident": self.store.incident(incident_id), "heal_jobs": jobs}
 
     # ---- a new column: a person decides (healing/column.py)
     def new_column(self, incident_id: str) -> tuple[dict, str]:

@@ -25,16 +25,40 @@ def owned_of(w, iid: str) -> dict | None:
         return None
 
 
-def person_actions(w, inc: dict, back: str, need: dict | None = None) -> str:
+def _leave_out(w, inc: dict, back: str) -> str:
+    """Rows of the finding's file to tick, with what each holds (healing/leave_out.py)."""
+    from ...healing.leave_out import offer
+    from .kit import e
+    got = offer(w.paths.manifests, w.paths.data_root, inc, w.paths.restricted)
+    if got is None:
+        return ""
+    from pathlib import Path
+    files = "".join(f'<option value="{e(f)}"{" selected" if f == got["file"] else ""}>{e(Path(f).name)}</option>' for f in got["files"])
+    ticks = "".join(
+        f'<label class="tick"><input type="checkbox" name="row" value="{n}"> Row {n:,}: '
+        f'{e(", ".join(f"{k} {v}" for k, v in r.items() if v is not None and str(v) != "")[:220])}</label>' for n, r in got["rows"])
+    extra = (f'<label>File <select class="in" name="file">{files}</select></label>'
+             + (f"<p>The rows this is about (the first row of the file is row 1):</p>{ticks}" if ticks else "")
+             + (f"<p>and {got['more']:,} more.</p>" if got["more"] else "")
+             + '<label>Rows by number <input class="in" name="rows" placeholder="for example 3, 7-9"></label>')
+    return K.ask("Leave out rows", "Choose the rows of this file that should not be in your tables. The change is prepared and tried on "
+                 "your data, and shown to you with its proof. Nothing is changed until you approve it. The rows are kept, "
+                 "and you can take them in again later.", "/incident-action",
+                 {"incident_id": str(inc["incident_id"]), "action": "leave_out"}, back, "Prepare the change",
+                 note="Why these rows are wrong (kept with them)", extra=extra)
+
+
+def person_actions(w, inc: dict, back: str, need: dict | None = None, rows: bool = False) -> str:
     """The buttons, or "" when neither applies. ``need``: the entry of World.needs for it, whose own
-    buttons already offer a close or a send-back (then that one is not offered twice)."""
+    buttons already offer a close or a send-back (then that one is not offered twice). ``rows``: the page of this one
+    finding, where the rows of its file can be shown to choose from."""
     from ... import normal as N
-    from ...lifecycle import by_person, person_can
+    from ...lifecycle import by_person, person_can, person_can_also
     iid = str(inc.get("incident_id") or "")
     owned = owned_of(w, iid)
     if owned is not None and owned.get("occurrence") != inc.get("occurrence"):
         owned = None
-    can = person_can(inc, owned)
+    can = {**person_can(inc, owned), **person_can_also(inc, owned)}
     has = {a for a, _ in ((need or {}).get("choices") or [])}
     out = []
     if not can["close"] and "resolve" not in has:
@@ -54,4 +78,11 @@ def person_actions(w, inc: dict, back: str, need: dict | None = None) -> str:
                          "change for you to approve, or tells you why it cannot be done. Nothing changes without you.",
                          "/feed/treat", {"incident_id": iid}, back, "Send it back",
                          note="What you want instead", note_required=True, note_name="instruction"))
+    if rows and not can["leave_out"]:
+        out.append(_leave_out(w, inc, back))
+    if not can["reopen"]:
+        out.append(K.ask("Open it again", "It goes back to the open ones, with your name, and waits for you. If closing it had "
+                         "made what was seen normal, that is taken back. Nothing in your data or your pipelines is changed.",
+                         "/incident-action", {"incident_id": iid, "action": "reopen"}, back, "Open it again",
+                         note="Why (kept in the decision record)"))
     return "".join(out)

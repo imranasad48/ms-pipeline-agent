@@ -60,8 +60,9 @@ def _alive(pid) -> bool:
 def still_repeated(validation: dict) -> dict:
     """{(source, check): why} of the repeats an approved wider key leaves, as its proposal said."""
     keys = (validation.get("proofs") or {}).get("declared_key") or {}
-    return {(sid, check): p["why"] for sid, p in keys.items() if p.get("ok") and p.get("left")
-            for check in (p["old_check"], p["new_check"])}
+    left = ((validation.get("proofs") or {}).get("left_out") or {}).get("stays") or []      # rows a person did not name (E2)
+    return {**{(sid, check): p["why"] for sid, p in keys.items() if p.get("ok") and p.get("left")
+               for check in (p["old_check"], p["new_check"])}, **{(x["source_id"], x["check_id"]): x["why"] for x in left}}
 
 
 class Worker:
@@ -242,6 +243,8 @@ class Worker:
             argv.append("--no-agent")
         if job["payload"].get("policy_quarantine"):   # the treatment policy: the rule the finding points at
             argv += ["--policy-quarantine", json.dumps(job["payload"]["policy_quarantine"]["max_fraction"])]
+        if job["payload"].get("leave_out"):           # rows a person named
+            argv += ["--leave-out", json.dumps(job["payload"]["leave_out"])]
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1",
                "PA_WORKSPACE": str(self.ws.root), "PA_TIMELINE": str(d / "timeline.jsonl"),
                "PYTHONPATH": str(PKG.parent) + (os.pathsep + os.environ["PYTHONPATH"]

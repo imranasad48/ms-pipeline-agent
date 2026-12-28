@@ -230,7 +230,8 @@ class Api:
                 b = body or {}
                 return 200, svc.incident_action(str(b.get("action") or ""), str(b.get("incident_id") or ""),
                                                 str(b.get("note") or ""), channel="cli",
-                                                tables=[str(t) for t in b["tables"]] if isinstance(b.get("tables"), list) else None)
+                                                tables=[str(t) for t in b["tables"]] if isinstance(b.get("tables"), list) else None,
+                                                file=str(b.get("file") or ""), rows=str(b.get("rows") or ""))
             if (method, path) == ("POST", "/internal/digest/send"):
                 return 200, svc.send_digest()
             if (method, path) == ("POST", "/internal/business/close"):

@@ -27,9 +27,9 @@ TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "s
             "orchestration", "quarantine", "optional_columns", "ignored_columns", "kind", "models", "landing"}
 KINDS = ("python", "dbt")                      # contracts/kinds.py
 MODEL_LAYERS = ("cleaned", "ready")
-QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded", "repeated")
+QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded", "repeated", "named")
 QUARANTINE_KEYS = {"id", "source", "rule", "column", "columns", "min", "max", "min_exclusive",
-                   "max_exclusive", "parent", "min_run", "max_fraction", "description"}
+                   "max_exclusive", "parent", "min_run", "max_fraction", "description", "file", "rows", "same"}
 TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
@@ -608,7 +608,7 @@ def _containment(e: _Errors, raw: dict) -> None:
         allowed = {"id", "source", "rule", "max_fraction", "description"} | {
             "out_of_range": {"column", "min", "max", "min_exclusive", "max_exclusive"},
             "null": {"column"}, "padded": {"column"}, "orphan": {"column", "parent"},
-            "frozen_run": {"columns", "min_run"}, "unparseable": set(), "repeated": set()}[kind]
+            "frozen_run": {"columns", "min_run"}, "unparseable": set(), "repeated": set(), "named": {"file", "rows", "same"}}[kind]
         for k in sorted(set(r) - allowed):
             e.at(f"{w}.{k}", f"does not apply to rule {kind}")
         if kind in ("out_of_range", "null", "orphan", "padded") and r.get("column") not in schema:
@@ -638,6 +638,14 @@ def _containment(e: _Errors, raw: dict) -> None:
                 e.at(f"{w}.min_run", "must be an integer of at least 2")
             if not isinstance(src.get("series"), dict):
                 e.at(f"{w}.source", "a frozen_run rule needs the source's `series` (entity and time column)")
+        if kind == "named":
+            rows, same = r.get("rows"), r.get("same")
+            if not isinstance(r.get("file"), str) or not r.get("file"):
+                e.at(f"{w}.file", "must name the one file the rows are in, from the data folder")
+            if not isinstance(rows, list) or not rows or any(not _is_int(x) or x < 1 for x in rows) or len(set(rows)) != len(rows):
+                e.at(f"{w}.rows", "must be a list of different row numbers; the first row of the file is 1")
+            elif not isinstance(same, list) or len(same) != len(rows) or any(not isinstance(x, str) for x in same):
+                e.at(f"{w}.same", "must hold one mark of the content per row, in the order of rows")
         if kind == "unparseable" and src.get("format") != "jsonl":
             e.at(f"{w}.rule", "unparseable applies to line-based sources (format jsonl)")
 

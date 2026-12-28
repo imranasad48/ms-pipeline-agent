@@ -181,14 +181,14 @@ class Service:
         return out
 
     def incident_action(self, action: str, incident_id: str, note: str = "", channel: str = "dashboard",
-                        tables=None) -> dict:
+                        tables=None, file: str = "", rows="") -> dict:
         """A person's decision on one incident (dashboard, or the CLI through the internal API):
         heal_this (a backlog incident goes through the normal queue), confirm (rows set aside pending
         confirmation are bad), release (they are real: the rule is removed, validated), resolve (the
         person closes an incident a person reported). Every one is recorded on the incident."""
         return incident_action(self.settings, self.life, action, incident_id, note, channel, log=self.log,
                                busy=bool(self.jobs.active()), trigger=self._run_after_release,
-                               rebuild=self._run_rebuild, tables=tables)
+                               rebuild=self._run_rebuild, tables=tables, file=file, rows=rows)
 
     def business_tick(self, force: bool = False) -> dict | None:
         """Evaluate the workspace's business rules (business.py) when the loaded data, the rules or
@@ -1263,7 +1263,11 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
 
 
 INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
-                    "meant_table")
+                    "meant_table", "leave_out", "reopen")
+
+
+def _rows_said(rows: list) -> str:
+    return f"row{'' if len(rows) == 1 else 's'} {', '.join(str(r) for r in rows[:10])}{' and more' if len(rows) > 10 else ''}"
 
 
 REQUEST_GRACE_S = 180      # who asks for a reload starts it; the service steps in only after this
@@ -1328,7 +1332,8 @@ def start_rebuild(ws_root, pipeline_id: str, decided: dict, trigger=None) -> str
 
 
 def incident_action(settings, life, action: str, incident_id: str, note: str = "", channel: str = "cli",
-                    log=lambda *_: None, busy: bool = False, trigger=None, rebuild=None, tables=None) -> dict:
+                    log=lambda *_: None, busy: bool = False, trigger=None, rebuild=None, tables=None,
+                    file: str = "", rows="") -> dict:
     """One person's decision on one incident, with or without a running service (Service.incident_action)."""
     from .healing.proposals import decision_record
     decided = decision_record(channel, settings.actor)
@@ -1337,6 +1342,17 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
             out = life.heal_this(incident_id, decided)
             log(f"incident {incident_id}: heal this chosen via {channel}; {len(out['heal_jobs'])} job(s) queued")
             return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"]}
+        if action == "leave_out":
+            from .healing.leave_out import chosen
+            asked = chosen(settings, life.store.incident(incident_id), file, rows, note, decided)
+            out = life.leave_out(incident_id, asked, decided)
+            log(f"incident {incident_id}: leaving out {len(asked['rows'])} row(s) of {asked['file']} chosen via {channel}")
+            return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"],
+                    "file": asked["file"], "left_out": _rows_said(asked["rows"])}
+        if action == "reopen":
+            inc = life.reopen(incident_id, note, decided)
+            log(f"incident {incident_id}: opened again via {channel}")
+            return {"incident_id": incident_id, "status": inc["status"]}
         if action == "load_column":
             out = life.load_column(incident_id, decided, tables)
             log(f"incident {incident_id}: load the new column chosen via {channel}; {len(out['heal_jobs'])} job(s) queued")

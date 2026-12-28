@@ -44,6 +44,7 @@ class Case:
     day: dt.date               # the calendar day of the incident's source period (the case data's scope)
     runtime: bool = False      # a runtime contract: staged as pipelines/ + contracts/, run by the runtime
     targets: list = field(default_factory=list)   # every incident this heal covers (the first is `incident`)
+    left_out: dict = field(default_factory=dict)  # {"file", "rows" (the first is 1), "same"}: rows a person named (leave_out.py)
     told: dict = field(default_factory=dict)      # flagged rows of the same file already known as business events
 
     @property

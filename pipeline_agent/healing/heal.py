@@ -585,7 +585,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             proofs["containment"] = {"ok": False, "why": f"a {decision} proposal changes the contract only"}
         else:
             from . import context as CX
-            real = CX.contained_events(settings, case)
+            real = "" if case.left_out else CX.contained_events(settings, case)      # named by a person: their decision
             proofs["containment"] = T.containment_proof(settings, case, ahead.run) if not real else {
                 "ok": False, "why": real}
             before[key], after[key] = FAIL, PASS if proofs["containment"]["ok"] else FAIL
@@ -594,6 +594,12 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
                 # the contained rows stay in the source file: the finding on the file is expected
                 for k in case.detection_keys:
                     before.pop(k, None), after.pop(k, None)
+                if case.left_out:
+                    from .leave_out import what_is_left
+                    proofs["left_out"] = what_is_left(settings, case)
+                    for x in proofs["left_out"]["stays"]:             # said with its count, and it stays a finding
+                        k = f"output:{x['source_id']}:{x['check_id']}"
+                        before.pop(k, None), after.pop(k, None)
     if decision == FIX and case.runtime:
         proofs["basis"] = T.basis_proof(settings, case, basis)
         if proofs["basis"] is not None and not proofs["basis"]["ok"] and res["results"].get("step:load") == PASS:
@@ -746,6 +752,7 @@ def other_table(settings: Settings, case: Case, other: str, decision: str, basis
                 if not failing else "nothing of the change concerns it, and its load does not pass on these files"}
     v = run_validation(settings, one, base, decision, basis, claims)
     answered = {f"output:{sid}:{p['old_check']}" for sid, p in (v["proofs"].get("declared_key") or {}).items() if p["ok"]}
+    answered |= {f"output:{x['source_id']}:{x['check_id']}" for x in (v["proofs"].get("left_out") or {}).get("stays") or []}
     damaged = [k for k in damaged if k not in answered]
     still = [k for k in v["unresolved_targets"] if k.startswith(("output:", "contain")) and k not in values]
     left = [k for k in v["unresolved_targets"] if k.startswith(("step:", "validate:"))]
@@ -903,7 +910,7 @@ def record_triage(settings: Settings, case: Case, rec: dict, only: list | None =
 
 
 def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
-             policy_quarantine: dict | None = None, told: dict | None = None) -> tuple[Case, str]:
+             policy_quarantine: dict | None = None, told: dict | None = None, leave_out: dict | None = None) -> tuple[Case, str]:
     """One heal for one finding, whatever number of tables read its source (brief X8, D3). "Nothing needs to
     change" is said only when the triage shows it for every one of them; the first table it cannot be shown for
     is the one the agent starts from, and the others are part of the same case.
@@ -913,11 +920,11 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     first = load_incident(settings, ids[0])
     pids = readers(settings, first) if is_runtime(settings, first["pipeline_id"]) else [first["pipeline_id"]]
     for n, pid in enumerate(pids):
-        case, verdict = heal_table(settings, incident_id, agent_fn, on_case, agent, policy_quarantine, pid, told)
+        case, verdict = heal_table(settings, incident_id, agent_fn, on_case, agent, policy_quarantine, pid, told, leave_out)
         if verdict == PART_EVENTS:
             left = [i for i in ids if i not in case.told["findings"]]
             print(f"[triage] {len(ids) - len(left)} finding(s) recorded as business events; going on with the other {len(left)}")
-            return run_heal(settings, left, agent_fn, on_case, agent, policy_quarantine, case.told)
+            return run_heal(settings, left, agent_fn, on_case, agent, policy_quarantine, case.told, leave_out)
         if verdict != NO_CHANGE or case.root.exists() or n + 1 == len(pids):
             break                                              # an agent's answer is kept: it is the answer for all
         print(f"[triage] nothing needs to change for {pid}; next, the table {pids[n + 1]} that reads the same source")
@@ -930,7 +937,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
 
 def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
                policy_quarantine: dict | None = None, pipeline_id: str | None = None,
-               told: dict | None = None) -> tuple[Case, str]:
+               told: dict | None = None, leave_out: dict | None = None) -> tuple[Case, str]:
     """Run the whole flow for one incident, or for every incident of one group and pipeline (a list
     of ids: all of them are the heal's targets). `agent_fn(settings, case)` is injectable (tests use
     a fake); `on_case(case)` is called as soon as the proposal folder exists.
@@ -943,7 +950,13 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
     ``policy_quarantine`` ({incident id: largest share}): the workspace's treatment policy says to
     set the affected rows aside. No agent runs: the rule each finding points at is written into the
     staged contract (healing/policy_rule.py) and validated like any containment; triage is kept as
-    evidence and does not end the heal."""
+    evidence and does not end the heal.
+
+    ``leave_out`` ({"file", "rows", "note", "by"}): a person named rows of one file to leave out. No agent runs
+    either: exactly those rows are written into the staged contract(s) (healing/leave_out.py) and proven."""
+    if leave_out:
+        from .leave_out import stage_named
+        agent, agent_fn = True, (lambda s, c: stage_named(s, c, leave_out))
     if policy_quarantine:
         from .policy_rule import stage_rules
         agent, agent_fn = True, (lambda s, c: stage_rules(s, c, policy_quarantine))
@@ -964,7 +977,7 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         print(f"[5/5] verdict: {POLICY} (no triage possible, no agent by policy)")
         return case, POLICY
     reported = any((t.get("check_family") or "") == "person" for t in (case.targets or [case.incident]))
-    instructed = bool(policy_quarantine) or any(t.get("instruction") for t in (case.targets or [case.incident]))
+    instructed = bool(policy_quarantine or leave_out) or any(t.get("instruction") for t in (case.targets or [case.incident]))
     ahead, triaged = Ahead(settings, run_pipeline), {}
     if case.runtime and can_triage and not reported:
         # what the triage compares the unpatched table with is fixed by the findings: the unpatched

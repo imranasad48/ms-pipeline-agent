@@ -61,6 +61,9 @@ SAID = {
     ("/incident-action", "resolve"): "Closed, with your name.",
     ("/incident-action", "close"): "Closed with your note. Nothing in your data or your pipelines was changed. Recorded "
                                    "with your name.",
+    ("/incident-action", "leave_out"): "I am preparing this and trying it on your data. The change will be shown to you "
+                                       "for approval; until then the rows stay in your tables.",
+    ("/incident-action", "reopen"): "Open again, with your name. It waits for you.",
     ("/incident-action", "heal_this"): "I am looking into it. I will come back with a change for you to approve, or "
                                        "tell you why nothing needs to change.",
     ("/approve", ""): "Approved. The change is installed and is being checked now: the table is loaded again and what "

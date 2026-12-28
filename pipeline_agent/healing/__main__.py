@@ -54,6 +54,8 @@ def main(argv=None) -> int:
     p.add_argument("--policy-quarantine", default="", metavar="JSON",
                    help="the treatment policy says to set the affected rows aside: {incident id: largest share}; "
                         "no agent runs, the rule the finding points at is staged and validated")
+    p.add_argument("--leave-out", default="", metavar="JSON",
+                   help="a person named rows of one file to leave out: {file, rows, note, by}; no agent runs")
     p = sub.add_parser("reject"); p.add_argument("proposal_id"); p.add_argument("--reason", required=True)
     p = sub.add_parser("load-anyway", help="release the hold an open incident puts on its pipeline's load")
     p.add_argument("incident_id")
@@ -66,6 +68,12 @@ def main(argv=None) -> int:
     p = sub.add_parser("release", help="rows set aside pending confirmation are real: the rule is removed "
                                        "(validated first) and they load")
     p.add_argument("incident_id"); p.add_argument("--note", required=True, help="why the values are real")
+    p = sub.add_parser("leave-out", help="leave out rows of one file of a finding: the change is prepared and proven, "
+                                         "and waits for your approval")
+    p.add_argument("incident_id"); p.add_argument("--rows", required=True, help="row numbers, the first row of the file is 1: 3, 7-9")
+    p.add_argument("--file", default="", help="the file, when the finding names several"); p.add_argument("--note", default="")
+    p = sub.add_parser("reopen", help="open a closed finding again: it waits for you")
+    p.add_argument("incident_id"); p.add_argument("--note", default="", help="why")
     p = sub.add_parser("report", help="report an incident no check raised; only a person closes it")
     p.add_argument("--pipeline", required=True); p.add_argument("--source", required=True)
     p.add_argument("--period", required=True); p.add_argument("--text", required=True, help="what you saw")
@@ -106,7 +114,8 @@ def main(argv=None) -> int:
         ids = [i for i in a.incidents.split(",") if i]
         pq = json.loads(a.policy_quarantine) if a.policy_quarantine else None
         case, verdict = run_heal(s, ids, on_case=(lambda c: a.marker.write_text(c.proposal_id)) if a.marker else None,
-                                 agent=not a.no_agent, policy_quarantine=pq)
+                                 agent=not a.no_agent, policy_quarantine=pq,
+                                 leave_out=json.loads(a.leave_out) if a.leave_out else None)
         tmp = a.result.with_suffix(".tmp")
         tmp.write_text(json.dumps({"proposal_id": case.proposal_id if case.root.exists() else None,
                                    "verdict": verdict}))
@@ -164,20 +173,22 @@ def main(argv=None) -> int:
             except (KeyError, ValueError) as ex:
                 raise SystemExit(f"{ex}") from None
         print(f"{a.incident_id}: the hold is released; the next run of its pipeline loads. The incident stays open.")
-    elif a.cmd in ("this", "confirm", "release", "resolve", "column", "table"):
+    elif a.cmd in ("this", "confirm", "release", "resolve", "column", "table", "leave-out", "reopen"):
         action = {"this": "heal_this", "column": f"{getattr(a, 'decision', '')}_column",
-                  "table": f"{getattr(a, 'decision', '')}_table"}.get(a.cmd, a.cmd)
+                  "table": f"{getattr(a, 'decision', '')}_table", "leave-out": "leave_out"}.get(a.cmd, a.cmd)
         note = getattr(a, "note", "")
         via = _service(a)
         if via is not None:
             out = via.post("/internal/incidents/action", {"action": action, "incident_id": a.incident_id, "note": note,
-                                                              "tables": getattr(a, "table", None) or []})
+                                                              "tables": getattr(a, "table", None) or [], "file": getattr(a, "file", ""),
+                                                              "rows": getattr(a, "rows", "")})
         else:
             from ..service import incident_action
             if action in ("release", "ignore_column"):
                 from pipeline_agent.dashboard.jobs import refuse_if_generating
                 refuse_if_generating(s.proposals_dir.parent / "jobs")
-            out = incident_action(s, s.lifecycle(), action, a.incident_id, note, "cli", tables=getattr(a, "table", []))
+            out = incident_action(s, s.lifecycle(), action, a.incident_id, note, "cli", tables=getattr(a, "table", []),
+                                  file=getattr(a, "file", ""), rows=getattr(a, "rows", ""))
         print({"heal_this": f"{a.incident_id}: queued for healing ({len(out.get('heal_jobs') or [])} job(s)); "
                             f"status {out['status']}" + ("" if via is not None else "; it runs when the service is up"),
                "confirm": f"{a.incident_id}: confirmed bad; the rows stay set aside; resolved",
@@ -193,6 +204,9 @@ def main(argv=None) -> int:
                                                                else " at its next run") + "; recorded with your name",
                "meant_table": f"{a.incident_id}: recorded as made on purpose by you; the next full load of "
                               f"{out.get('pipeline_id')} replaces the change with what its sources give",
+               "leave_out": f"{a.incident_id}: leaving out {out.get('left_out')} of {out.get('file')} is being prepared and "
+                            "tried; it waits for your approval when it is proven",
+               "reopen": f"{a.incident_id}: open again; it waits for you",
                "resolve": f"{a.incident_id}: closed by you"}[action])
     elif a.cmd == "set-aside":
         from .. import setaside

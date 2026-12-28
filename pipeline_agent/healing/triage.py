@@ -320,6 +320,8 @@ def expected_rows(settings, case) -> tuple[dict, list]:
     specs = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
     out: dict = {}
     unselectable = []
+    if case.left_out:                                # a person named the rows: not the finding's rule, their list
+        return {case.left_out["file"]: {"rows": sorted(n - 1 for n in case.left_out["rows"])}}, []
     for inc in case.targets or [case.incident]:
         rule, spec = rule_of(inc), specs.get(inc["source_id"])
         if rule is None or spec is None or rule["rule"] not in (*RR.ROW_RULES, "unparseable"):

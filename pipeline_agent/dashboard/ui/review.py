@@ -263,7 +263,7 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     need = next((n for n in w.needs if (n.get("incident") or {}).get("incident_id") == iid), None)
     own = re.sub(r'^<div class="acts">|</div>$', "", need_actions(need, back)) if need else ""
     own = re.sub(r'<a class="btn" href="/evidence/[^"]*">See the evidence</a>', "", own)
-    acts = own + person_actions(w, inc, back, need)
+    acts = own + person_actions(w, inc, back, need, rows=True)
     if rel_at and rel_at not in acts:
         acts = f'<a class="btn" href="{e(rel_at)}" data-related>See what caused it</a>' + acts
     fs = w.finding_state(inc)                 # the one definition Home uses (brief X4, 4.1)

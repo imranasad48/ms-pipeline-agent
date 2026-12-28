@@ -901,11 +901,13 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                           "only a person closes it.")
                 action, iid = f("action"), f("incident_id")
                 if service is not None:
-                    out = service.incident_action(action, iid, note=f("note"), channel="dashboard", tables=form.get("table") or [])
+                    out = service.incident_action(action, iid, note=f("note"), channel="dashboard", tables=form.get("table") or [],
+                                                  file=f("file"), rows=",".join([*(form.get("row") or []), f("rows")]))
                 elif lifecycle is not None:
                     from ..service import incident_action
                     out = incident_action(settings, lifecycle, action, iid, note=f("note"), channel="dashboard",
-                                          tables=form.get("table") or [])
+                                          tables=form.get("table") or [], file=f("file"),
+                                          rows=",".join([*(form.get("row") or []), f("rows")]))
                 else:
                     return self._redirect("No life cycle in this process: use `pa heal`.", True)
                 said = {"heal_this": "The system is looking into it. You are asked before anything is changed.",
@@ -920,6 +922,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         "meant_table": f"Recorded as made on purpose. The next full load of {out.get('pipeline_id', '')} "
                                        "replaces the change with what its sources give.",
                         "resolve": "It is closed.",
+                        "leave_out": f"Leaving out {out.get('left_out', 'the rows')} is being prepared and tried; the change "
+                                     "will be shown to you for approval.",
+                        "reopen": "It is open again and waits for you.",
                         "close": "It is closed with your note; nothing was changed."}.get(action, f"{iid}: {out.get('status', 'done')}")
                 return self._redirect(said + " The decision is recorded.")
             except (SystemExit, KeyError, ValueError) as ex:

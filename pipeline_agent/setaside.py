@@ -29,6 +29,7 @@ RULE_MEANS = {
     "orphan": "rows that refer to a record that does not exist ({col})",
     "frozen_run": "rows of a series that repeats exactly the same value again and again",
     "unparseable": "records that cannot be read",
+    "named": "the rows of one file a person chose to leave out",
     "repeated": "rows that repeat an earlier row in every column (the first is kept)",
     "padded": "rows whose value of {col} has stray spaces or invisible characters around it",
 }
@@ -101,6 +102,10 @@ def means(rule: dict) -> str:
     col = rule.get("column") or ", ".join(rule.get("columns") or []) or "a column"
     text = RULE_MEANS.get(str(rule.get("rule") or ""), "rows a rule of the contract selects").replace("{col}", str(col))
     words = {"min": "below", "min_exclusive": "at or below", "max": "above", "max_exclusive": "at or above"}
+    if rule.get("rule") == "named":
+        n = len(rule.get("rows") or [])
+        return (f"the {_count(n, 'row')} of {Path(str(rule.get('file'))).name} a person chose to leave out "
+                f"(row {', '.join(str(x) for x in (rule.get('rows') or [])[:10])}{' and more' if n > 10 else ''})")
     bounds = [f"{w} {rule[k]:,}" for k, w in words.items() if isinstance(rule.get(k), (int, float))]
     return text + (f" ({' or '.join(bounds)})" if bounds else "")
 
