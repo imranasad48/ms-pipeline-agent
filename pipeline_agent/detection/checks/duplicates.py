@@ -4,7 +4,8 @@ Keys come from the contract's ``unique`` declarations.
 The day's data is every file the calendar expects for that date, so a row delivered twice
 across two hourly pages is caught as well as one repeated inside a single file. With no
 declared key the check falls back to fully identical rows. A key of several columns may have an empty
-part: the records that share its filled parts and have the same ones empty share the key.
+part: the records that share its filled parts and have the same ones empty share the key. Where a file does not
+have a column of the key at all, the rest of the key does not tell records apart: only equal rows are repeats.
 """
 from __future__ import annotations
 
@@ -51,6 +52,7 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
         differ, pairs = 0, []
         files: dict = defaultdict(int)
         for p in readable:
+            part_absent = key != ("*",) and any(c not in p.columns for c in key)
             for rec in p.records:
                 if key == ("*",):
                     ident = json.dumps(rec, sort_keys=True, default=str)
@@ -61,6 +63,8 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
                     ident = vals
                 if ident in seen:
                     first = seen[ident][1]
+                    if part_absent and not RR.same_record(first, rec):
+                        continue
                     if key != ("*",) and not RR.same_record(first, rec):
                         differ += 1                       # another record under the same key, not a copy
                         if len(pairs) < 3:

@@ -94,6 +94,16 @@ def test_a_key_with_an_empty_part_still_names_a_record(tmp_path):
     assert RR.key_of(("a", "b"), {"a": None, "b": None}) is None
 
 
+def test_a_file_without_a_column_of_the_key_has_no_repeats_but_equal_rows(tmp_path):
+    """The missing column is a finding of its own; what is left of the key does not tell two records apart."""
+    head = ["code", "size", "at"]
+    got = found(tmp_path, spec_of(), head, [["k", 5, "2027-03-02"], ["k", 6, "2027-03-02"]])
+    assert "schema.missing_column:part" in got and "duplicates.key:code+part" not in got
+    got = found(tmp_path, spec_of(), head, [["k", 5, "2027-03-02"], ["k", 5, "2027-03-02"], ["k", 6, "2027-03-02"]])
+    [per] = got["duplicates.key:code+part"].observed["per_file"].values()
+    assert per["extra_copies"] == 1
+
+
 # ------------------------------------------------------------------ A6
 def test_an_approved_layout_is_expected_from_its_delivery_on(tmp_path):
     turned = ["at", "size", "code", "part"]
