@@ -205,3 +205,77 @@ def test_on_a_warehouse_without_row_statements_new_rows_are_appended_by_a_load_j
     assert same_as_a_full_rebuild(r)
     r.rewrite_rides(D(1), lambda rows: rows.pop())
     assert r.run()["ok"] and work(r)["how"] == ON.RL.REBUILD and same_as_a_full_rebuild(r)
+
+
+def test_a_table_published_between_the_look_and_the_claim_is_not_built_again(loaded, tmp_path, monkeypatch):
+    """Two tables read one source. The second load looked just before the first one published the cleaned table and
+    claimed it just after: it built again, from nothing new, what was there."""
+    from pipeline_agent.dbt import cleaned as CL
+    from pipeline_agent.dbt import project as P
+    from pipeline_agent.detection.manifest import read_contract
+    r, looks, real = loaded, [], CL.state
+    P.assemble(tmp_path / "proj", {"trips": read_contract(r.contracts / "trips.yaml")}, {"trips": r.pipes / "trips"})
+
+    def state(store):
+        looks.append(1)
+        return {} if len(looks) == 1 else real(store)
+    monkeypatch.setattr(CL, "state", state)
+    build, kept, _why = CL.plan(r.layer("raw"), r.layer("cleaned"), ["rides"], tmp_path / "proj", "late~other", lambda *_: None)
+    assert (build, kept) == ({}, ["rides"]) and CL.claims(r.layer("cleaned")) == {}
+
+
+def test_a_delivery_without_a_row_reaches_the_warehouse_as_a_table_a_query_finds(tmp_path):
+    """A load job needs a row, and a table removed and made again through the API is not found by the next query."""
+    from types import SimpleNamespace as N
+
+    from pipeline_agent.dbt.areas import WarehouseArea
+    area, said = object.__new__(WarehouseArea), []
+    area.eng, area.rows_read = N(scratch=tmp_path), 0
+    area.run = lambda *s: said.extend(s)
+
+    def period_file(_table, _periods, path):
+        path.write_text("")
+        return {"columns": ["a"], "rows": 0}
+    src = N(name="x", period_file=period_file, info=lambda _t: {"columns": [["a", "INT64"], ["b c", "STRING"]]}, kind_of_type=lambda t: t)
+    to = N(project="p", dataset="d", prefix="build__", api=N(load=lambda *a, **k: pytest.fail("a load job of no rows")))
+    assert area._send(src, "f", ["2031-01-01"], to, "raw__f") == 0
+    assert said == ["create or replace table `p.d.build__raw__f` (`a` INT64, `b c` STRING)"]
+
+
+def test_a_table_named_like_the_source_it_is_made_from(tmp_path):
+    """A source and a table may have one name: what the build calls the one is never the other."""
+    r = Rig(tmp_path, days=5)
+    r.edit(lambda raw: raw["destination"].update(table="rides"))
+    for f in (r.pipes / "trips").rglob("*.sql"):
+        f.write_text(f.read_text().replace("ref('trips')", "ref('rides')").replace('ref("trips")', 'ref("rides")'))
+        if f.stem == "trips":
+            f.rename(f.with_name("rides.sql"))
+    res = r.run()
+    assert res["ok"], res["errors"]
+    r.arrive(D(5))
+    res = r.run()
+    assert res["ok"], res["errors"]
+    w = work(r)
+    assert w["how"] in (ON.RL.APPEND, ON.RL.KEYS) and w["same"] == 1
+    assert r.run(r.ref)["ok"]
+    assert r.table("ready", "rides", ("ingested_at",))[1] == sorted(
+        (tuple(v for c, v in zip(cols, row) if c != "ingested_at") for cols, rows in [open_storage(r.ref.warehouse).fetch("trips")]
+         for row in rows), key=repr)
+
+
+def test_every_name_of_a_build_in_a_warehouse_is_of_one_thing(tmp_path):
+    from types import SimpleNamespace as N
+
+    from pipeline_agent.contracts import kinds as K
+    from pipeline_agent.dbt.areas import WarehouseArea
+    area = object.__new__(WarehouseArea)
+    area.table, area.sources = "same", {"same": {}, "other": {}}
+    area.eng = N(builds={K.READY: N(project="p", dataset="r", prefix="b__"), K.CLEANED: N(project="p", dataset="c", prefix="b__")})
+    names = [area.name(k, s) for k in ("raw", "cleaned", "base", "part", "moved", "seen") for s in area.sources]
+    names += [area.name(k, "same") for k in ("ready", "will")]
+    assert len(set(names)) == len(names)
+    for tests, kind in ((False, "seen"), (True, "part")):                # where dbt is sent is where it was put
+        at = area.places(tests)["cleaned_same"]
+        assert area.name(kind, "same") == f"`p.{at['schema']}.{at['prefix']}same`"
+    at = area.places(True)["same"]
+    assert area.name("will", "same") == f"`p.{at['schema']}.{at['prefix']}same`"

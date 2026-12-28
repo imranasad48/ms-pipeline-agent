@@ -5,8 +5,8 @@ An area is a set of names a build may read and write, all of them beside nothing
     raw       the raw rows of the deliveries this run cleans
     cleaned   what the cleaned models make of them (dbt builds these)
     base      a cleaned table as it is kept, where the engine does not hold it already
-    part      every cleaned table WHOLE, as it will be after this load (a view: kept rows and new rows);
-              and the ready table whole, as it will be
+    part      every cleaned table WHOLE, as it will be after this load (a view: kept rows and new rows)
+    will      the ready table whole, as it will be (a source and the table made from it may have one name)
     moved     the cleaned rows the ready table was not made from yet
     seen      what the ready model reads: all of a cleaned table, only its new rows, or the rows of the
               keys the new rows touch (a view)
@@ -149,7 +149,7 @@ class Area:
             touched = self.key_text([self.ident(k["column"]) for k in keys])
             new = (f"select {self.listed(cols)} from {old} where {touched} not in "
                    f"(select j from {self.name('part', 'pa_touched')}) union all {new}")
-        self.run(self.view_of("part", self.table, new))
+        self.run(self.view_of("will", self.table, new))
 
     def old_part(self, how: str, keys: list | None, old: str) -> str:
         """The rows of the live table this load may change."""
@@ -163,7 +163,7 @@ class Area:
         kind = "part" if tests else "seen"
         out = {P.cleaned_name(s): self.place(kind) for s in self.sources}
         if tests:
-            out[self.table] = self.place("part", ready=True)
+            out[self.table] = self.place("will", ready=True)
         return out
 
     def place(self, kind: str, ready: bool = False) -> dict:
@@ -204,7 +204,7 @@ class DuckArea(Area):
 
     def run(self, *statements):
         if statements:
-            self.do([{"sql": f"create schema if not exists {k}"} for k in ("part", "moved", "seen", "base", "ready", "cleaned")]
+            self.do([{"sql": f"create schema if not exists {k}"} for k in ("part", "will", "moved", "seen", "base", "ready", "cleaned")]
                     + [{"sql": s} for s in statements])
 
     def ask(self, sql, limit=1000):
@@ -328,7 +328,7 @@ class DuckArea(Area):
             meta["cleaned"][sid] = {"shape": w["shape"], "parts": w["parts"]}
         when = f", {self.quote(stamp)} as {self.ident(self.ltc)}" if self.ltc else ""
         if how == "whole":
-            steps.append({"sql": f"create or replace table {t} as select *{when} from {self.name('part', self.table)}"})
+            steps.append({"sql": f"create or replace table {t} as select *{when} from {self.name('will', self.table)}"})
         else:
             if gone:
                 cols = [[c] for c, _ in self.old_types()]
@@ -381,7 +381,7 @@ class WarehouseArea(Area):
         return "'" + str(text).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
     def _table(self, kind, table) -> tuple:
-        ready = table == self.table or table.startswith("pa_")
+        ready = kind in ("ready", "will") or table.startswith("pa_")
         st = self._at(ready)
         plain = kind in ("cleaned", "ready")                   # what dbt builds has no word before it
         return st, ("" if plain else f"{kind}__") + table
@@ -406,7 +406,7 @@ class WarehouseArea(Area):
         elif statements:                                       # views of different kinds build on each other: in turn
             order: dict = {}
             for s in statements:
-                order.setdefault(next((i for i, k in enumerate(("part__", "moved__", "seen__")) if f"{k}" in s.split(" as ", 1)[0]), 9),
+                order.setdefault(next((i for i, k in enumerate(("part__", "moved__", "seen__", "will__")) if f"{k}" in s.split(" as ", 1)[0]), 9),
                                  []).append(s)
             with ThreadPoolExecutor(4) as pool:
                 for _, group in sorted(order.items()):
@@ -482,6 +482,13 @@ class WarehouseArea(Area):
             raise E.DbtFailed(f"the table {table} is not in {src.name}")
         cols = [list(c) for c in src.info(table)["columns"]]
         ks = {c: src.kind_of_type(t) for c, t in cols}
+        if not got["rows"]:
+            # a table without a row is made by a statement: one made anew through the API, under a name that was
+            # just removed, is not there yet for the next query
+            self.run(f"create or replace table `{to.project}.{to.dataset}.{to.prefix}{name}` "
+                     f"({', '.join(f'{self.ident(c)} {t}' for c, t in cols)})")
+            path.unlink(missing_ok=True)
+            return 0
 
         def rows():
             with open(path) as fh:

@@ -265,3 +265,32 @@ def test_a_rebuild_started_at_once_is_not_started_again(system):
                            trigger=lambda pid: "rebuild__not_yet_recorded")
     assert rid == "rebuild__not_yet_recorded"
     assert SV.pending_requests(s.ws) == {} and s.svc.start_waiting_requests() == []
+
+
+def test_a_load_does_not_wait_for_the_daily_full_comparison(system, monkeypatch):
+    """Brief X9: the comparison of every row, due once a day, read for minutes while each load that asked for its
+    own look stood behind it. The load's look is answered meanwhile, and the comparison still counts."""
+    import threading
+    s = system
+    real, reading, go_on = WC.full, threading.Event(), threading.Event()
+
+    def slow(*a, **k):
+        reading.set()
+        assert go_on.wait(60)
+        return real(*a, **k)
+    monkeypatch.setattr(WC, "full", slow)
+    f = WC.state_file(s.ws)                                                    # a day has passed since the last one
+    f.write_text(f.read_text().replace('"last_full"', '"last_full_before"')) if f.is_file() else None
+    done = {}
+    daily = threading.Thread(target=lambda: done.update(doc=s.svc.warehouse_tick()), daemon=True)
+    daily.start()
+    try:
+        assert reading.wait(60)
+        load = threading.Thread(target=lambda: done.update(look=s.svc.warehouse_tick(only=["trips"], interval=False)), daemon=True)
+        load.start()
+        load.join(20)
+        assert "look" in done and "doc" not in done                           # answered while the rows are being read
+    finally:
+        go_on.set()
+        daily.join(60)
+    assert done["doc"]["tables"]["trips"]["tier"] == "full" and open_wh(s) == []

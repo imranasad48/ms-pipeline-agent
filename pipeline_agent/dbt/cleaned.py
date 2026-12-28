@@ -183,7 +183,11 @@ def plan(raw_store, cleaned_store, sources: list, project: Path, run_id: str, lo
                 kept.append(sid)
                 continue
             holder = claim(cleaned_store, sid, key, run_id)
-            if holder == run_id:
+            if holder == run_id and state(cleaned_store).get(sid) == key and cleaned_store.info(sid) is not None:
+                # published by another load between the look above and the claim, which was free again by then
+                cleaned_store.execute([["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?", [sid, run_id]]], ddl=DDL)
+                kept.append(sid)
+            elif holder == run_id:
                 build[sid] = key
                 why[sid] = ("not built yet" if sid not in done else "absent from the warehouse"
                             if cleaned_store.info(sid) is None else "its raw table or its declaration changed")

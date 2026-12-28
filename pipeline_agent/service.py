@@ -317,15 +317,41 @@ class Service:
             return None
 
     def warehouse_tick(self, full_now=(), only=None, interval: bool = True) -> dict:
-        """One pass of the warehouse checks (runtime/storage/watch.py): what they find becomes
-        incidents; a table the policy rebuilds automatically is loaded again from its sources."""
+        """One pass of the warehouse checks (runtime/storage/watch.py). The timer's pass looks at every
+        table first; the tables whose full comparison is due are then read back one after the other
+        while loads go on (a load asks for a look of its own before it starts, and does not wait for
+        minutes of reading)."""
+        from .runtime.storage import watch as W
+        if not interval or full_now:
+            return self._warehouse_pass(full_now, only, interval)
+        doc = self._warehouse_pass((), only, False)
+        for name in W.due(self.ws):
+            if (only is not None and name not in only) or self._stop.is_set():
+                continue
+            made = W.read_back(self.ws, name)
+            if made is None:
+                continue
+            got = self._warehouse_pass((), [name], False, {name: made})
+            doc["tables"].update({name: got["tables"][name]} if name in got["tables"] else {})
+            doc["calls"] += got["calls"]
+            for pid, p in got["pipelines"].items():
+                to = doc["pipelines"].setdefault(pid, {"findings": [], "sources": [], "unchecked": {}})
+                to["findings"] += [f for f in p["findings"] if f not in to["findings"]]
+                to["sources"] += [x for x in p["sources"] if x not in to["sources"]]
+        self.start_waiting_requests()
+        return doc
+
+    def _warehouse_pass(self, full_now=(), only=None, interval: bool = True, ready: dict | None = None) -> dict:
+        """One look: what it finds becomes incidents; a table the policy rebuilds automatically is loaded
+        again from its sources."""
         from .runtime.storage import watch as W
         with self._warehouse_lock:
             af = self.airflow_status.get()
             seen = (af["dags"], time.time() - af["age_s"]) if af.get("dags") is not None else None
             confirm = {i["source_id"].split(".", 1)[1] for i in self.store.incidents(
                 "check_family=? AND status<>? AND check_id IN (?,?)", (W.FAMILY, "resolved", W.CONTENT, W.COPY))}
-            doc = W.look(self.ws, full_now=full_now, only=only, interval=interval, airflow=seen, confirm=confirm)
+            doc = W.look(self.ws, full_now=full_now, only=only, interval=interval, airflow=seen, confirm=confirm,
+                         ready=ready)
             for pid, p in sorted(doc["pipelines"].items()):
                 out = self.life.apply_warehouse(pid, p["findings"], p["sources"], p.get("unchecked"))
                 for inc in out.rebuild:

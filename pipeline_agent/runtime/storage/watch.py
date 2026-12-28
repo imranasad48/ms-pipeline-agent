@@ -530,11 +530,35 @@ def _write_state(ws, doc: dict) -> None:
         pass
 
 
+def due(ws, now: float | None = None) -> list:
+    """The tables whose full comparison the interval asks for now."""
+    now = time.time() if now is None else now
+    last, hours = read_state(ws).get("last_full") or {}, settings(ws)["full_every_hours"]
+    return [name for name, *_ in watched(ws) if now - float(last.get(name) or 0) >= hours * 3600]
+
+
+def read_back(ws, name: str) -> dict | None:
+    """Every row of one table compared with what its loads recorded, for a later ``look`` to use
+    (``ready``): reading a large table takes minutes, and nothing waits for it meanwhile. None when there is
+    nothing to compare yet."""
+    for n, real, _pid, st in watched(ws):
+        if n == name and st.exists():
+            exp = expectations(st).get(real)
+            if exp is None:
+                return None
+            lk = cheap(st, real, exp)
+            if not lk["present"]:
+                return None
+            return {"expect": exp, "identity": lk["identity"], "deep": full(st, real, exp, st.periods(real), lk["identity"])}
+    return None
+
+
 def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = True, airflow=None,
-         confirm=()) -> dict:
+         confirm=(), ready: dict | None = None) -> dict:
     """One pass of the checks over the live tables (``only``: these tables). ``full_now``: tables
     read back in full whatever the interval says; ``interval=False``: in full only what the cheap
-    tier finds suspicious (the look a load asks for before it starts). Returns {"at", "tables": {table: what was seen},
+    tier finds suspicious (the look a load asks for before it starts). ``ready``: {table: read_back()} already
+    made; one that a load has overtaken since is not used, and the table is read back at a later pass. Returns {"at", "tables": {table: what was seen},
     "pipelines": {pipeline id: {"findings", "sources"}}, "calls", "seconds"} and keeps it, for the
     Storage page, in <workspace>/state/warehouse_checks.json."""
     import datetime as dt
@@ -605,8 +629,16 @@ def look(ws, now: float | None = None, full_now=(), only=None, interval: bool = 
         if first is not None:
             deep = first
             last_full[table] = now
-        elif lk["present"] and (lk["suspicious"] or due):
-            deep = full(st, real, exp, st.periods(real), lk.get("identity"))
+        elif lk["present"] and (lk["suspicious"] or due or name in (ready or {})):
+            made = (ready or {}).get(name)
+            if made and made["expect"] == exp and made["identity"] == lk["identity"]:
+                deep = made["deep"]
+            elif made and not lk["suspicious"] and not due:
+                tables[table] = {"pipeline_id": pid, "at": at, "state": "a load landed while it was looked at: looked at "
+                                                                       "next time"}
+                continue
+            else:
+                deep = full(st, real, exp, st.periods(real), lk.get("identity"))
             out["calls"] += deep["calls"]
             last_full[table] = now
             if hasattr(st, "used"):

@@ -155,7 +155,7 @@ class Additions:
                 self._dbt(loc, run_id, project, eng, "--exclude", "path:models/cleaned")
                 area.as_it_will_be(how, keys, old)
         added, gone = self._different(area, how, keys, old, columns)
-        n = area.ask(f"select count(*) as n from {area.name('part', table)}")[0][0]
+        n = area.ask(f"select count(*) as n from {area.name('will', table)}")[0][0]
         self._note_extra(loc, run_id, eng, area)
         self._keep_lineage(loc, run_id, project)
         if not work["rule_sql"]:
@@ -242,14 +242,14 @@ class Additions:
         with TL.span("reconcile: counts and sums"):
             area.look(RL.REBUILD)
             tol = float(self._loading(loc)["reconcile_tolerance"])
-            return area.ask(ON.reconcile_sql(sql, area.name("part", area.table), columns, area, tol))
+            return area.ask(ON.reconcile_sql(sql, area.name("will", area.table), columns, area, tol))
 
     def _different(self, area, how, keys, old, columns) -> tuple:
         """The rows that come and the rows that go, as tables of the build; how many of each."""
         new = area.name("ready", area.table)
         count = lambda t: int(area.ask(f"select count(*) as n from {area.name('part', t)}")[0][0])   # noqa: E731
         if old is None:
-            return int(area.ask(f"select count(*) as n from {area.name('part', area.table)}")[0][0]), 0
+            return int(area.ask(f"select count(*) as n from {area.name('will', area.table)}")[0][0]), 0
         if how == RL.APPEND:
             area.run(area.table_of("part", "pa_added", f"select * from {new}"))
             return count("pa_added"), 0
@@ -320,7 +320,7 @@ class Additions:
         added, gone = d / "added.jsonl", d / "gone.jsonl"
         with TL.span("publish: table loaded", table=f"{K.READY}.{table}", rows=done["added"]):
             if done["whole"]:
-                area.file("part", table, added)
+                area.file("will", table, added)
             else:
                 area.file("part", "pa_added", added)
                 if done["gone"]:
@@ -361,7 +361,7 @@ class Additions:
         new = ", ".join(as_kept(c, k) for c, k in done["columns"])
         new += f", timestamp({area.quote(stamp)}) as {area.ident(ltc)}" if ltc else ""
         if done["whole"]:
-            return f"select {new} from {area.name('part', area.table)}"
+            return f"select {new} from {area.name('will', area.table)}"
         cols = [[c] for c, _ in done["columns"]] + ([[ltc]] if ltc else [])
         return (f"select {area.listed(cols)} from {area.old()} o where {area.row_text('o', cols)} not in "
                 f"(select {area.row_text('g', cols)} from {area.name('part', 'pa_gone')} g) "
