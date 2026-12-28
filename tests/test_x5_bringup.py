@@ -61,6 +61,8 @@ class World:
             return out(o="\n".join(json.dumps(c) for c in self.box.values() if c))
         if args[0] == "logs":
             return out(o="FATAL: the disk is full\n")
+        if args[0] == "exec":                              # its database is asked whether it was set up
+            return out(o=("tables" if "to_regclass" in args[-1] else "ready") if self.box["postgres"] else "")
         assert args[0] in ("up", "run"), args
         if args[0] == "run":
             return out()

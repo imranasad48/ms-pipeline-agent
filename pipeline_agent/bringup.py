@@ -168,16 +168,21 @@ def watching(ws, port=None, say=print, wait_s: float = 150) -> bool:
 def containers(ws, say=print) -> tuple:
     """(everything works, everything worked already). One line per container and one for Airflow."""
     from .airflow import compose
+    compose.write(ws)
+    before = compose.looks(ws)                                # what was found, before anything is touched
     why = compose.prepare(ws, log=say)
     if why:
         say(_line("the scheduler", "not set up", "", False, why))
         return False, False
-    parts = compose.repair(ws, log=say)
+    parts = compose.repair(ws, log=say, before=before)
     for p in parts:
         say(_line(compose.PART_NAMES[p["part"]], p["found"], p["did"], p["ok"], p["why"]))
     ok = compose.healthy(ws)
     say(_line("Airflow", "answering, its database and scheduler healthy" if ok else "not answering as it should", "", ok,
               "see the lines above") + (f"  http://localhost:{int(ws.airflow.get('webserver_port', 8080))}" if ok else ""))
+    for pid, bad in (compose.enable_again(ws, say) if ok else {}).items():
+        say(_line(f"pipeline {pid}", "switched off in the new scheduler", "switched it on again, as it was", not bad, bad))
+        ok = ok and not bad
     return ok and all(p["ok"] for p in parts), not any(p["did"] or p["found"] != "running" for p in parts)
 
 

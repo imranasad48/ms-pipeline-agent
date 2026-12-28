@@ -259,6 +259,71 @@ def initialised_marker(ws) -> Path:
     return ws.airflow_dir / ".initialised"
 
 
+def database_state(ws) -> str:
+    """"ready", "empty" (no tables of Airflow's, or no user: its one-time setup never ran to the end on it) or
+    "unknown" (it cannot be asked). Asked of the database itself: a workspace that was moved or restored brings its
+    folder and the mark in it, not the database, which is a Docker volume of this computer."""
+    ask = ("SELECT CASE WHEN to_regclass('public.alembic_version') IS NULL OR to_regclass('public.ab_user') IS NULL "
+           "THEN 'empty' ELSE 'tables' END", "SELECT CASE WHEN count(*) = 0 THEN 'empty' ELSE 'ready' END FROM ab_user")
+    said = ""
+    try:
+        if run(ws, "up", "-d", "--wait", "--wait-timeout", "120", "postgres", timeout=900).returncode != 0:
+            return "unknown"
+        for q in ask:
+            p = run(ws, "exec", "-T", "postgres", "psql", "-U", "airflow", "-d", "airflow", "-tAc", q, timeout=60)
+            said = (p.stdout or "").strip() if p.returncode == 0 else ""
+            if said != "tables":
+                break
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    return said if said in ("empty", "ready") else "unknown"
+
+
+def to_enable(ws) -> Path:
+    """The pipelines to switch on again after the scheduler's database was set up anew: kept as a file until it is
+    done, so that a start that was interrupted goes on with it."""
+    return ws.airflow_dir / ".enable-again.json"
+
+
+def were_enabled(ws) -> list:
+    """The pipelines that were switched on when the service last saw the scheduler (its own record in the workspace)."""
+    try:
+        dags = json.loads(ws.airflow_snapshot.read_text()).get("dags") or {}
+    except (OSError, ValueError, AttributeError):
+        return []
+    return sorted(d for d, i in dags.items() if isinstance(i, dict) and i.get("paused") is False
+                  and (ws.pipelines / d).is_dir())
+
+
+def enable_again(ws, log=print, wait_s: float = 300) -> dict:
+    """{pipeline: "" or why not}: every pipeline that was on is switched on again in a scheduler set up anew."""
+    try:
+        want = json.loads(to_enable(ws).read_text())
+    except (OSError, ValueError):
+        return {}
+    from ..dashboard import airflow as afl
+    af, end, out = afl.AirflowCLI.for_workspace(ws), time.monotonic() + wait_s, {p: "the scheduler does not list it yet" for p in want}
+    while any(out.values()):
+        for pid in [p for p, why in out.items() if why]:
+            try:
+                info = af.dag_info(pid)
+                if info is not None:
+                    if info.get("paused"):
+                        af.unpause(pid)
+                    out[pid] = ""
+            except afl.AirflowError as ex:
+                out[pid] = str(ex)[:200]
+        if not any(out.values()) or time.monotonic() > end:
+            break
+        time.sleep(3)
+    left = sorted(p for p, why in out.items() if why)
+    if left:
+        to_enable(ws).write_text(json.dumps(left))         # the next `pa up` goes on with these
+    else:
+        to_enable(ws).unlink(missing_ok=True)
+    return out
+
+
 # ------------------------------------------------------------------ what is down, and bringing it back
 PART_NAMES = {"postgres": "the scheduler's database (Postgres)", "airflow-webserver": "the scheduler's web server",
               "airflow-scheduler": "the scheduler (Airflow)", "grafana": "the dashboards' server (Grafana)"}
@@ -295,11 +360,12 @@ def _tail(p) -> str:
     return lines[-1].strip()[:300] if lines else f"docker compose exited {p.returncode}"
 
 
-def repair(ws, log=print, wait_s: float = 300) -> list:
+def repair(ws, log=print, wait_s: float = 300, before: dict | None = None) -> list:
     """Look at every container of the stack, start or repair what is down, and wait until each works:
     [{"part", "found", "did", "ok", "why"}]. A container that starts over and over, or is unhealthy, is
-    made anew (its data is in its volume). The database comes first: the others need it."""
-    before = looks(ws)
+    made anew (its data is in its volume). The database comes first: the others need it. ``before``: what was
+    found before anything was touched (``prepare`` starts the database to ask it something)."""
+    before = before or looks(ws)
     failed = {}                                            # service -> what docker said
 
     def go(names: list, anew: bool = False, wait: bool = False) -> bool:
@@ -374,8 +440,17 @@ def prepare(ws, log=print) -> str:
     log(f"airflow: compose file {f} (project {project_name(ws)})")
     if not ensure_image(ws, log):
         return "the scheduler's image could not be built"
-    if not initialised_marker(ws).exists():
-        log("airflow: first start: migrating the metadata database and creating the admin user ...")
+    known = initialised_marker(ws).exists()
+    found = database_state(ws)
+    if found == "empty" or not known:
+        if known:
+            log("airflow: the scheduler's database is empty (this workspace was moved, restored, or its Docker volumes "
+                "were removed): it is set up again; the runs the scheduler listed before are not in it")
+        else:
+            log("airflow: first start: migrating the metadata database and creating the admin user ...")
+        again = were_enabled(ws)
+        if again and found == "empty" and not to_enable(ws).exists():
+            to_enable(ws).write_text(json.dumps(again))
         p = run(ws, "run", "--rm", "airflow-init", timeout=900)
         if p.returncode != 0:
             log("airflow: init failed:\n" + "\n".join((p.stderr or p.stdout).splitlines()[-15:]))
@@ -389,9 +464,11 @@ def up(ws, log=print) -> bool:
     if not ensure_docker(log):
         write(ws)
         return False
+    write(ws)
+    before = looks(ws)
     if prepare(ws, log):
         return False
-    parts = repair(ws, log)
+    parts = repair(ws, log, before=before)
     for p in parts:
         if not p["ok"]:
             log(f"airflow: {PART_NAMES[p['part']]} is not working: {p['why']}")
@@ -400,6 +477,8 @@ def up(ws, log=print) -> bool:
         return False
     log(f"airflow: healthy  http://localhost:{int(ws.airflow.get('webserver_port', 8080))}"
         f"  (login {ws.airflow.get('admin_user', 'admin')}/{ws.airflow.get('admin_password', 'admin')})")
+    for pid, why in enable_again(ws, log).items():
+        log(f"airflow: {pid} " + (f"could not be switched on again: {why}" if why else "is switched on again, as it was"))
     if ws.grafana.get("enabled", True):
         g = GF.state(ws)
         log(f"grafana: {'up' if g['up'] else 'NOT answering yet'}  {g['url']}  (no sign-in: anyone on this computer "
