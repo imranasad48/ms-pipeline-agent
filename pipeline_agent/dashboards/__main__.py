@@ -49,6 +49,10 @@ A value compared with a time column is a day, "YYYY-MM-DD", or "today", "today-7
 "today" is this workspace's own day (`tables` gives it; it is not the date you know) and is worked out
 each time the chart is read. For expired, overdue, due soon, the last 30 days and the like ALWAYS use
 it: a chart with today's date written as a fixed date is refused.
+"latest" and "latest-7" are the newest day the column has, and days before it. For how things stand now, the last
+day, the newest figures, use "latest": today's data may not have come yet, and "today" would show nothing.
+A number that already holds all that came before it (a total so far, a level) is never added over days: take it on
+one day ("latest"), or draw it by day.
 
 GOOD DASHBOARDS
 - Start with one to three single numbers that answer the question at a glance, then a line over time,

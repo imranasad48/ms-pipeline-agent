@@ -20,7 +20,8 @@ is taken from the catalog of the live ready tables and quoted, never from the de
 ``catalog``: {"tables": {table: {"name", "rows", "columns": {column: {"name", "kind"}}}},
 "links": [{"from", "column", "to", "to_column"}], "today": "YYYY-MM-DD", "timezone": <IANA name>}. ``today``: the workspace's
 day (clock.py), which "today", "today-7" or "today+30" in a filter on a time column stands for: it is
-worked out each time a chart is read, never when it was drawn up. ``kind``: number, time, text (what a column can
+worked out each time a chart is read, never when it was drawn up. "latest" and "latest-7" stand for the newest day
+the column itself has (none after ``today``): what is there, whatever the clock says. ``kind``: number, time, text (what a column can
 be used for), worked out by dashboards/catalog.py.
 """
 from __future__ import annotations
@@ -52,12 +53,23 @@ def day_value(value, today: str | None) -> str | None:
     return (d + dt.timedelta(days=-n if m.group(1) == "-" else n)).isoformat()
 
 
+LATEST = re.compile(r"^\s*latest\s*(?:-\s*(\d{1,4})\s*(?:days?|d)?)?\s*$", re.I)
+
+
+def latest_back(value) -> int | None:
+    """"latest" -> 0, "latest-7" -> 7: that many days before the newest day the data has (brief X9, E1); None when
+    it says no such thing."""
+    m = LATEST.match(str(value if value is not None else ""))
+    return int(m.group(1) or 0) if m else None
+
+
 def uses_today(chart: dict) -> bool:
     """Does what this chart shows depend on the day it is read?"""
     if (chart.get("group") or {}).get("whole"):                 # whether its last period is over
         return True
     conds = list(chart.get("filters") or []) + [(chart.get("measure") or {}).get("where") or {}]
-    return any(isinstance(c, dict) and TODAY.match(str(c.get("value") if c.get("value") is not None else "")) for c in conds)
+    return any(isinstance(c, dict) and (TODAY.match(str(c.get("value") if c.get("value") is not None else ""))
+                                        or latest_back(c.get("value")) is not None) for c in conds)
 
 
 class ChartError(ValueError):
@@ -127,6 +139,12 @@ class Engine:
                     "month": f"CAST(DATE_TRUNC({d}, MONTH) AS STRING)"}[grain]
         return {"day": d, "week": f"date({d}, 'weekday 0', '-6 days')", "month": f"strftime('%Y-%m-01', {d})"}[grain]
 
+    def back(self, day: str, n: int) -> str:
+        """``n`` days before a day kept as text YYYY-MM-DD."""
+        if not n:
+            return day
+        return f"CAST(DATE_SUB(CAST({day} AS DATE), INTERVAL {int(n)} DAY) AS STRING)" if self.dialect == "bigquery" else f"date({day}, '-{int(n)} days')"
+
     def day_of(self, expr: str, kind: str) -> str:
         """The calendar day of a time column, as text YYYY-MM-DD (for a time range)."""
         return f"CAST({self._day(expr, kind)} AS STRING)" if self.dialect == "bigquery" else self._day(expr, kind)
@@ -186,6 +204,15 @@ def period_edges(chart: dict, catalog: dict, engine: Engine) -> Compiled:
     return Compiled(sql=sql, params=[], tables=[t], columns=["period", "first", "last"])
 
 
+def newest_day(ref: str, chart: dict, catalog: dict, engine: Engine) -> Compiled:
+    """The newest day in a time column, and the newest that is not after the workspace's day."""
+    engine = replace(engine, zone=str(catalog.get("timezone") or "UTC"))
+    _, t, c, info = _resolve(ref, chart, catalog)
+    day = engine.day_of(engine.col("l", c), info.get("type", ""))
+    return Compiled(sql=f"SELECT MAX({day}) AS a, MAX(CASE WHEN {day} <= {engine.param(0)} THEN {day} END) AS b FROM {engine.table(t)} AS l",
+                    params=[("p0", str(day_value("today", catalog.get("today"))))], tables=[t], columns=["newest", "latest"])
+
+
 def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple | None = None) -> Compiled:
     """The chart's statement and the statements its checks run. ``day_range``: (first, last) day,
     "YYYY-MM-DD", applied to the chart's time grouping (a chart grouped by time only)."""
@@ -200,7 +227,7 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
         params.append((f"p{len(params)}", v))
         return engine.param(len(params) - 1)
 
-    def condition(alias: str, c: str, info: dict, op: str, val) -> str:
+    def condition(alias: str, c: str, info: dict, op: str, val, table: str) -> str:
         """One comparison of a column with a value, for a filter or a share."""
         expr = engine.col(alias, c)
         if op in ("is empty", "is not empty"):
@@ -212,6 +239,11 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
                 raise ChartError(f"the filter on {c!r} compares a number with {val!r}") from None
             return f"{expr} {OPS[op]} {p(val)}"
         if info["kind"] == "time":
+            n = latest_back(val)
+            if n is not None:                      # the newest day the table has, and none that is still to come
+                mine = engine.day_of(engine.col("l", c), info.get("type", ""))
+                newest = f"(SELECT MAX({mine}) FROM {engine.table(table)} AS l WHERE {mine} <= {p(str(day_value('today', catalog.get('today'))))})"
+                return f"{engine.day_of(expr, info.get('type', ''))} {OPS[op]} {engine.back(newest, n)}"
             day = day_value(val, catalog.get("today"))
             if day is not None or engine.dialect == "bigquery" or DAY.match(str(val)):
                 return f"{engine.day_of(expr, info.get('type', ''))} {OPS[op]} {p(day or str(val))}"
@@ -231,11 +263,11 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
     # WHERE: the filters
     conds = []
     for f in chart.get("filters") or []:
-        alias, _, c, info = _resolve(f.get("column"), chart, catalog)
+        alias, ft, c, info = _resolve(f.get("column"), chart, catalog)
         op = str(f.get("op") or "")
         if op not in OPS:
             raise ChartError(f"{op!r} is not a comparison a filter can make")
-        conds.append(condition(alias, c, info, op, f.get("value")))
+        conds.append(condition(alias, c, info, op, f.get("value"), ft))
 
     # the measure
     m = chart.get("measure") or {}
@@ -247,7 +279,7 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
         mcol = None
     elif kind == "share":
         w = m.get("where") or {}
-        alias, _, c, info = _resolve(w.get("column"), chart, catalog)
+        alias, wt, c, info = _resolve(w.get("column"), chart, catalog)
         op = str(w.get("op") or "")
         if op not in OPS:
             raise ChartError(f"{op!r} is not a comparison a share can count")
@@ -256,7 +288,7 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
                 float(w.get("value"))
             except (TypeError, ValueError):
                 raise ChartError(f"the share compares the number column {c!r} with {w.get('value')!r}") from None
-        cond = condition(alias, c, info, op, w.get("value"))
+        cond = condition(alias, c, info, op, w.get("value"), wt)
         value = f"100.0 * SUM(CASE WHEN {cond} THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)"
         n, mcol = "COUNT(*)", None
     else:

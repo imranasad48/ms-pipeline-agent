@@ -6,11 +6,14 @@ CHECKS, in order (the first that fails stops the rest):
   scan         on BigQuery, a dry run first: a chart that would scan more than MAX_SCAN_BYTES is refused
   runs         its one statement runs read-only and returns at least one row and no more than ROW_LIMIT
   filled       the measured column is not entirely empty
+               (a new draft also: a condition "= today-1" on a column that never goes past today is refused, for it
+               shows nothing until that day's data is there; "latest" is what it means. Brief X9, E1)
   reconciles   the numbers agree: the groups of a grouped chart add up to the total worked out separately
                (a minimum or maximum: the smallest or largest group is the total; an average or share:
                the groups weighted by their rows give the total; distinct values: no group has more than
                the total, and the groups together have at least as many); a count never exceeds the
-               table's row count; a share is between 0 and 100
+               table's row count; a share is between 0 and 100; and, for a new draft, a running total is not added
+               over days, nor its changes when they do not lead to it (running.py)
 
 ``run(chart, catalog, live)`` -> {"passed", "checks": [{"id", "said", "passed", "detail"}], "columns",
 "rows", "sql", "params", "tables", "bytes_scanned", "reason"}.
@@ -22,10 +25,11 @@ import math
 import time
 
 from ..runtime.storage import ScanTooLarge
-from ..runtime.storage.charts import ROW_LIMIT, ChartError, compile_chart, period_edges
+from ..runtime.storage.charts import OPS, ROW_LIMIT, TODAY, ChartError, compile_chart, latest_back, newest_day, period_edges
 from ..dashboard.ui.words import count as _count
 from . import definition as D
 from . import periods as PD
+from . import running as RT
 from .fmt import number as _n
 
 MAX_SCAN_BYTES = 100 * 1000 * 1000                 # 100 MB a chart may scan on BigQuery
@@ -117,6 +121,29 @@ def whole_only(chart: dict, catalog: dict, live, select, day_range: tuple | None
     return (tuple(x.isoformat() for x in rng) if rng else None), PD.said(res, grain)
 
 
+def days_named(chart: dict, catalog: dict, live, select, drafting: bool) -> tuple:
+    """(what is wrong, the line that says which day "latest" is, "" for none) of the conditions on a time column."""
+    cols = D._cols_of(chart, catalog)
+    errs, said = [], []
+    for c in [*(chart.get("filters") or []), (chart.get("measure") or {}).get("where") or {}]:
+        ref, val = str(c.get("column") or ""), str(c.get("value") if c.get("value") is not None else "")
+        if (cols.get(ref) or {}).get("kind") != "time" or c.get("op") not in OPS or str(c.get("op")).startswith("is "):
+            continue
+        clock = drafting and c.get("op") == "=" and TODAY.match(val)
+        if latest_back(val) is None and not clock:
+            continue
+        q = newest_day(ref, chart, catalog, live.chart_engine())
+        newest, latest = select(q.sql, q.params, q.tables)["rows"][0]
+        if clock and newest is not None and str(newest) <= str(catalog.get("today") or dt.date.today())[:10]:
+            back = TODAY.match(val)
+            errs.append(f"the condition on {ref!r} asks for {val!r} by the clock, and shows nothing until that day's data is there: "
+                        "write \"latest\", the newest day the data has" + (f" (or \"latest-{back.group(2)}\")" if back.group(1) == "-" else ""))
+        elif latest_back(val) is not None and latest:
+            day = dt.date.fromisoformat(str(latest)[:10])
+            said.append(f"The latest day in the data is {day.day} {day:%B %Y}.")
+    return errs, " ".join(dict.fromkeys(said))
+
+
 def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_bytes: int = MAX_SCAN_BYTES,
         label: str = "dashboards", drafting: bool = False) -> dict:
     """Every check, in order; the chart's rows when they all pass. ``drafting``: a chart being drawn
@@ -144,6 +171,12 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
             day_range, out["left_out"] = whole_only(chart, catalog, live, select, day_range)
         except Exception as ex:                                  # noqa: BLE001  (the chart's own checks say what is wrong)
             print(f"[charts] the ends of {chart.get('title')!r} could not be judged: {type(ex).__name__}: {str(ex)[:160]}")
+    if not errs:
+        try:
+            errs, said = days_named(chart, catalog, live, select, drafting)
+            out["left_out"] = " ".join(x for x in (out["left_out"], said) if x)
+        except Exception as ex:                                  # noqa: BLE001  (as above)
+            print(f"[charts] the days of {chart.get('title')!r} could not be judged: {type(ex).__name__}: {str(ex)[:160]}")
     if not errs:
         try:
             q = compile_chart(chart, catalog, live.chart_engine(), day_range)
@@ -187,6 +220,12 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
     ok, detail = reconcile(chart, total, base, groups)
+    if ok and drafting:
+        try:
+            ok, more = RT.judge(chart, catalog, live.chart_engine(), select, _num(total[0]))
+        except Exception as ex:                                      # noqa: BLE001  (never passed over in silence)
+            ok, more = False, f"it could not be checked whether this may be added up: {type(ex).__name__}: {str(ex)[:160]}"
+        detail = more if not ok else "; ".join(x for x in (detail, more) if x)
     done("reconciles", ok, detail)
     out["passed"] = all(c["passed"] for c in out["checks"]) and len(out["checks"]) == len(CHECKS)
     out["seconds"] = round(time.monotonic() - started, 2)

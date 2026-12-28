@@ -255,6 +255,7 @@ class FakeApi:
         q = re.sub(r"\bDATE\(([^(),]*), '([^']*)'\)", r"pa_day(\1, '\2')", q)
         arg = r"((?:[^(),]|\([^()]*\))+)"
         q = re.sub(r"DATE_TRUNC\(" + arg + r", WEEK\(MONDAY\)\)", r"date(\1, 'weekday 0', '-6 days')", q)
+        q = re.sub(r"CAST\(DATE_SUB\(CAST\((\(SELECT .*?<= :p\d+\)) AS DATE\), INTERVAL (\d+) DAY\) AS STRING\)", r"date(\1, '-\2 days')", q)
         q = re.sub(r"DATE_TRUNC\(" + arg + r", MONTH\)", r"strftime('%Y-%m-01', \1)", q)
         q = q.replace(" AS STRING)", " AS TEXT)")
         con = sqlite3.connect(":memory:")

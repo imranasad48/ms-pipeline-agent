@@ -231,3 +231,12 @@ whether Airflow was set up in it (`airflow/compose.py database_state`), not the 
 and the pipelines that were on when the service last saw the scheduler (`state/airflow_runs.json`) are switched on again;
 one that was off stays off. The runs the scheduler listed before are not in the new database; the loads' own record is in
 the warehouse and is kept. `pa workspaces add FOLDER` puts an existing workspace on this computer's list.
+
+## What a chart may add up, and which day it asks for (brief X9, E1)
+- **A running total is not added over days.** Before a new chart is shown, `dashboards/running.py` looks at the table's own
+  rows: a number that never falls, or whose change another column holds, is a running total. Adding it over several days
+  is refused. Adding up its changes is refused when they do not lead to the total that stands on the latest day.
+  The table's contract must say what identifies a row; when it does not, the check says that it could not be made.
+- **"latest"** and "latest-7" in a condition are the newest day the data has, and days before it. A new chart that asks
+  for "= today-1" on a column that never goes past today is refused. The draft says which day "latest" is.
+- The numbers behind this are in `thresholds.yaml` under `running`. Dashboards a person accepted before are not judged again.

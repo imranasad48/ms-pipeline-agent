@@ -80,6 +80,13 @@ def for_world(w, live_of) -> tuple:
         return _KEPT["live"], _KEPT["catalog"]
 
 
+def _limits(w) -> dict:
+    """The fixed numbers of the checks of a chart (thresholds.yaml, ``running``)."""
+    from ..detection import config as DC
+    ws = getattr(w, "ws", None)
+    return dict(DC.load_config(workspace=ws if ws is not None else False).get("running") or {})
+
+
 def build(w, live) -> dict:
     """The catalog from the pages' World (names, row counts, contracts, the map's links) and the live
     ready storage (each table's columns and types, a few values)."""
@@ -122,12 +129,14 @@ def build(w, live) -> dict:
                 continue
             k, typ = kind_of(live.kind_of_type(ty) if hasattr(live, "kind_of_type") else ty, c in times, samples.get(c) or [])
             out[c] = {"name": w.column_name("table", tid, c), "kind": k, "type": typ}
-        tables[tid] = {"name": t["name"], "rows": info.get("rows") if info.get("rows") is not None else t.get("rows"),
+        keys = [list(map(str, (c.get("params") or {}).get("columns") or [])) for c in (w.contracts.get(t["pipeline_id"]) or {}).get("checks") or []
+                if isinstance(c, dict) and c.get("type") == "unique"]
+        tables[tid] = {"keys": [k for k in keys if k], "name": t["name"], "rows": info.get("rows") if info.get("rows") is not None else t.get("rows"),
                        "brief": t.get("brief") or "", "columns": out}
     links = []
     for x in RM.links(w)["points"]:
         a, b = x["from"]["table"], x["to"]["table"]
         if a in tables and b in tables and x.get("col") in tables[a]["columns"] and x.get("tocol") in tables[b]["columns"]:
             links.append({"from": a, "column": x["col"], "to": b, "to_column": x["tocol"], "why": x.get("why") or ""})
-    return {"tables": tables, "links": links, "today": day_of(w), "today_over": day_over(w),
+    return {"tables": tables, "links": links, "limits": _limits(w), "today": day_of(w), "today_over": day_over(w),
             "timezone": str(getattr(getattr(w, "ws", None), "timezone", "") or "UTC")}
