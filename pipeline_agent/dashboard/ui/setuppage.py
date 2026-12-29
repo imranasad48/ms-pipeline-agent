@@ -584,7 +584,11 @@ def _screen_preview(doc: dict, ws, eng: bool, busy: bool) -> str:
     elif not tables:
         built = ('<p class="empty">I could not work out which tables to build. Nothing was changed.</p>' + _post("plan", "Try again"))
     else:
+        unmet = plan.get("not_as_asked") or []
         built = ((f'<p>{e(plan["changed"])}</p>' if plan.get("changed") else "")
+                 + (('<div class="note warn" data-unmet="1"><p><b>Not as you asked</b></p><ul class="plain">' + "".join(
+                     f'<li>{e(x["asked"])}. {e(x["why"])}' + (f' Instead: {e(x["instead"])}' if x.get("instead") else "") + "</li>"
+                     for x in unmet) + "</ul></div>") if unmet else "")
                  + f'<p class="muted">{W.count(n, "source")} kept exactly as delivered, then one clean table per source with every '
                  f'value checked and typed, then {W.count(len(kept), "ready-to-use table")}.</p>'
                  + f'<div class="tcards">{"".join(_table_card(t, doc, eng, nm) for t in tables)}</div>'

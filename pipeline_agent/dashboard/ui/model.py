@@ -183,9 +183,10 @@ def inputs(paths: Paths) -> tuple:
         except OSError:
             pass
     root = Path(paths.root) if paths.root else None
-    from ..jobs import active_job_on_disk
+    from ..jobs import active_job_on_disk, waiting_versions
     job = _safe(lambda: active_job_on_disk(_jobs_dir(paths)), None) if root else None      # a table being built
     out.append(("job", (job or {}).get("job_id"), (job or {}).get("status")))
+    out.append(("versions", tuple(_safe(lambda: [j["job_id"] for j in waiting_versions(_jobs_dir(paths))], []) if root else ())))
     for f in (paths.proposals, paths.history, paths.eval_summary, paths.thresholds,
               root / "workspace.yaml" if root else None, root / "clock.yaml" if root else None,
               state / "internal" / "loads.json"):              # a load asked for that has not begun yet (X8)
@@ -569,11 +570,15 @@ class World:
                 str(inc.get("status")) in ("escalated", "heal_failed")
             if not waits:
                 continue
+            if choices == [("load_again", "load")]:                  # its own title and words stay: a load failed
+                choices = [*choices, ("report", "load")]
             col = P.column_label(inc, P.column_of(inc["check_id"]), self.names)
-            kind = choices[0][1] if choices else ("hold" if hold else "stuck")
+            kind = choices[0][1] if choices and choices[0][1] != "load" else ("hold" if hold else "stuck")
             title = {"column": f"A new column appeared in {self.where(inc)}",
                      "set_aside": f"Rows were set aside in {self.where(inc)}",
                      "table": f"{self.where(inc)} was changed outside a load",
+                     "files": (lambda n: ("A file" if n == 1 else f"{n:,} files") + f" I cannot place, beside {self.where(inc)}")(
+                         int(P._obs(inc).get("files") or 1)),
                      "reported": f"A problem was reported in {self.where(inc)}"}.get(kind, f"{P.name(inc['check_id'])}: {self.where(inc)}")
             text = {"column": f"It is called {col}. {self._ignoring(inc)}{self._while_undecided(inc)}",
                     "set_aside": self.said(inc) + " The good rows loaded; these are kept until you say whether they are bad or real.",
@@ -587,12 +592,35 @@ class World:
             elif kind == "stuck":                          # what the agent found is never kept from the person (X6)
                 text += " " + P.not_settled(inc, *self.agent_said(inc))
             out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text, "related": rel_at,
+                        "table": self.pipeline_table(str(inc.get("pipeline_id") or "")),
                         "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": None,
-                        "choices": choices, "hold": hold[1] if hold else None,
+                        "choices": choices or (self.ways_out(inc) if kind == "stuck" else []), "hold": hold[1] if hold else None,
                         **({"tables": self.could_take(inc)} if ("load_column", "column") in choices else {})})
+        out += self._versions()
         out.sort(key=lambda x: str(x["at"] or ""), reverse=True)
         return out
+
+    def _versions(self) -> list:
+        """New versions of tables that would take a column away or change what it holds, waiting for a yes or a no."""
+        from ..jobs import waiting_versions
+        out = []
+        for j in _safe(lambda: waiting_versions(_jobs_dir(self.paths)), []) if getattr(self, "paths", None) and self.paths.root else []:
+            pid = j["pipeline_id"]
+            name = self.table_name(self.pipeline_table(pid))
+            out.append({"key": "version:" + j["job_id"], "kind": "version", "title": f"A new version of {name} would change its columns",
+                        "text": f"The rebuilt table was tried and {j['difference']['text']} The table in use stays as it is until you decide.",
+                        "at": j.get("finished_at"), "pipeline_id": pid, "source_id": "", "incident": {}, "proposal": None,
+                        "choices": [], "hold": None, "job": j["job_id"]})
+        return out
+
+    @staticmethod
+    def ways_out(inc: dict) -> list:
+        """What a person can do about a finding the system could not settle, where it is shown first: ask again in
+        their own words, and close it (brief AC, stage 1: no state without a way out)."""
+        from ...lifecycle import person_can
+        can = person_can(inc, None)
+        return [*([("treat", "stuck")] if not can["send_back"] else []), *([("close", "stuck")] if not can["close"] else [])]
 
     def could_take(self, inc: dict) -> list:
         """[(pipeline, its table's name)] of every table that could take a new column of this source: those that
@@ -756,6 +784,12 @@ class World:
             return "The system decided this is not something a change to the pipeline can fix."
         if not proposal_id or v is None:
             return "The system could not finish its work on it (it stopped before it had a change to try)."
+        if v.get("skipped") == "no decision":              # an agent run always ends in an answer (brief AC, stage 1)
+            said = " ".join(str(v.get("said") or "").split())
+            if said:
+                return ("The agent looked at it and ended without a decision, so no change was made. The last thing it said: "
+                        f"“{W.scrub(said)}”")
+            return "The agent stopped without an answer, so no change was made. You can ask it again."
         if v.get("skipped") == "live files changed":
             return ("Files of the workspace were changed from outside while the system worked on it, so its change was not trusted "
                     "and not tried.")
@@ -842,6 +876,10 @@ class World:
                 new = [s for s in p.get("sources") or [] if s in unseen]
                 if new:
                     state, why = W.LOADING, WAITS_FOR_CHECK
+                elif lost := [s for s in p.get("sources") or [] if s in self.unplaced]:
+                    n = sum(len(self.unplaced[s]) for s in lost)
+                    state, why = W.BEHIND, (f"{W.count(n, 'file')} beside {', '.join(self.source_name(s) for s in lost)} "
+                                            f"{'belongs' if n == 1 else 'belong'} nowhere, so {'its rows are' if n == 1 else 'their rows are'} in no table")
                 elif owed:
                     state, why = W.BEHIND, f"a file of {', '.join(owed)} is {problem[next(s for s in p['sources'] if s in problem)]}"
             out.append({"table": p.get("destination") or pid, "name": self.table_name(p.get("destination") or pid),
@@ -870,6 +908,18 @@ class World:
         if getattr(self, "_not_checked", None) is None:
             self._not_checked = _safe(lambda: HD.not_checked_yet(self.paths, self.ing["model"]), {}) if self.ing.get("model") else {}
         return self._not_checked
+
+    @property
+    def unplaced(self) -> dict:
+        """{source: [file]} of the files in the data folder that belong nowhere (ledger.py), as the folder is now:
+        while there is one, nobody can say that the tables hold everything that was delivered."""
+        if getattr(self, "_unplaced", None) is None:
+            from ... import ledger as LG
+            self._unplaced = {}
+            for p in _safe(lambda: HD.places(self.paths, self.ing["model"]), []) if self.ing.get("model") else []:
+                if p.kind == LG.UNPLACED:
+                    self._unplaced.setdefault(p.near, []).append(p.rel)
+        return self._unplaced
 
     def _loading(self, pid: str, run: dict | None) -> bool:
         """Are new files of this table here whose load has not ended? A load that runs (unless it already
@@ -1240,6 +1290,11 @@ class World:
         if bad:
             fresh += " " + ", ".join(f"{t['name']} is {t['state'].lower()}" for t in bad[:3]) + (
                 f" and {len(bad) - 3} more are not up to date" if len(bad) > 3 else "") + "."
+        lost = sorted(f for fs in self.unplaced.values() for f in fs)
+        if lost:                                       # never "healthy" while a file is in no state (brief AC, stage 1)
+            fresh += (f" {W.count(len(lost), 'file')} in your data folder {'belongs' if len(lost) == 1 else 'belong'} to no "
+                      "source I know: " + ", ".join(f.rsplit("/", 1)[-1] for f in lost[:3])
+                      + (f" and {len(lost) - 3} more" if len(lost) > 3 else "") + ".")
         making = [t["name"] for t in tables if t["state"] == W.BUILDING]
         if making:
             fresh += f" {', '.join(making)} {'is' if len(making) == 1 else 'are'} being built."
@@ -1269,6 +1324,11 @@ class World:
             return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "bad": bad,
                     "text": fresh.strip() + (f" The system is working on {W.count(busy, 'finding')}; nothing is needed "
                                              "from you yet." if busy else "")}
+        if lost and making:                            # a build is under way: nobody is asked for anything yet, nor told "healthy"
+            return {"healthy": False, "tone": "warn", "title": f"{', '.join(making)} {'is' if len(making) == 1 else 'are'} being built",
+                    "bad": bad, "text": fresh.strip()}
+        if lost:
+            return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "bad": bad, "text": fresh.strip()}
         if making or loading or waiting:
             return {"healthy": True, "tone": "ok", "title": "Your data is healthy", "text": fresh.strip(), "bad": []}
         all_ = "The one table is" if len(tables) == 1 else f"All {len(tables)} tables are"
@@ -1308,7 +1368,8 @@ def needs_you(n: int) -> str:
 
 
 RULE = ("Healthy means nothing needs you and every ready-to-use table is fresh: its last load succeeded, nothing "
-        "holds its loads, and no file one of its sources owed is missing or incomplete right now. Anything waiting "
+        "holds its loads, no file one of its sources owed is missing or incomplete right now, and every file in the "
+        "data folder belongs to a source or was set aside. Anything waiting "
         "for your decision is named first (“1 thing needs you”). Before all of that: when the "
         "system itself has stopped looking (no check for new files for three of its intervals, at least "
         f"{20} minutes, or the scheduler cannot be reached), the line says so and is never “healthy”.")

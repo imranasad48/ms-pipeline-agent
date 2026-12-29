@@ -28,6 +28,8 @@ def need_actions(n: dict, back: str) -> str:
     out = []
     if n.get("proposal"):
         out.append(f'<a class="btn primary" href="/review/{quote(n["proposal"]["proposal_id"])}">Review the fix</a>')
+    if n.get("job"):
+        out.append(f'<a class="btn primary" href="/jobs/{quote(n["job"])}">See the difference and decide</a>')
     if n.get("related"):                                # the open finding this failed load comes from (X4, 4.2)
         out.append(f'<a class="btn" href="{e(n["related"])}" data-related>See what caused it</a>')
     col = e(P.column_of(inc.get("check_id") or ""))
@@ -56,6 +58,14 @@ def need_actions(n: dict, back: str) -> str:
                              "tried on all the data, and the rows load with the next load. If a check of the table "
                              "rejects them, this is refused and you are told why.", "/incident-action", f, back,
                              "Yes, load these rows", note="Why the values are real (needed)", note_required=True))
+        elif (action, case) == ("connect_files", "files"):
+            out.append('<a class="btn" href="/setup?add=1">Connect as a new source</a>')
+        elif (action, case) == ("set_files_aside", "files"):
+            out.append(K.ask("Set aside", "These files are not for your tables. Nothing is deleted: they stay where they are, "
+                             "are listed on the page of the source, and you can take this back there. Recorded with your name.",
+                             "/incident-action", f, back, "Yes, set them aside", note="Why (optional)",
+                             extra='<label class="tick"><input type="checkbox" name="like" value="1"> Also every later file '
+                                   "that is named the same but for its numbers</label>"))
         elif (action, case) == ("rebuild_table", "table"):
             out.append(K.ask("Rebuild it from the sources", "The table is loaded again from its sources, so it holds "
                              "exactly what its loads write. Recorded with your name.", "/incident-action", f, back,
@@ -74,6 +84,21 @@ def need_actions(n: dict, back: str) -> str:
                              "/feed/treat", {"incident_id": iid}, back, "Send it back with this instruction",
                              note="What you want instead, in your words", note_required=True,
                              note_name="instruction"))
+        elif (action, case) == ("treat", "stuck"):
+            out.append(K.ask("Ask again", "Say in your own words what is right or what you want. I look at it once more and come "
+                             "back with a change for you to approve, or tell you why it cannot be done.",
+                             "/feed/treat", {"incident_id": iid}, back, "Ask again with these words",
+                             note="What you know about it, or want", note_required=True, note_name="instruction"))
+        elif (action, case) == ("close", "stuck"):
+            out.append(K.ask("Close it", "Nothing in your data or your tables is changed. It is closed with your name and your "
+                             "note, and is not raised again for the same data.", "/incident-action", f, back, "Close it",
+                             note="Why it can be closed (kept with your name)", note_required=True))
+        elif (action, case) == ("load_again", "load"):
+            out.append(K.ask("Load it again now", "The table is loaded once more, now. This closes when a load succeeds; if it "
+                             "fails again you are told why.", "/incident-action", f, back, "Yes, load it now", primary=True))
+        elif (action, case) == ("report", "load"):
+            if n.get("table"):
+                out.append(f'<a class="btn" href="/data/{quote(n["table"])}?report=1#report">Ask for a repair</a>')
         elif action == "resolve":
             out.append(K.ask("Close it" if case == "reported" else "Nothing to change",
                              "This is closed with your name" + ("." if case == "reported" else

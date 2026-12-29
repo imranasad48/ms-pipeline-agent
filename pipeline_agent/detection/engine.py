@@ -6,7 +6,7 @@ import datetime as dt
 from .checks.context import Context
 from .checks.duplicates import check_duplicates
 from .checks.freshness import check_freshness, check_silence
-from .checks.not_run import check_not_run
+from .checks.not_run import check_not_run, failed
 from .checks.ordering import check_ordering
 from .checks.referential import check_referential
 from .checks.run_health import check_run_health
@@ -52,17 +52,24 @@ def check_source(spec: SourceSpec, business_date: dt.date, ctx: Context,
     schema, volume/null, duplicate, stale, ordering, value-range and series checks."""
     if profiles is None:
         profiles = profile_source(spec, business_date, ctx)
-    findings = check_freshness(spec, profiles, ctx) + check_silence(spec, business_date, ctx)
+    checks = [("freshness", "whether the file arrived, on time and whole", lambda: check_freshness(spec, profiles, ctx)),
+              ("silence", "whether the source still sends files", lambda: check_silence(spec, business_date, ctx))]
     if spec.format in CONTENT_FORMATS:
-        findings += check_schema(spec, profiles, ctx)
-        findings += check_volume_nulls(spec, profiles, ctx)
-        findings += check_duplicates(spec, profiles, ctx)
-        findings += check_stale(spec, business_date, profiles, ctx)
-        findings += check_ordering(spec, profiles, ctx)
-        findings += check_value_range(spec, profiles, ctx)
-        findings += check_series(spec, profiles, ctx)
-        findings += check_hygiene(spec, profiles, ctx)
-        findings += check_not_run(spec, profiles, ctx)
+        checks += [("schema", "the columns and their types", lambda: check_schema(spec, profiles, ctx)),
+                   ("volume_nulls", "the number of rows and of empty values", lambda: check_volume_nulls(spec, profiles, ctx)),
+                   ("duplicates", "repeated records", lambda: check_duplicates(spec, profiles, ctx)),
+                   ("stale", "whether the same data was sent again", lambda: check_stale(spec, business_date, profiles, ctx)),
+                   ("ordering", "the times of the records", lambda: check_ordering(spec, profiles, ctx)),
+                   ("value_range", "values outside the usual range", lambda: check_value_range(spec, profiles, ctx)),
+                   ("series", "gaps in a series", lambda: check_series(spec, profiles, ctx)),
+                   ("hygiene", "how the values are written", lambda: check_hygiene(spec, profiles, ctx)),
+                   ("needs", "whether every check has what it needs", lambda: check_not_run(spec, profiles, ctx))]
+    findings = []
+    for name, what, run in checks:
+        try:
+            findings += run()
+        except Exception as ex:                                       # noqa: BLE001  (told, and the others are made)
+            findings.append(failed(ctx, spec, name, what, ex, [p.rel for p in profiles]))
     return findings
 
 

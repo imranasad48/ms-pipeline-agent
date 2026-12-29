@@ -446,7 +446,7 @@ def append_history(path: Path, job: dict) -> None:
     outcome = "removed" if job.get("kind") == "remove" and job["status"] == "succeeded" else job["status"]
     rec = {"pipeline_id": job["pipeline_id"], "kind": job.get("kind", "generate"), "sources": job["sources"],
            "pipeline_kind": job.get("pipeline_kind") or "python",
-           "step": ("switch" if job.get("switch_of") else "convert" if job.get("convert") else None),
+           "step": ("approved" if job.get("switch_of") and not job.get("convert") else "switch" if job.get("switch_of") else "convert" if job.get("convert") else None),
            "prompt": job["prompt"], "actor": job["actor"], "channel": job.get("channel", "dashboard"),
            "started_at": job.get("started_at"),
            "finished_at": job.get("finished_at"), "outcome": outcome,
@@ -458,6 +458,39 @@ def append_history(path: Path, job: dict) -> None:
 
 
 # ------------------------------------------------------------------ manager
+def column_loss(cmp_: dict | None) -> dict | None:
+    """What a new version of a table would take away from the one in use, from their comparison (None: nothing):
+    {"removed": [column], "retyped": [{"column", "was", "now"}], "rows": {...}, "text"}."""
+    c = cmp_ or {}
+    gone, other = list(c.get("columns_removed") or []), list(c.get("columns_retyped") or [])
+    if not (gone or other):
+        return None
+    bits = ([f"it no longer has {', '.join(gone)}"] if gone else []) + [f"{x['column']} becomes {x['now']} (it is {x['was']})" for x in other]
+    return {"removed": gone, "retyped": other, "added": list(c.get("columns_added") or []),
+            "rows": {"live": c.get("live_rows"), "new": c.get("test_rows")}, "text": "; ".join(bits) + "."}
+
+
+def can_go_again(job: dict) -> str:
+    """Can the same request be started once more from its page? The words of the button, or ""."""
+    if job.get("status") not in ("failed", "interrupted", "cancelled") or job.get("switch_of") or job.get("convert"):
+        return ""
+    return {"generate": "Try the same request again", "replace": "Try the same request again",
+            "orchestrate": "Switch it on and run it again"}.get(job.get("kind") or "generate", "")
+
+
+def waiting_versions(jobs_dir: Path) -> list:
+    """The jobs whose new version of a table waits for a person, newest first (read by the pages)."""
+    out = []
+    for jf in sorted(Path(jobs_dir).glob("g-*/job.json"), reverse=True):
+        try:
+            job = json.loads(jf.read_text())
+        except (OSError, ValueError):
+            continue
+        if job.get("awaiting_approval") and job.get("difference") and not job.get("convert"):
+            out.append(job)
+    return out
+
+
 def staged_fingerprint(job_dir: Path) -> str:
     """What a job staged: its contract and every file of its pipeline folder."""
     import hashlib
@@ -586,7 +619,7 @@ class JobManager:
                    "prompt": req["prompt"], "brief": "", "covered_by": req["covered"],
                    "previous_source_ids": req["previous_source_ids"], "previous_table": req["previous_table"],
                    "pipeline_kind": req["pipeline_kind"], "convert": req["convert"], "switch_of": None,
-                   "back": bool(req.get("back")),
+                   "back": bool(req.get("back")), "landing": req.get("landing"),
                    "conversion": None, "awaiting_approval": False,
                    "actor": actor(self.cfg.user), "channel": self.cfg.channel, "created_at": now_iso(),
                    "started_at": None, "finished_at": None, "status": "queued", "exit_code": None,
@@ -657,6 +690,68 @@ class JobManager:
                    "data_root": str(self.cfg.data_root), "warehouse": str(self.cfg.warehouse),
                    "command": [], **self._airflow_fields(job_id)}
             return self._start(job, self._run)
+
+    def _waiting(self, job_id: str) -> dict:
+        src = self.get(job_id)
+        if not src or not src.get("awaiting_approval") or src.get("convert"):
+            raise Refused(["There is no new version of a table waiting for a decision here."])
+        return src
+
+    def submit_approved(self, job_id_: str) -> str:
+        """A person approves a new version that takes columns away or changes what they hold: exactly the files that
+        were tried are validated once more and installed. Raises Refused(messages)."""
+        with self._lock:
+            other = self._active or (active_job_on_disk(self.cfg.jobs_dir) or {}).get("job_id")
+            if other:
+                raise Refused([f"A pipeline job is already running ({other}). "
+                               "Wait for it to finish or cancel it, then try again."])
+            ok, msg = self.airflow.is_available()
+            if not ok:
+                raise Refused([msg])
+            src = self._waiting(job_id_)
+            pid = src["pipeline_id"]
+            if src.get("staged_fingerprint") != staged_fingerprint(self.job_dir(job_id_)):
+                raise Refused(["The files of the new version changed after they were tried."])
+            if contract_fingerprint(self.cfg.manifests, pid) != src.get("converted_from"):
+                raise Refused([f"“{pid}” changed since this version was made: rebuild it again."])
+            job_id = self._new_id()
+            d = Path(self.cfg.jobs_dir) / job_id
+            d.mkdir(parents=True)
+            shutil.copytree(self.job_dir(job_id_) / "staging", d / "staging", ignore=shutil.ignore_patterns("scratch", "__pycache__"))
+            shutil.copy2(self.job_dir(job_id_) / "request.json", d / "request.json")
+            job = {**{k: src.get(k) for k in ("kind", "pipeline_id", "sources", "prompt", "brief", "covered_by", "previous_source_ids",
+                                              "previous_table", "pipeline_kind")},
+                   "back": False, "job_id": job_id, "convert": False, "switch_of": job_id_, "conversion": None, "awaiting_approval": False,
+                   "actor": actor(self.cfg.user), "channel": self.cfg.channel, "created_at": now_iso(), "started_at": None,
+                   "finished_at": None, "status": "queued", "exit_code": None, "error": "", "rows_loaded": None,
+                   "destination_table": None, "created_table": None, "installed": False, "restored": [], "checks": [], "pid": None,
+                   "warnings": [], "time_limit_s": self.cfg.time_limit_s, "data_root": str(self.cfg.data_root),
+                   "warehouse": str(self.cfg.warehouse), "command": [], **self._airflow_fields(job_id)}
+            self._update(job_id_, awaiting_approval=False, decided=f"approved by {job['actor']}: {job_id}")
+            self._told(src, "Approve", "New version approved", job["actor"])
+            return self._start(job, self._run)
+
+    def submit_again(self, job_id_: str) -> str:
+        """The request of a job that did not succeed, once more, exactly as it was asked."""
+        src = self.get(job_id_)
+        if not src or not can_go_again(src):
+            raise Refused(["This request cannot be started again from here."])
+        kind = src.get("kind") or "generate"
+        if kind == "orchestrate":
+            return self.submit_orchestrate(src["pipeline_id"])
+        return self.submit({"pipeline_id": [src["pipeline_id"]], "source": list(src.get("sources") or []), "prompt": [src.get("prompt") or ""],
+                            "pipeline_kind": [src.get("pipeline_kind") or ""], "landing": [src.get("landing") or ""]}, kind=kind)
+
+    def decline(self, job_id_: str) -> None:
+        """A person keeps the table as it is: the new version is put away and nothing changes."""
+        src = self._waiting(job_id_)
+        self._update(job_id_, awaiting_approval=False, decided=f"declined by {actor(self.cfg.user)}")
+        self._told(src, "Reject", "New version not taken", actor(self.cfg.user))
+
+    def _told(self, job: dict, word: str, what: str, by: str) -> None:
+        from .. import decided as D
+        D.add(self.cfg.repo_root, f"{what}: {job['pipeline_id']}. {(job.get('difference') or {}).get('text') or ''}".strip(), word,
+              {"decided_by": by, "decided_via": self.cfg.channel, "decided_at": now_iso()}, job_id=job["job_id"])
 
     def submit_remove(self, pid: str) -> str:
         """Remove a pipeline: DAG (paused, deleted in Airflow), files, table, history line."""
@@ -834,12 +929,14 @@ class JobManager:
         try:
             deadline = time.monotonic() + self.cfg.time_limit_s
             job = self._update(job_id, status="preparing", started_at=now_iso())
-            verb = ("going back to the Python" if job.get("switch_of") and job.get("back") else
+            verb = ("installing the approved version of" if job.get("switch_of") and not job.get("convert") else
+                    "going back to the Python" if job.get("switch_of") and job.get("back") else
                     "switching to the converted" if job.get("switch_of") else
                     "making the way back to the Python" if job.get("back") else "converting" if job.get("convert")
                     else "replacing" if job["kind"] == "replace" else "generating")
             self._log(job_id, f"{verb} pipeline '{pid}' (time limit {self.cfg.time_limit_s / 60:g} min)"
-                      + (f"; approved by {job['actor']}, from conversion {job['switch_of']}" if job.get("switch_of") else ""))
+                      + (f"; approved by {job['actor']}, from {'conversion ' if job.get('convert') else ''}{job['switch_of']}"
+                         if job.get("switch_of") else ""))
             if answer_key_present(self.cfg.data_root, self.cfg.restricted_files):   # right before the agent starts
                 error = ANSWER_KEY_REFUSAL
                 return
@@ -886,6 +983,16 @@ class JobManager:
                 return
             if job_id in self._cancel:
                 status, error = self._stopped("cancelled")
+                return
+            loses = column_loss(rep.compare)
+            if loses and not job.get("switch_of"):
+                # brief AC, stage 1: a build that takes a column away from a table in use, or changes what it holds,
+                # is shown and waits. Nothing is installed; the table in use goes on as it is
+                self._update(job_id, awaiting_approval=True, staged_fingerprint=staged_fingerprint(jd),
+                             converted_from=contract_fingerprint(self.cfg.manifests, pid), difference=loses)
+                self._log(job_id, f"the new version passed, and it would change columns of the table in use: {loses['text']} "
+                                  "Nothing is installed until a person approves it.")
+                status = "succeeded"
                 return
             table = rep.table
             existed = table in _tables(self.cfg.warehouse)

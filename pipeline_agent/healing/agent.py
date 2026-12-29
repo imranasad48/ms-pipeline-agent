@@ -306,10 +306,11 @@ async def run_agent(settings: Settings, case: Case) -> dict:
                 if getattr(block, "name", None):
                     from .. import timeline as TL
                     TL.mark("agent: tool call", tool=block.name, input=str(getattr(block, "input", ""))[:80])
-                    line = f"  [tool] {block.name}: {str(getattr(block, 'input', ''))[:110]}"
+                    line = f"{TOOL_LINE}{block.name}: {str(getattr(block, 'input', ''))[:110]}"
                     print(line.replace("\n", " "))
                     log.append(line)
     except Exception as e:  # SDK/auth/network failure -> recorded, verdict FAILED
+        (case.root / "agent_transcript.txt").write_text("\n".join(log + [f"stopped: {type(e).__name__}: {e}"]))
         return {"ok": False, "error": f"{type(e).__name__}: {e}", "transcript": log, "refused": box.log}
     log.append(f"containment: {len(box.log)} tool call(s) refused" + "".join(
         f"\n  refused {t}: {r}" for t, r in box.log))
@@ -331,6 +332,15 @@ def containment(settings: Settings, case: Case):
             if not str(case.staging.resolve()).startswith(str(Path(p).resolve()) + "/")]
     return Containment(staging=case.staging, read_roots=(), restricted=settings.restricted_files,
                        readonly=("case",), deny_read=tuple(deny))
+
+
+TOOL_LINE = "  [tool] "
+
+
+def last_words(session: dict) -> str:
+    """The last thing the agent wrote in a session that left no decision ("" when it wrote nothing)."""
+    said = [str(x).strip() for x in session.get("transcript") or [] if not str(x).startswith((TOOL_LINE, "containment: "))]
+    return next((x for x in reversed(said) if x), "")
 
 
 def read_decision(case: Case) -> dict | None:

@@ -181,14 +181,25 @@ class Service:
         return out
 
     def incident_action(self, action: str, incident_id: str, note: str = "", channel: str = "dashboard",
-                        tables=None, file: str = "", rows="") -> dict:
+                        tables=None, file: str = "", rows="", like: bool = False) -> dict:
         """A person's decision on one incident (dashboard, or the CLI through the internal API):
         heal_this (a backlog incident goes through the normal queue), confirm (rows set aside pending
         confirmation are bad), release (they are real: the rule is removed, validated), resolve (the
         person closes an incident a person reported). Every one is recorded on the incident."""
         return incident_action(self.settings, self.life, action, incident_id, note, channel, log=self.log,
                                busy=bool(self.jobs.active()), trigger=self._run_after_release,
-                               rebuild=self._run_rebuild, tables=tables, file=file, rows=rows)
+                               rebuild=self._run_rebuild, tables=tables, file=file, rows=rows, like=like,
+                               again=self._run_again)
+
+    def files_taken_back(self, key: str, channel: str = "dashboard") -> dict:
+        """The owner takes back that files are set aside (ledger.py); the next check looks at them."""
+        from .healing.proposals import decision_record
+        try:
+            rec = self.life.files_taken_back(key, decision_record(channel, self.settings.actor))
+        except ValueError as ex:
+            raise SystemExit(str(ex)) from None
+        self.log(f"files: set aside taken back via {channel} ({key})")
+        return rec
 
     def business_tick(self, force: bool = False) -> dict | None:
         """Evaluate the workspace's business rules (business.py) when the loaded data, the rules or
@@ -313,10 +324,21 @@ class Service:
         self.log(f"incident {incident_id}: treat this differently asked via {channel}; {len(out['heal_jobs'])} job(s) queued")
         return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"]}
 
+    def period_of(self, source_id: str, day: str) -> str:
+        """The delivery of a source that a calendar day belongs to, as its checks name it (a person picks a day)."""
+        from .detection.manifest import load_manifests
+        from .detection.watch import period_key
+        spec = next((s for m in load_manifests(self.ws.contracts, {}) for s in (*m.sources, *m.references) if s.source_id == source_id), None)
+        try:
+            return period_key(spec, dt.date.fromisoformat(day)) if spec is not None else day
+        except ValueError:
+            raise SystemExit(f"{day!r} is no day") from None
+
     def report_incident(self, pipeline_id: str, source_id: str, period: str, text: str,
-                        channel: str = "dashboard") -> dict:
-        """A person reports an incident no check raised."""
+                        channel: str = "dashboard", day: str = "") -> dict:
+        """A person reports an incident no check raised. ``day``: the day of the delivery, when no period is named."""
         from .healing.proposals import decision_record
+        period = period or self.period_of(source_id, day)
         try:
             iid = self.life.report(pipeline_id, source_id, period, text,
                                    decided=decision_record(channel, self.settings.actor))
@@ -324,6 +346,21 @@ class Service:
             raise SystemExit(str(ex)) from None
         self.log(f"incident {iid}: reported by a person via {channel} ({pipeline_id}, {source_id}, {period})")
         return {"incident_id": iid, "status": self.store.incident(iid)["status"]}
+
+    def _run_again(self, pipeline_id: str) -> str | None:
+        """One load now, because a person asked for it (never while its loads are held, or it is being generated)."""
+        from .runtime import holds as H
+        if (self.jobs.active() or {}).get("pipeline_id") == pipeline_id:
+            raise ValueError("the table is being built or replaced now; its load follows by itself")
+        if H.read(self.life.holds_path).get(pipeline_id):
+            raise ValueError("the loads of this table are held by another finding: decide that one first")
+        run_id = "asked__" + dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+        try:
+            self.airflow.trigger(pipeline_id, run_id)
+        except Exception as ex:                                      # noqa: BLE001
+            self.log(f"load again: {pipeline_id} not started ({type(ex).__name__}: {ex})")
+            raise ValueError("the scheduler did not take the request; see System for its state, and try again") from None
+        return run_id
 
     def _run_rebuild(self, pipeline_id: str) -> str | None:
         run_id = "rebuild__" + dt.datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -852,9 +889,29 @@ class Service:
                 self.log(f"airflow-poller: {m.pipeline_id}'s last proof could not be read: {type(ex).__name__}: {ex}")
                 off = None
             self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off) if f],
+                                       over=self._load_again_fine(m.pipeline_id, dags[m.pipeline_id]),
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}",
                                                 OC.SOURCE_PREFIX + m.pipeline_id))
         self.deliver_alerts()
+
+    def _load_again_fine(self, pid: str, dag: dict):
+        """For ``apply_run_health``: given the id of a failed run, what shows that a later load of the same table
+        has succeeded, in words, or "" while nothing does (the finding stays open then, whatever else arrived)."""
+        from .runtime import settle as SE
+
+        def over(run_id: str, since: str = "") -> str:
+            try:
+                if since or SE.run_of(self.ws.warehouse, pid, run_id):
+                    run = SE.loaded_since(self.ws.warehouse, pid, run_id, since)
+                    return f"the load that began at {run['started_at']} succeeded" if run else ""
+            except Exception as ex:                       # noqa: BLE001  (asked again at the next poll)
+                self.log(f"airflow-poller: {pid}'s later loads could not be read: {type(ex).__name__}: {ex}")
+                return ""
+            # Airflow's run left no record of its own: Airflow's answer about a later run is the evidence
+            if dag.get("last_run_state") == "success" and dag.get("last_run_id") not in (None, run_id):
+                return f"Airflow's run {dag['last_run_id']} succeeded"
+            return ""
+        return over
 
     def start_again(self, r: dict, dags: dict) -> str | None:
         """A load Airflow calls finished, of which this system holds no complete record (its task was
@@ -1262,7 +1319,7 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
     return None
 
 
-INCIDENT_ACTIONS = ("heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
+INCIDENT_ACTIONS = ("load_again", "set_files_aside", "heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
                     "meant_table", "leave_out", "reopen")
 
 
@@ -1333,7 +1390,7 @@ def start_rebuild(ws_root, pipeline_id: str, decided: dict, trigger=None) -> str
 
 def incident_action(settings, life, action: str, incident_id: str, note: str = "", channel: str = "cli",
                     log=lambda *_: None, busy: bool = False, trigger=None, rebuild=None, tables=None,
-                    file: str = "", rows="") -> dict:
+                    file: str = "", rows="", like: bool = False, again=None) -> dict:
     """One person's decision on one incident, with or without a running service (Service.incident_action)."""
     from .healing.proposals import decision_record
     decided = decision_record(channel, settings.actor)
@@ -1349,6 +1406,11 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
             log(f"incident {incident_id}: leaving out {len(asked['rows'])} row(s) of {asked['file']} chosen via {channel}")
             return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"],
                     "file": asked["file"], "left_out": _rows_said(asked["rows"])}
+        if action == "set_files_aside":
+            files = life.set_files_aside(incident_id, note, decided, like=like)
+            log(f"incident {incident_id}: {len(files)} file(s) set aside via {channel}" + (", and those named like them" if like else ""))
+            return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"], "files": files,
+                    "resolution": "resolved_by_person"}
         if action == "reopen":
             inc = life.reopen(incident_id, note, decided)
             log(f"incident {incident_id}: opened again via {channel}")
@@ -1374,6 +1436,18 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
                 + (f"; run {run_id} started" if run_id else "; its next run does it"))
             return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"], "run_id": run_id,
                     **out}
+        if action == "load_again":
+            inc = life.store.incident(incident_id)
+            if inc is None:
+                raise KeyError(incident_id)
+            if not inc["check_id"].startswith("run_health.") or inc["status"] == "resolved":
+                raise ValueError(f"{incident_id} is not about a load that is still owed")
+            if again is None:
+                raise ValueError("loading again needs the running service (`pa up`)")
+            run_id = again(inc["pipeline_id"])
+            life.store.note(incident_id, life._said("load again: chosen by", decided, note))
+            log(f"incident {incident_id}: {inc['pipeline_id']} is loaded again (run {run_id}), chosen via {channel}")
+            return {"incident_id": incident_id, "status": inc["status"], "run_id": run_id, "pipeline_id": inc["pipeline_id"]}
         if action == "meant_table":
             out = life.warehouse_meant(incident_id, note, decided)
             log(f"incident {incident_id}: the change of {out['table']} was made on purpose, said via {channel}")

@@ -265,6 +265,19 @@ def newer_run(db, pid: str, run_id: str) -> bool:
     return bool(rows) and rows[0]["run_id"] != run_id
 
 
+def loaded_since(db, pid: str, run_id: str, since: str = "") -> dict | None:
+    """The first load of ``pid`` that started after ``run_id`` and succeeded: the only evidence that a failed load
+    is over (brief AC, stage 1). None when there is none on record. ``since``: after this moment instead, for a run
+    that left no record."""
+    began = (run_of(db, pid, run_id) or {}).get("started_at") or since
+    if not began:
+        return None
+    rows = _q(db, "SELECT run_id, started_at, finished_at FROM _pa_runs WHERE pipeline_id=? AND origin='airflow' AND "
+                  "status='succeeded' AND run_id NOT LIKE '%~%' AND run_id<>? AND started_at>=? ORDER BY started_at, rowid LIMIT 1",
+              (pid, str(run_id), began))
+    return rows[0] if rows else None
+
+
 def _release_claims(db, pid: str, run_id: str) -> None:
     try:
         from ..dbt import cleaned as CL

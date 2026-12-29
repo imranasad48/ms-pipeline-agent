@@ -1081,6 +1081,11 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
     elif not session.get("ok") or decision is None:
         verdict = FAILED
         notes.append(f"Agent session produced no decision ({session.get('error') or 'no decision.json'}).")
+        said = agent_mod.last_words(session)
+        if said:
+            notes.append("The last thing it said: " + said)
+        (case.root / "validation.json").write_text(json.dumps(
+            {"skipped": "no decision", "said": said, "error": str(session.get("error") or "")}))
     elif decision.get("decision") not in DECISIONS:
         verdict = FAILED
         notes.append(f"Unknown decision {decision.get('decision')!r} (one of {', '.join(DECISIONS)}).")

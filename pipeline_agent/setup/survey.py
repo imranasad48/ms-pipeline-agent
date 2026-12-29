@@ -86,7 +86,7 @@ def _unsupported_schedule(names: list) -> str:
 
 
 def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> dict:
-    """{"sources": [catalog entry + words], "unreadable": [{"what", "files", "why"}], "covered": [...]}.
+    """{"sources": [catalog entry + words], "unreadable": [{"what", "files", "why", "paths"}], "covered": [...]}.
     A source is one the system can read and schedule; everything else under the folder is listed in
     ``unreadable`` with the reason. ``covered``: sources a pipeline of the workspace reads already."""
     from ..contracts import kinds as K
@@ -98,6 +98,7 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> 
     if only:
         catalog = [c for c in catalog if (c.get("file") or "") == only]
     sources, unreadable, covered = [], [], []
+    paths: dict = {}                                    # {source key: its files}
     loose: dict = {}                                    # undated single files of one folder, by the shape of their name
     for c in catalog:
         if c["kind"] == "files" and c["count"] == 1 and not c.get("date_range"):
@@ -107,7 +108,7 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> 
         if len(group) >= 3 and "#" in shape:
             names = sorted(c["name"] for c in group)
             unreadable.append({"what": f"{folder + '/' if folder else ''}{shape.replace('#', '…')}", "files": len(group),
-                               "example": names[0],
+                               "paths": sorted(f for c in group for f in c["files"]), "example": names[0],
                                "why": f"These {len(group)} files look like one source that is delivered on a schedule, but "
                                       f"{_unsupported_schedule(names)}. The system schedules {SCHEDULES}. Monthly and "
                                       "quarterly files are not supported yet."})
@@ -118,9 +119,11 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> 
         fmt = "sqlite" if c["kind"] == "table" else PR.FORMAT_BY_EXT.get(ext)
         if fmt is None:
             unreadable.append({"what": c["key"], "files": c.get("count") or 1, "example": (c.get("files") or [""])[0],
+                               "paths": list(c.get("files") or []),
                                "why": f"The system cannot read {ext or 'files without an extension'} files yet. It reads "
                                       f"{READS}."})
             continue
+        paths[c["key"]] = list(c.get("files") or [])
         entry = {"key": c["key"], "id": c["suggest"], "kind": c["kind"], "format": fmt,
                  "format_words": FORMAT_WORDS[fmt], "files": c.get("count") or 1,
                  "cadence": c.get("cadence_hint") or "static", "date_range": c.get("date_range"),
@@ -129,7 +132,7 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> 
     if len(sources) > MAX_SOURCES:
         extra = sources[MAX_SOURCES:]
         sources = sources[:MAX_SOURCES]
-        unreadable.append({"what": f"{len(extra)} more sources", "files": sum(s["files"] for s in extra), "example": extra[0]["key"],
+        unreadable.append({"paths": sorted({f for s in extra for f in paths[s["key"]]}), "what": f"{len(extra)} more sources", "files": sum(s["files"] for s in extra), "example": extra[0]["key"],
                            "why": f"One setup conversation takes at most {MAX_SOURCES} sources. Connect a smaller folder, "
                                   "or add the rest afterwards from Settings."})
     ids: dict = {}

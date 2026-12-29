@@ -23,9 +23,22 @@ from ..manifest import SourceSpec
 from .common import as_number, emit, parse_ts
 
 NOT_RUN, WAITS = "checks.not_run", "checks.waits"
+FAILED = "checks.failed"                # the check itself stopped with an error (brief AC, stage 1)
 
 REPEATS, RANGE, LISTED = "repeated records", "values outside the usual range", "values outside the allowed list"
 PERIOD, ORDER, SERIES, KNOWN = "dates outside the period", "records out of order", "gaps in a series", "references to unknown records"
+
+
+def failed(ctx, spec: SourceSpec, name: str, what: str, ex: Exception, files=()):
+    """A check that stopped with an error, as a finding: the other checks of the file are made all the same, and
+    nobody takes a check that was never finished for one that found nothing."""
+    from ..incidents import Finding
+    from ..config import resolve_severity
+    kind = f"{FAILED}:{name}"
+    ctx.stats.fire(kind)
+    why = " ".join(str(ex).split())[:300]
+    return Finding(spec.source_id, kind, "checks", resolve_severity(ctx.cfg(spec), kind), {"check": what},
+                   {"check": what, "error": f"{type(ex).__name__}: {why}" if why else type(ex).__name__}, sorted(files))
 
 
 def needs(spec: SourceSpec) -> dict:

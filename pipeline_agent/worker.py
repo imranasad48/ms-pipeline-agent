@@ -166,7 +166,9 @@ class Worker:
         except Exception as ex:                                       # noqa: BLE001
             self.log(f"worker: {job['kind']} {job['job_id']} failed: {type(ex).__name__}: {ex}")
             cur = self.store.job(job["job_id"])
-            if cur and cur["status"] == S.RUNNING:
+            if cur and cur["status"] == S.RUNNING and job["kind"] == "verify":     # never left as "being confirmed"
+                self.life.verify_finished(job, False, f"the confirmation itself stopped with an error ({type(ex).__name__}: {ex})")
+            elif cur and cur["status"] == S.RUNNING:
                 self.store.finish_job(job["job_id"], S.FAILED, error=f"{type(ex).__name__}: {ex}")
         finally:
             self.running.pop(job["job_id"], None)
@@ -302,10 +304,7 @@ class Worker:
     # ------------------------------------------------------------------ verify
     def _run_verify(self, job: dict) -> None:
         from .dashboard import airflow as afl
-        ids = self.life.verify_started(job)
-        if not ids:
-            self.store.finish_job(job["job_id"], S.SUCCEEDED, {"verified": None, "detail": "nothing left to verify"})
-            return
+        ids = self.life.verify_started(job)          # none: its findings moved on; the change is confirmed all the same
         p = job["payload"]
         pid, proposal = p["pipeline_id"], p.get("proposal_id")
         run_id = f"verify__{proposal}__{job['attempts']}"

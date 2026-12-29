@@ -197,6 +197,8 @@ INTERNAL_PATTERNS = (
 
 def period_word(period) -> str:
     """A period as a person writes it: "14 August 2026", "14 August 2026, 10:00", else as it is."""
+    if str(period or "") in ("files", "silence"):           # not a day: the finding says what it is about
+        return ""
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})(?::?\d{2})?)?", str(period or ""))
     if not m:
         return str(period or "")

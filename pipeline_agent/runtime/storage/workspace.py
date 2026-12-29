@@ -394,6 +394,22 @@ def _figures(cols: list, test: list, live: list, new: list, key: list) -> list:
     return out
 
 
+def value_kind(values) -> str:
+    """What a column holds, from its values: "text", "number", "date", "moment", "yes or no", "mixed", "" when it is
+    empty. Whole numbers and numbers with decimals are one kind: no value is lost between them."""
+    import datetime as dt
+    import numbers
+    kinds = set()
+    for v in values:
+        if v is None or v != v:
+            continue
+        kinds.add("yes or no" if isinstance(v, bool) else "number" if isinstance(v, numbers.Number) or type(v).__name__ == "Decimal"
+                  else "moment" if isinstance(v, dt.datetime) else "date" if isinstance(v, dt.date) else "text")
+        if len(kinds) > 1:
+            return "mixed"
+    return next(iter(kinds), "")
+
+
 def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(), key=None) -> dict:
     """How ``table`` in a test scope differs from the same table in live, both read through their
     storage. ``ignore``: columns left out (the load-time column). ``key``: the columns that name a
@@ -422,6 +438,8 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
     ti, li = [t[0].index(c) for c in shared], [lv[0].index(c) for c in shared]
     only_t, only_l = unmatched([tuple(r[i] for i in ti) for r in t[1]], [tuple(r[i] for i in li) for r in lv[1]])
     same = len(t[1]) - len(only_t)
+    kinds = {c: (value_kind(r[li[i]] for r in lv[1]), value_kind(r[ti[i]] for r in t[1])) for i, c in enumerate(shared)}
+    retyped = [{"column": c, "was": a, "now": b} for c, (a, b) in kinds.items() if a and b and a != b]
     changed = 0
     key = [k for k in (key or []) if k in shared]
     if key:
@@ -440,6 +458,9 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
             bits.append(f"Column(s) only in the test table: {', '.join(added_cols)}.")
         if removed_cols:
             bits.append(f"Column(s) only in live: {', '.join(removed_cols)}.")
+        if retyped:
+            bits.append("Column(s) that hold something else: "
+                        + ", ".join(f"{x['column']} ({x['was']} in live, {x['now']} in the test table)" for x in retyped) + ".")
         over = "Compared on the columns both have: " if (added_cols or removed_cols) else ""
         parts = [f"{_counted(added, 'row', 'is', 'are')} in the test table and not in live", f"{_counted(removed, 'row', 'is', 'are')} in live and "
                  "not in the test table"]
@@ -449,6 +470,6 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
         if not key:
             bits.append("No column names a row here, so a changed row counts as one removed and one added.")
     return {"test_rows": len(t[1]), "live_rows": len(lv[1]), "columns_added": added_cols,
-            "columns_removed": removed_cols, "added": added, "removed": removed, "changed": changed, "same": same,
+            "columns_removed": removed_cols, "columns_retyped": retyped, "added": added, "removed": removed, "changed": changed, "same": same,
             "columns_empty": [c for c in added_cols if t[1] and all(r[t[0].index(c)] is None for r in t[1])],
             "identical": identical, "text": " ".join(bits), "figures": figures}

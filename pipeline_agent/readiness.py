@@ -368,6 +368,7 @@ class Watcher:
         self.arriving: dict = {}          # rel -> (source_id, Readiness), as of the last poll
         self.removed: set = set()         # files that disappeared and wait in `pending` for the next batch
         self.batch_removed: set = set()   # those of the batch last released
+        self.strays: dict = {}            # rel -> what a file that belongs to no source was when it was last seen
         self.watched: set = set()         # the sources looked at before: a source new to the watcher (its
                                           # contract just written) gets a first look of its own
 
@@ -436,6 +437,7 @@ class Watcher:
                 self.seen[rel] = obs
                 files.append((sid, spec, rel, per))
         self.watched = set(specs)
+        self._strays(specs, now, first)
         for rel in set(self.seen) - present:
             self.seen.pop(rel)
             self.pending.pop(rel, None)
@@ -480,6 +482,29 @@ class Watcher:
             self.pending, self.first_at, self.last_at = {}, None, None
             return batch
         return []
+
+    def _strays(self, specs: dict, now: float, first: bool) -> None:
+        """Files that belong to no source (ledger.py): a new one, a changed one and one that went away start a
+        check like any delivery, so that it is told when it arrives and not at the next timed check."""
+        from . import ledger as LG
+        try:
+            here = {p.rel: p for p in LG.places(specs, self.ws.data_root, self.ws.restricted_files, self.ws.root,
+                                                LG.coming(self.ws)) if p.kind == LG.UNPLACED} if specs else {}
+        except OSError as ex:
+            self.log(f"watcher: the data folder could not be listed ({ex})")
+            return
+        settle = workspace_settle(self.ws)
+        for rel, p in here.items():
+            old = self.strays.get(rel)
+            if old is None or old["evidence"] != p.evidence:
+                self.strays[rel] = {"evidence": p.evidence, "at": 0.0 if first else now, "told": first}
+            elif not old["told"] and now - old["at"] >= settle:
+                old["told"], self.pending[rel] = True, now
+        for rel in set(self.strays) - set(here):
+            self.strays.pop(rel)
+            if not first and rel not in self.seen and not (Path(self.ws.data_root) / rel).exists():
+                self.pending[rel] = now
+                self.removed.add(rel)
 
     def _publish(self, now: float) -> None:
         """What detection and the runtime need to judge the same way: files that are not ready, and

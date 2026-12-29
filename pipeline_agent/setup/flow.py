@@ -756,6 +756,7 @@ class Setup:
             raise Refused("Building needs the running system (`pa up`).")
         self.note("Build", "Confirmed: build these tables with these decisions",
                   {"tables": [t["name"] for t in kept]}, "confirmation")
+        self._leave_out(doc)
         with self.session.change() as d:
             d["confirmed"]["build"] = S.now()
             d["step"] = S.BUILD
@@ -764,6 +765,16 @@ class Setup:
         self.session.say("system", f"Building {len(kept)} table{'s' if len(kept) != 1 else ''} now. Each is built and "
                                    "checked in the test area first. You can leave this page; I carry on.")
         self._build()
+
+    def _leave_out(self, doc: dict) -> None:
+        """The files this conversation said it cannot read, or has no room for, were seen by the person who now
+        confirms: they are in the books as set aside, each with that reason (and can be taken back on the pages).
+        Exactly these files: another one of the kind that arrives later is told again."""
+        from .. import ledger
+        for u in doc.get("unreadable") or []:
+            files = sorted({str(p).split("#", 1)[0] for p in u.get("paths") or []})
+            if files:
+                ledger.set_aside(self.ws.root, files, "you, at setup", f"Not connected at setup. {u['why']}")
 
     def _build(self) -> None:
         from . import build as B

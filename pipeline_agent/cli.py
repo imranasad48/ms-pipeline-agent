@@ -519,7 +519,10 @@ def _pipeline_job(ws, a) -> int:
     job = m.get(jid)
     print(f"\n{a.action} {pid}: {job['status']}" + (f": {job['error']}" if job.get("error") else "")
           + (f"; {job['rows_loaded']} rows in {job['destination_table']}" if job.get("rows_loaded") is not None else ""))
-    if job["status"] == "succeeded" and a.action in ("generate", "replace"):
+    if job.get("awaiting_approval") and job.get("difference"):
+        print(f"Nothing has changed yet: the new version waits for your yes or no, because {job['difference']['text']} "
+              f"Decide on Home, or at http://localhost:{ws.dashboard_port}/jobs/{jid}")
+    elif job["status"] == "succeeded" and a.action in ("generate", "replace"):
         if via_service:
             print("re-learning its sources is queued in the service")
         else:

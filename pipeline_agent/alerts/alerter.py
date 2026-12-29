@@ -135,7 +135,7 @@ class Alerter:
                     pass
                 return W.name(table, words.name("table", table) if words else "")
             return P.where({**i, "period": "-"}, words) if sid.startswith("table.") else W.name(sid, words.name("source", sid) if words else "")
-        period = W.period_word(first["period"]) if first["period"] not in (None, "", "-") else ""
+        period = W.period_word(first["period"]) if P.has_period(first["period"]) else ""
         checks = list(dict.fromkeys(i["check_id"] for i in incs))
         what = P.name(checks[0]) if len(checks) == 1 else f"{len(checks)} problems"
         about = f"{what}: {where(first)}" + (f", {period}" if period else "") + (
@@ -145,7 +145,7 @@ class Alerter:
         lines, seen_ = [], set()
         for i in incs:
             said = f"{P.said(i, where(i), words)} Found in {where(i)}" + (
-                f", {W.period_word(i['period'])}" if i.get("period") not in (None, "", "-") else "") + "."
+                f", {W.period_word(i['period'])}" if P.has_period(i.get("period")) else "") + "."
             if said not in seen_:
                 seen_.add(said)
                 lines.append(said if len(checks) == 1 else f"{P.name(i['check_id'])}: {said}")

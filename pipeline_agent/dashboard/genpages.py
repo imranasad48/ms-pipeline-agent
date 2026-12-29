@@ -13,7 +13,7 @@ import re
 from html import escape as e
 
 from .catalog import build_catalog
-from .jobs import ACTIVE, PROMPT_MAX, JobManager
+from .jobs import ACTIVE, PROMPT_MAX, JobManager, can_go_again
 from .layout import Links, Raw, a, fmt_ts, heading, page, table, tag
 
 NEW_JS = """<script>(function(){
@@ -157,6 +157,36 @@ def render_jobs(jobs: JobManager, pipelines: set, now=None) -> str:
     return page("Jobs", "new", body, links, now)
 
 
+def version_card(job: dict) -> str:
+    """A new version of a table that takes a column away or changes what it holds: the difference, and the decision."""
+    d, jid = job["difference"], e(job["job_id"])
+    rows = "".join(f"<li><b>{e(c)}</b> would be gone.</li>" for c in d.get("removed") or [])
+    rows += "".join(f"<li><b>{e(x['column'])}</b> holds {e(x['was'])} now and would hold {e(x['now'])}.</li>" for x in d.get("retyped") or [])
+    rows += "".join(f"<li><b>{e(c)}</b> would be new.</li>" for c in d.get("added") or [])
+    n = d.get("rows") or {}
+    if n.get("live") is not None and n.get("new") is not None:
+        rows += f'<li>It has {_count(n["live"], "row")} now and would have {n["new"]:,}.</li>'
+    if not job.get("awaiting_approval"):
+        said = str(job.get("decided") or "").partition(":")[0] or "decided"
+        return f'<section class="card notice"><b>The new version of {e(job["pipeline_id"])} was {e(said)}.</b><ul>{rows}</ul></section>'
+    return (f'<section class="card notice warn" data-version="{jid}"><b>The new version of {e(job["pipeline_id"])} changes columns of the '
+            f"table in use, so nothing has changed yet.</b> It was built and checked in the test area.<ul>{rows}</ul>"
+            f'<div class="acts"><form method="post" action="/jobs/{jid}/approve" class="inline"><button class="btn primary approve" type="submit">'
+            f'Yes, use the new version</button></form> <form method="post" action="/jobs/{jid}/decline" class="inline">'
+            '<button class="btn" type="submit">No, keep the table as it is</button></form></div></section>')
+
+
+def _next_steps(job: dict, pipelines: set) -> str:
+    """What a person can do about a job that did not succeed (brief AC, stage 1: no state without a way out)."""
+    pid, again = str(job["pipeline_id"]), can_go_again(job)
+    acts = (f'<form method="post" action="/jobs/{e(job["job_id"])}/again" class="inline"><button class="btn primary" type="submit">'
+            f"{e(again)}</button></form> ") if again else ""
+    if pid in pipelines:
+        acts += (f'<form method="post" action="/pipeline/{e(pid)}/orchestrate" class="inline"><button class="btn" type="submit">'
+                 "Load the version in use now</button></form>")
+    return f'<div class="acts">{acts}</div>' if acts else ""
+
+
 def job_head(job: dict, pipelines: set, now=None) -> str:
     """The part of the job page that changes while it runs (also sent with each poll)."""
     links = Links(True, pipelines | ({job["pipeline_id"]} if job["status"] == "succeeded" else set()))
@@ -178,7 +208,7 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
                         f'are kept in <code>state/jobs/{e(job["job_id"])}/staging/</code>)')
         out.append(f'<section class="card notice {"err" if st == "failed" else "warn"}"><b>'
                    f'{"Failed" if st == "failed" else st.capitalize()}:</b> {e(job["error"])}'
-                   + (f'<br><span class=muted>{"; ".join(undo)}.</span>' if undo else "") + "</section>")
+                   + (f'<br><span class=muted>{"; ".join(undo)}.</span>' if undo else "") + _next_steps(job, pipelines) + "</section>")
     if job.get("airflow_log_tail") and st != "succeeded":
         task = job.get("airflow_failed_task")
         out.append('<section class="card"><h2>Airflow ' + (f'task <code>{e(task)}</code> ' if task else "")
@@ -186,6 +216,8 @@ def job_head(job: dict, pipelines: set, now=None) -> str:
     if st == "succeeded" and kind == "remove":
         out.append(f'<section class="card notice"><b>Pipeline {e(job["pipeline_id"])} was removed.</b> '
                    f'Its files are kept in <code>state/jobs/{e(job["job_id"])}/removed/</code>.</section>')
+    elif st == "succeeded" and job.get("difference") and not job.get("installed"):
+        out.append(version_card(job))
     elif st == "succeeded" and job.get("awaiting_approval"):
         c = job.get("conversion") or {}
         out.append(f'<section class="card notice"><b>Pipeline {e(job["pipeline_id"])} was rewritten as a dbt '

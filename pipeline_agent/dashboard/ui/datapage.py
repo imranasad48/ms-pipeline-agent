@@ -9,11 +9,13 @@ straight from its sources.
 """
 from __future__ import annotations
 
+import re
 from html import escape as e
 from urllib.parse import quote
 
 from ... import names as N
 from ... import plain as P
+from . import home as H
 from . import kit as K
 from . import model as M
 from . import relmap as RM
@@ -356,13 +358,46 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
                                  [[x.get("layer"), K.Raw(f'<span class="mono">{e(str(x.get("table")))}</span>'),
                                    f'{x["rows"]:,}' if x.get("rows") is not None else "-", K.when(x.get("loaded_at"), w.now) or "-"]
                                   for x in lay.get("tables") or []], "No layer record.") + "</div>")
+    better = change_section(w, t, base, (query.get("report") or [""])[0] == "1")
     want = (query.get("preview") or [""])[0] == "1"
     acts = (K.btn("Preview rows", f"{base}?preview=1#preview") if not want else "") + K.btn(
         "See its activity", f"/activity?table={quote(t['table'])}")
     preview = preview_section(w, t, eng, base, query) if want else ""
-    body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + preview + overview + columns
-            + whole_sec + recent + engineer)
+    body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + preview + overview + rows_section(w, t, eng) + columns
+            + whole_sec + recent + better + engineer)
     return K.shell(t["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data")])
+
+
+def report_form(w: M.World, pid: str, sids: list, back: str, open_: bool = False) -> str:
+    """"Report a problem" (brief AC, stage 1): what a person sees and no check does. The day is the delivery's."""
+    day = (w.clock_now.date() if hasattr(w.clock_now, "date") else w.clock_now)
+    src = (K.hidden({"source_id": sids[0]}) if len(sids) == 1 else
+           '<label>Where it comes from <select class="in" name="source_id">'
+           + "".join(f'<option value="{e(s)}">{e(w.source_name(s))}</option>' for s in sids) + "</select></label>")
+    return (f'<details class="ask" id="report"{" open" if open_ else ""}><summary class="btn">Report a problem</summary><div class="askbox">'
+            "<p>Say what looks wrong to you, also when every check passed. I look into it and come back with a change for you to "
+            "approve, or tell you what I found. Only you close it.</p>"
+            f'<form method="post" action="/report-incident">{K.hidden({"pipeline_id": pid, "back": back})}{src}'
+            f'<label>A day on which it shows <input class="in" type="date" name="day" value="{e(str(day))}" required></label>'
+            '<textarea class="ta" name="text" rows="3" required placeholder="What is wrong, and what would be right"></textarea>'
+            '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Report it</button></div></form></div></details>')
+
+
+def change_section(w: M.World, t: dict, back: str, reporting: bool = False) -> str:
+    """The two things a person can always do about a table: say that something in it is wrong, and have it built anew
+    from a description of their own."""
+    pid = t["pipeline_id"]
+    rebuild = (
+        '<details class="ask" id="rebuild"><summary class="btn">Rebuild this table</summary><div class="askbox">'
+        "<p>The table is worked out anew from the words below, on the same sources. The new one is built and checked in the test "
+        "area first; the one in use keeps serving until then, and nothing changes when it fails. When it would lose or change a "
+        "column, you are asked first.</p>"
+        f'<form method="post" action="/rebuild-table">{K.hidden({"pipeline_id": pid, "confirm": "replace", "back": back})}'
+        f'<textarea class="ta" name="prompt" rows="5" maxlength="4000" required>{e(str(t.get("brief") or ""))}</textarea>'
+        '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Yes, rebuild it</button></div></form></div></details>')
+    return K.section("Something is wrong or missing?", '<div style="border-top:1px solid var(--line)"><div class="bd"><div class="acts">'
+                     f'{report_form(w, pid, t["sources"], back, reporting) if t["sources"] else ""}{rebuild}</div></div></div>',
+                     open_=reporting, hid="change")
 
 
 def brought_up_to_date(w: M.World, t: dict) -> str:
@@ -454,6 +489,96 @@ def preview_section(w: M.World, t: dict, eng: bool, base: str, query: dict | Non
 
 
 # ------------------------------------------------------------------ a source
+
+
+def rows_section(w: M.World, t: dict, eng: bool) -> str:
+    """The books on this table's rows (brief AC, stage 1): what came in, everything that was left out, put
+    together or multiplied on the way, each with its rule and count, and what is in the table. When the two ends do
+    not meet, that is said."""
+    from ...dbt import flow as FL
+    from .. import health_data as HD
+    try:
+        b = HD.rows_books(w.paths, t["pipeline_id"], t["table"])
+    except Exception as ex:                                            # noqa: BLE001  (the page is shown without it)
+        return K.section("Rows", f'<div class="bd"><p class="muted">Where the rows went could not be read just now ({type(ex).__name__}).</p></div>',
+                         hid="rows")
+    if not b or b.get("rows") is None:
+        return ""
+    out, warn = [], ""
+    for x in b.get("sources") or []:
+        if x.get("rows") is not None:
+            out.append(K.row(f"{W.count(int(x['rows']), 'row')} delivered by {w.source_name(x['source_id'])}", f"in {W.count(int(x['files'] or 0), 'file')}", ""))
+    for x in b.get("aside") or []:
+        out.append(K.row(f"{W.count(int(x['rows']), 'row')} of {w.source_name(x['source_id'])} set aside", str(x["rule"]), K.status("set aside", "warn")))
+    flow, held = b.get("flow"), int(b["rows"])
+    if flow and not flow.get("why"):
+        for x in FL.words(flow):
+            text = x["text"]
+            for s in w.built_from(t["pipeline_id"]):               # a source under the name people know
+                text = re.sub(rf"(?<![\w.]){re.escape(s['source_id'])}(?![\w])", lambda _m, s=s: s["name"], text)
+            end = {"out": K.status("left out", "warn"), "one": K.status("put together", "mut"), "more": K.status("more than once", "warn"),
+                   "note": K.status("not used", "mut")}.get(x["kind"], "")
+            out.append(K.row(text, f"The rule: {x['rule']}" if x["rule"] and x["kind"] in ("out", "more", "note") else "", end))
+        if int(flow.get("rows") or 0) != held:
+            warn = (f"The rows do not add up: by its own rules this table has {int(flow.get('rows') or 0):,}, and it holds {held:,}. "
+                    "Load it again; if they still differ, report it below.")
+    elif flow:
+        warn = f"What this table leaves out could not be counted: {flow['why']}. The difference between what came in and what it holds is not explained here."
+    elif b.get("own") and None not in b["own"]:
+        read, built = (int(x) for x in b["own"])
+        if read != built:
+            out.append(K.row(f"{W.count(abs(read - built), 'row')} {'fewer' if built < read else 'more'} than came in",
+                             "This table is worked out by its own code: what it leaves out, puts together or adds is written there and is not counted step by step.",
+                             K.status("its own code", "mut")))
+    else:
+        warn = "Where its rows went is counted from the next load on."
+    out.append(K.row(f"{W.count(held, 'row')} in the table", "", K.status("in the table", "ok")))
+    note = f'<div class="bd"><p class="muted">{e(warn)}</p></div>' if warn else ""
+    return K.section("Rows", f'<div style="border-top:1px solid var(--line)" data-rows="{"open" if warn else "balanced"}">{note}{K.rows(out)}</div>',
+                     sub="What came in, and what became of it", hid="rows", open_=bool(warn and flow))
+
+
+def files_section(w: M.World, sid: str, back: str) -> str:
+    """The books of one source (brief AC, stage 1): every file is in one state, counted; the files that are not
+    loaded are listed first, each with its reason and what can be done."""
+    from ... import ledger as LG
+    from .. import health_data as HD
+    model = w.ing.get("model")
+    try:
+        got = HD.books(w.paths, model, sid) if model is not None and sid in model.specs else []
+    except Exception as ex:                                            # noqa: BLE001  (the page is shown without it)
+        return K.section("Files", f'<div class="bd"><p class="muted">The list of files could not be read just now ({type(ex).__name__}).</p></div>',
+                         hid="files")
+    by = {st: [x for x in got if x["state"] == st] for st in LG.STATES}
+    shown = (getattr(model, "config", None) or {}).get("files", {}).get("shown_on_page", 10)
+    tone = {LG.UNPLACED: "warn", LG.REFUSED: "warn", LG.HELD: "warn", LG.LOADED: "ok"}
+    need = next((n for n in w.needs_for(sid=sid) if str((n.get("incident") or {}).get("check_id")) == LG.CHECK), None)
+    out = []
+    for st, xs in by.items():
+        if not xs:
+            continue
+        rows = []
+        for x in sorted(xs, key=lambda x: str(x["at"]), reverse=True)[:shown]:
+            why, end = x["why"], ""
+            if st == LG.REFUSED:
+                why = P.name(why)
+            if x.get("key") and st in (LG.REFUSED, LG.HELD):
+                end = f'<a class="btn sm" href="/evidence/{quote(x["key"])}">See what was found</a>'
+            elif x.get("key"):
+                end = K.post_button("/files/take-back", "Take this back", {"key": x["key"]}, back, sm=True)
+            rows.append(K.row(x["rel"], _sentence(why) if why else f"Arrived {K.when(x['at'], w.clock_now)}", end))
+        if len(xs) > shown:
+            rows.append(K.row(f"and {len(xs) - shown:,} more", "", ""))
+        head = f'<div class="bd" style="padding-bottom:6px">{K.status(W.count(len(xs), "file") + " " + st, tone.get(st, "mut"))}'
+        if st == LG.UNPLACED:
+            head += ('<p class="muted">Their rows are in no table.</p>'
+                     + (H.need_actions(need, back) if need else '<p class="faint">The next check says what can be done about them.</p>'))
+        out.append(f'<div data-books="{e(st)}">{head}</div>{K.rows(rows)}</div>')
+    said = ", ".join(f"{len(xs):,} {st}" for st, xs in by.items() if xs) or "none yet"
+    return K.section("Files", f'<div style="border-top:1px solid var(--line)">{"".join(out)}</div>' if out else "", sub=said,
+                     open_=any(by[s] for s in (LG.UNPLACED, LG.REFUSED)), hid="files")
+
+
 def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) -> str | None:
     s = w.source(sid)
     if s is None:
@@ -495,6 +620,7 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
     cols = list((getattr(spec, "expected_schema", None) or {}).items())
     columns = columns_section(w, "source", sid, cols, eng, None, query, base)
     recent = changes_section(w, changes(w, sid=sid), f"/activity?source={quote(sid)}", base)
+    files = files_section(w, sid, base)
     engineer = ""
     if eng:
         engineer = K.section("For engineers", '<div style="border-top:1px solid var(--line)"><div class="bd">' + K.kv([
@@ -504,5 +630,5 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
             + f'<p style="margin-top:10px"><a href="/health/ingestion?source={quote(sid)}">Arrival of every file</a></p></div></div>')
     said = " ".join(x for x in (w.names.meaning("source", sid), w.names.row("source", sid)) if x)
     body = K.head(s["name"], said or "What comes in, exactly as it is delivered.",
-                  K.btn("See its activity", f"/activity?source={quote(sid)}")) + tiles + overview + columns + recent + engineer
+                  K.btn("See its activity", f"/activity?source={quote(sid)}")) + tiles + overview + files + columns + recent + engineer
     return K.shell(s["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data?tab=sources")])

@@ -17,6 +17,7 @@ from . import areas as A
 from . import checking as CHK
 from . import cleaned as CL
 from . import engine as E
+from . import flow as FL
 from . import onlynew as ON
 from . import project as P
 from . import rule as RL
@@ -160,6 +161,7 @@ class Additions:
         self._keep_lineage(loc, run_id, project)
         if not work["rule_sql"]:
             work["rule_sql"] = sql if area.eng.dialect == "duckdb" else self._read_here(loc, raw, run_id, log)
+        self._count_new(loc, run_id, area, work, log)
         usual = self._usual(area, raw, work, run_id, loc)
         work["done"] = {"how": how, "why": why, "keys": [k["column"] for k in keys or []], "whole": old is None,
                         "columns": columns, "added": added, "gone": gone, "rows": n, "rows_read": area.rows_read,
@@ -172,6 +174,67 @@ class Additions:
         log(f"[transform] {n} row(s) in {table}: {added} come, {gone} go"
             + (f" ({how}{': ' + why if why else ''})"))
         return {"rows_built": n}
+
+    # ------------------------------------------------------------ the books on rows (dbt/flow.py)
+    def _keep_flow(self, loc, run_id, table, log, found) -> None:
+        """Count where the rows went and keep it. Never a reason for a load to fail: what could not be counted is
+        kept as that, with why, and the table's page says it."""
+        with TL.span("rows: where they went"):
+            try:
+                doc = found()
+            except Exception as ex:                            # noqa: BLE001
+                doc = {"why": f"the counting itself failed ({type(ex).__name__}: {str(ex).strip().splitlines()[-1][:200] if str(ex).strip() else ''})"}
+        M.storage(loc.warehouse).execute([FL.record(self.id, run_id, {**doc, "table": table}, M.utc_now())], ddl=FL.DDL)
+        for x in FL.words(doc):
+            log(f"[transform] rows of {table}: {x['text']}" + (f" [{x['rule']}]" if x["rule"] else ""))
+        if doc.get("why"):
+            log(f"[transform] rows of {table}: where they went could not be counted: {doc['why']}")
+
+    @staticmethod
+    def _label(schema: str, table: str) -> str:
+        return table.partition("__kept__")[2] or table
+
+    def _count_new(self, loc, run_id, area, work, log) -> None:
+        def found():
+            area.look(RL.REBUILD)                              # what the query reads is every cleaned row now
+            here = area.eng if area.eng.dialect == "duckdb" else self._parser(loc, run_id)[1]
+            return FL.follow(work["rule_sql"], lambda steps: here._helper({"op": "do", "steps": steps}),
+                             lambda qs: self._ask_all(area.do if area.eng.dialect == "duckdb" else None, area.ask, qs), self._label,
+                             None if area.eng.dialect == "duckdb" else lambda _s, t: area.name("seen", t),
+                             bigquery=area.eng.dialect == "bigquery")
+        self._keep_flow(loc, run_id, work["table"], log, found)
+
+    @staticmethod
+    def _ask_all(do, ask, queries: dict) -> dict:
+        """Every count in one go: a warehouse is asked once, for all of them."""
+        if do is not None:
+            return {k: v["rows"][0][0] for k, v in do([{"ask": k, "sql": q} for k, q in queries.items()]).items()}
+        rows = ask("select * from (" + " union all ".join(f"select '{k}' as k, ({q}) as n" for k, q in queries.items()) + ") x")
+        return {r[0]: r[1] for r in rows}
+
+    def _count_whole(self, loc, raw, run_id, project, eng, log) -> None:
+        """The same for a load that built everything in one step."""
+        table = raw["destination"]["table"]
+
+        def found():
+            if eng.dialect == "duckdb":
+                def hands(steps):
+                    return eng._helper({"op": "do", "steps": steps})
+                return FL.follow(CHK.compiled(project, [table])[table], hands, lambda qs: self._ask_all(hands, None, qs), self._label)
+            if raw.get("quarantine"):
+                return {"why": "rows of its sources are set aside by a rule, and the warehouse holds what is left only while it builds"}
+            area = A.WarehouseArea(eng, raw, {"table": table, "sources": {}, "moving": []}, None, {})
+            var = eng.variables()
+
+            def place(_schema, t):
+                p = (var.get("pa_places") or {}).get(P.cleaned_name(t)) or {"schema": var["pa_cleaned_schema"], "prefix": var["pa_cleaned_prefix"]}
+                return f"`{area.project}.{p['schema']}.{p['prefix']}{t}`"
+            here = self._parser(loc, run_id)[1]
+            got = FL.follow(self._read_here(loc, raw, run_id, log), lambda steps: here._helper({"op": "do", "steps": steps}),
+                            lambda qs: self._ask_all(None, area.ask, qs), self._label, place, bigquery=True)
+            self._note_extra(loc, run_id, eng, area)
+            return got
+        self._keep_flow(loc, run_id, table, log, found)
 
     @staticmethod
     def _without_time(types: list, ltc) -> list:

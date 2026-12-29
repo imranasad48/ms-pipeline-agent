@@ -418,6 +418,88 @@ def not_checked_yet(paths: Paths, model: Model) -> dict:
     return out
 
 
+def places(paths: Paths, model: Model) -> list:
+    """Where every file of the data folder belongs now (ledger.py ``Place``), by the names on disk: also of a file
+    no check has looked at yet."""
+    if paths.data_root is None or not model.specs:
+        return []
+
+    def build():
+        from .. import ledger as LG
+        from .. import workspace as W
+        root = Path(paths.root) if paths.root else Path(paths.manifests).parent
+        coming = []
+        try:
+            coming = LG.coming(W.load(root)) if paths.root else []
+        except Exception:                             # noqa: BLE001  (a folder that is no whole workspace)
+            pass
+        return LG.places(model.specs, paths.data_root, paths.restricted, root, coming)
+    from .. import ledger as LG
+    root = Path(paths.root) if paths.root else Path(paths.manifests).parent
+    return cached(("places", str(paths.data_root), tuple(sorted((s, x.fingerprint) for s, x in model.specs.items())),
+                   tuple(paths.restricted), arrivals(paths), _stat_key(LG.path(root)),
+                   _stat_key(root / "state" / "setup" / "session.json")), build, ttl=10)
+
+
+def books(paths: Paths, model: Model, sid: str) -> list:
+    """Every file of one source, and every file beside it that has no place, with the one state it is in and the
+    reason: [{"rel", "state", "why", "at", "key"}] (ledger.py ``STATES``)."""
+    from .. import ledger as LG
+    from ..runtime import incremental as INC
+    spec, pids = model.specs[sid], model.readers.get(sid, [])
+    seen = {r["rel"]: r for r in _state(paths, "SELECT rel, size, mtime_ns, sha FROM files")}
+    said = LG.aside(Path(paths.root) if paths.root else Path(paths.manifests).parent)
+    late = not_ready(paths, model)
+    loaded = {p: INC.loaded_digests(paths.warehouse, p) or {} for p in pids}
+    holds = load_holds(paths)
+    held = {h.get("incident_id"): h for p in pids for h in holds.get(p) or []}
+    bad = {}
+    for i in _state(paths, "SELECT incident_id, check_id, affected_files_json FROM incidents WHERE source_id=? AND status != 'resolved'", (sid,)):
+        if i["check_id"].split(":", 1)[0] in REFUSING:
+            for f in json.loads(i["affected_files_json"] or "[]"):
+                bad[str(f).split("#", 1)[0]] = i
+    out = []
+    for p in places(paths, model):
+        x = {"rel": p.rel, "state": LG.LOADED, "why": "", "key": "", "at": dt.datetime.fromtimestamp(p.mtime_ns / 1e9).replace(microsecond=0)}
+        if p.kind == LG.UNPLACED and p.near == sid:
+            x.update(state=LG.UNPLACED, why=LG.reason(p, spec))
+        elif p.kind == LG.ASIDE and nearest_of(model, p.rel) == sid:
+            r = said.get(p.why) or {}
+            x.update(state=LG.ASIDE, key=p.why, why=f"by {r.get('by') or 'somebody'}" + (f": {r['why']}" if r.get("why") else ""))
+        elif p.kind == LG.COMPANION and sid in p.sources:
+            x.update(state=LG.ASIDE, why="it says that another file is complete; it is read for that and never loaded")
+        elif sid not in p.sources or p.kind != LG.PLACED:
+            continue
+        else:
+            f = seen.get(p.rel)
+            now = f is not None and (int(f["size"]), int(f["mtime_ns"])) == (p.size, p.mtime_ns)
+            missing = [q for q in pids if not now or loaded[q].get((sid, p.rel)) != f["sha"]]
+            if not missing:
+                pass
+            elif p.rel in bad:
+                x.update(state=LG.REFUSED, why=bad[p.rel]["check_id"], key=bad[p.rel]["incident_id"])
+            elif p.rel in late:
+                x.update(state=LG.WAITING, why="it is not complete yet: " + str(late[p.rel].get("reason") or "it is still arriving"))
+            elif not now:
+                x.update(state=LG.WAITING, why="the next check has not looked at it yet")
+            elif held:
+                x.update(state=LG.HELD, why="an open finding holds the load", key=next(iter(held)))
+            else:
+                x.update(state=LG.WAITING, why="the next load has not read it yet", missing=missing)
+        out.append(x)
+    return out
+
+
+def nearest_of(model: Model, rel: str) -> str:
+    from .. import ledger as LG
+    return LG.nearest(model.specs, rel)
+
+
+# what is found in a file because it could not be read, so that its rows are in no table
+REFUSING = ("freshness.unreadable_file", "freshness.truncated_file", "freshness.empty_file", "schema.header",
+            "schema.sheet_renamed", "schema.header_row_shift")
+
+
 def open_schedule_incidents(paths: Paths) -> dict:
     """{(source id, period): [{incident_id, check_id, status}]} for the incidents still open."""
     def build():
@@ -683,6 +765,33 @@ def storage(paths: Paths, scope: Scope) -> dict:
     out["states"] = [r for r in d["states"] if wanted is None or r["pipeline_id"] in wanted]
     out["recording"] = d["recording"]
     return out
+
+
+def rows_books(paths: Paths, pipeline_id: str, table: str) -> dict:
+    """The books on the rows of one table (brief AC, stage 1), as its last load left them:
+    {"rows", "sources": [{"source_id", "rows", "files"}], "aside": [{"source_id", "rule", "rows"}], "flow": what
+    dbt/flow.py kept or None, "own": (read, built) of a pipeline whose own code works the rows out}."""
+    def q(con):
+        have = _tables(con)
+        out = {"rows": None, "sources": [], "aside": [], "flow": None, "own": None}
+        if table in have:
+            out["rows"] = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+        run = next(iter(_rows(con, "SELECT run_id, rows_read, rows_built, finished_at FROM _pa_runs WHERE pipeline_id=? AND status='succeeded' "
+                                   "ORDER BY started_at DESC, rowid DESC LIMIT 1", (pipeline_id,))), None) if "_pa_runs" in have else None
+        if run:
+            out["run"] = run
+            out["own"] = (run["rows_read"], run["rows_built"])
+            if "_pa_run_sources" in have:
+                out["sources"] = _rows(con, "SELECT source_id, rows, files, bad_files FROM _pa_run_sources WHERE pipeline_id=? AND run_id=?",
+                                       (pipeline_id, run["run_id"]))
+        if "_pa_quarantine" in have:
+            out["aside"] = _rows(con, "SELECT source_id, rule, COUNT(*) AS rows FROM _pa_quarantine WHERE pipeline_id=? "
+                                      "GROUP BY source_id, rule_id, rule", (pipeline_id,))
+        if "_pa_row_flow" in have:
+            r = next(iter(_rows(con, "SELECT * FROM _pa_row_flow WHERE pipeline_id=?", (pipeline_id,))), None)
+            out["flow"] = {**json.loads(r["doc_json"]), "at": r["recorded_at"]} if r else None
+        return out
+    return cached(("rows_books", _wh_key(paths), pipeline_id), lambda: _warehouse(paths, q, {}, tables=(table,)))
 
 
 def schema_history(paths: Paths, model: Model, st: dict, scope: Scope) -> list:

@@ -8,6 +8,8 @@ No date is passed in. A pass
          hourly / daily / irregular   one unit per calendar day named by its files ("2026-11-20")
          weekly                   one unit per ISO week ("2026-W47")
          irregular with max_silence_days   also one "silence" unit, judged by the clock
+         any source beside which a file lies that has no place   also one "files" unit (ledger.py): every
+                                  file under the data root is accounted for in every pass
   3. computes each unit's signature from everything its result depends on:
          files   the content hash of each expected file (absent: none)
          due     which absent files are past their due time on the workspace clock
@@ -29,6 +31,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from .. import ledger as LEDGER
 from ..contracts import periods as P
 from .checks.context import Context
 from .checks.freshness import check_silence
@@ -42,6 +45,7 @@ from .schedule import due_date, expected_files
 
 UNDATED = "-"
 SILENCE = "silence"
+FILES = LEDGER.PERIOD                       # the files beside a source that have no place (ledger.py)
 _DAY = dt.timedelta(days=1)
 
 
@@ -57,7 +61,7 @@ def period_key(spec, day: dt.date) -> str:
 
 def period_day(spec, period: str) -> dt.date | None:
     """The calendar day on which a period is evaluated (None for an undated source)."""
-    if period in (UNDATED, SILENCE) or not period:
+    if period in (UNDATED, SILENCE, FILES) or not period:
         return None
     if "-W" in period:
         g, w = period.split("-W")
@@ -225,6 +229,20 @@ def build_units(manifests, ctx: Context, files: dict, listing: dict, as_of: dt.d
     return units
 
 
+def unplaced_units(books: dict, specs: dict) -> dict:
+    """One unit per source beside which files lie that no source reads: {(source_id, "files"): unit}."""
+    out = {}
+    for sid, f in books["findings"].items():
+        ev = books["evidence"][sid]
+        parts = {"files": _sha(sorted(ev.items())), "config": _sha(f["expected"])}
+        out[(sid, FILES)] = {"spec": specs[sid], "day": None, "slots": [], "parts": parts, "evidence": ev,
+                             "signature": _sha(parts), "extra": None, "found": [f]}
+    return out
+
+
+NOT_DONE = "a check of it was not finished"          # the signature of such a period: it is evaluated again at every pass
+
+
 def cause_of(parts: dict, before: dict | None) -> str:
     """Why a unit is evaluated: 'new' (never evaluated), 'data' (its files or what they depend on
     changed), 'clock' (an absent file became due) or 'config' (contract, thresholds, learned values)."""
@@ -247,17 +265,25 @@ def _finding(f) -> dict:
 
 def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime, notes: dict | None = None) -> tuple[dict, list]:
     """{(source_id, period): [finding dict]} for the units in `todo`, and the errors of units that
-    could not be evaluated (they are left out, so the next pass tries again). ``notes``: filled with what is
-    worth knowing about each unit (notable.py)."""
+    could not be evaluated. Such a unit carries a finding that says so (checks.failed) and is looked at again at
+    the next pass. ``notes``: filled with what is worth knowing about each unit (notable.py)."""
+    from .checks.not_run import FAILED, failed
+
+    def lost(key, name, what, ex):
+        errors.append(f"{key[0]} {key[1]}: {type(ex).__name__}: {ex}")
+        return failed(ctx, todo[key]["spec"], name, what, ex, [s.rel for s in todo[key]["slots"]])
     out: dict = {}
     errors: list = []
     by_day: dict = {}
     for key, u in todo.items():
+        if key[1] == FILES:
+            out[key] = u["found"]
+            continue
         if key[1] == SILENCE:
             try:
                 out[key] = [_finding(f) for f in check_silence(u["spec"], as_of.date(), ctx)]
             except Exception as ex:                                   # noqa: BLE001
-                errors.append(f"{key[0]} {key[1]}: {type(ex).__name__}: {ex}")
+                out[key] = [_finding(lost(key, "silence", "whether the source still sends files", ex))]
             continue
         by_day.setdefault(u["day"] or as_of.date(), []).append(key)
     for day in sorted(by_day):
@@ -272,16 +298,17 @@ def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime, notes: dic
         only = {todo[k]["spec"].fingerprint for k in keys}
         try:
             cross = check_referential(manifests, day, ctx, profiles_of, only=only)
-        except Exception as ex:                                       # noqa: BLE001
-            errors.append(f"{day} references: {type(ex).__name__}: {ex}")
-            continue
+        except Exception as ex:                                       # noqa: BLE001  (its own checks are made all the same)
+            cross = {todo[k]["spec"].fingerprint: [lost(k, "referential", "references to unknown records", ex)] for k in keys}
         for key in keys:
             spec = todo[key]["spec"]
             try:
                 found = merge(check_source(spec, day, ctx, profiles_of(spec)), cross.get(spec.fingerprint, []))
             except Exception as ex:                                   # noqa: BLE001
-                errors.append(f"{key[0]} {key[1]}: {type(ex).__name__}: {ex}")
+                out[key] = [_finding(lost(key, "reading", "everything: the file could not be read for its checks", ex))]
                 continue
+            errors += [f"{key[0]} {key[1]}: {f.observed['error']}" for f in found
+                       if f.check_id.startswith(FAILED) and not f.check_id.endswith(":referential")]
             out[key] = [_finding(f) for f in found if not (f.check_id == "freshness.silence")]
             if notes is not None:
                 try:
@@ -292,10 +319,11 @@ def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime, notes: dic
 
 
 def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, replay: bool = False,
-             restricted=(), only_units=None, log=lambda *_: None, gate=None) -> dict:
+             restricted=(), only_units=None, log=lambda *_: None, gate=None, root=None, coming=()) -> dict:
     """One detection pass (module doc). ``ledger``: {"files": {...}, "units": {...}} from the
     service, or None for "evaluate everything". ``only_units``: restrict to these (source, period)
-    keys and evaluate them whatever their signature (verification after a fix)."""
+    keys and evaluate them whatever their signature (verification after a fix). ``root``: the workspace, whose
+    owner may have set files aside; ``coming``: the path patterns of sources being connected now (ledger.py)."""
     ctx.as_of, ctx.replay = as_of, replay
     specs = sources_by_id(manifests)
     files, listing = scan(specs, ctx.data_root, restricted)
@@ -309,6 +337,10 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
     ctx.config["accepted"] = {sid: {c: {f: v for f, v in fs.items() if v[1] is None or (files.get(f) or [0, 0, v[1]])[2] == v[1]}
                                     for c, fs in checks.items()} for sid, checks in (ctx.config.get("accepted") or {}).items()}
     units = build_units(manifests, ctx, files, listing, as_of)
+    settling = (lambda p: gate.wall - gate.last_change(p.rel, (Path(ctx.data_root) / p.rel).stat()) < gate.settle_default) \
+        if gate is not None else (lambda p: False)
+    books = LEDGER.judge(specs, ctx.data_root, restricted, root, ctx.config, coming, settling)
+    units.update(unplaced_units(books, specs))
     known = (ledger or {}).get("units") or {}
     todo: dict = {}
     for key, u in units.items():
@@ -319,7 +351,7 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
                 u["cause"] = "verify"
         elif before is None or before.get("signature") != u["signature"]:
             todo[key] = u
-            u["cause"] = cause_of(u["parts"], before)
+            u["cause"] = cause_of(u["parts"], before if (before or {}).get("signature") != NOT_DONE else None)
     log(f"detection pass as of {as_of.isoformat(sep=' ')}{' (replay)' if replay else ''}: "
         f"{len(files)} files, {len(units)} source periods, {len(todo)} to evaluate"
         + (f", {len(ctx.arriving)} file(s) not ready" if ctx.arriving else ""))
@@ -331,9 +363,10 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
     out_units = []
     for key in sorted(found):
         u = todo[key]
+        again = any(f["check_id"].startswith("checks.failed") for f in found[key])      # tried again at the next pass
         out_units.append({"source_id": key[0], "period": key[1],
                           "day": u["day"].isoformat() if u["day"] else None,
-                          "signature": u["signature"], "parts": u["parts"], "cause": u["cause"],
+                          "signature": NOT_DONE if again else u["signature"], "parts": u["parts"], "cause": u["cause"],
                           "evidence": u["evidence"], "extra": u["extra"], "findings": found[key],
                           "notes": notes.get(key) or []})
     return {"as_of": as_of.isoformat(), "replay": replay, "partial": only_units is not None,
@@ -342,7 +375,7 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
             "files_changed": sorted(r for r, v in files.items() if (old_files.get(r) or [None, None, None])[2] != v[2]),
             "files_removed": sorted(set(old_files) - set(files)),
             "unit_keys": sorted(f"{s}|{p}" for s, p in units),
-            "units": out_units, "errors": errors,
+            "units": out_units, "errors": errors, "books": LEDGER.summary(books),
             "stats": {"files": len(files), "units": len(units), "evaluated": len(out_units),
                       "findings": sum(len(u["findings"]) for u in out_units), "arriving": len(ctx.arriving)}}
 
@@ -374,7 +407,8 @@ def run_and_report(ws, log=print, client=None, run_id: str | None = None) -> dic
                                                 "as_of": ck.now().isoformat(timespec="seconds"), "units": [], "stats": {}})
         return {"units": 0}
     result = run_pass(manifests, context_for(ws, cfg), plan.get("ledger"), ck.now(), ck.replay,
-                      ws.restricted_files, log=log, gate=R.Gate.for_workspace(ws, cfg))
+                      ws.restricted_files, log=log, gate=R.Gate.for_workspace(ws, cfg), root=ws.root,
+                      coming=plan.get("coming") or ())
     result["run_id"] = run_id
     for u in result["units"]:
         for f in u["findings"]:

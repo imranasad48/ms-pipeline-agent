@@ -77,6 +77,7 @@ import yaml
 
 from .contracts import shared as SH
 
+from . import ledger as LEDGER
 from . import state as S
 from . import treatment as T
 from .runtime import holds as H
@@ -96,7 +97,7 @@ POLICY_REASON = "policy: this check is not healed automatically"
 # Checks that never go to the agent: they are about the schedule (a file that is absent, late or a
 # re-send), not about content a patch or a quarantine rule could handle. A check that could not run says
 # nothing of the data: a person decides what it should look at.
-DEFAULT_NO_AGENT = ("freshness.", "stale.", "checks.")
+DEFAULT_NO_AGENT = ("freshness.", "stale.", "checks.", "files.")
 # Checks that hold the loads of the pipelines reading the source while their incident is open: a
 # source period that is missing, incomplete or stale (the circuit breaker).
 DEFAULT_HOLD = ("freshness.missing_file", "freshness.incomplete_file", "freshness.empty_file",
@@ -167,6 +168,8 @@ def person_can(inc: dict, owned: dict | None) -> dict:
         close = "it is a new column: choose to load it or ignore it on its page"
     elif check.startswith(WAREHOUSE_PREFIX) and int(inc.get("needs_human") or 0):
         close = "a table was changed outside its loads: rebuild it or say it was on purpose"
+    elif check == LEDGER.CHECK:
+        close = "it is about files that belong nowhere: set them aside, or connect them as a source"
     back = None
     if check.startswith(NEVER_HEALED):
         back = "it is about a load or the warehouse, not the data: no change to a pipeline treats it"
@@ -188,6 +191,13 @@ def person_can_also(inc: dict, owned: dict | None) -> dict:
     return {"leave_out": out, "reopen": None if status == S.RESOLVED else "it is not closed"}
 
 
+def _observed(inc: dict) -> dict:
+    try:
+        return json.loads(inc.get("observed_json") or "{}") or {}
+    except ValueError:
+        return {}
+
+
 def _files(inc: dict) -> list:
     try:
         return [str(f).split("#", 1)[0] for f in json.loads(inc.get("affected_files_json") or "[]")]
@@ -195,6 +205,8 @@ def _files(inc: dict) -> list:
         return []
 
 
+LOAD_FAILED = "run_health.airflow_run_failed"
+UNCONFIRMED = "run_health.change_unconfirmed"       # an approved change no load has shown to hold (worker.py: _run_verify)
 OWNED = "owned:"                              # meta key prefix: this occurrence is a person's to close
 ASKED_REASON = "a person asked for this to be treated differently"
 NEW_COLUMN = "schema.new_column"
@@ -386,6 +398,7 @@ class Lifecycle:
         pipes_of = source_pipelines(self.contracts_dir)
         optional = optional_columns(self.contracts_dir)
         ignored = optional_columns(self.contracts_dir, "ignored_columns")
+        from . import plain as P
         from .detection.manifest import accepts
         with self.store.tx() as con:
             seen = self.store.sources_seen()
@@ -394,10 +407,12 @@ class Lifecycle:
                 src, period = u["source_id"], u["period"]
                 cause = u.get("cause", "data")
                 if src not in seen:
-                    self.store.set_meta(f"first_history:{src}", max([period, self.store.meta(f"first_history:{src}") or ""]))
+                    if P.has_period(period):           # a word that stands for no period ("silence") is later than every day
+                        self.store.set_meta(f"first_history:{src}", max([period, self.store.meta(f"first_history:{src}") or ""]))
                 elif cause != "verify" and self._old_and_unchanged(src, period, u.get("parts") or {}):
                     cause = "config"            # nothing was delivered: another table, a parent or a limit is new (D5)
-                backlog = cause != "verify" and (src not in seen or cause == "config")
+                # a file that belongs nowhere is no history to catch up with: it is told whenever it is first seen
+                backlog = period != LEDGER.PERIOD and cause != "verify" and (src not in seen or cause == "config")
                 findings = []
                 for f in u.get("findings") or []:
                     ev = {r: (u.get("evidence") or {}).get(r) for r in f.get("files") or []}
@@ -425,7 +440,9 @@ class Lifecycle:
                     if f"{r['source_id']}|{r['period']}" not in current:
                         for inc in self.store.incidents("source_id=? AND period=? AND status<>? AND check_family<>?",
                                                         (r["source_id"], r["period"], S.RESOLVED, PERSON_FAMILY)):
-                            self._resolve_gone(inc, "the condition is gone: the period is no longer expected")
+                            self._resolve_gone(inc, "the condition is gone: " + (
+                                "every file here has a place now" if r["period"] == LEDGER.PERIOD else
+                                "the period is no longer expected"))
                             out.resolved.append(inc["incident_id"])
                         con.execute("DELETE FROM units WHERE source_id=? AND period=?", (r["source_id"], r["period"]))
                         con.execute("DELETE FROM notes WHERE source_id=? AND period=?", (r["source_id"], r["period"]))
@@ -436,6 +453,7 @@ class Lifecycle:
                 self.store.set_meta("last_pass_at", at)
                 self.store.set_meta("last_pass_as_of", result.get("as_of", ""))
                 self.store.set_meta("last_pass_stats", json.dumps(result.get("stats") or {}))
+                self.store.set_meta("books", json.dumps(result.get("books") or {}))
             self._after_raise(raised_by_unit, out)
             self._after_resolved(out.resolved)
         self.publish_holds()
@@ -585,12 +603,14 @@ class Lifecycle:
                 return str(text)
         return ""
 
-    def apply_run_health(self, pipeline_id: str, findings: list, sources=()) -> PassSummary:
+    def apply_run_health(self, pipeline_id: str, findings: list, sources=(), over=None) -> PassSummary:
         """Run-health findings of one pipeline (the service's Airflow poller): a failed Airflow run,
         a missing or empty table, a stale load. `findings`: finding dicts whose `source_id` is
         airflow.<pipeline> or warehouse.<table> and whose `fingerprint` names the evidence (the run id).
         `sources`: every run-health source that was looked at, also the clean ones (a source is new,
-        and its findings backlog, only the first time it is looked at)."""
+        and its findings backlog, only the first time it is looked at). ``over``: given the run id of a failed
+        load, what shows that a later load of the table succeeded ("" while nothing does: that a run is no longer
+        the latest one, or is running now, does not end the finding)."""
         out = PassSummary()
         with self.store.tx() as con:
             seen = self.store.sources_seen()
@@ -604,17 +624,46 @@ class Lifecycle:
             for src in sorted(set(by_src) | known | set(sources) | {f"airflow.{pipeline_id}"}):
                 # what a pipeline's own files show is no history to catch up with: it is raised at once
                 new = src not in seen and not src.startswith("pipeline.")
-                r, gone = self._reconcile(pipeline_id, src, "-", by_src.get(src, []), new, "data", set())
+                still, said = [], {}
+                here = {f["check_id"] for f in by_src.get(src, [])}
+                for check in (LOAD_FAILED, UNCONFIRMED) if src == f"airflow.{pipeline_id}" else ():
+                    for cur in self.store.incidents("pipeline_id=? AND check_id=? AND status<>?", (pipeline_id, check, S.RESOLVED)):
+                        if check in here or (over is None and check == LOAD_FAILED):
+                            continue
+                        obs = _observed(cur)
+                        words = over(str(obs.get("run_id") or ""), str(obs.get("at") or "")) if check == UNCONFIRMED and over else (
+                            over(str(obs.get("run_id") or "")) if over else "")
+                        if words:
+                            said[check] = words
+                        else:
+                            still.append(check)
+                r, gone = self._reconcile(pipeline_id, src, "-", by_src.get(src, []), new, "data", set(), unchecked=tuple(still),
+                                          because=said or None)
                 raised_by_unit.setdefault((src, "-"), []).extend(r)
                 out.resolved += gone
                 con.execute("INSERT OR REPLACE INTO units VALUES (?,?,?,?,?)", (src, "-", "run_health", "{}", S.now_iso()))
             self._after_raise(raised_by_unit, out)
         return out
 
+    def unconfirmed(self, pipeline_id: str, proposal_id: str, run_id: str, why: str) -> None:
+        """An approved change is in place and its confirmation did not succeed, while no finding is left to open
+        again: that is told by itself, and closes when a later load of the table has succeeded."""
+        src = f"airflow.{pipeline_id}"
+        f = {"source_id": src, "check_id": UNCONFIRMED, "family": "run_health", "severity": "warn", "expected": {},
+             "observed": {"proposal_id": proposal_id, "run_id": run_id, "at": S.now_iso(),
+                          "text": f"The change {proposal_id} was approved and is in place, but no load has shown that it holds: {why}"[:700]},
+             "files": [], "fingerprint": f"change:{proposal_id}:{run_id}"}
+        out = PassSummary()
+        with self.store.tx():
+            others = [i["check_id"] for i in self.store.incidents("pipeline_id=? AND source_id=?", (pipeline_id, src)) if i["check_id"] != UNCONFIRMED]
+            raised, _ = self._reconcile(pipeline_id, src, "-", [f], False, "data", set(), unchecked=tuple(others))
+            self._after_raise({(src, "-"): raised}, out)
+
     def _reconcile(self, pid: str, src: str, period: str, findings: list, backlog: bool, cause: str,
-                   verifying: set, unchecked=()) -> tuple[list, list]:
+                   verifying: set, unchecked=(), because=None) -> tuple[list, list]:
         """Bring the incidents of one pipeline and source period in line with what was found.
-        ``unchecked``: checks not evaluated this time; their incidents are left as they are."""
+        ``unchecked``: checks not evaluated this time; their incidents are left as they are.
+        ``because``: {check: what shows that it is over}, for a finding that closes on evidence of its own."""
         raised, gone = [], []
         existing = {i["check_id"]: i for i in self.store.incidents(
             "pipeline_id=? AND source_id=? AND period=?", (pid, src, period)) if not by_person(i)}
@@ -677,10 +726,10 @@ class Lifecycle:
             if cid not in found and cur["status"] != S.RESOLVED:
                 # also when it was a person's to decide: with the condition gone nothing is left to
                 # decide, and it must not wait forever; the feed says so (never quietly)
-                self._resolve_gone(cur, "the condition is gone" + {
+                self._resolve_gone(cur, "the condition is gone" + (f": {because[cid]}" if (because or {}).get(cid) else {
                     "data": ": the data changed and the check passes now",
                     "clock": ": the file arrived", "verify": " after the applied fix",
-                    "config": ": the contract, thresholds or learned values changed"}.get(cause, ""))
+                    "config": ": the contract, thresholds or learned values changed"}.get(cause, "")))
                 gone.append(cur["incident_id"])
         return raised, gone
 
@@ -1148,9 +1197,7 @@ class Lifecycle:
         ``pending``: the change is "contain pending confirmation" (verified, the incident waits)."""
         with self.store.tx():
             incs = self.store.incidents("proposal_id=? AND status=?", (proposal_id, S.PROPOSAL_READY))
-            if not incs:
-                return None                     # nothing on record waits for this proposal
-            for inc in incs:
+            for inc in incs:                    # none on record waits for it: the change is confirmed all the same
                 self.store.transition(inc["incident_id"], S.APPLIED, f"proposal {proposal_id} approved and installed",
                                       confirmed=1)
             self._layouts(incs, proposal_id)
@@ -1193,6 +1240,9 @@ class Lifecycle:
                                           needs_human=1)
             self.store.finish_job(job["job_id"], S.SUCCEEDED if ok else S.FAILED,
                                   {"verified": ok, "detail": detail}, "" if ok else detail)
+            if not ok and not targets and job["payload"].get("pipeline_id"):
+                self.unconfirmed(job["payload"]["pipeline_id"], str(job["payload"].get("proposal_id") or ""),
+                                 f"verify__{job['payload'].get('proposal_id')}__{job['attempts']}", detail)
             if not ok:
                 self._layouts(targets, str(job["payload"].get("proposal_id") or ""), "the approved change did not hold")
                 for gid, occ in sorted({(i["group_id"], i["group_occurrence"]) for i in targets if i["group_id"]}):
@@ -1273,6 +1323,31 @@ class Lifecycle:
                                   resolution=S.BY_PERSON, needs_human=0, accepted_fingerprint=inc["fingerprint"])
         self._normal(inc, (decided or {}).get("decided_by") or "unknown", "closed with a note: " + text)
         return self.store.incident(incident_id)
+
+    def set_files_aside(self, incident_id: str, note: str, decided: dict | None = None, like: bool = False) -> list:
+        """The owner says that the files of this finding are not for the tables (ledger.py): they are written down
+        as set aside, and the finding is closed. ``like``: and every later file named like them."""
+        inc = self._mine(incident_id)
+        if inc["check_id"] != LEDGER.CHECK or inc["status"] == S.RESOLVED:
+            raise ValueError(f"{incident_id} is not about files that belong nowhere")
+        by, files = (decided or {}).get("decided_by") or "unknown", _files(inc)
+        why = " ".join(str(note or "").split())
+        LEDGER.set_aside(self.root, files, by, why, like=like)
+        with self.store.tx():
+            self.store.transition(incident_id, S.RESOLVED, self._said(
+                f"{_count(len(files), 'file')} set aside" + (", and every later one named like them," if like else "") + " by", decided, why),
+                resolution=S.BY_PERSON, needs_human=0, accepted_fingerprint=inc["fingerprint"])
+        return files
+
+    def files_taken_back(self, key: str, decided: dict | None = None) -> dict:
+        """The owner takes a set-aside back: the files are looked at again at the next check, and are told again
+        if they still belong nowhere."""
+        rec = LEDGER.take_back(self.root, key, (decided or {}).get("decided_by") or "unknown")
+        with self.store.tx() as con:
+            for inc in self.store.incidents("check_id=? AND status=?", (LEDGER.CHECK, S.RESOLVED)):
+                self.store.update_incident(inc["incident_id"], accepted_fingerprint=None)
+            con.execute("DELETE FROM units WHERE period=?", (LEDGER.PERIOD,))
+        return rec
 
     def reopen(self, incident_id: str, note: str = "", decided: dict | None = None) -> dict:
         """A person opens a closed finding again (brief X9, E2): it waits for them, nothing is started by it, and

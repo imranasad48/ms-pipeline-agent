@@ -136,6 +136,10 @@ class ApiError(RuntimeError):
     pass
 
 
+class TooLarge(ApiError):
+    """A message larger than the service takes: a limit of this system, never told as an unreachable service."""
+
+
 class Client:
     def __init__(self, url: str, token: str, timeout: float = 600):
         self.url, self.token, self.timeout = url.rstrip("/"), token, timeout
@@ -151,6 +155,10 @@ class Client:
 
     def call(self, method: str, path: str, body=None):
         data = None if body is None else json.dumps(body, default=str).encode()
+        size = len(data or b"")
+        if size > MAX_BODY:                    # said as what it is, and never sent (brief AC, stage 1)
+            raise TooLarge(f"the message for {path} is {size / 1048576:,.0f} MB, and one message holds at most "
+                           f"{MAX_BODY / 1048576:,.0f} MB: this load moves more rows at once than this system can send")
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={HEADER: self.token, "Content-Type": "application/json"})
         try:
@@ -160,6 +168,12 @@ class Client:
             text = ex.read().decode(errors="replace")[:500]
             raise ApiError(f"the service refused {method} {path}: HTTP {ex.code} {text}") from None
         except (urllib.error.URLError, OSError) as ex:
+            cut = getattr(ex, "reason", ex)
+            if isinstance(cut, (BrokenPipeError, ConnectionResetError)):
+                raise ApiError(f"the connection to the service ended while {method} {path} ({size / 1048576:,.1f} MB) was being "
+                               f"sent ({cut}): it was stopped, or it did not take the message") from None
+            if isinstance(cut, TimeoutError):
+                raise ApiError(f"the service did not answer {method} {path} within {self.timeout:,.0f} seconds") from None
             raise ApiError(f"the service is not reachable at {self.url} ({ex}); it is started by `pa up`") from None
 
     def get(self, path: str):
@@ -185,7 +199,8 @@ class Api:
                 return 200, svc.status()
             if method == "GET" and (path == "/internal/detect/plan" or path.startswith("/internal/detect/plan/")):
                 svc.note_run(urllib.parse.unquote(path.rsplit("/", 1)[1]) if path.count("/") > 3 else None, "plan_at")
-                return 200, {"clock": svc.clock().to_doc(), "ledger": svc.store.ledger()}
+                from . import ledger
+                return 200, {"clock": svc.clock().to_doc(), "ledger": svc.store.ledger(), "coming": ledger.coming(svc.ws)}
             if (method, path) == ("POST", "/internal/detect/report"):
                 # from before the pass is applied until the loads of its files are started (or found
                 # not to be needed), the pass is "being decided": whoever reads what the pass
@@ -231,7 +246,10 @@ class Api:
                 return 200, svc.incident_action(str(b.get("action") or ""), str(b.get("incident_id") or ""),
                                                 str(b.get("note") or ""), channel="cli",
                                                 tables=[str(t) for t in b["tables"]] if isinstance(b.get("tables"), list) else None,
-                                                file=str(b.get("file") or ""), rows=str(b.get("rows") or ""))
+                                                file=str(b.get("file") or ""), rows=str(b.get("rows") or ""),
+                                                like=bool(b.get("like")))
+            if (method, path) == ("POST", "/internal/files/take-back"):
+                return 200, svc.files_taken_back(str((body or {}).get("key") or ""), channel="cli")
             if (method, path) == ("POST", "/internal/digest/send"):
                 return 200, svc.send_digest()
             if (method, path) == ("POST", "/internal/business/close"):

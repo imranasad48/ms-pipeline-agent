@@ -314,6 +314,7 @@ class DbtPipeline(Additions, Pipeline):
             name = str(r.get("unique_id", "")).split(".")[-1]
             raise BuildFailed(f"dbt could not build {name}: {str(r.get('message') or '').strip()[:1500]}")
         self._keep_lineage(loc, run_id, project)
+        self._count_whole(loc, raw, run_id, project, eng, log)
         n = eng.rows(K.READY, raw["destination"]["table"]) or 0
         stamp = M.utc_now()
         tables = dict(made["tables"][self.id])

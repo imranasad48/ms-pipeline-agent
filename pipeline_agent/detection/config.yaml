@@ -107,6 +107,10 @@ loading:
   reconcile_tolerance: 1.0e-9    # two sums of the same numbers added in another order differ in the last digits;
                                  #   a double carries about 16, so nine that agree are the same sum
 
+files:                           # the books on files (ledger.py); every count is of all of them, whatever is written out
+  named_in_finding: 20           # files without a place written out one by one in a finding: what a person reads in one go
+  shown_on_page: 10              # files of each state listed on the page of a source, the newest first
+
 running:                         # when a chart may not add a number up (dashboards/running.py)
   agree_share: 0.95              # a running total may be corrected downwards now and then: one move in twenty
   moves_min: 30                  # fewer moves than this happen to go one way by chance
@@ -118,10 +122,12 @@ severity:
   schema.type_change:    {key: critical, other: warn}
   schema.new_column:     info
   schema.column_order:   info
+  checks.failed:         warn    # a check stopped with an error: nobody knows what it would have found
   checks.not_run:        warn    # a check could not run: nobody knows what it would have found
   checks.waits:          info    # a check waits for another file, whose own finding is the one to act on
   volume.row_count:      warn
   nulls.spike:           {key: critical, other: warn}
+  files.unplaced:            warn    # a file nobody accounts for: its rows are in no table
   freshness.missing_file:    critical
   freshness.empty_file:      critical
   freshness.truncated_file:  critical

@@ -25,6 +25,7 @@ GET  /jobs/<id>/poll?offset=N  JSON: status, new log text, head html (the job pa
 POST /jobs/<id>/cancel         stop the job's whole process group
 POST /pipeline/<id>/orchestrate  "Enable schedule and run now" for an existing pipeline -> 303 /jobs/<id>
 POST /pipeline/<id>/replace    prompt, confirm=replace -> a replace job (staged, validated, then installed)
+POST /rebuild-table            the same, from the page of the table (pipeline_id, prompt, confirm=replace)
 POST /pipeline/<id>/remove     confirm_id=<id> -> a remove job (DAG, files, table; recorded in the history)
                                  (refused while a job is active)
 Every POST gets the same same-origin check.
@@ -64,7 +65,7 @@ class Server(http.server.ThreadingHTTPServer):
     connections waiting to be accepted than the standard 5."""
     request_queue_size = 128
     daemon_threads = True
-_JOB = re.compile(r"^/jobs/([^/]+)(/poll|/cancel)?$")
+_JOB = re.compile(r"^/jobs/([^/]+)(/poll|/cancel|/approve|/decline|/again)?$")
 _ORCH = re.compile(r"^/pipeline/([a-z][a-z0-9_]{1,47})/(orchestrate|replace|remove)$")
 
 
@@ -207,7 +208,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 except ValueError:
                     n = -1
                 if not 0 <= n <= API_MAX:
-                    return self._send(413, b'{"error": "body too large"}', "application/json")
+                    return self._send(413, json.dumps({"error": f"the message is {max(n, 0) / 1048576:,.0f} MB; one message holds at "
+                                                       f"most {API_MAX / 1048576:,.0f} MB"}).encode(), "application/json")
                 try:
                     body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
                 except ValueError:
@@ -330,7 +332,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._dashboards_post(form)
             if self.path.startswith("/setup/"):
                 return self._setup_post(form)
-            if jobs is not None and (self.path == "/generate" or _JOB.match(self.path) or _ORCH.match(self.path)):
+            if jobs is not None and (self.path in ("/generate", "/rebuild-table") or _JOB.match(self.path) or _ORCH.match(self.path)):
                 return self._gen_post(form)
             if self.path == "/health/query":
                 return self._query(form)
@@ -355,6 +357,14 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     return self._redirect(f"Refused: {ex}", True)
             if self.path in ("/incident-action", "/report-incident"):
                 return self._incident_post(form)
+            if self.path == "/files/take-back":
+                if service is None:
+                    return self._redirect("This needs the running service (`pa up`).", True)
+                try:
+                    service.files_taken_back((form.get("key") or [""])[0])
+                except (SystemExit, KeyError, ValueError) as ex:
+                    return self._redirect(f"Refused: {ex}", True)
+                return self._redirect("Taken back: the next check looks at these files again.")
             if self.path in ("/feed/ack", "/feed/treat"):
                 return self._feed_post(form)
             if self.path in ("/policy/set", "/policy/unset", "/policy/rows", "/policy/save", "/policy/normal-undo", "/policy/worth"):
@@ -896,18 +906,19 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         return self._redirect("Reporting needs the running service (`pa up`), or `pa heal report`.",
                                               True)
                     out = service.report_incident(f("pipeline_id"), f("source_id"), f("period"), f("text"),
-                                                  channel="dashboard")
+                                                  channel="dashboard", day=f("day"))
                     return self._redirect(f"Reported as {out['incident_id']}: the healing agent will diagnose it; "
                                           "only a person closes it.")
                 action, iid = f("action"), f("incident_id")
                 if service is not None:
                     out = service.incident_action(action, iid, note=f("note"), channel="dashboard", tables=form.get("table") or [],
-                                                  file=f("file"), rows=",".join([*(form.get("row") or []), f("rows")]))
+                                                  file=f("file"), rows=",".join([*(form.get("row") or []), f("rows")]),
+                                                  like=bool(f("like")))
                 elif lifecycle is not None:
                     from ..service import incident_action
                     out = incident_action(settings, lifecycle, action, iid, note=f("note"), channel="dashboard",
                                           tables=form.get("table") or [], file=f("file"),
-                                          rows=",".join([*(form.get("row") or []), f("rows")]))
+                                          rows=",".join([*(form.get("row") or []), f("rows")]), like=bool(f("like")))
                 else:
                     return self._redirect("No life cycle in this process: use `pa heal`.", True)
                 said = {"heal_this": "The system is looking into it. You are asked before anything is changed.",
@@ -925,6 +936,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         "leave_out": f"Leaving out {out.get('left_out', 'the rows')} is being prepared and tried; the change "
                                      "will be shown to you for approval.",
                         "reopen": "It is open again and waits for you.",
+                        "load_again": "The table is being loaded again now. This closes by itself when that load succeeds.",
+                        "set_files_aside": f"{len(out.get('files') or [])} file(s) set aside: they are in no table, and are listed "
+                                           "on the page of the source, where you can take this back.",
                         "close": "It is closed with your note; nothing was changed."}.get(action, f"{iid}: {out.get('status', 'done')}")
                 return self._redirect(said + " The decision is recorded.")
             except (SystemExit, KeyError, ValueError) as ex:
@@ -957,9 +971,9 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
 
         def _gen_post(self, form: dict):
             o = _ORCH.match(self.path)
-            if o:
-                pid, action = o.group(1), o.group(2)
-                one = lambda k: (form.get(k) or [""])[0]                       # noqa: E731
+            one = lambda k: (form.get(k) or [""])[0]                           # noqa: E731
+            if o or self.path == "/rebuild-table":             # the same request, from the table's own page
+                pid, action = (o.group(1), o.group(2)) if o else (one("pipeline_id"), "replace")
                 try:
                     if action == "replace":
                         if one("confirm") != "replace":
@@ -986,6 +1000,21 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     return self._send(409 if busy else 400, page.encode())
                 return self._send(303, b"", headers=[("Location", f"/jobs/{job_id}")])
             m = _JOB.match(self.path)
+            if m and m.group(2) == "/again":
+                try:
+                    job_id = jobs.submit_again(m.group(1))
+                except Refused as ex:
+                    return self._redirect("Not started: " + " ".join(ex.args[0]), True)
+                return self._send(303, b"", headers=[("Location", f"/jobs/{job_id}")])
+            if m and m.group(2) in ("/approve", "/decline"):
+                try:
+                    if m.group(2) == "/decline":
+                        jobs.decline(m.group(1))
+                        return self._redirect("The table stays as it is. The new version is put away.")
+                    job_id = jobs.submit_approved(m.group(1))
+                except Refused as ex:
+                    return self._redirect("Not done: " + " ".join(ex.args[0]), True)
+                return self._send(303, b"", headers=[("Location", f"/jobs/{job_id}")])
             if m and m.group(2) == "/cancel":
                 try:
                     jobs.cancel(m.group(1))

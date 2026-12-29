@@ -41,7 +41,7 @@ def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | 
     rec = C.records(w.paths, w.ws, proposal_id)
     desc = {str(c.get("id")): str(c.get("description") or "") for c in (w.contracts.get(pid) or {}).get("checks") or []
             if isinstance(c, dict) and c.get("description")}
-    period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
+    period = inc.get("period") if P.has_period(inc.get("period")) else None
     names = w.tables_by_pipeline()
     dec = C.decision(w.paths, w.ws, proposal_id)
     return {"warnings": C.warned(dec, names), "tables": C.all_compared(rec["compare"], table, names),
@@ -76,7 +76,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
     def sentences(lines, cls=""):
         return "".join(f'<p{f" class={cls}" if cls else ""}>{e(x)}</p>' for x in lines)
 
-    period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
+    period = inc.get("period") if P.has_period(inc.get("period")) else None
     seen = U.card("What was seen", f"<p>{e(P.seen(inc, w.names))}</p>"
                   + f'<p class="sm-note">Found in {e(w.where(inc))}' + (f", for {e(str(period))}" if period else "") + ". "
                   + e(seen_line(inc, w.now)) + "</p>"
@@ -178,7 +178,7 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     quiet = F.is_quiet(inc)
     why, effect = P.handled(inc) if quiet and inc.get("status") == "resolved" else ("", "")
     fail = P.load_failure(inc, w.where(inc))
-    period = inc.get("period") if inc.get("period") not in (None, "", "-") else None
+    period = inc.get("period") if P.has_period(inc.get("period")) else None
     facts = [("What happened" if fail else "What was seen", fail["what"] if fail else P.seen(inc, w.names)),
              ("Where", w.where(inc) + (f", {period}" if period else "")),
              ("Where it stands", "closed: a later load succeeded" if fail and inc.get("status") == "resolved"
@@ -261,6 +261,8 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     from .home import need_actions
     back = f"/evidence/{quote(iid)}"
     need = next((n for n in w.needs if (n.get("incident") or {}).get("incident_id") == iid), None)
+    if need:                                    # its own page offers these two in full (acts.py)
+        need = {**need, "choices": [c for c in need.get("choices") or [] if c[1] != "stuck"]}
     own = re.sub(r'^<div class="acts">|</div>$', "", need_actions(need, back)) if need else ""
     own = re.sub(r'<a class="btn" href="/evidence/[^"]*">See the evidence</a>', "", own)
     acts = own + person_actions(w, inc, back, need, rows=True)

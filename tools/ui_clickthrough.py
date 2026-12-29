@@ -30,6 +30,8 @@ tools/ui_checks.py: no sideways scrolling, nothing cut off, no grid or table wid
 button whose words wrap, no buttons of one row stacked, no controls drawn over each other, no
 blank or unstyled control, no uneven rows. ``--no-layout`` skips it; ``--layout-only`` does only it.
 
+With --workspace, every state a table, file, finding or build of it is in must have a way out (tools/dead_ends.py).
+
 Every press must answer within 3 s. A link already pressed on an earlier page is not pressed again
 (the same address); it is counted. Writes <outdir>/clickthrough.json and prints a summary.
 """
@@ -506,6 +508,7 @@ def main() -> int:
     ap.add_argument("--write", action="store_true", help="also press buttons that change something (scratch only)")
     ap.add_argument("--pages", default="", help="only these start pages (comma list)")
     ap.add_argument("--no-layout", action="store_true", help="skip the layout sweep")
+    ap.add_argument("--workspace", help="the workspace's folder: also look for states without a way out (tools/dead_ends.py)")
     ap.add_argument("--layout-only", action="store_true", help="only the layout sweep (read-only)")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -568,6 +571,15 @@ def main() -> int:
             run.skipped += [{"blocked": b, "why": "stopped in the browser (never sent)"} for b in blocked]
             ctx.close()
         b.close()
+    dead = None
+    if a.workspace:                                 # every state has a way out (brief AC, stage 1)
+        import dead_ends as DE
+        from pipeline_agent import workspace as W
+        from pipeline_agent.dashboard.data import Paths
+        states, dead = DE.dead_ends(Paths.from_workspace(W.load(Path(a.workspace))), DE.from_service(a.base))
+        print(f"{len(states)} states looked at, {len(dead)} without a way out")
+        for s in dead:
+            print(f"  DEAD END {s['what']}: {s['name']} at {s['page']}")
     kinds = {}
     for r in run.pressed:
         kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
@@ -575,14 +587,14 @@ def main() -> int:
     summary = {"pressed": len(run.pressed), "failed": len(run.failed), "by_kind": kinds, "layout": layout,
                "links_to_an_address_already_pressed": run.same_href, "not_pressed": len(run.skipped),
                "minutes": round((time.monotonic() - t_all) / 60, 1), "slowest": slow, "failures": run.failed,
-               "write": a.write}
+               "write": a.write, "dead_ends": dead}
     (a.out / ("clickthrough-write.json" if a.write else "clickthrough.json")).write_text(
         json.dumps({**summary, "all": run.pressed, "skipped": run.skipped}, indent=2))
     print(json.dumps({k: v for k, v in summary.items() if k not in ("slowest", "failures")}, indent=2))
     print("slowest presses:")
     for r in slow[:5]:
         print(f'  {r["ms"]} ms  {r["page"]} [{r["kind"]}] {r.get("text","")!r} {r.get("href","")}')
-    return 0 if not run.failed else 1
+    return 0 if not (run.failed or dead) else 1
 
 
 if __name__ == "__main__":

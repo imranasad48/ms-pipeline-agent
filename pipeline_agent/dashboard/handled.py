@@ -28,7 +28,7 @@ def _where(x: dict, links: Links) -> str:
     bits = [a(links.pipeline(x["pipeline_id"]), x["pipeline_id"])]
     if x.get("source_id"):
         bits.append(e(x["source_id"]))
-    if x.get("period") and x["period"] != "-":
+    if P.has_period(x.get("period")):
         bits.append(e(str(x["period"])))
     return " &middot; ".join(str(b) for b in bits)
 

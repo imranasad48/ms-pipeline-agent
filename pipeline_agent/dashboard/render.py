@@ -154,6 +154,10 @@ def incident_choices(r: dict) -> list:
     if check.startswith("schema.new_column:") and status in ("open", "escalated", "heal_failed") \
             and int(r.get("needs_human") or 0):
         return [("load_column", "column"), ("ignore_column", "column")]
+    if check in ("run_health.airflow_run_failed", "run_health.change_unconfirmed") and status in ("open", "escalated"):
+        return [("load_again", "load")]
+    if check == "files.unplaced" and status in ("open", "escalated", "heal_failed"):
+        return [("connect_files", "files"), ("set_files_aside", "files")]
     if status in ("open", "escalated") and any(n in reason for n in (ASK_NOTE, BLOCK_NOTE)):
         return [("heal_this", "policy"), ("resolve", "policy")]
     if status == "open" and int(r.get("backlog") or 0) or (status == "escalated" and HELD_NOTE in reason):
@@ -204,11 +208,18 @@ def incident_action(r: dict, tables=()) -> Raw:
                                   "reject. Nothing is installed without you.", None, "secondary"),
         ("resolve", "policy"): ("Close", "Nothing needs to change. The finding is closed with your name and is "
                                 "not raised again for the same data.", "Why (optional)", "secondary"),
+        ("load_again", "load"): ("Load it again now", "One load of this pipeline starts now, in Airflow. The finding closes when "
+                                 "a load succeeds.", None, "approve"),
+        ("set_files_aside", "files"): ("Set aside", "These files are not for the tables. They are listed on the page of the "
+                                       "source, where this can be taken back.", "Why (optional)", "secondary"),
         ("heal_this", "queue"): ("Heal this", "Send this incident through the normal queue: triage, then the "
                                  "healing agent, then a proposal you approve or reject.", None, "secondary"),
     }
     out = []
     for choice in incident_choices(r):
+        if choice[0] == "connect_files":
+            out.append('<a class="btn secondary" href="/setup?add=1">Connect as a new source</a>')
+            continue
         label, text, note, cls = said[choice]
         out.append(form(choice[0], label, text, note, cls))
     return Raw("".join(out))

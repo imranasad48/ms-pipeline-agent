@@ -12,6 +12,7 @@ import re
 
 # kind -> (short name, what was seen; {col} is the part of the check id after the colon)
 KINDS = {
+    "files.unplaced": ("A file I cannot place", "A file in your data folder belongs to no source I know, so its rows are in no table."),
     "freshness.missing_file": ("A file did not arrive", "A file that was due for this period did not arrive."),
     "freshness.late_file": ("A file arrived late", "The file for this period arrived later than its schedule allows."),
     "freshness.incomplete_file": ("A file is incomplete", "The file for this period is incomplete."),
@@ -28,6 +29,7 @@ KINDS = {
     "schema.column_order": ("Columns are in another order", "The file's columns are in a different order than before."),
     "schema.layout": ("The layout of a file", "How the columns of the file are laid out."),
     "checks.not_run": ("A check could not run", "Checks that need {col} could not run on the file."),
+    "checks.failed": ("A check stopped with an error", "One of the checks of this file stopped with an error, so nobody knows what it would have found."),
     "checks.waits": ("A check waits for another file", "Whether {col} refers to known records could not be checked: the file it is checked against is not usable."),
     "schema.corrupt_line": ("Unreadable records", "Some records in the file cannot be read."),
     "schema.header_row_shift": ("The header moved", "The header is not on the row where it used to be."),
@@ -50,6 +52,7 @@ KINDS = {
     "hygiene.format_drift": ("Known values written differently", "Some values of {col} are a known value written in another way (case, spacing or separators)."),
     "hygiene.near_miss": ("Possible typing mistakes", "Some values of {col} are one keystroke away from a known value."),
     "run_health.airflow_run_failed": ("A load failed", "The scheduled load of this pipeline failed."),
+    "run_health.change_unconfirmed": ("An approved change is not confirmed", "An approved change is installed, and no load has shown that it holds."),
     "run_health.dag_paused": ("A load is switched off", "The schedule of this pipeline is paused."),
     "run_health.dag_never_run": ("A load has never run", "This pipeline has never been run by its schedule."),
     "run_health.load_stale": ("A table was not refreshed", "The table of this pipeline was not refreshed when its schedule says it should be."),
@@ -68,6 +71,11 @@ KINDS = {
 
 
 WAITED = "it was waiting for a person's decision"      # in the reason of such an incident (lifecycle.py)
+
+
+def has_period(period) -> bool:
+    """Is a finding's period a day, a week or an hour of its source (and not one of the words that stand for none)?"""
+    return str(period or "") not in ("", "-", "None", "files", "silence")
 
 
 def kind_of(check_id: str) -> str:
@@ -148,6 +156,13 @@ def seen(inc: dict, names=None) -> str:
         return re.sub(rf"(?<![\w.]){re.escape(key)}(?![\w])", lambda _: watched(names, key), str(obs["text"]))
     if k in ("run_health.airflow_run_failed", "run_health.sums_differ") and obs.get("text"):
         return str(obs["text"])                       # the run record says where the load stopped and why
+    if k == "files.unplaced":
+        return unplaced(obs)
+    if k == "checks.failed" and obs.get("check"):
+        return (f"The check of {obs['check']} stopped with an error ({obs.get('error')}), so nobody knows what it would have "
+                "found. The other checks of the file were made. It is tried again at every look.")
+    if k == "run_health.change_unconfirmed" and obs.get("text"):
+        return str(obs["text"])
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
     if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": both real names (X4, 4.4)
         col = column_label(inc, col, names)
@@ -176,6 +191,18 @@ def seen(inc: dict, names=None) -> str:
     n = next((obs[x] for x in ("failing_rows", "rows_affected", "count", "affected_rows", "n_bad", "bad_rows")
               if isinstance(obs.get(x), int)), None)
     return text + ((" 1 row is affected." if n == 1 else f" {n:,} rows are affected.") if n else "")
+
+
+def unplaced(obs: dict) -> str:
+    """The files without a place, by name, with the fact that keeps each from having one. The count is always of
+    all of them, also when not every one is named."""
+    n, per = int(obs.get("files") or 0), obs.get("per_file") or {}
+    said = [str((x or {}).get("text") or "") for x in per.values()]
+    if n == 1 and said:
+        return f"{said[0]}. It belongs to no source I know, so its rows are in no table."
+    shown = said[:3]
+    return (f"{n:,} files belong to no source I know, so their rows are in no table. " + "; ".join(shown)
+            + (f"; and {n - len(shown):,} more" if n > len(shown) else "") + ".")
 
 
 # Why a load failed, from what the warehouse or the step said, in the order they are tried. Each:
@@ -526,7 +553,7 @@ def where(inc: dict, names=None) -> str:
     if sid.startswith("table."):
         from .names import watched
         return watched(names, sid)
-    return ((names.name("source", sid) if names else "") or sid) + (f", {per}" if per != "-" else "")
+    return ((names.name("source", sid) if names else "") or sid) + (f", {per}" if has_period(per) else "")
 
 
 def as_delivered(loaded: bool | None) -> str:
@@ -557,11 +584,15 @@ def handled(inc: dict, loaded: bool | None = None) -> tuple[str, str]:
     if res == "recorded":
         return ("Your treatment policy says this kind of finding is only recorded.", as_delivered(loaded))
     if res == "condition_gone":
+        if kind_of(inc.get("check_id") or "") == "run_health.airflow_run_failed":
+            return ("A later load of this table succeeded.", "The table holds what that load wrote.")
         why = {"the file arrived": "The file arrived after all.",
                "the data changed and the check passes now": "The data was corrected or replaced, and the check passes now.",
                "after the applied fix": "It disappeared after an approved fix.",
                "the contract, thresholds or learned values changed": "The pipeline's contract or the learned normal "
                                                                      "values changed, and the check passes now.",
+               "every file here has a place now": "Every file here has a place now: it belongs to a source, was set aside or "
+                                                  "is gone from the folder.",
                "the period is no longer expected": "This period is no longer expected from the source.",
                "rebuilt automatically from its sources": "The table was rebuilt from its sources automatically, as "
                                                          "your treatment policy says, and holds what its loads wrote."}
@@ -621,12 +652,15 @@ def goes_away(inc: dict) -> str:
     lead = "It closes by itself when "
     when = {
         "run_health.airflow_run_failed": "the next run of this pipeline succeeds.",
+        "run_health.change_unconfirmed": "a load of this table that began after the change succeeds.",
+        "checks.failed": "the check runs to its end.",
         "run_health.dag_paused": "the pipeline's schedule is switched on again.",
         "run_health.dag_never_run": "the pipeline runs for the first time.",
         "run_health.load_stale": "the table is loaded by a successful run (its next scheduled run, or a run you start).",
         "run_health.table_missing": "the table is loaded again.",
         "run_health.table_empty": "the table is loaded with rows.",
         "run_health.sums_differ": "the next load leaves a table with the counts and sums of a full rebuild.",
+        "files.unplaced": "every file here belongs to a source, is set aside by you, or is gone from the folder.",
         "freshness.missing_file": "the file arrives: it is looked for at every check.",
         "freshness.late_file": "never by itself: a late file stays late. Close it with a note when it does not matter.",
         "freshness.silence": "the source delivers again.",

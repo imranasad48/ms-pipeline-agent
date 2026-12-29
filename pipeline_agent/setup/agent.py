@@ -42,6 +42,7 @@ TASKS = ("understand", "plan", "names")
 TIME_LIMIT_S = 900.0
 MAX_ALERTS = 12
 MAX_QUESTIONS = 8
+MAX_COLUMNS = 40                    # of one proposed table: what a person can still read through before saying yes
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 
 COMMON = """You help a person who runs a business and has NO data engineer set up their data. You work in the
@@ -114,8 +115,8 @@ would look at it. (A source no table uses is still loaded and watched, so nothin
 it out.) Each:
   "id"       lowercase letters, digits and underscores, starting with a letter (2 to 40 characters)
   "name", "meaning", "row"   as for a source
-  "sources"  the keys of the sources it is built from (1 to 4), exactly as in facts.json
-  "columns"  its columns, in order (at most 25). Each: {{"id": lowercase identifier, "name", "meaning",
+  "sources"  the keys of the sources it is built from (1 to {max_sources}), exactly as in facts.json
+  "columns"  its columns, in order (at most {max_columns}). Each: {{"id": lowercase identifier, "name", "meaning",
              "from": {{"source": "<key>", "column": "<column>"}}}} when the column carries a
              source column as it is, or "from": null when it is worked out from others (then the
              meaning says from what, in plain words)
@@ -149,9 +150,16 @@ Start from the previous proposal: keep every table the request does not touch, w
 "name" and columns; add or change what the request asks; never drop a table they kept unless they ask.
 If the request asks for something this data cannot give, say so in "reply" and say what is missing.
 
+"not_as_asked": everything the person asked for (context/said.txt, and the request) that your proposal does not
+do, or does in another way than they said: because the data does not have it, because it goes beyond a limit
+above, or because you chose otherwise. Each: {{"asked": what they asked for, close to their words, "why": the
+reason in plain words, "instead": what you propose in its place, or ""}}. A wish that is changed or left out and
+not listed here is a fault: the person must never find out from the finished tables. [] when everything they
+asked for is there as they asked.
+
 Also "reply": one or two plain sentences on what you propose and why.
 
-out/answer.json: {{"reply": "...", "tables": [...], "alerts": [...], "questions": [...]}}
+out/answer.json: {{"reply": "...", "tables": [...], "alerts": [...], "questions": [...], "not_as_asked": [...]}}
 """
 
 NAMES = """TASK: names
@@ -170,7 +178,9 @@ column holds.
 
 
 def system_prompt(task: str) -> str:
-    body = {"understand": UNDERSTAND, "plan": PLAN.format(max_alerts=MAX_ALERTS, max_questions=MAX_QUESTIONS),
+    from ..dashboard.jobs import MAX_SOURCES as JOB_SOURCES
+    body = {"understand": UNDERSTAND, "plan": PLAN.format(max_alerts=MAX_ALERTS, max_questions=MAX_QUESTIONS, max_sources=JOB_SOURCES,
+                                                                       max_columns=MAX_COLUMNS),
             "names": NAMES}[task]
     return COMMON + "\n" + body
 
@@ -413,11 +423,19 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
 
 
 def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
-    """(the plan that holds: {"tables", "alerts"}, what was dropped and why)."""
+    """(the plan that holds: {"tables", "alerts", "questions", "not_as_asked"}, what was dropped and why).
+    "not_as_asked": what the person is told on the page: the wishes the agent says it did not meet, and the tables
+    and alerts of its proposal that the rules did not let through, each with the reason."""
     from .. import business as B
-    from ..dashboard.jobs import RESERVED
+    from ..dashboard.jobs import MAX_SOURCES as JOB_SOURCES, RESERVED
     tables, dropped, ids = [], [], set(taken_ids)
     names = set()
+    told = [{k: _one_line(x.get(k), N.LINE_MAX) for k in ("asked", "why", "instead")}
+            for x in (answer.get("not_as_asked") if isinstance(answer.get("not_as_asked"), list) else [])
+            if isinstance(x, dict) and str(x.get("asked") or "").strip()]
+
+    def refused(t, why):
+        told.append({"asked": _one_line(t.get("name") or plain_name(str(t.get("id") or "a table")), N.NAME_MAX), "why": why, "instead": ""})
     for t in (answer.get("tables") if isinstance(answer.get("tables"), list) else []):
         if not isinstance(t, dict):
             continue
@@ -427,13 +445,23 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
             continue
         if tid in ids:
             dropped.append(f"table {tid}: a table with this id exists already")
+            refused(t, "A table of this name exists already.")
             continue
         srcs = [s for s in (t.get("sources") or []) if s in sources] if isinstance(t.get("sources"), list) else []
         if not srcs or len(srcs) != len(t.get("sources") or []):
             dropped.append(f"table {tid}: it names a source that was not connected")
+            refused(t, "It would need data that is not connected.")
+            continue
+        if len(srcs) > JOB_SOURCES:
+            dropped.append(f"table {tid}: {len(srcs)} sources, and one table is built from at most {JOB_SOURCES}")
+            refused(t, f"It would be built from {len(srcs)} sources, and one table can be built from at most {JOB_SOURCES}.")
             continue
         cols, seen = [], set()
-        for c in (t.get("columns") or [])[:40] if isinstance(t.get("columns"), list) else []:
+        if isinstance(t.get("columns"), list) and len(t["columns"]) > MAX_COLUMNS:
+            told.append({"asked": f"{_one_line(t.get('name') or tid, N.NAME_MAX)}, all {len(t['columns'])} columns",
+                         "why": f"One table is proposed with at most {MAX_COLUMNS} columns; the last {len(t['columns']) - MAX_COLUMNS} are left out.",
+                         "instead": ""})
+        for c in (t.get("columns") or [])[:MAX_COLUMNS] if isinstance(t.get("columns"), list) else []:
             cid = str((c or {}).get("id") or "").strip().lower() if isinstance(c, dict) else ""
             if not re.match(r"^[a-z_][a-z0-9_]{0,62}$", cid) or cid in seen:
                 dropped.append(f"table {tid}: column {cid or c!r} is not a usable column id")
@@ -452,6 +480,7 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
                          "meaning": _one_line(c.get("meaning"), N.LINE_MAX), "from": frm})
         if not cols:
             dropped.append(f"table {tid}: it has no usable column")
+            refused(t, "None of the columns proposed for it could be used.")
             continue
         name = _one_line(t.get("name") or plain_name(tid), N.NAME_MAX)
         if name.lower() in names:
@@ -464,7 +493,11 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
     by_id = {t["id"]: t for t in tables}
     alerts = []
     for a in (answer.get("alerts") if isinstance(answer.get("alerts"), list) else []):
-        if not isinstance(a, dict) or len(alerts) >= MAX_ALERTS:
+        if not isinstance(a, dict):
+            continue
+        if len(alerts) >= MAX_ALERTS:
+            told.append({"asked": f"the alert “{_one_line(a.get('name') or a.get('id'), N.NAME_MAX)}”",
+                         "why": f"At most {MAX_ALERTS} alerts are proposed at once; you can ask for it later.", "instead": ""})
             continue
         rule = {k: a[k] for k in B.RULE_KEYS if k in a and a[k] not in (None, "", [])}
         rule.setdefault("treatment", "record")
@@ -495,7 +528,7 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
             continue
         if len(questions) < MAX_QUESTIONS and said.lower() not in {x["question"].lower() for x in questions}:
             questions.append({"question": said, "table": t["id"], "columns": cols})
-    return {"tables": tables, "alerts": alerts, "questions": questions}, dropped
+    return {"tables": tables, "alerts": alerts, "questions": questions, "not_as_asked": told}, dropped
 
 
 def as_left(previous: dict, plan: dict, request: dict | None = None) -> dict:

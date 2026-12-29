@@ -61,7 +61,7 @@ def person_actions(w, inc: dict, back: str, need: dict | None = None, rows: bool
     can = {**person_can(inc, owned), **person_can_also(inc, owned)}
     has = {a for a, _ in ((need or {}).get("choices") or [])}
     out = []
-    if not can["close"] and "resolve" not in has:
+    if not can["close"] and not has & {"resolve", "close"}:
         mine = by_person(inc) or owned is not None
         out.append(K.ask("Close with a note",
                          "Nothing in your data or your pipelines is changed. It is closed with your name and your note"
