@@ -33,6 +33,41 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+ABSENT = "absent"                # the fingerprint of a file a change brings that was not there before
+
+
+def content(path: Path) -> bytes | None:
+    """The bytes of a file; None when there is none (a change may bring a file, or take one away)."""
+    try:
+        return Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def fingerprint(path: Path) -> str:
+    return sha256(path) if Path(path).is_file() else ABSENT
+
+
+def adopt_new(case: "Case") -> list:
+    """The query files a change brings that the pipelines did not have (a new check's .sql, a new model) are part of
+    it: compared, shown, tried and installed like the others. Without this they would be lost in silence."""
+    found = []
+    for pid in [case.pipeline_id, *case.others]:
+        for kind in ("tests", "models"):
+            for p in sorted((case.staging / "pipelines" / pid / kind).glob("*.sql")):
+                rel = p.relative_to(case.staging).as_posix()
+                if rel not in case.live_files:
+                    found.append(rel)
+    if found:
+        case.live_files.extend(found)
+        f = case.root / "case.json"
+        meta = json.loads(f.read_text())
+        meta["live_files"] = [*meta["live_files"], *(r for r in found if r not in meta["live_files"])]
+        meta["original_sha256"].update({r: ABSENT for r in found})
+        f.write_text(json.dumps(meta, indent=1))
+    return found
+
+
 @dataclass
 class Case:
     proposal_id: str

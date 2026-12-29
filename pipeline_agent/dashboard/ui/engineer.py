@@ -29,7 +29,7 @@ RESOLUTION = {"condition_gone": "went away by itself", "resolved_by_person": "cl
 OUTCOME = {"APPLIED": ("Applied", "ok"), "REJECTED": ("Rejected by you, after passing its trial", "mut"),
            "SUPERSEDED": ("Replaced by a newer attempt", "mut"), "FAILED_VALIDATION": ("Trial failed", "warn"),
            "ESCALATED": ("Escalated to a person", "warn"), "NO_CHANGE": ("No change needed", "mut"),
-           "READY_FOR_APPROVAL": ("Awaiting approval", "acc"), "HEAL_FAILED": ("Trial failed", "warn")}
+           "TRIED_NOT_PROVEN": ("Tried, not proven", "warn"), "READY_FOR_APPROVAL": ("Awaiting approval", "acc"), "HEAL_FAILED": ("Trial failed", "warn")}
 JOB_KIND = {"heal": "Heal", "generate": "Generate", "replace": "Replace", "remove": "Remove", "learn": "Learn",
             "orchestrate": "Set up", "convert": "Convert"}
 
@@ -461,13 +461,16 @@ def proposals(w: M.World, query: dict, runtime: dict | None, jobs=None, airflow=
              + box("No change needed", "No change needed", counts.get("No change needed", 0)) + "</div>")
     findings = len({p.get("incident_id") or p["proposal_id"] for p in allp})
     # attempts on one finding fold into one row (D16): say both numbers, each for what it counts (brief X2)
-    tabs = K.tabs([("Awaiting approval", "/proposals", tab == "awaiting", len(w.ready), "acc"),
+    tabs = K.tabs([("Awaiting approval", "/proposals", tab == "awaiting", len(w.ready) + len(w.tried), "acc"),
                    ("History", "/proposals?tab=history", tab == "history",
                     f"{W.count(findings, 'finding')} · {W.count(len(allp), 'attempt')}" if allp else "", "")])
     if tab == "awaiting":
         rows = [K.row(f"{P.name(r.get('check_id') or '')} · {r.get('pipeline_id')}", f"{r['proposal_id']} · passed its trial "
                       f"{K.when(r.get('created_at'), w.now)}", K.btn("Review", f"/review/{quote(r['proposal_id'])}", primary=True, sm=True))
                 for r in w.ready]
+        rows += [K.row(f"{P.name(r.get('check_id') or '')} · {r.get('pipeline_id')}", f"{r['proposal_id']} · tried "
+                       f"{K.when(r.get('created_at'), w.now)}, not proven", K.btn("Review", f"/review/{quote(r['proposal_id'])}", sm=True))
+                 for r in w.tried]
         inner = K.rows(rows, "Nothing is awaiting approval.", "A proposal waits here once it has passed its trial in the test area.")
     else:
         inner = _history(w, allp, query)
@@ -715,7 +718,7 @@ def _took(a, b) -> str:
 
 VERDICT = {"FAILED_VALIDATION": ("Trial failed", "warn"), "READY_FOR_APPROVAL": ("Passed its trial", "ok"),
            "NO_CHANGE_NEEDED": ("No change needed", "mut"), "ESCALATED_BY_POLICY": ("Escalated to a person", "warn"),
-           "ESCALATED": ("Escalated to a person", "warn")}
+           "ESCALATED": ("Escalated to a person", "warn"), "TRIED_NOT_PROVEN": ("Tried, not proven", "warn")}
 
 
 def _job_outcome(j: dict, tone: dict) -> str:

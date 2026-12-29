@@ -83,6 +83,7 @@ def main(argv=None) -> int:
     p.add_argument("--holds", type=Path, help="a holds file (runtime/holds.py); default: nothing is held")
     p.add_argument("--rewrite", type=Path, help="a counterfactual plan (runtime/rewrite.py)")
     p.add_argument("--cache", type=Path, help="keep parsed source files here between runs (runtime/cache.py)")
+    p.add_argument("--as-live", action="store_true", help="add to the table the run before left, as live loads do (with --cache)")
     p.add_argument("--run-id")
     p.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
@@ -91,7 +92,7 @@ def main(argv=None) -> int:
                        a.scratch.resolve(), tuple(a.restricted),
                        holds=a.holds.resolve() if a.holds else None,
                        rewrite=a.rewrite.resolve() if a.rewrite else None,
-                       cache=a.cache.resolve() if a.cache else None)
+                       cache=a.cache.resolve() if a.cache else None, as_live=bool(a.as_live))
     res = run(a.pipelines, a.pid, loc, a.run_id, log=lambda t: print(t, flush=True))
     if a.out:
         a.out.parent.mkdir(parents=True, exist_ok=True)

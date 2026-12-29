@@ -28,8 +28,9 @@ def need_actions(n: dict, back: str) -> str:
     inc = n.get("incident") or {}
     iid = inc.get("incident_id") or ""
     out = []
+    tried = (n.get("proposal") or {}).get("status") == "TRIED_NOT_PROVEN"
     if n.get("proposal"):
-        out.append(f'<a class="btn primary" href="/review/{quote(n["proposal"]["proposal_id"])}">Review the fix</a>')
+        out.append(f'<a class="btn primary" href="/review/{quote(n["proposal"]["proposal_id"])}">' + ('See the change that was tried' if tried else 'Review the fix') + '</a>')
     if n.get("job"):
         out.append(f'<a class="btn primary" href="/jobs/{quote(n["job"])}">See the difference and decide</a>')
     if n.get("related"):                                # the open finding this failed load comes from (X4, 4.2)
@@ -117,7 +118,7 @@ def need_actions(n: dict, back: str) -> str:
     if n.get("hold") and P.loadable((n["hold"] or {}).get("check_id") or ""):
         out.append(K.ask("Load anyway", P.LOAD_ANYWAY, "/load-anyway",
                          {"incident_id": iid, "confirm": "load"}, back, "Yes, load anyway"))
-    if iid and not n.get("proposal"):
+    if iid and (tried or not n.get("proposal")):
         out.append(f'<a class="btn" href="/evidence/{quote(iid)}">See the evidence</a>')
     return f'<div class="acts">{"".join(out)}</div>'
 

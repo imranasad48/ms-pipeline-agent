@@ -320,6 +320,7 @@ class World:
         self.feed = self.d.get("feed") or []
         self.business = self.d.get("business") or {}
         self.ready = self.d.get("ready") or []
+        self.tried = self.d.get("tried") or []           # tried in the test area and not proven: a person may still take it
         self.pipelines = self.d.get("pipelines") or []
         self.by_pid = {p["pipeline_id"]: p for p in self.pipelines}
         self.runs = {p["pipeline_id"]: _safe(lambda p=p: self._latest_run(p["pipeline_id"]), None) for p in self.pipelines}
@@ -509,7 +510,7 @@ class World:
         # a review exists for a fix or a rule that waits for approval, or one approved and being verified; an
         # escalated proposal has none (its address said "This change is no longer waiting", found in X4, 7c)
         review = str(prop.get("proposal_id") or inc.get("proposal_id") or "") if (
-            (need or {}).get("kind") in ("fix", "set_aside_proposal")
+            (need or {}).get("kind") in ("fix", "set_aside_proposal") or prop
             or str(inc.get("status")) in ("proposal_ready", "applied", "verifying")) else ""
         if need is not None:
             if need.get("kind") in ("fix", "set_aside_proposal"):
@@ -520,6 +521,10 @@ class World:
             if need.get("kind") == "sent_back":           # it stays on the person's list, and the system has it now
                 return {"word": "being worked on, as you asked", "next": "The system is writing a change and trying it in the "
                         "test area; when it is ready you are asked to approve it.", "review": review, "need": need}
+            if prop:
+                return {"word": "a change was tried and is not proven: you decide", "next": "Open the change to see what was tried, "
+                        "what speaks against it, and every table before and after. It can be approved without proof in the Engineer "
+                        "view; or send it back with your own words, or close it.", "review": review, "need": need}
             return {"word": "waiting for you", "next": P.goes_away(inc), "review": review, "need": need}
         if any((x.get("incident") or {}).get("incident_id") == iid for x in self.working):
             st = str(inc.get("status") or "")
@@ -552,6 +557,7 @@ class World:
                         "at": r.get("created_at") or seen_at(inc), "pipeline_id": r.get("pipeline_id"),
                         "source_id": inc.get("source_id") or "", "incident": inc, "proposal": r, "choices": [], "hold": None})
         held = {h.get("incident_id"): (pid, h) for pid, hs in (self.holds or {}).items() for h in hs}
+        tried = {r["proposal_id"]: r for r in self.tried}
         sent = self.sent_back()
         for inc in self.open:
             iid = inc["incident_id"]
@@ -594,7 +600,8 @@ class World:
             out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text, "related": rel_at,
                         "table": self.pipeline_table(str(inc.get("pipeline_id") or "")),
                         "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"),
-                        "source_id": inc.get("source_id") or "", "incident": inc, "proposal": None,
+                        "source_id": inc.get("source_id") or "", "incident": inc,
+                        "proposal": tried.get(inc.get("proposal_id")) if str(inc.get("status")) == "escalated" else None,
                         "choices": choices or (self.ways_out(inc) if kind == "stuck" else []), "hold": hold[1] if hold else None,
                         **({"tables": self.could_take(inc)} if ("load_column", "column") in choices else {})})
         out += self._versions()
@@ -802,11 +809,10 @@ class World:
                 if isinstance(c, dict) and c.get("description")}
         why = C.refused(v, self.source_name, desc, self.tables_by_pipeline())
         if why:
-            return "The change was tried in the test area and is not offered. " + " ".join(why[:4]) + (
+            head = ("A change was tried in the test area: all the files load with it and every check of the tables passes, but it is not "
+                    "proven. " if v.get("outcome") == "TRIED_NOT_PROVEN" else "The change was tried in the test area and is not offered. ")
+            return head + " ".join(why[:4]) + (
                 f" And {len(why) - 4} more." if len(why) > 4 else "")
-        if not v.get("target_keys"):
-            return ("The change was written, but the trial had nothing to prove it on: the files the system tested "
-                    "with do not show the problem, so every check passed before the change as well as after it.")
         return "The trial of the change did not pass."
 
     def _pipeline_of_proposal(self, folder: Path) -> str:

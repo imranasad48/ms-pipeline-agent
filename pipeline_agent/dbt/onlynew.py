@@ -55,7 +55,7 @@ WHOLE = "whole"
 def allowed(loc, raw: dict, run_id: str) -> str:
     """Why this load cannot go the short way at all ("" = it can): a try in the test area builds what it
     tries as a whole, and rows set aside by rule are chosen from all rows."""
-    if loc.rewrite or C.test_scope_of(run_id) or loc.holds is None:
+    if loc.rewrite or C.test_scope_of(run_id) or (loc.holds is None and not loc.as_live):
         return "a try in the test area builds the whole table"
     if not loc.cache:
         return "this load has no folder to keep what the next one builds on"

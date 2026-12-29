@@ -792,7 +792,7 @@ class Setup:
             t = (doc.get("build") or {}).get("tables", {}).get(table_id)
             if t is None or t["status"] != "failed":
                 raise Refused("That table is not waiting to be tried again.")
-            t.update(status="waiting", error="", said="Waiting to be tried again.", can=[])
+            t.update(status="waiting", before=t.get("error") or t.get("before") or "", error="", said="Waiting to be tried again.", can=[])
             doc["build"]["status"] = "running"
             doc["build"]["finished_at"] = None
         self.note("Build", f"Asked to try the table {table_id} again", "")

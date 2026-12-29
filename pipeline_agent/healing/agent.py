@@ -40,6 +40,10 @@ CASE FILES (all under ./case/)
   rows, message and a sample of offending rows; `errors` has the failing phase's error;
   `output` says, per finding, whether the damage is in the destination table the unpatched
   pipeline built (output:<source>:<check>: fail = it is there).
+- baseline.json has `added` when the case data alone could not show the fault: the UNPATCHED pipeline was
+  loaded from all files but the ones in `held`, and those were then added to that table, as every load in
+  use does (`on`: "added" when the first load passed and the adding was tried). `failing` and `why` say what
+  failed. The same two loads are done with your change, and what failed must pass.{added}
 - triage.json: the deterministic triage that ran before you. It could NOT prove that the
   deviation stays out of the destination (otherwise you would not have been started); `why`
   says what it found.
@@ -129,6 +133,14 @@ WORKFLOW
    An incident whose check is `person.report` was reported by a person, not raised by a
    check: `observed_json.report` is what they saw. Diagnose it like any other. Whatever you
    conclude is a recommendation to that person: the system never closes their incident.
+   Where no check failed at baseline, a fix has nothing to be proven on. So FIRST turn what the person says
+   into a CHECK of the table: a new entry in the contract's `validation_checks` (a built-in type where one
+   says it, else a custom one{custom_check}). It states what must hold
+   for every row or for the table as a whole, not the rows or values that were reported, and its description
+   is one plain sentence a person can judge. Then make the fix. The system puts your check ALONE into the
+   pipeline as it is and loads all the files: there it must FAIL; with your change it must pass. It stays in
+   the contract. If no check can say it, make the fix without one and say so in `warnings`: the person then
+   sees it as tried and not proven.
    An incident whose `observed_json.instruction` is set was first handled by the system
    without a person (closed as nothing to change, or only recorded) and a person then asked
    for another treatment: `instruction.text` is what they want. Do exactly that if it can be
@@ -153,6 +165,8 @@ WORKFLOW
    must be exactly what you state under `tables` in decision.json: a table you do not name must stay as it
    is, row for row, and a named one gains exactly the named columns and new values only in the named ones.
    A proposal that changes no file is never accepted as FIX, CONTAIN or CONTAIN_PENDING.
+   A change that loads and passes every check, but that this trial cannot prove, is shown to the person with
+   the exact objection. One that does not load is never offered.
 4. SELF-TEST (FIX, CONTAIN and CONTAIN_PENDING; max {max_attempts} attempts): run exactly this command from the staging dir
    and read its output; iterate until every phase and every validation check passes:
    {selftest}
@@ -170,6 +184,8 @@ WORKFLOW
      `"warnings": ["<sentence>"]`: whatever the person who approves must know and no check can show them
      (figures of the new files that mean something else than before, a table this leaves wrong or
      incomplete, an assumption you made). They are shown to that person word for word; [] when there is none.
+     Whatever you decide (also NO_CHANGE and ESCALATE): `"decisions": ["<question or choice>"]`, what only the
+     owner of the data can decide, one plain sentence each, shown to them word for word; [] when there is none.
 6. Final line of your reply: `DECISION: FIX`, `DECISION: CONTAIN`, `DECISION: CONTAIN_PENDING`,
    `DECISION: NO_CHANGE` or `DECISION: ESCALATE`.
 """
@@ -233,6 +249,23 @@ def selftest_command(settings: Settings, case: Case) -> str:
     return f"PYTHONPATH={REPO} " + " ".join(f'"{a}"' if " " in a else a for a in argv)
 
 
+def added_rule(settings: Settings, case: Case) -> str:
+    """How the agent can try the two loads of ``added`` itself, when its files were laid out for it (tried.py)."""
+    if not (case.staging / "case" / "added" / "all").is_dir():
+        return ""
+    from .checks import REPO
+
+    def one(folder: str) -> str:
+        argv = runner_argv(settings, Path("."), case.pipeline_id, case.steps, Path("case/added") / folder, Path("agent_out/work"),
+                           "added", Path(f"agent_out/added_{folder}.json"), own_files=True)
+        while "--restricted" in argv:
+            i = argv.index("--restricted")
+            del argv[i:i + 2]
+        return f"PYTHONPATH={REPO} " + " ".join(f'"{a}"' if " " in a else a for a in [*argv, "--cache", "agent_out/work/added_cache", "--as-live"])
+    return ("\n  To try both loads yourself (the files are in case/added/first and case/added/all):\n  "
+            f"rm -rf agent_out/work/added*; {one('first')} && {one('all')}")
+
+
 def shared_rule(case: Case) -> str:
     """What a proposal may do to a shared source declaration: change it only when a person asked
     for what needs it (an instruction such as loading a new column); then the change is proven for
@@ -282,7 +315,9 @@ def build_prompts(settings: Settings, case: Case) -> tuple[str, str]:
     system = SYSTEM.format(max_attempts=settings.max_attempts,
                            selftest=selftest_command(settings, case), editable=editable,
                            reference=reference_text(case), shared_rule=shared_rule(case),
-                           others_rule=others_rule(settings, case),
+                           others_rule=others_rule(settings, case), added=added_rule(settings, case),
+                           custom_check=": pipelines/" + case.pipeline_id + "/tests/<id>.sql, a query that selects the offending rows"
+                           if case.dbt else ', a function decorated @pipeline.check("<id>")',
                            restricted=restricted_rule(settings.restricted_files))
     user = (f"Incident {case.incident['incident_id']} on pipeline {case.pipeline_id} "
             f"(source {case.incident['source_id']}, period {case.incident['period']}): "

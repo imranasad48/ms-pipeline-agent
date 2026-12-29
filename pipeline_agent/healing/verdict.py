@@ -3,6 +3,7 @@ from __future__ import annotations
 
 READY = "READY_FOR_APPROVAL"
 FAILED = "FAILED_VALIDATION"
+TRIED = "TRIED_NOT_PROVEN"                # it loads and passes every check of the tables, and the trial did not prove it (tried.py)
 ESCALATED = "ESCALATED"
 NO_CHANGE = "NO_CHANGE_NEEDED"          # nothing to change: proven by triage, or found by the agent
 BUSINESS_EVENT = "BUSINESS_EVENT"        # every flagged row is an event a business rule reports: recorded, never repaired

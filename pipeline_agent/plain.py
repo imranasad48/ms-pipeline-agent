@@ -333,6 +333,8 @@ EVENTS = (
      "Checked: the system could not show that nothing needs to change."),
     (r"^the healing agent escalated: a human must decide.*$",
      "The system could not make a fix it is allowed to stage: a person must decide."),
+    (r"^a change was tried in the test area and is not proven.*$",
+     "A change was tried in the test area. It loads and passes every check, and the trial could not prove it: you decide."),
     (r"^the heal did not produce an approvable fix.*$",
      "The fix the system made did not pass its checks, so it was not offered to you."),
     (r"^waiting for a person: your treatment policy .*$", "It waits for you: your rules say to ask first."),

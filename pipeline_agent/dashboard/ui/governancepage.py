@@ -43,7 +43,7 @@ def record(w: M.World) -> list:
     for r in w.d.get("audit") or []:
         table = w.table_name(w.pipeline_table(r.get("pipeline_id") or ""))
         status = r.get("status")
-        decision = {"APPLIED": "Approved", "REJECTED": "Rejected", "READY_FOR_APPROVAL": "Waiting"}.get(status)
+        decision = {"APPLIED": "Approved", "REJECTED": "Rejected", "READY_FOR_APPROVAL": "Waiting", "TRIED_NOT_PROVEN": "Waiting (not proven)"}.get(status)
         if decision is None:
             continue                                  # not something a person decided or is asked to decide
         waiting = decision == "Waiting"

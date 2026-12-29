@@ -233,14 +233,18 @@ def handled(w: M.World, unseen_only: bool = True) -> dict:
             "page": "/activity?show=handled"}
 
 
+WAITING = ("READY_FOR_APPROVAL", "TRIED_NOT_PROVEN")
+
+
 def proposals(w: M.World) -> dict:
     """Proposed changes: how many wait for approval, and the outcomes so far (never approves anything)."""
     allp = w.d.get("proposals") or []
-    waiting = [p for p in allp if str(p.get("status")) == "READY_FOR_APPROVAL"]
+    waiting = [p for p in allp if str(p.get("status")) in WAITING]
     findings = {p.get("incident_id") or p.get("proposal_id") for p in allp}
     return {"attempts": len(allp), "findings": len(findings), "waiting_for_approval": len(waiting),
             "waiting": [{"proposal_id": p["proposal_id"], "for": P.name(p.get("check_id") or ""),
                          "table": w.table_name(w.pipeline_table(p.get("pipeline_id") or "")),
+                         "proven": str(p.get("status")) == "READY_FOR_APPROVAL",
                          "page": f"/review/{quote(p['proposal_id'])}"} for p in waiting[:20]],
             "note": "Approving or rejecting a proposal is done by the person on its review page, never through the assistant.",
             "page": "/proposals"}
@@ -253,7 +257,7 @@ def review(w: M.World, proposal_id: str) -> dict:
     from ..dashboard.ui.review import review_facts
     f = review_facts(w, proposal_id)
     if f is None:
-        waiting = [p["proposal_id"] for p in w.d.get("proposals") or [] if str(p.get("status")) == "READY_FOR_APPROVAL"]
+        waiting = [p["proposal_id"] for p in w.d.get("proposals") or [] if str(p.get("status")) in WAITING]
         return {"error": f"no change waiting for a decision with the id {proposal_id!r}", "waiting": waiting}
     return {"proposal_id": proposal_id, "kind": "a rule to set rows aside" if f["contain"] else "a fix",
             "table": f["table"], "what_was_seen": {"found_in": f["found_in"], "period": f["period"], "when": f["seen_when"],

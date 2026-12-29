@@ -46,6 +46,7 @@ def main(argv=None) -> int:
     p.add_argument("--force-drift", action="store_true")
     p.add_argument("--confirm-redefined", default="", metavar="A,B",
                    help="the second confirmation for a proposal that redefines checks: name each of them")
+    p.add_argument("--unproven", default="", metavar="WORDS", help="for a change that was tried and not proven: \"approve without proof\"")
     p = sub.add_parser("run-job", help="(used by the service's worker) heal the incidents of one group")
     p.add_argument("--incidents", required=True, help="comma-separated incident ids (one pipeline, one period)")
     p.add_argument("--result", type=Path, required=True)
@@ -126,7 +127,7 @@ def main(argv=None) -> int:
         from .heal import run_heal
         case, verdict = run_heal(s, a.incident_id)
         s.lifecycle().manual_result([a.incident_id], case.proposal_id, verdict)
-        return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED", "NO_CHANGE_NEEDED") else 1
+        return 0 if verdict in ("READY_FOR_APPROVAL", "TRIED_NOT_PROVEN", "ESCALATED", "NO_CHANGE_NEEDED") else 1
     if a.cmd == "heal-next":
         from .incidents import explain_pick, pick_next_incident
         print(explain_pick(s))
@@ -137,7 +138,7 @@ def main(argv=None) -> int:
         from .heal import run_heal
         case, verdict = run_heal(s, pick["incident_id"])
         s.lifecycle().manual_result([pick["incident_id"]], case.proposal_id, verdict)
-        return 0 if verdict in ("READY_FOR_APPROVAL", "ESCALATED", "NO_CHANGE_NEEDED") else 1
+        return 0 if verdict in ("READY_FOR_APPROVAL", "TRIED_NOT_PROVEN", "ESCALATED", "NO_CHANGE_NEEDED") else 1
     if a.cmd == "baseline":
         return baseline(s, a.pipelines, a.json)
     if a.cmd == "list":
@@ -154,10 +155,11 @@ def main(argv=None) -> int:
         via = _service(a)
         if via is not None:                 # the running service owns the state: the decision goes through it
             files = via.post("/internal/proposals/apply", {"proposal_id": a.proposal_id, "confirm_redefined": named,
-                                                           "force_drift": a.force_drift})["applied"]
+                                                           "force_drift": a.force_drift, "unproven": a.unproven})["applied"]
         else:
             from pipeline_agent.dashboard.jobs import refuse_if_generating; refuse_if_generating(s.proposals_dir.parent / "jobs")  # noqa: E702 (dashboard job active)
-            files = apply_proposal(s, a.proposal_id, a.force_drift, lifecycle=s.lifecycle(), confirm_redefined=named)
+            files = apply_proposal(s, a.proposal_id, a.force_drift, lifecycle=s.lifecycle(), confirm_redefined=named,
+                                   unproven=a.unproven)
         print(f"applied {a.proposal_id}: " + ", ".join(files))
         print("incident -> applied; verification is queued (Airflow run, periods re-evaluated)"
               + ("" if via is not None else "; it runs when the service is up (`pa up`)"))

@@ -7,7 +7,7 @@ the Airflow container, and host commands run while the service is up, talk to it
     GET  /internal/detect/plan         the clock and the detection ledger (file hashes, unit signatures)
     POST /internal/detect/report       a detection pass result (detection/watch.py); applied in one transaction
     POST /internal/pipelines/submit    {action: generate|replace|remove|orchestrate, pipeline_id, sources, prompt}
-    POST /internal/proposals/apply     {proposal_id, confirm_redefined: [...], force_drift}
+    POST /internal/proposals/apply     {proposal_id, confirm_redefined: [...], force_drift, unproven}
     POST /internal/proposals/reject    {proposal_id, reason}
     POST /internal/incidents/load-anyway  {incident_id}: release the hold this incident puts on a load
     POST /internal/storage/token       {project}: a short-lived BigQuery access token for the workspace's own
@@ -219,7 +219,8 @@ class Api:
             if (method, path) == ("POST", "/internal/proposals/apply"):
                 return 200, svc.apply_proposal(str((body or {}).get("proposal_id") or ""),
                                                list((body or {}).get("confirm_redefined") or []),
-                                               bool((body or {}).get("force_drift")), channel="cli")
+                                               bool((body or {}).get("force_drift")), channel="cli",
+                                               unproven=str((body or {}).get("unproven") or ""))
             if (method, path) == ("POST", "/internal/proposals/reject"):
                 return 200, svc.reject_proposal(str((body or {}).get("proposal_id") or ""),
                                                 str((body or {}).get("reason") or ""), channel="cli")

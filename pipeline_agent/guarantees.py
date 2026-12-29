@@ -19,10 +19,13 @@ NEVER = (
      "treatment policy calls it through lifecycle.py, recorded as decided by whoever set that policy. "
      "“Rebuild the table” (warehouse checks only) reloads the table from its sources: service.py start_rebuild, "
      "logged with the policy setter's name. Nothing else writes contracts or pipeline code."),
-    ("Install a fix it has not first proven in the test area",
-     "A fix can be approved only after it passed every check on a copy of the data, away from the live tables.",
-     "healing/proposals.py apply_proposal refuses every proposal whose verdict is not READY_FOR_APPROVAL; only "
-     "healing/verdict.py decide gives that verdict, from the test loads and their control."),
+    ("Install a fix it has not first tried in the test area",
+     "A fix can be approved only after it loaded all the files and passed every check on a copy, away from the live tables. "
+     "One that did, but that the trial could not prove, is never installed by one click: a person must type, in the Engineer view, "
+     "that they approve it without proof, and that is recorded.",
+     "healing/proposals.py apply_proposal accepts READY_FOR_APPROVAL, given only by healing/verdict.py decide from the test "
+     "loads and their control, and TRIED_NOT_PROVEN only with the typed words (healing/tried.py). Every approval loads "
+     "the staged pipeline once more in the test area before it is installed."),
     ("Count a check the fix itself rewrote as proof that the fix works",
      "If a fix changes a check, that check is not evidence, and approving needs a confirmation that names it.",
      "healing/verdict.py decide (non_evidence) and the second confirmation in healing/proposals.py apply_proposal."),

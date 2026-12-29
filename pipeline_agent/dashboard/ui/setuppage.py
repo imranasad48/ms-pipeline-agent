@@ -667,10 +667,14 @@ def _screen_build(doc: dict, eng: bool) -> str:
             (f'<p>job <a href="/jobs/{e(str(t["job_id"]))}"><code>{e(str(t["job_id"]))}</code></a></p>' if t.get("job_id") else "")
             + (f'<p>recorded error: <code>{e(str(t.get("error")))}</code></p>' if t.get("error") else "")
             + f'<p>table <code>{e(tid)}</code>, attempt {int(t.get("attempts") or 0)}</p>', eng)
+        notes = t.get("notes") or {}
+        told = "".join(f"<p><b>{head}</b></p><ul class=plain>" + "".join(f"<li>{e(W.scrub(x))}</li>" for x in notes[k]) + "</ul>"
+                       for k, head in (("decisions", "Choices I made that only you can confirm"), ("warnings", "What no check can show"))
+                       if notes.get(k)) if t["status"] in ("done", "failed") else ""
         items += (f'<div class="item"><div class="text"><div class="title">{e((plan.get(tid) or t)["name"])} '
                   f'<span class="{tone[t["status"]]}">{word[t["status"]]}</span></div>'
                   f'<div class="says">{e(t.get("said") or "")} {e(t.get("can_said") or "") if t["status"] == "failed" else ""}</div>'
-                  f'{engineer}</div><div class="acts">{retry}</div></div>')
+                  f'{told}{engineer}</div><div class="acts">{retry}</div></div>')
     land = b.get("landing") or {}
     if land.get("said"):
         items += (f'<div class="item"><div class="text"><div class="title">Sources no table uses '

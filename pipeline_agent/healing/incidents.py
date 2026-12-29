@@ -21,7 +21,7 @@ def open_incidents(settings: Settings, healable_only: bool = False) -> list:
                      f"SELECT * FROM incidents WHERE {where} ORDER BY period, detected_at, incident_id")
 
 
-LIVE_STATUSES = ("READY_FOR_APPROVAL", "ESCALATED", "APPLIED")
+LIVE_STATUSES = ("READY_FOR_APPROVAL", "TRIED_NOT_PROVEN", "ESCALATED", "APPLIED")
 
 
 def incidents_with_proposals(settings: Settings, statuses=LIVE_STATUSES) -> set:

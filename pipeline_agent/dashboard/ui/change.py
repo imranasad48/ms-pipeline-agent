@@ -283,6 +283,10 @@ def check_words(key: str, source_name, descriptions: dict) -> str:
         sid, _, cid = rest.partition(":")
         where = "in the delivered file of" if kind == "detect" else "in the table built from"
         return f"“{P.name(cid).lower()}” looked for again {where} {source_name(sid)}"
+    if kind == "shown":
+        return f"what was reported, as a check of the table (“{(descriptions.get(rest) or W.name(rest)).rstrip('. ')}”)"
+    if kind == "added":
+        return f"{check_words(rest, source_name, descriptions)}, when the new files are added to the table that is there"
     if kind in ("contain", "contain_pending"):
         return "exactly the affected rows are set aside, and no other"
     if kind == "fix":
@@ -336,6 +340,14 @@ def refused(v: dict, source_name, descriptions: dict, tables: dict | None = None
         told.add(k)
     if steps:                                             # what comes after the step that stopped was never reached
         told |= {k for k in bad if after.get(k) != "fail"}
+    added = proofs.get("added") or {}
+    if added and not added.get("ok"):
+        told |= {k for k in bad if k.startswith("added:")}
+        out.append(f"Adding the new files to the table that is there still fails with the change: {say(added.get('why'))}.")
+    for cid, p in (proofs.get("shown") or {}).items():
+        told.add(f"shown:{cid}")
+        if not p.get("ok"):
+            out.append(f"The check that was to show the problem (“{say(p.get('says') or W.name(cid))}”) does not prove it: {say(p.get('why'))}.")
     for pid, p in (proofs.get("shared") or {}).items():
         told.add(f"shared:{pid}:table_unchanged")
         if not p.get("ok"):
@@ -373,6 +385,11 @@ def refused(v: dict, source_name, descriptions: dict, tables: dict | None = None
             out.append(f"It brought to light what could not be checked before: {words(k)}{more}.")
     for r in v.get("model_rules") or []:
         out.append(f"It breaks a rule every pipeline follows: {say(r)}.")
+    if not out and not v.get("target_keys"):
+        out.append("Nothing failed before the change, so the trial had nothing to show that the change repairs what was found"
+                   + (". All the files load with it and every check of the tables passes." if v.get("outcome") == "TRIED_NOT_PROVEN" else "."))
+    if v.get("stopped"):                                  # why no person can lift it either
+        out.insert(0, f"It cannot be offered at all: {say(v['stopped'])}.")
     return list(dict.fromkeys(out))
 
 
@@ -383,6 +400,12 @@ def warned(dec: dict | None, tables: dict | None = None) -> list:
     if str((dec or {}).get("decision") or "") == "FIX" and stated(dec) is None:
         out.append("The system did not state which tables its change alters. Compare the tables below yourself.")
     return out
+
+
+def decide(dec: dict | None, tables: dict | None = None) -> list:
+    """What the system asked the owner to decide, as it wrote it."""
+    from ...healing.claims import decisions
+    return [_names(x, tables) for x in decisions(dec)]
 
 
 def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_failed: bool, tables: dict | None = None) -> list:
@@ -433,6 +456,14 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
         out.append(f"{W.count(len(art), 'check')} also fail on the copy without this problem's files, so they are "
                    "not caused by the fix and do not stop it.")
     proofs = v.get("proofs") or {}
+    ad = proofs.get("added")
+    if ad:
+        out.append(f"The table was loaded without {W.count(len(ad.get('held') or []), 'file')}, which were then added to it, as they are in use. "
+                   f"As the pipeline is, that fails: {_names(ad.get('before'), tables)}. "
+                   + ("With the fix it passes." if ad.get("ok") else f"With the fix it still fails: {_names(ad.get('why'), tables)}."))
+    for cid, p in (proofs.get("shown") or {}).items():
+        out.append(f"What was reported was turned into a check: “{(p.get('says') or W.name(cid)).rstrip('. ')}”. On all the files "
+                   f"{W.scrub(p.get('why'))}. The check stays, so the problem cannot come back unseen.")
     cp = proofs.get("containment")
     if cp:
         n = sum(len(x) for d in (cp.get("expected") or {}).values() for x in d.values())
@@ -499,6 +530,8 @@ def compared(cmp: dict | None, table: str) -> list:
     if minus:
         out.append(("A column that would disappear" if len(minus) == 1 else "Columns that would disappear")
                    + f": {joined(minus)}.")
+    for x in cmp.get("columns_retyped") or []:
+        out.append(f"{x['column']} would hold {x['now']} where it holds {x['was']} now" + (", with the same values." if x.get("same_values") else "."))
     on = " (compared on the columns both have)" if plus or minus else ""
     counts = [f"{W.count(int(cmp.get('added') or 0), 'row')} added", f"{W.count(int(cmp.get('removed') or 0), 'row')} removed"]
     keyed = "No column names a row" not in str(cmp.get("text") or "")

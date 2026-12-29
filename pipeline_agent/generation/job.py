@@ -147,7 +147,8 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
                           trial=test_scope(workspace_root, job_dir, "validate"),
                           kind=req.get("pipeline_kind") or "python", previous=prev_dir,
                           back=bool(req.get("back")),
-                          messy_trial=test_scope(workspace_root, job_dir, "messy") if prev_dir is not None else None)
+                          messy_trial=test_scope(workspace_root, job_dir, "messy") if prev_dir is not None else None,
+                          one_more=prev_dir is None)
     rep.lines[:0] = [f"shared sources: {ln}" for ln in reused]
     prev = req.get("previous_table")
     if replacing and prev and rep.table and rep.table != prev:

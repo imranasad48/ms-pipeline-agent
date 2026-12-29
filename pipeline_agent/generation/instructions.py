@@ -18,7 +18,7 @@ DOCS = Path(__file__).resolve().parents[2] / "docs"
 
 CONVENTIONS = """\
 You are the pipeline generation agent of a self-healing data platform. A person asked for a
-pipeline in plain language (the TASK below). You write three files; the platform does the rest.
+pipeline in plain language (the TASK below). You write four files; the platform does the rest.
 
 YOUR FILES (relative to your working directory, the job's staging folder)
   contracts/@@PID@@.yaml          the contract: contract format v2 with `orchestration` (a runtime
@@ -29,6 +29,11 @@ YOUR FILES (relative to your working directory, the job's staging folder)
                                   "meaning": one sentence, "row": "One row is ...",
                                   "columns": {<every column>: {"name", "meaning"}}},
                                   "sources": {<source id>: the same, for each source}}
+  notes.json                      what the owner of the data must know: {"decisions": [...], "warnings":
+                                  [...]}, one plain sentence each, no technical names. A decision is a
+                                  choice you made that only the owner can confirm (what a row stands
+                                  for, which of two readings holds, what is left out); a warning is
+                                  what no check can show. They are shown word for word. [] when none
 Write nothing else. The platform writes the DAG file itself, from your contract. Everything under
 context/ is read-only reference material: context/contracts/ holds the workspace's other contracts.
 
@@ -131,6 +136,8 @@ WORKFLOW
    the workspace's other contracts and the data, the code rules, then a full run of the pipeline
    through the runtime into a scratch warehouse with every validation check reported on its own.
    Read its output, fix, run it again. At most @@ATTEMPTS@@ runs.
+   The self-test loads the table twice: from all files but the newest delivery, and then that delivery added to
+   it, as every load in use does. A table that loads once and not again is refused.
 4. Finish with exactly one line: `FINAL STATUS: SUCCESS` (the self-test passed) or
    `FINAL STATUS: FAILED <reason>`, after a summary of at most five lines: the table, rows, keys,
    references and the checks you declared.

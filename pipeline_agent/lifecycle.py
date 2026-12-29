@@ -91,6 +91,7 @@ NEVER_HEALED = (NEVER_HEALED_PREFIX, WAREHOUSE_PREFIX)
 REBUILD = "rebuild:"                          # meta key prefix: a rebuild from the sources was chosen for this occurrence
 BROKE, STAGED, HUMAN = "PIPELINE BROKE", "FIX STAGED", "NEEDS A HUMAN"
 READY_VERDICT, ESCALATED_VERDICT = "READY_FOR_APPROVAL", "ESCALATED"
+TRIED_VERDICT = "TRIED_NOT_PROVEN"         # it loads and passes every check, and the trial did not prove it: a person decides
 NO_CHANGE_VERDICT, POLICY_VERDICT = "NO_CHANGE_NEEDED", "ESCALATED_BY_POLICY"
 EVENT_VERDICT = "BUSINESS_EVENT"            # healing/verdict.py: every flagged row is an event a business rule reports
 POLICY_REASON = "policy: this check is not healed automatically"
@@ -178,6 +179,12 @@ def person_can(inc: dict, owned: dict | None) -> dict:
     return {"close": close, "send_back": back}
 
 
+def _same_error(a: str, b: str) -> bool:
+    """Did two tries stop for the same reason? Numbers, times and ids differ from one try to the next."""
+    from .setup.build import same_reason
+    return same_reason(a) == same_reason(b)
+
+
 def person_can_also(inc: dict, owned: dict | None) -> dict:
     """The two decisions of brief X9, E2, in the same form: {"leave_out": rows of its file can be left out, "reopen":
     it can be opened again}."""
@@ -186,6 +193,8 @@ def person_can_also(inc: dict, owned: dict | None) -> dict:
         out = "it is closed: open it again first"
     elif status in (S.HEAL_QUEUED, S.HEALING, S.APPLIED, S.VERIFYING, S.PROPOSAL_READY, S.CONTAINED):
         out = person_can(inc, owned)["close"]
+    elif check == LEDGER.CHECK:
+        out = "its rows are in no table"
     elif check.startswith(NEVER_HEALED) or not any("." in f and ":" not in f for f in _files(inc)):
         out = "it is not about the rows of a file"
     return {"leave_out": out, "reopen": None if status == S.RESOLVED else "it is not closed"}
@@ -702,7 +711,7 @@ class Lifecycle:
                 raised.append(iid)
             elif (cur["status"] in HANDLED or cur["needs_human"]
                   or (cur["backlog"] and cause in ("data", "clock"))):
-                if cur["status"] == S.PROPOSAL_READY:
+                if self._offered(cur):
                     self._supersede(cur.get("proposal_id"), "the evidence changed after this proposal was made")
                 self._new_occurrence(cur, fp, evidence, backlog and cause not in ("data", "clock"),
                                      "new occurrence: the evidence changed and the check still fails")
@@ -841,6 +850,18 @@ class Lifecycle:
             left = self.store.incidents("proposal_id=? AND status<>?", (pid, S.RESOLVED))
             if not left:
                 self._supersede(pid, "the condition disappeared without the fix")
+
+    def _offered(self, inc: dict) -> bool:
+        """Does a change for this finding wait for a person: proven, or tried and not proven?"""
+        if inc["status"] == S.PROPOSAL_READY:
+            return True
+        if inc["status"] != S.ESCALATED or not inc.get("proposal_id") or self.settings is None:
+            return False
+        from .healing.proposals import _read_index
+        try:
+            return (_read_index(self.settings).get(inc["proposal_id"]) or {}).get("status") == TRIED_VERDICT
+        except (OSError, ValueError):
+            return False
 
     def _supersede(self, proposal_id: str | None, reason: str) -> None:
         if not proposal_id or self.settings is None:
@@ -1048,11 +1069,12 @@ class Lifecycle:
         to, human, why = {
             READY_VERDICT: (S.PROPOSAL_READY, 0, "a fix is staged for approval"),
             ESCALATED_VERDICT: (S.ESCALATED, 1, "the healing agent escalated: a human must decide"),
+            TRIED_VERDICT: (S.ESCALATED, 1, "a change was tried in the test area and is not proven: a person must decide"),
         }.get(verdict, (S.HEAL_FAILED, 1, f"the heal did not produce an approvable fix ({verdict})"))
         if job["payload"].get("policy_quarantine") and verdict != READY_VERDICT:
             human, why = 1, ("your treatment policy says to set the affected rows aside, but that could not be done "
                              f"safely ({verdict}): a person has to decide")
-            to = S.ESCALATED if verdict == ESCALATED_VERDICT else to
+            to = S.ESCALATED if verdict in (ESCALATED_VERDICT, TRIED_VERDICT) else to
         with self.store.tx():
             targets = self._targets(job, (S.HEALING, S.HEAL_QUEUED))
             for inc in targets if verdict != EVENT_VERDICT else []:
@@ -1189,7 +1211,7 @@ class Lifecycle:
 
     def manual_result(self, incident_ids: list, proposal_id: str | None, verdict: str) -> None:
         """A heal a person ran by hand (`pa heal heal`): the same transitions, no queue, no alert."""
-        to, human = {READY_VERDICT: (S.PROPOSAL_READY, 0), ESCALATED_VERDICT: (S.ESCALATED, 1)}.get(
+        to, human = {READY_VERDICT: (S.PROPOSAL_READY, 0), ESCALATED_VERDICT: (S.ESCALATED, 1), TRIED_VERDICT: (S.ESCALATED, 1)}.get(
             verdict, (S.HEAL_FAILED, 1))
         with self.store.tx():
             for iid in incident_ids:
@@ -1205,7 +1227,8 @@ class Lifecycle:
         remain (True); otherwise the incidents need a human (False)."""
         with self.store.tx():
             job = self.store.job(job["job_id"])
-            if job["attempts"] < job["max_attempts"]:
+            alike = bool(not interrupted and job.get("error") and _same_error(job["error"], error))   # it would only end the same way
+            if job["attempts"] < job["max_attempts"] and not alike:
                 for inc in self._targets(job, (S.HEALING,)):
                     self.store.transition(inc["incident_id"], S.HEAL_QUEUED,
                                           f"heal {'interrupted' if interrupted else 'crashed'}; it will be retried: {error}"[:300])
@@ -1228,12 +1251,12 @@ class Lifecycle:
                                   owner_pid=None, child_pid=None, error="interrupted by a service stop")
 
     # ================================================================== human decisions
-    def rejected(self, proposal_id: str, reason: str = "") -> list:
+    def rejected(self, proposal_id: str, reason: str = "", tried: bool = False) -> list:
         """A human rejected the proposal: its incidents stay open, marked as needing a human."""
         out = []
         with self.store.tx():
             for inc in self.store.incidents("proposal_id=? AND status<>?", (proposal_id, S.RESOLVED)):
-                if inc["status"] == S.PROPOSAL_READY:
+                if inc["status"] == S.PROPOSAL_READY or (tried and inc["status"] == S.ESCALATED):
                     self.store.transition(inc["incident_id"], S.OPEN,
                                           f"proposal {proposal_id} rejected" + (f": {reason}" if reason else ""),
                                           needs_human=1)
@@ -1251,7 +1274,7 @@ class Lifecycle:
         record waits for it. Without it, a proposal no finding waits for changes nothing. ``fixed``: the change
         handles what was found, and does not only set rows aside."""
         with self.store.tx():
-            incs = self.store.incidents("proposal_id=? AND status=?", (proposal_id, S.PROPOSAL_READY))
+            incs = self.store.incidents("proposal_id=? AND status IN (?,?)", (proposal_id, S.PROPOSAL_READY, S.ESCALATED))
             if not incs and not installed:
                 return None
             for inc in incs:
@@ -1355,7 +1378,7 @@ class Lifecycle:
         if inc["status"] in (S.HEAL_QUEUED, S.HEALING, S.APPLIED, S.VERIFYING):
             raise ValueError(f"{incident_id} is {inc['status']}: wait for that to end")
         with self.store.tx():
-            if inc["status"] == S.PROPOSAL_READY:
+            if self._offered(inc):
                 self._supersede(inc.get("proposal_id"), "the person who reported the incident closed it")
             self.store.transition(incident_id, S.RESOLVED, self._said("closed by", decided, note),
                                   resolution=S.BY_PERSON, needs_human=0,
@@ -1377,6 +1400,8 @@ class Lifecycle:
         text = " ".join(str(note or "").split())
         if not text:
             raise ValueError("say why it can be closed: the note is kept in the decision record")
+        if self._offered(inc):
+            self._supersede(inc.get("proposal_id"), "a person closed the finding")
         with self.store.tx():
             self.store.transition(incident_id, S.RESOLVED, self._said("closed with a note by", decided, text),
                                   resolution=S.BY_PERSON, needs_human=0, accepted_fingerprint=inc["fingerprint"])
@@ -1436,6 +1461,8 @@ class Lifecycle:
         if why_not:
             raise ValueError(f"no rows can be left out for {incident_id}: {why_not}")
         jobs, said = [], self._said(f"leave out {len(asked['rows'])} row(s) of {asked['file']}: chosen by", decided, asked.get("note") or "")
+        if self._offered(inc):
+            self._supersede(inc.get("proposal_id"), "a person named rows to leave out instead")
         with self.store.tx():
             self.store.update_incident(incident_id, occurrence=inc["occurrence"] + 1, needs_human=0, backlog=0, proposal_id=None,
                                        **({"severity": "warn"} if inc["severity"] == "info" else {}))
@@ -1609,6 +1636,8 @@ class Lifecycle:
             raise ValueError(f"{incident_id} is about a load or the warehouse, not about data: no change to a pipeline "
                              "treats it")
         out = PassSummary()
+        if self._offered(inc):
+            self._supersede(inc.get("proposal_id"), "it was sent back with other words")
         with self.store.tx():
             self.store.transition(incident_id, S.OPEN, self._said("treat this differently: asked by", decided, text),
                                   occurrence=inc["occurrence"] + 1, needs_human=0, backlog=0, resolution=None,

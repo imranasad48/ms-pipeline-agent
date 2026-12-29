@@ -32,7 +32,7 @@ def cmd_selftest(a) -> int:
                           tuple(cfg.get("restricted") or ()), warehouse=None, run=not a.no_run,
                           python=cfg.get("python"), source_names=True, kind=cfg.get("pipeline_kind") or "python",
                           previous=st / "context" / "previous" if cfg.get("convert") else None,
-                          back=bool(cfg.get("back")))
+                          back=bool(cfg.get("back")), one_more=not cfg.get("convert"))
     prev = cfg.get("previous_table")
     if cfg.get("kind") == "replace" and prev and rep.table and rep.table != prev:
         rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")

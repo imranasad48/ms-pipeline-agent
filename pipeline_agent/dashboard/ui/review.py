@@ -19,6 +19,16 @@ from . import model as M
 from . import words as W
 
 
+TRIED = "TRIED_NOT_PROVEN"
+UNPROVEN = "<b>The trial did not prove this change.</b> It is recorded that you approved it without proof. "
+
+
+def typed() -> str:
+    from ...healing.tried import TYPED
+    return (f'<label class="tick">Type <b>{TYPED}</b> to go on: <input type="text" name="unproven" required autocomplete="off" '
+            f'placeholder="{TYPED}"></label>')
+
+
 def _md(text: str) -> str:
     return markdown_to_html(W.scrub(text)) if text else ""
 
@@ -33,7 +43,8 @@ def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | 
     r, inc = n["proposal"], n["incident"]
     pid = r["pipeline_id"]
     table = w.table_name(w.pipeline_table(pid))
-    contain = n["kind"] == "set_aside_proposal"
+    tried = r.get("status") == TRIED
+    contain = n["kind"] == "set_aside_proposal" or (tried and str(r.get("decision") or "").startswith("CONTAIN"))
     pending = str(r.get("decision") or "") == "CONTAIN_PENDING"
     files = list(dict.fromkeys(re.sub(r"^(?:live|staged)/", "", f) for f in diff_files(r.get("diff") or "")))
     from ..render import redefined_names
@@ -44,7 +55,8 @@ def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | 
     period = inc.get("period") if P.has_period(inc.get("period")) else None
     names = w.tables_by_pipeline()
     dec = C.decision(w.paths, w.ws, proposal_id)
-    return {"warnings": C.warned(dec, names), "tables": C.all_compared(rec["compare"], table, names),
+    return {"tried": tried, "objections": C.refused(rec["validation"] or {}, w.source_name, desc, names) if tried else [],
+            "decisions": C.decide(dec, names), "warnings": C.warned(dec, names), "tables": C.all_compared(rec["compare"], table, names),
             "proposal": r, "incident": inc, "pipeline_id": pid, "table": table, "contain": contain, "pending": pending,
             "files": files, "redefined": red, "need": redefined_names(red), "records": rec,
             "seen": P.seen(inc, w.names), "found_in": w.where(inc), "period": period, "seen_when": seen_line(inc, w.now),
@@ -71,6 +83,7 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
     r, inc, pid, table, contain, pending = f["proposal"], f["incident"], f["pipeline_id"], f["table"], f["contain"], f["pending"]
     files, red, need, rec, rewrites = f["files"], f["redefined"], f["need"], f["records"], f["rewrites"]
     from ..render import redefined_card
+    from .home import need_actions
     back = "/"
 
     def sentences(lines, cls=""):
@@ -86,6 +99,13 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
     warn = "" if not f["warnings"] else U.card(
         "Before you decide: what the system warns about", "<ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in f["warnings"]) + "</ul>",
         lead="Written by the system about its own change. No check can judge these points for you.")
+    ask = "" if not f["decisions"] else U.card(
+        "What only you can decide", "<ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in f["decisions"]) + "</ul>",
+        lead="Written by the system. Answer with your approval, or send it back with your own words.")
+    against = "" if not f["tried"] else U.card(
+        "Tried, not proven: what speaks against it", "<ul class=plain data-objections>" + "".join(f"<li>{e(x)}</li>" for x in f["objections"]) + "</ul>"
+        "<p>With this change all the files load and every check of the tables passes. What the trial could not do is prove that it "
+        "repairs what was found and changes nothing else. Compare the tables below before you decide.</p>")
     what = f["changes"]
     rules = ("" if not rewrites else
              f"<p><b>The fix also changes {W.count(len(rewrites), 'rule')} that the data is checked against.</b> "
@@ -128,15 +148,21 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                   + ". Tick each one to say you have read what changes in it:</p>"
                   + "".join(f'<label class="tick"><input type="checkbox" name="confirm_check" value="{e(x)}" required> '
                             f'{e(labels.get(x) or W.name(x))}</label>' for x in need)) if need else ""
-        approve = U.ask("Approve", f"<b>This changes your live data pipeline.</b> The change is installed, {e(table)} is "
+        if f["tried"] and not eng:
+            approve = ('<p class="sm-note">A change that is not proven is approved in the Engineer view only, by typing that you approve '
+                       f'it without proof. <a class="btn" href="/view?mode=engineer&amp;back={quote("/review/" + proposal_id, safe="")}">'
+                       "Open this page in the Engineer view</a></p>")
+        else:
+            approve = U.ask("Approve without proof" if f["tried"] else "Approve", (UNPROVEN if f["tried"] else "") + f"<b>This changes your live data pipeline.</b> The change is installed, {e(table)} is "
                         "loaded again, and the system checks that what was seen is gone. It is closed only if that "
                         "check is clean. Recorded with your name.", "/approve",
                         {"proposal_id": r["proposal_id"], "confirm": "apply"}, back, "Yes, approve and apply it",
-                        primary=True, extra=checks)
+                            primary=not f["tried"], extra=checks + (typed() if f["tried"] else ""))
     reject = U.ask("Reject", "Nothing is changed. What was seen stays open and waits for you.", "/reject",
                    {"proposal_id": r["proposal_id"]}, back, "Reject it", note="Why you reject it (needed)",
                    note_required=True, note_name="reason")
-    decide = U.card("Your decision", f'<div class="acts">{approve}{reject}</div>', hid="decide")
+    back_to = "" if not f["tried"] or not n["choices"] else need_actions({**n, "proposal": None, "hold": None}, f"/evidence/{quote(str(inc.get('incident_id') or ''))}")
+    decide = U.card("Your decision", f'<div class="acts">{approve}{reject}</div>{back_to}', hid="decide")
     engineer = U.for_engineers(
         f'<p>Proposal <code>{e(r["proposal_id"])}</code>, pipeline '
         f'<a href="/pipeline/{quote(pid)}"><code>{e(pid)}</code></a>, check '
@@ -144,9 +170,10 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
         + (", ".join(f"<code>{e(f)}</code>" for f in files) or "none") + ".</p>"
         + (f'<p>Compared with live, as recorded: {e(str(rec["compare"].get("text") or ""))}</p>' if rec["compare"] else ""),
         eng)
-    body = (U.heading("A rule to set rows aside, for your approval" if contain else "A fix, for your approval",
+    body = (U.heading("A change that was tried and is not proven" if f["tried"] else
+                      "A rule to set rows aside, for your approval" if contain else "A fix, for your approval",
                       f"{P.name(inc.get('check_id') or '')} in {w.where(inc)}.")
-            + seen + warn + change + tested + compared + decide + engineer)
+            + seen + against + ask + warn + change + tested + compared + decide + engineer)
     return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now, refresh=True,
                   crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
 
@@ -193,8 +220,14 @@ def render_evidence(w: M.World, iid: str, eng: bool, flash: str = "", flash_erro
     agent, tried = w.agent_said(inc)                # the agent's diagnosis is for the person too (X6, fault 22)
     if agent:
         facts.append(("What the system found", agent))
+    if inc.get("proposal_id"):                      # what it asks the owner, and warns about, whatever came of it (AC, stage 4)
+        from . import change as C
+        dec = C.decision(w.paths, w.ws, str(inc["proposal_id"]))
+        facts += [("What only you can decide", x) for x in C.decide(dec, w.tables_by_pipeline())]
+        facts += [("What it warns about", x) for x in C.warned(dec, w.tables_by_pipeline()) if (dec or {}).get("warnings")]
+    fs_word = str(((w.finding_state(inc).get("need") or {}).get("proposal") or {}).get("status") or "")
     if tried and inc.get("status") != "resolved":
-        facts.append(("Why no fix is offered", tried))
+        facts.append(("Why no fix is offered" if fs_word != TRIED else "What was tried", tried))
     if why:
         facts += [("Why nothing more was done", why)] + ([] if fail else [("What it means for the data", effect)])
     stopped = ""

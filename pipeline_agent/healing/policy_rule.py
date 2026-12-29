@@ -107,3 +107,36 @@ def stage_rules(settings, case: Case, fractions: dict) -> dict:
         {"decision": "CONTAIN", "root_cause": "treatment policy: set the affected rows aside", "attempts": 1,
          "files_changed": [case.contract_rel, *(f"contracts/{o}.yaml" for o in case.others)]}))
     return {"ok": True, "error": None}
+
+
+def stamped(text: str, version: int, entry: str, logged: int) -> str:
+    """The contract text with this version, and with ``entry`` at the end of its change_log when that holds no more than
+    ``logged`` lines. Edited as text where the result reads back as exactly that; else written anew."""
+    old = yaml.safe_load(text)
+    log = list(old.get("change_log") or [])
+    want = {**old, "version": max(version, int(old.get("version") or 0)), "change_log": log if len(log) > logged else [*log, entry]}
+    lines = text.rstrip("\n").split("\n")
+    out, section, end, indent = [], None, None, "- "
+    for ln in lines:
+        if ln and ln[:1] not in " \t#-":
+            section = ln.split(":", 1)[0]
+        out.append(f"version: {want['version']}" if re.match(r"^version\s*:\s*\d+\s*$", ln) else ln)
+        item = re.match(r"^(\s*-\s+)", ln)
+        if section == "change_log" and ln.strip():
+            end = len(out)
+            indent = item.group(1) if item else indent
+    if "version" not in old:
+        out.insert(0, f"version: {want['version']}")
+        end = end + 1 if end is not None else None
+    if len(want["change_log"]) > len(log):
+        if end is None:
+            out += ["change_log:", "- " + json.dumps(entry)]
+        else:
+            out.insert(end, indent + json.dumps(entry))
+    new = "\n".join(out) + "\n"
+    try:
+        if yaml.safe_load(new) == want:
+            return new
+    except yaml.YAMLError:
+        pass
+    return yaml.safe_dump(want, sort_keys=False, allow_unicode=True, width=120)

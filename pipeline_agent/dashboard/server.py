@@ -398,8 +398,10 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     if self._generating():
                         return self._redirect(GENERATING_REFUSAL + " Nothing was applied.", True)
                     named = [c for c in (form.get("confirm_check") or []) if c]
+                    from .ui import frame as _UF          # approving without proof exists in the Engineer view only
+                    words = (form.get("unproven") or [""])[0] if _UF.engineer_on(self.headers.get("Cookie")) else ""
                     files = apply_proposal(settings, pid, channel="dashboard", confirm_redefined=named,
-                                           lifecycle=lifecycle)
+                                           lifecycle=lifecycle, unproven=words)
                     table = self._table_of(pid)
                     return self._redirect(f"Approved. The change to {table} is installed and the table is being loaded with it now. "
                                           "It is closed when that load shows that what was seen is gone. "

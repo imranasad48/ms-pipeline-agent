@@ -84,7 +84,7 @@ def clean_incident_trials(settings: Settings, incident_id: str) -> list:
     try:
         from .proposals import list_proposals
         waiting = {SW.scope_name(p["proposal_id"]) for p in list_proposals(settings)
-                   if p.get("status") == "READY_FOR_APPROVAL"}
+                   if p.get("status") in ("READY_FOR_APPROVAL", "TRIED_NOT_PROVEN")}
     except Exception:                                         # noqa: BLE001  (then keep nothing back but clean)
         pass
     mine = [s for s in SW.scopes(ws) if s.startswith(prefix) and s.split("__")[0] not in waiting]

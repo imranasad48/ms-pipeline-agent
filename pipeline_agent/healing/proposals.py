@@ -13,9 +13,9 @@ from pathlib import Path
 
 import yaml
 
-from .case import sha256
+from .case import content, fingerprint
 from .settings import Settings
-from .verdict import READY, table_rows
+from .verdict import READY, TRIED, table_rows
 
 APPLIED, REJECTED, SUPERSEDED = "APPLIED", "REJECTED", "SUPERSEDED"
 
@@ -94,15 +94,13 @@ def proposal_dir(settings: Settings, proposal_id: str) -> Path:
 def changed_files(settings: Settings, root: Path) -> list:
     """Staged files whose content differs from the live repo file."""
     meta = json.loads((root / "case.json").read_text())
-    return [r for r in meta["live_files"]
-            if (root / "staging" / r).read_bytes() != (settings.live_path(r)).read_bytes()]
+    return [r for r in meta["live_files"] if content(root / "staging" / r) != content(settings.live_path(r))]
 
 
 def unified_diff(settings: Settings, root: Path) -> str:
     out = []
     for r in changed_files(settings, root):
-        a = (settings.live_path(r)).read_text().splitlines(keepends=True)
-        b = (root / "staging" / r).read_text().splitlines(keepends=True)
+        a, b = (((content(p) or b"").decode(errors="replace")).splitlines(keepends=True) for p in (settings.live_path(r), root / "staging" / r))
         out += difflib.unified_diff(a, b, f"live/{r}", f"staged/{r}")
     return "".join(out)
 
@@ -197,10 +195,11 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
         L += ["**Contain pending confirmation.** Approving sets the rows aside. The incident then stays open "
               "until a person either confirms the rows are bad or releases them into the table "
               "(`pa heal confirm <incident>` / `pa heal release <incident> --note \"...\"`).", ""]
-    if verdict == READY:
+    if verdict in (READY, TRIED):
         need = R.names(redefined or {})
         L.append(f"Approve:  `pa heal apply {case.proposal_id}`"
-                 + (f" `--confirm-redefined {','.join(need)}`" if need else ""))
+                 + (f" `--confirm-redefined {','.join(need)}`" if need else "")
+                 + (" `--unproven \"approve without proof\"`: it was tried and is not proven, and is recorded as such" if verdict == TRIED else ""))
         L.append(f"Decline:  `pa heal reject {case.proposal_id} --reason \"...\"`")
     elif verdict == "NO_CHANGE_NEEDED":
         L.append("No change proposed and none needed: the incident is closed as \"no change needed\". "
@@ -227,15 +226,21 @@ def decision_record(channel: str, actor: str | None = None) -> dict:
 
 
 def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = False,
-                   channel: str = "cli", confirm_redefined=None, lifecycle=None, decided: dict | None = None) -> list:
+                   channel: str = "cli", confirm_redefined=None, lifecycle=None, decided: dict | None = None,
+                   unproven: str = "") -> list:
     """Copy changed staged files over the live ones (human-run). A proposal that redefines checks
     is applied only with ``confirm_redefined`` naming exactly those checks (the second confirmation).
-    With ``lifecycle``, the proposal's incidents become `applied` and a verify job is queued."""
+    With ``lifecycle``, the proposal's incidents become `applied` and a verify job is queued. ``unproven``: what the
+    person typed to approve a change that was tried and not proven (tried.py TYPED); it is recorded as such."""
+    from .tried import TYPED
     root = proposal_dir(settings, proposal_id)
     entry = _read_index(settings).get(proposal_id, {})
     status = entry.get("status")
-    if status != READY:
+    if status not in (READY, TRIED):
         raise SystemExit(f"{proposal_id} is {status}; only {READY} proposals can be applied")
+    if status == TRIED and " ".join(str(unproven or "").lower().split()) != TYPED:
+        raise SystemExit(f"{proposal_id} was tried and is not proven. Approving it anyway needs the words “{TYPED}”, typed on its "
+                         f"review page in the Engineer view (or --unproven \"{TYPED}\"). Nothing was applied.")
     need = redefined_names(settings, proposal_id)
     if need and set(confirm_redefined or []) != set(need):
         raise SystemExit(f"{proposal_id} changes the definition of: {', '.join(need)}. Approving it needs the "
@@ -246,7 +251,7 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
     if not changed:
         raise SystemExit("nothing to apply: staged files equal live files")
     for r in changed:   # refuse if live moved on since the case was assembled
-        if sha256(settings.live_path(r)) != meta["original_sha256"][r] and not force_drift:
+        if fingerprint(settings.live_path(r)) != meta["original_sha256"][r] and not force_drift:
             raise SystemExit(f"live {r} changed since this proposal was made; re-run heal "
                              "(or --force-drift)")
     if meta.get("runtime"):
@@ -260,7 +265,7 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
         for r in changed:
             shutil.copy2(root / "staging" / r, settings.live_path(r))
     update_index(settings, proposal_id, status=APPLIED, applied_files=changed,
-                 confirmed_redefined=sorted(need), **(decided or decision_record(channel, settings.actor)))
+                 confirmed_redefined=sorted(need), **({"approved_without_proof": True} if status == TRIED else {}), **(decided or decision_record(channel, settings.actor)))
     if lifecycle is not None:        # incidents -> applied; the verify job runs the pipeline and re-evaluates
         lifecycle.applied(proposal_id, meta["pipeline_id"], installed=True, pending=entry.get("decision") == "CONTAIN_PENDING",
                           fixed=str(entry.get("decision") or "FIX") == "FIX",
@@ -385,7 +390,8 @@ def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: 
     root = proposal_dir(settings, proposal_id)
     if root.parent.name == "_archive":
         raise SystemExit(f"{proposal_id} is already archived")
-    if _read_index(settings).get(proposal_id, {}).get("status") == APPLIED:
+    was = _read_index(settings).get(proposal_id, {}).get("status")
+    if was == APPLIED:
         raise SystemExit(f"{proposal_id} was already applied")
     rec = decision_record(channel, settings.actor)
     (root / "rejection.json").write_text(json.dumps(
@@ -397,7 +403,7 @@ def reject_proposal(settings: Settings, proposal_id: str, reason: str, channel: 
     from .checks import clean_trials
     clean_trials(settings, proposal_id)               # live was never touched; the test area is cleaned
     if lifecycle is not None and status == REJECTED:
-        lifecycle.rejected(proposal_id, reason)
+        lifecycle.rejected(proposal_id, reason, **({"tried": True} if was == TRIED else {}))
     return dest
 
 

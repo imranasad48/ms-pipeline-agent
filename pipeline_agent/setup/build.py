@@ -87,6 +87,26 @@ def reason(error: str) -> str:
     return (text[:300].rstrip() + ("…" if len(text) > 300 else "")) if text else ""
 
 
+def same_reason(error: str) -> str:
+    """A recorded error without what differs from one try to the next (ids, times, numbers, the names in quotes), so
+    two tries that stopped for one reason are seen as such."""
+    text = reason(error) or error
+    text = re.sub(r"'[^']*'|\"[^\"]*\"|“[^”]*”|/\S+", " ", text.lower())
+    return re.sub(r"\s+", " ", re.sub(r"\b[\w-]*\d[\w.:-]*\b", " ", text)).strip()
+
+
+def known_already(doc: dict, tid: str, error: str) -> str:
+    """The table that already stopped for this reason ("" when none did): this one at an earlier press of "Try
+    again", or another of this build that reads one of the same sources."""
+    mine = next((t for t in doc["plan"]["tables"] if t["id"] == tid), {})
+    for t in doc["plan"]["tables"]:
+        was = doc["build"]["tables"].get(t["id"]) or {}
+        err = was.get("before") if t["id"] == tid else was.get("error") if was.get("status") == "failed" else ""
+        if err and same_reason(err) == same_reason(error) and set(t.get("sources") or []) & set(mine.get("sources") or []):
+            return t["name"]
+    return ""
+
+
 def explain(error: str) -> tuple[str, str]:
     """(what happened, what the person can do) for a job's error, in plain words. The error text
     itself is never part of either."""
@@ -392,7 +412,8 @@ def run(setup) -> None:
             if tid is None:
                 break
             table = next(t for t in doc["plan"]["tables"] if t["id"] == tid)
-            _set(setup, lambda b: b["tables"][tid].update(status="running", said=PHASE["preparing"], error="", can=[], first_try="",
+            _set(setup, lambda b: b["tables"][tid].update(status="running", said=PHASE["preparing"], can=[],
+                                                          before=b["tables"][tid].get("error") or b["tables"][tid].get("before") or "", error="", first_try="",
                                                           attempts=b["tables"][tid]["attempts"] + 1,
                                                           started_at=S.now()))
             form = {"pipeline_id": [tid], "source": list(table["sources"]), "prompt": [request_text(table, doc)],
@@ -400,7 +421,8 @@ def run(setup) -> None:
             def follow(**kw):
                 _set(setup, lambda b: b["tables"][tid].update(**kw))
             job, error = _job(setup, form, follow)
-            if job is not None and job.get("status") == "failed" and not re.search(NOT_AGAIN, str(job.get("error") or ""), re.I):
+            if job is not None and job.get("status") == "failed" and not re.search(NOT_AGAIN, str(job.get("error") or ""), re.I) \
+                    and not known_already(setup.doc(), tid, str(job.get("error") or "")):
                 # one more try by itself, told what stopped the first (brief X8, E1); a person sees both
                 first = str(job.get("error") or "")
                 follow(first_try=first, said="The first try did not get through, so I am writing it once more.")
@@ -411,6 +433,8 @@ def run(setup) -> None:
                 what, can = explain(error)
                 follow(status="failed", said=what, can_said=can, error=error, can=["retry"], finished_at=S.now())
                 continue
+            from ..generation import notes as NT
+            follow(notes=NT.read(Path(ws.jobs) / str(job.get("job_id") or "-")))      # what it wants the owner to know, also when it failed
             if job.get("status") == "succeeded":
                 rows = job.get("rows_loaded")
                 _set(setup, lambda b: b["tables"][tid].update(status="done", rows=rows, finished_at=S.now(),
@@ -423,7 +447,16 @@ def run(setup) -> None:
                 error = str(job.get("error") or job.get("status") or "")
                 what, can = explain(error)
                 what += f" What was recorded: {reason(error)}" if reason(error) else ""
-                what += " I tried it twice." if setup.doc()["build"]["tables"][tid].get("first_try") else ""
+                now = setup.doc()
+                first, same = now["build"]["tables"][tid].get("first_try"), known_already(now, tid, error)
+                if first and same_reason(first) == same_reason(error):
+                    what += " I tried it twice. Both tries stopped for this same reason, so a third would not help by itself."
+                    can = "Go back and say more plainly what the table is for, or leave it out and add it later."
+                elif first:
+                    what += " I tried it twice."
+                elif same:
+                    what += (f" {same} stopped for the same reason, so I did not try again by myself.")
+                    can = "Go back and say more plainly what the table is for, or leave it out and add it later. “Try again” starts one more try."
                 _set(setup, lambda b: b["tables"][tid].update(status="failed", said=what, can_said=can, error=error,
                                                               can=["retry"], finished_at=S.now()))
 

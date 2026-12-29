@@ -410,6 +410,28 @@ def value_kind(values) -> str:
     return next(iter(kinds), "")
 
 
+def as_said(v):
+    """A value as the text of what it says, whatever type holds it: 12, 12.0 and "12" are one, so are a moment and
+    its text. Used where a column changed its type between two builds of a table; "0012" stays another value than 12."""
+    import datetime as dt
+    import re
+    if v is None or v != v:
+        return None
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    s = " ".join(str(v).split()) if not isinstance(v, (dt.datetime, dt.date)) else v.isoformat(*([" "] if isinstance(v, dt.datetime) else []))
+    if re.fullmatch(r"-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?", s):
+        try:
+            n = float(s)
+            return str(int(n)) if n.is_integer() and abs(n) < 2 ** 53 else s if "." not in s else repr(n)
+        except (ValueError, OverflowError):
+            return s
+    if re.match(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d", s):
+        s = re.sub(r"\.0+(?=$|[+Z-])", "", s.replace("T", " ", 1))
+        s = re.sub(r"(\+00:00|Z| UTC)$", "", s)
+    return s.lower() if s.lower() in ("true", "false") else s
+
+
 def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(), key=None) -> dict:
     """How ``table`` in a test scope differs from the same table in live, both read through their
     storage. ``ignore``: columns left out (the load-time column). ``key``: the columns that name a
@@ -436,10 +458,16 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
     removed_cols = [c for c in lcols if c not in tcols]
     shared = [c for c in tcols if c in lcols]
     ti, li = [t[0].index(c) for c in shared], [lv[0].index(c) for c in shared]
-    only_t, only_l = unmatched([tuple(r[i] for i in ti) for r in t[1]], [tuple(r[i] for i in li) for r in lv[1]])
-    same = len(t[1]) - len(only_t)
     kinds = {c: (value_kind(r[li[i]] for r in lv[1]), value_kind(r[ti[i]] for r in t[1])) for i, c in enumerate(shared)}
     retyped = [{"column": c, "was": a, "now": b} for c, (a, b) in kinds.items() if a and b and a != b]
+    other = {shared.index(x["column"]) for x in retyped}      # another type: held against each other as what they say
+    rows_t = [tuple(as_said(r[i]) if n in other else r[i] for n, i in enumerate(ti)) for r in t[1]]
+    rows_l = [tuple(as_said(r[i]) if n in other else r[i] for n, i in enumerate(li)) for r in lv[1]]
+    only_t, only_l = unmatched(rows_t, rows_l)
+    same = len(t[1]) - len(only_t)
+    kept = [Counter(r[n] for r in rows_t) == Counter(r[n] for r in rows_l) for n in range(len(shared))] if other else []
+    for x in retyped:
+        x["same_values"] = kept[shared.index(x["column"])]
     changed = 0
     key = [k for k in (key or []) if k in shared]
     if key:
@@ -448,7 +476,7 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
         lk = Counter(tuple(r[i] for i in ki) for r in only_l)
         changed = sum((tk & lk).values())
     added, removed = len(only_t) - changed, len(only_l) - changed
-    identical = not (added or removed or changed or added_cols or removed_cols)
+    identical = not (added or removed or changed or added_cols or removed_cols or retyped)
     figures = _figures(shared, [tuple(r[i] for i in ti) for r in t[1]], [tuple(r[i] for i in li) for r in lv[1]], only_t, key)
     bits = [f"In the test area {table} has {_count(len(t[1]), 'row')}; live has {len(lv[1]):,}."]
     if identical:
@@ -460,7 +488,8 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
             bits.append(f"Column(s) only in live: {', '.join(removed_cols)}.")
         if retyped:
             bits.append("Column(s) that hold something else: "
-                        + ", ".join(f"{x['column']} ({x['was']} in live, {x['now']} in the test table)" for x in retyped) + ".")
+                        + ", ".join(f"{x['column']} ({x['was']} in live, {x['now']} in the test table"
+                                    + (", with the same values)" if x["same_values"] else ")") for x in retyped) + ".")
         over = "Compared on the columns both have: " if (added_cols or removed_cols) else ""
         parts = [f"{_counted(added, 'row', 'is', 'are')} in the test table and not in live", f"{_counted(removed, 'row', 'is', 'are')} in live and "
                  "not in the test table"]

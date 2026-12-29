@@ -418,14 +418,31 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
                                  [[x.get("layer"), K.Raw(f'<span class="mono">{e(str(x.get("table")))}</span>'),
                                    f'{x["rows"]:,}' if x.get("rows") is not None else "-", K.when(x.get("loaded_at"), w.now) or "-"]
                                   for x in lay.get("tables") or []], "No layer record.") + "</div>")
+    from ...generation import notes as NT
+    from .model import _jobs_dir
+    said_by = NT.of_table(_jobs_dir(w.paths), t["pipeline_id"]) if w.paths and w.paths.root else {}
+    asks = notes_section(said_by, hid="owner-notes")
     better = change_section(w, t, base, (query.get("report") or [""])[0] == "1")
     want = (query.get("preview") or [""])[0] == "1"
     acts = (K.btn("Preview rows", f"{base}?preview=1#preview") if not want else "") + K.btn(
         "See its activity", f"/activity?table={quote(t['table'])}")
     preview = preview_section(w, t, eng, base, query) if want else ""
-    body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + preview + overview + rows_section(w, t, eng) + columns
+    body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + preview + overview + asks + rows_section(w, t, eng) + columns
             + whole_sec + recent + better + engineer)
     return K.shell(t["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data")])
+
+
+def notes_section(notes: dict, hid: str = "") -> str:
+    """What the system wants the owner to know about how a table was made (generation/notes.py)."""
+    if not notes:
+        return ""
+    part = lambda head, items: (f"<p><b>{head}</b></p><ul class=plain>" + "".join(f"<li>{e(W.scrub(x))}</li>" for x in items) + "</ul>"  # noqa: E731
+                                if items else "")
+    return K.section("How it was made: what you should know", '<div style="border-top:1px solid var(--line)"><div class="bd" data-notes>'
+                     + part("Choices I made that only you can confirm", notes.get("decisions") or [])
+                     + part("What no check can show", notes.get("warnings") or [])
+                     + '<p class="sm-note">Is one of them wrong? Say so under “Something is wrong with this table”, and it is worked out again.</p>'
+                     "</div></div>", open_=True, hid=hid)
 
 
 def report_form(w: M.World, pid: str, sids: list, back: str, open_: bool = False) -> str:

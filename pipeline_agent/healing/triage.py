@@ -807,7 +807,7 @@ def _before_and_after(settings, one, run_pipeline, table, ignore) -> tuple:
     if old is not None or new is None or run_pipeline is None or not settings.data_root:
         return old, new
     from .heal import files_without
-    root = files_without(settings.data_root, one.work / "files_before", {f.split("#", 1)[0] for f in one.affected_files})
+    root = files_without(settings, one.work / "files_before", {f.split("#", 1)[0] for f in one.affected_files})
     for tag, stage in (("column_before", one.originals), ("column_after", one.staging)):
         run_pipeline(settings, stage, one.pipeline_id, one.steps, root, one.work, tag)
     return (table_rows(_trial(settings, one.work, "column_before"), table, ignore),

@@ -176,7 +176,7 @@ INTERNAL_PATTERNS = (
     r"\b_pa_[a-z_]+\b", r"\bbuild__\w+",              # the system's own tables and prefixes
     r"\b(?:proposal_ready|heal_queued|heal_failed|contained_pending|needs_human|condition_gone|no_change_needed|"
     r"fix_verified|resolved_by_person|contained_confirmed)\b",          # internal state names
-    r"\bREADY_FOR_APPROVAL\b|\bFAILED_VALIDATION\b|\bNO_CHANGE_NEEDED\b|\bCONTAIN_PENDING\b",
+    r"\bREADY_FOR_APPROVAL\b|\bTRIED_NOT_PROVEN\b|\bFAILED_VALIDATION\b|\bNO_CHANGE_NEEDED\b|\bCONTAIN_PENDING\b",
     r"\b(?:freshness|schema|nulls|value_range|referential|duplicates|hygiene|series|ordering|stale|run_health|"
     r"warehouse|person)\.[a-z_]+\b",                  # check ids
     r"(?<![\w.])/(?:Users|home|private|tmp|var)/[\w./-]+",       # file paths of this machine
@@ -229,7 +229,7 @@ def scrub(text) -> str:
     s = re.sub(r"\b_pa_[a-z_]+\b", "the system's record", s)
     s = re.sub(r"\bbuild__\w+", "a test table", s)
     s = re.sub(r"\b(proposal_ready|heal_queued|heal_failed|contained_pending|needs_human|condition_gone|"
-               r"no_change_needed|fix_verified|resolved_by_person|contained_confirmed|READY_FOR_APPROVAL|"
+               r"no_change_needed|fix_verified|resolved_by_person|contained_confirmed|READY_FOR_APPROVAL|TRIED_NOT_PROVEN|"
                r"FAILED_VALIDATION|NO_CHANGE_NEEDED|CONTAIN_PENDING)\b",
                lambda m: m.group(1).lower().replace("_", " "), s)
     s = re.sub(r"\b((?:freshness|schema|nulls|value_range|referential|duplicates|hygiene|series|ordering|stale|"

@@ -267,7 +267,7 @@ def fmt_int(n) -> str:
     return "-" if n is None else f"{n:,}"
 
 
-STATUS_CLASS = {"APPLIED": "ok", "READY_FOR_APPROVAL": "warn", "ESCALATED": "info", "REJECTED": "muted",
+STATUS_CLASS = {"APPLIED": "ok", "READY_FOR_APPROVAL": "warn", "ESCALATED": "info", "TRIED_NOT_PROVEN": "warn", "REJECTED": "muted",
                 "FAILED": "critical", "FAILED_VALIDATION": "critical", "NO_CHANGE_NEEDED": "ok", "held": "warn",
                 "critical": "critical", "warn": "warn", "info": "info",
                 "open": "warn", "resolved": "ok", "closed": "muted",

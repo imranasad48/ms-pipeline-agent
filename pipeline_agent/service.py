@@ -134,13 +134,13 @@ class Service:
             return 0
 
     def apply_proposal(self, proposal_id: str, confirm_redefined=(), force_drift: bool = False,
-                       channel: str = "dashboard") -> dict:
+                       channel: str = "dashboard", unproven: str = "") -> dict:
         from .dashboard.jobs import GENERATING_REFUSAL
         from .healing.proposals import apply_proposal
         if self.jobs.active():
             raise SystemExit(GENERATING_REFUSAL + " Nothing was applied.")
         files = apply_proposal(self.settings, proposal_id, force_drift, channel=channel,
-                               confirm_redefined=list(confirm_redefined), lifecycle=self.life)
+                               confirm_redefined=list(confirm_redefined), lifecycle=self.life, unproven=unproven)
         self.log(f"proposal {proposal_id} approved via {channel}: {', '.join(files)}; verification queued")
         return {"applied": files}
 

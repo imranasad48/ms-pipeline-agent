@@ -36,6 +36,11 @@ def warnings(decision: dict | None) -> list:
             if str(x).strip()]
 
 
+def decisions(decision: dict | None) -> list:
+    """What only the owner can decide, as the agent wrote it."""
+    return warnings({"warnings": (decision or {}).get("decisions")})
+
+
 def chosen(case) -> list:
     """The tables a person chose for a new column when they pressed "Load it" (nothing: none was named)."""
     out: list = []

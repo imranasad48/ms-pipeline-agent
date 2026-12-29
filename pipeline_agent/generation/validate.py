@@ -91,7 +91,7 @@ def file_set(staging: Path, pid: str) -> tuple[list, list]:
     for rel in sorted(need - set(found)):
         errors.append(f"missing {rel}")
     for rel in found:
-        if rel in need or rel in (f"contracts/{SH.DIR}/{SH.FILE}", "names.json"):     # the shared declarations: checked in validate_staged
+        if rel in need or rel in (f"contracts/{SH.DIR}/{SH.FILE}", "names.json", "notes.json"):     # the shared declarations: checked in validate_staged
             continue
         if rel in tolerated:
             if (Path(staging) / rel).read_text().strip():
@@ -234,10 +234,11 @@ def _run_until(argv: list, env: dict, cwd: str, timeout: float, stop):
 
 def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: str | None = None,
                timeout: int = 1800, source_names: bool = False, trial=None, files: Path | None = None,
-               sub: str = "scratch", stop=None) -> dict:
+               sub: str = "scratch", stop=None, keep: bool = False, cache: Path | None = None) -> dict:
     """A full run through the runtime (a child process) into ``trial``: the address of a scope of
     the workspace's test area. Without one (no workspace), into staging/scratch/warehouse.db.
-    ``stop``: an event; when it is set the run is ended and reported as stopped."""
+    ``stop``: an event; when it is set the run is ended and reported as stopped. ``cache``: the run adds to
+    what the run before it left, as a live load does; ``keep``: that is there (onemore.py)."""
     from ..runtime.storage import address_text, open_storage
     scratch = Path(staging) / sub                      # ``files``: the folder holding pipelines/ and contracts/
     files = Path(files) if files is not None else Path(staging)
@@ -246,13 +247,16 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
     out = scratch / "result.json"
     trial = trial if trial is not None else scratch / "warehouse.db"
     from .. import timeline as TL
-    with TL.span("test area: emptied", tag=sub):
-        open_storage(trial).destroy()                  # a test load starts from nothing
+    if not keep:
+        with TL.span("test area: emptied", tag=sub):
+            open_storage(trial).destroy()              # a test load starts from nothing
     argv = [python or sys.executable, "-m", "pipeline_agent.runtime", "run",
             "--pipelines", str(files / "pipelines"), "--pid", pid,
             "--contracts", str(files / "contracts"), "--data-root", str(data_root),
             "--warehouse", address_text(trial), "--scratch", str(scratch / "run"),
             "--out", str(out)]
+    if cache is not None:
+        argv += ["--cache", str(cache), "--as-live"]
     for r in restricted:
         argv += ["--restricted", r]
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",
@@ -280,6 +284,56 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
     return res
 
 
+def _first_and_one_more(rep: Report, staging: Path, pid: str, raw: dict, data_root: Path, restricted, python, source_names,
+                        trial, stop) -> dict | None:
+    """The table loaded without its newest delivery, and that delivery then added to it. The result of the second
+    load, which holds everything. None: load everything at once instead (there is no second delivery, or the
+    history without the newest one does not load); what was learnt is said in the report."""
+    from . import onemore as OM
+    if raw.get("quarantine"):
+        return None                                      # every load of it reads every row: there is no other way to try
+    try:
+        held = OM.newest(Path(staging) / "contracts" / f"{pid}.yaml", data_root, _defaults(), restricted)
+    except Exception as ex:                              # noqa: BLE001  (the ordinary load says what is wrong)
+        rep.lines.append(f"one more delivery: not tried ({type(ex).__name__}: {str(ex)[:200]})")
+        return None
+    if not held:
+        rep.lines.append("one more delivery: not tried (no source has two deliveries that follow each other yet)")
+        return None
+    area = trial if trial is not None else Path(staging) / "scratch" / "warehouse.db"
+    work = Path(staging) / "scratch" / "one_more"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+
+    def run(files, pid, root, area, sub, keep):
+        return run_staged(staging, pid, root, restricted, python, source_names=source_names, trial=area, sub=f"scratch/{sub}_load",
+                          stop=stop, keep=keep, cache=work / "cache")
+    run.restricted = tuple(restricted)
+    got = OM.load_twice(Path(staging), pid, data_root, held, area, work, run)
+    shutil.rmtree(work, ignore_errors=True)
+    what = f"{len(held)} file(s), e.g. {held[-1]}"
+    if stop is not None and stop.is_set():
+        return got["more"] or got["first"]
+    if got["more"] is None:
+        rep.lines.append(f"one more delivery: not tried, because without its newest delivery ({what}) the history does not load: "
+                         + OM.why(got["first"])[:300])
+        return None
+    if OM.passed(got["more"]):
+        rep.lines.append(f"one more delivery: the table was loaded without its newest delivery ({what}), then that was added to it")
+        return got["more"]
+    rep.lines.append(f"one more delivery: the first load passes; with the newest delivery ({what}) added to it the load fails")
+    whole = run_staged(staging, pid, data_root, restricted, python, source_names=source_names, trial=trial, stop=stop)
+    if OM.passed(whole):
+        rep.errors.append(f"one more delivery: the table loads once and not again. Loaded from everything at once it passes; with a "
+                          f"new delivery ({what}) added to the table that is there, the load fails: {OM.why(got['more'])}")
+    return whole
+
+
+def _defaults() -> dict:
+    from ..detection import config as DC
+    return DC.load_config(workspace=False)
+
+
 def _live_sources(live_dir, pid: str, replacing: str | None) -> list:
     """The sources of the live contract a staged one takes the place of ([] for a new pipeline)."""
     for name in dict.fromkeys(filter(None, (replacing, pid))):
@@ -295,13 +349,14 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
                     python: str | None = None, source_names: bool = False, trial=None,
                     kind: str | None = None, previous: Path | None = None, shared_proven=(),
-                    back: bool = False, stop=None, messy_trial=None) -> Report:
+                    back: bool = False, stop=None, messy_trial=None, one_more: bool = False) -> Report:
     """Everything a staged pipeline must pass (module doc). ``other_contracts`` is the folder of the
     workspace's contracts; the contract of ``replacing`` (the pipeline being replaced) is left out.
     The test run loads into ``trial`` (a scope of the test area), never into ``warehouse`` (live),
     and the report states how the table it built compares with the one in live. ``shared_proven``:
     shared sources whose changed declaration an approved proposal proved for every pipeline that
-    reads them (healing/heal.py `shared_proof`); every other shared declaration must be unchanged."""
+    reads them (healing/heal.py `shared_proof`); every other shared declaration must be unchanged. ``one_more``:
+    the table is loaded without its newest delivery first, and that delivery is then added (onemore.py)."""
     staging = Path(staging)
     rep = Report(pid)
     cpath = staging / "contracts" / f"{pid}.yaml"
@@ -430,8 +485,11 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
         if bad:
             rep.lines.append("test run: not started (the warehouse refuses the SQL)")
             return rep
-    res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names and not is_dbt,
-                     trial=trial, stop=stop)
+    res = _first_and_one_more(rep, staging, pid, raw, data_root, restricted, python, source_names and not is_dbt, trial, stop) \
+        if one_more else None
+    if res is None:
+        res = run_staged(staging, pid, data_root, restricted, python, source_names=source_names and not is_dbt,
+                         trial=trial, stop=stop)
     rep.run = res.get("run")
     for k, v in (res.get("results") or {}).items():
         if k.startswith("step:") and v != "pass":

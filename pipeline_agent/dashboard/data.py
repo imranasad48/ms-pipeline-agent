@@ -445,12 +445,13 @@ def assemble(paths: Paths | None = None) -> dict:
         r["incident_status"] = status_of.get(r["incident_id"], "")
     ready = [{**r, **load_proposal_detail(paths.proposals, r["proposal_id"])}
              for r in props if r["status"] == "READY_FOR_APPROVAL"]
+    tried = [{**r, **load_proposal_detail(paths.proposals, r["proposal_id"])} for r in props if r["status"] == "TRIED_NOT_PROVEN"]
     audit = load_audit(paths.proposals)
     for r in audit:
         r["detail"] = load_proposal_detail(paths.proposals, r["proposal_id"])
     return {"audit": audit, "audit_counts": summarize_audit(audit),
             "provenance": provenance(load_history(paths.history)),
-            "ready": ready,
+            "ready": ready, "tried": tried,
             "pipelines": load_pipelines(paths.manifests, paths.warehouse),
             "incidents": summarize_incidents(inc),
             "proposals": props, "proposal_counts": summarize_proposals(props),

@@ -10,7 +10,7 @@ import anyio
 
 
 from . import agent as agent_mod
-from .case import Case, _OneOf, assemble_case, contract_rel, is_runtime, load_incident, readers, sha256
+from .case import adopt_new, content, Case, _OneOf, assemble_case, contract_rel, is_runtime, load_incident, readers, sha256
 from .checks import Ahead, at_once, can_wait, clean_trials, detection_failures, run_pipeline, slot
 from .checks import trial as _trial
 from . import redefined as R
@@ -18,10 +18,11 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
                         changed_files)
 from .settings import Settings
 from . import claims as CL
+from . import tried as TR
 from . import triage as T
 from ..runtime import quarantine as Q
 from .verdict import (BASIS_KEY, BUSINESS_EVENT, CLOCK_KEY, COLUMN_KEY, CONTAIN_KEY, CONTAINS, DECLARED_KEY, FIX, IDENTIFIER_KEY, SHARED_KEY, WHOLE_KEY,
-                      carry_contained, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED,
+                      carry_contained, DECISIONS, ESCALATED, FAILED, FAIL, NO_CHANGE, PASS, POLICY, READY, SKIPPED, TRIED,
                       decide, excused_targets, merge_detection, select_targets, table_rows)
 
 
@@ -95,30 +96,16 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
     return out
 
 
-def files_without(data_root: Path, dest: Path, leave_out: set) -> Path:
-    """A folder with every file of the data root but the named ones (links to the same content, never the
-    files themselves; copies where the disk cannot link)."""
-    import os
-    data_root, dest = Path(data_root), Path(dest)
-    shutil.rmtree(dest, ignore_errors=True)
-    dest.mkdir(parents=True)
-    for p in sorted(data_root.rglob("*")):
-        rel = p.relative_to(data_root)
-        if not p.is_file() or rel.as_posix() in leave_out:
-            continue
-        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-        try:
-            os.link(p, dest / rel)
-        except OSError:
-            shutil.copy2(p, dest / rel)
-    return dest
+def files_without(settings: Settings, dest: Path, leave_out: set) -> Path:
+    from ..generation.onemore import files_without as fw
+    return fw(settings.data_root, dest, leave_out, settings.restricted_files)
 
 
 def _shared_without(settings: Settings, case: Case, other: str, table: str, ignore, after: dict, run_pipeline,
                     claim: dict | None = None, chosen: bool = False) -> dict:
     from .checks import trial
     left = {f.split("#", 1)[0] for f in case.affected_files}
-    root = files_without(settings.data_root, case.work / "shared_proof" / "files_before", left)
+    root = files_without(settings, case.work / "shared_proof" / "files_before", left)
     res = {tag: run_pipeline(settings, case.work / "shared_proof" / other / tag, other, case.steps, root, case.work,
                              f"shared_{other}_{tag}_without") for tag in ("before", "after")}
     shutil.rmtree(root, ignore_errors=True)
@@ -355,7 +342,7 @@ def full_load(settings: Settings, case: Case, stop=None, other: str | None = Non
             return validate_staged(stage, case.pipeline_id, contracts, settings.data_root, settings.restricted_files,
                                    warehouse=settings.warehouse_db, replacing=case.pipeline_id,
                                    python=settings.python, trial=_trial(settings, case.work, tag), stop=stop,
-                                   shared_proven=changed_shared(case))
+                                   shared_proven=changed_shared(case), one_more=True)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
 
@@ -431,7 +418,40 @@ def per_delivery(settings: Settings, case: Case, cmp_: dict) -> dict:
         return {}
 
 
-def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullLoadAhead | None = None) -> list:
+def never(validation: dict) -> str:
+    """Why no approval can lift what is wrong with this change ("" when a person may take it on themselves): a rule
+    applying it would refuse, or an event of the real world that would be set aside."""
+    if validation.get("model_rules"):
+        return "it breaks a rule every pipeline follows: " + "; ".join(map(str, validation["model_rules"][:2]))
+    c = (validation.get("proofs") or {}).get("containment") or {}
+    return str(c.get("why") or "") if c.get("never") else ""
+
+
+def not_proven(settings: Settings, case: Case, validation: dict, full: "FullLoadAhead | None") -> tuple:
+    """(is a change the trial did not prove still one that builds, loads and passes every check of every table it
+    reaches?, why not, the comparison of the other tables). Then a person sees the objection and the figures and may
+    decide; else it is never offered (brief AC, stage 4)."""
+    why = never(validation)
+    if why or not case.runtime or not getattr(settings, "workspace_root", None):
+        return False, why or "there is no test area to load all the files into", {}
+    full = full or FullLoadAhead(settings, case)
+    validation["_full"] = full
+    try:
+        rep = full.result()
+    except Exception as ex:                                    # noqa: BLE001
+        return False, f"it could not be loaded from all the files ({type(ex).__name__}: {str(ex)[:200]})", {}
+    if not rep.ok:
+        return False, "loaded from all the files it does not pass: " + "; ".join(map(str, rep.errors[:2]))[:500], {}
+    others = compare_others(settings, case)
+    own = {o for o, p in ((validation.get("proofs") or {}).get("tables") or {}).items() if p.get("left")}
+    bad = [o for o, c in others.items() if not c.get("ok") and o not in own]
+    if bad:
+        return False, "; ".join(f"the table of {o}, which reads the same source, does not load with it: {others[o].get('why') or others[o].get('text')}"
+                                for o in bad)[:500], others
+    return True, "", others
+
+
+def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullLoadAhead | None = None, others: dict | None = None) -> list:
     """What this proposal did in the workspace's test area, in plain sentences: the test loads it
     ran there, and (for a proposal a person can approve) the proposed pipeline loaded from ALL the
     files, compared with the table in live. Nothing here writes to live. [] outside a workspace."""
@@ -452,7 +472,7 @@ def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullL
             info = None
         said.append(f"{what} loaded {info['rows']:,} row(s)" if info else f"{what} loaded no table")
     lines.append(f"On the incident's files (other incidents' files left out): {said[0]}; {said[1]}.")
-    if verdict != READY:
+    if verdict not in (READY, TRIED):
         if full is not None:
             full.drop()                   # started beside the validation; nobody can approve this proposal
         return lines
@@ -466,7 +486,7 @@ def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullL
         lines.append("The proposed pipeline was then loaded from ALL the files, as live would be loaded after "
                      "approval. " + rep.compare["text"])
         first = {**rep.compare, "ok": rep.ok, **per_delivery(settings, case, rep.compare)}
-        others = compare_others(settings, case)
+        others = compare_others(settings, case) if others is None else others
         (case.root / "preview_compare.json").write_text(json.dumps({**first, "others": others}, indent=1, default=str))
         for other, c in others.items():
             lines.append(f"The table of {other}, which reads the same source: {c['text']}"
@@ -474,6 +494,9 @@ def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullL
     if not rep.ok:
         lines.append("That full test load did not pass (" + "; ".join(rep.errors[:3])[:400] + "). Approving runs the "
                      "same load again and refuses the change while it fails.")
+    elif verdict == TRIED:
+        lines.append("The trial did not prove this change. It can be approved in the Engineer view only, by typing that it is approved "
+                     "without proof; then it is applied and loaded like any other. Rejecting leaves live exactly as it is.")
     else:
         lines.append("Approving applies the change and loads live through the normal path; live is then compared "
                      "with this test table, and the test area is cleaned. Rejecting cleans the test area and "
@@ -587,7 +610,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             from . import context as CX
             real = "" if case.left_out else CX.contained_events(settings, case)      # named by a person: their decision
             proofs["containment"] = T.containment_proof(settings, case, ahead.run) if not real else {
-                "ok": False, "why": real}
+                "ok": False, "why": real, "never": True}
             before[key], after[key] = FAIL, PASS if proofs["containment"]["ok"] else FAIL
             carry_contained(before, after, f"validate:{Q.BLOCK}:", proofs["containment"]["ok"])
             if proofs["containment"]["ok"]:
@@ -610,6 +633,10 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             proofs.pop("basis")
         else:
             before[BASIS_KEY], after[BASIS_KEY] = PASS, PASS if proofs["basis"]["ok"] else FAIL
+    if not isinstance(case, _OneOf):
+        now = TR.after_state(settings, case, baseline, before, after)
+        if now is not None:
+            proofs["added"] = {"ok": not now["why"], "why": now["why"], "held": now["held"], "before": baseline["added"]["why"]}
     if case.runtime and T.added_optional(case) and res["results"].get("step:load") == PASS:
         proofs["optional"] = T.optional_proof(settings, case, ahead.run)
         for name, p in proofs["optional"].items():
@@ -642,8 +669,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         allowed = SH.path(Path(mrel).parent).as_posix() in case.live_files
         before[SHARED_KEY], after[SHARED_KEY] = PASS, PASS if same or allowed else FAIL
         others_changed = any(r.split("/")[1].removesuffix(".yaml") in case.others and
-                             (case.staging / r).read_bytes() != (case.originals / r).read_bytes()
-                             for r in case.live_files if (case.staging / r).is_file())
+                             content(case.staging / r) != content(case.originals / r) for r in case.live_files)
         if ((not same and allowed) or others_changed) and sh_new.is_file() and not isinstance(case, _OneOf):
             proofs["shared"] = shared_proof(settings, case, sh_old, sh_new, ahead.run, claims)
             for other, p in proofs["shared"].items():
@@ -683,6 +709,14 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         before[MODEL_RULES_KEY], after[MODEL_RULES_KEY] = PASS, FAIL if model_rules else PASS
     # A check the patch itself redefined never counts as evidence that the fix worked.
     red = redefined_by(case)
+    fresh = TR.new_checks(red)
+    if fresh and decision == FIX and case.runtime and not isinstance(case, _OneOf) and settings.data_root is not None \
+            and res["results"].get("step:load") == PASS and (reported_by_person(case) or not select_targets(before, case.detection_keys)):
+        # what nobody's check had seen: the change brings a check for it, which has to fail without the change
+        proofs["shown"] = TR.shown_proof(settings, case, fresh, ahead.run)
+        for cid, p in proofs["shown"].items():
+            if p["before"] == FAIL:
+                before[TR.SHOWN + cid], after[TR.SHOWN + cid] = FAIL, PASS if p["ok"] else FAIL
     non_evidence = R.non_evidence(red, set(before) | set(after))
     targets = select_targets(before, case.detection_keys)
     if decision in CONTAINS and CONTAIN_KEY[decision] in before and CONTAIN_KEY[decision] not in targets:
@@ -717,6 +751,10 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     return out
 
 
+def reported_by_person(case: Case) -> bool:
+    return any((t.get("check_family") or "") == "person" for t in (case.targets or [case.incident]))
+
+
 def other_baseline(settings: Settings, case: Case, other: str) -> dict:
     """The unpatched run of another table that reads the source, on the case's files (kept: it is asked for
     before the agent starts and again by the proof)."""
@@ -739,7 +777,7 @@ def other_table(settings: Settings, case: Case, other: str, decision: str, basis
     load fails, and says so), so it does not refuse the change, and the proposal says it."""
     one = case.of(other)
     base = other_baseline(settings, case, other)
-    touched = any((case.staging / r).read_bytes() != (case.originals / r).read_bytes() for r in one.live_files)
+    touched = any(content(case.staging / r) != content(case.originals / r) for r in one.live_files)
     failing = [k for k, v in base["pipeline"].items() if v == FAIL and k not in base["scope_artifacts"]]
     values = {f"output:{t['source_id']}:{t['check_id']}" for t in case.targets or [case.incident]
               if (T.rule_of(t) or {}).get("rule") in T.VALUE_RULES} if as_delivered else set()
@@ -976,7 +1014,7 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         clean_trials(settings, case.proposal_id)
         print(f"[5/5] verdict: {POLICY} (no triage possible, no agent by policy)")
         return case, POLICY
-    reported = any((t.get("check_family") or "") == "person" for t in (case.targets or [case.incident]))
+    reported = reported_by_person(case)
     instructed = bool(policy_quarantine or leave_out) or any(t.get("instruction") for t in (case.targets or [case.incident]))
     ahead, triaged = Ahead(settings, run_pipeline), {}
     if case.runtime and can_triage and not reported:
@@ -1047,6 +1085,8 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         clean_trials(settings, case.proposal_id)
         print(f"[5/5] verdict: {BUSINESS_EVENT}")
         return case, BUSINESS_EVENT
+    with TL.span("heal: the table as it is, with the new files added"):
+        TR.before_state(settings, case, baseline)
     if case.others:
         with TL.span("heal: the other tables of the source, as they are"):
             (case.staging / "case" / "other_tables.json").write_text(json.dumps(
@@ -1064,10 +1104,13 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
     violations, meanwhile = _changed_live(settings, case, before_snap, began)
 
     decision = agent_mod.read_decision(case)
+    if case.runtime and not violations and not meanwhile:
+        adopt_new(case)
+        TR.raise_versions(case)
     diag_path = case.staging / "agent_out" / "diagnosis.md"
     diagnosis = diag_path.read_text() if diag_path.exists() else ""
     diff = unified_diff(settings, case.root)
-    notes, validation, full = [], None, None
+    notes, validation, full, others = [], None, None, None
 
     if violations:
         verdict = FAILED
@@ -1136,17 +1179,27 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
                 full.drop()
             raise
         verdict = validation["verdict"]
+        if verdict == FAILED and diff.strip():
+            with TL.span("heal: not proven, does it load?"):
+                could, why, others = not_proven(settings, case, validation, full)
+                full = validation.pop("_full", full)
+            verdict = TRIED if could else FAILED
+            validation.update(outcome=verdict, stopped=why)
+            (case.root / "validation.json").write_text(json.dumps(validation, indent=1))
+            if verdict == TRIED:
+                notes.append("Tried, not proven: with this change all the files load and every check of the tables passes, but the "
+                             "trial could not show that it repairs what was found, or a rule of the proof objects (see Validation).")
         if not diff.strip():                    # an empty diff is never ready for approval
             verdict = FAILED
             notes.append(f"Agent said {decision['decision']} but staged files are identical to live.")
     red = (validation or {}).get("redefined") or (redefined_by(case) if diff.strip() else {})
     with TL.span("heal: test-area evidence (load of all files, compared with live)"):
-        area = test_area_evidence(settings, case, verdict, full)
+        area = test_area_evidence(settings, case, verdict, full, others)
     if full is not None:
         full.drop()                       # ended, whatever became of it, before the proposal's scopes are judged
     proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes, red, test_area=area)
     (case.root / "proposal.md").write_text(proposal)
-    if verdict != READY:                        # nothing here can be approved: its tries are over
+    if verdict not in (READY, TRIED):           # nothing here can be approved: its tries are over
         clean_trials(settings, case.proposal_id)
     (case.root / "redefined.json").write_text(json.dumps(red, indent=1))
     update_index(settings, case.proposal_id, incident_id=incident_id,

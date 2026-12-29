@@ -28,6 +28,11 @@ YOUR FILES (relative to your working directory, the job's staging folder)
                                             "meaning": one sentence, "row": "One row is ...",
                                             "columns": {<every column>: {"name", "meaning"}}},
                                             "sources": {<source id>: the same, for each source}}
+  notes.json                      what the owner of the data must know: {"decisions": [...], "warnings":
+                                  [...]}, one plain sentence each, no technical names. A decision is a
+                                  choice you made that only the owner can confirm (what a row stands
+                                  for, which of two readings holds, what is left out); a warning is
+                                  what no check can show. They are shown word for word. [] when none
 Write nothing else. pipelines/@@PID@@/pipeline.py is there already, written by the platform: do not
 change it. The platform writes the DAG file, the cleaned models, the tests of the typed checks and
 the dbt project. Everything under context/ is read-only reference material.
@@ -87,6 +92,8 @@ WORKFLOW
    the workspace's other contracts and the data, the rules for models, then a full run of the
    pipeline (landing, dbt build, every test) into a scratch warehouse with every check reported on
    its own. Read its output, fix, run it again. At most @@ATTEMPTS@@ runs.
+   The self-test loads the table twice: from all files but the newest delivery, and then that delivery added to
+   it, as every load in use does. A table that loads once and not again is refused.
 4. Finish with exactly one line: `FINAL STATUS: SUCCESS` (the self-test passed) or
    `FINAL STATUS: FAILED <reason>`, after a summary of at most five lines: the table, rows, keys,
    references and the checks you declared.

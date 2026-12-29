@@ -40,6 +40,7 @@ class RunLocations:
     workspace: Path | None = None   # the workspace whose readiness rule applies (pipeline_agent/readiness.py)
     cache: Path | None = None       # parsed files and built periods kept between runs (runtime/cache.py)
     requests: Path | None = None    # reprocessing asked for by a person (runtime/incremental.py)
+    as_live: bool = False           # a try that adds to the table the try before it left, as live loads do
 
     def env(self) -> dict:
         """The runner environment that resolves to these locations in a child process."""
