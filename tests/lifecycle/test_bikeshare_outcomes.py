@@ -177,6 +177,14 @@ def test_when_nothing_was_failing_the_fix_is_judged_on_what_the_patched_pipeline
     assert not v["regressions"] and all(x == "pass" for k, x in v["before"].items() if k.startswith(("step:", "validate:")))
 
 
+def _tried(s, inc) -> bool:
+    """The change was tried and is not proven: it is shown with the objection, a person decides, and it is not
+    offered as a fix (brief AC, stage 4; until then it was refused without a word on the page)."""
+    from pipeline_agent.healing.proposals import _read_index
+    return (inc["status"], inc["needs_human"], (_read_index(s.svc.settings).get(inc["proposal_id"]) or {}).get("status")) == \
+        ("escalated", 1, "TRIED_NOT_PROVEN")
+
+
 def test_a_patch_that_leaves_the_damage_in_the_table_is_not_ready(system):
     s = system
     _rewrite(s, lambda rows: [r.update(bike_ref="B0l") for r in rows[:2]])
@@ -189,7 +197,7 @@ def test_a_patch_that_leaves_the_damage_in_the_table_is_not_ready(system):
     s.agent = cosmetic
     s.work()
     inc = s.inc("referential.orphan:bike_ref->fleet_register.bike_ref")
-    assert inc["status"] == "heal_failed" and inc["needs_human"] == 1
+    assert _tried(s, inc), inc["reason"]
 
 
 # ------------------------------------------------------------------ 3. containment
@@ -241,7 +249,7 @@ def test_a_contain_rule_that_selects_other_rows_than_the_findings_is_not_ready(s
     s.agent = _contain(max_fraction=0.9, min=30)                # would also set aside every short, true ride
     s.work()
     inc = s.inc("value_range.out_of_bounds:minutes")
-    assert inc["status"] == "heal_failed"
+    assert _tried(s, inc), inc["reason"]
     [p] = list(s.svc.settings.proposals_dir.glob("p-*"))
     v = json.loads((p / "validation.json").read_text())
     assert v["proofs"]["containment"]["ok"] is False and "not exactly the rows" in v["proofs"]["containment"]["why"]
@@ -289,7 +297,7 @@ def test_a_dropped_column_the_table_uses_cannot_be_made_optional(system):
     s.agent = _optional("rides", "dock_to")
     s.work()
     inc = s.inc("schema.missing_column:dock_to")
-    assert inc["status"] == "heal_failed"
+    assert _tried(s, inc), inc["reason"]
     [p] = list(s.svc.settings.proposals_dir.glob("p-*"))
     v = json.loads((p / "validation.json").read_text())
     assert v["proofs"]["optional"]["rides.dock_to"]["ok"] is False

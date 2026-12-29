@@ -343,7 +343,7 @@ def _panel(doc: dict, key: str, eng: bool, busy: bool) -> str:
     facts_of = {c["name"]: c for c in f.get("columns") or []}
     cols = "".join(
         f'<li><b>{e(v.get("name") or c)}</b>' + (f' <code class="mono">{e(c)}</code>' if eng else "")
-        + (f': {e(v["meaning"])}' if v.get("meaning") else "") + _what_it_is(facts_of.get(c) or {})
+        + (f': {e(v["meaning"])}' if v.get("meaning") else "") + _its_role(facts_of.get(c) or {})
         + (f' <span class="sm-note">for example {e(", ".join(str(x) for x in ex[:2]))}</span>' if ex else "") + "</li>"
         for c, v, ex in ((c["name"], names[c["name"]], c.get("examples") or []) for c in f.get("columns") or []))
     links = "".join(f'<li>{e(col_name(s, ln["column"]))} is the '
@@ -369,7 +369,7 @@ def _panel(doc: dict, key: str, eng: bool, busy: bool) -> str:
             + _rows(((doc.get("plan") or {}).get("samples") or {}).get(key) or s.get("sample") or {}, s) + engineer + "</div></aside>")
 
 
-def _what_it_is(c: dict) -> str:
+def _its_role(c: dict) -> str:
     """What the values of a column say it is (roles.py), and what stands for "no value" in it."""
     if not c.get("role"):
         return ""

@@ -14,7 +14,7 @@ from pipeline_agent.lifecycle import HELD_REASON, PassSummary
 from pipeline_agent.runtime import holds as H
 from tests.bikeshare.world import TEST_DAY
 from tests.lifecycle.test_bikeshare_lifecycle import DAY, RENAMED, Sys, alias_agent, rename
-from tests.lifecycle.test_bikeshare_outcomes import Sys2, _contract, _decide, _rewrite, _trips
+from tests.lifecycle.test_bikeshare_outcomes import Sys2, _contract, _decide, _rewrite, _tried, _trips
 
 import datetime as dt
 
@@ -199,7 +199,7 @@ def test_a_fix_that_changes_values_without_a_basis_stated_in_the_delivery_is_not
     s.agent = _divide(basis)
     s.work()
     inc = s.store.incident(inc["incident_id"])
-    assert inc["status"] == "heal_failed", inc["reason"]        # the values would load "corrected": not approvable
+    assert _tried(s, inc), inc["reason"]        # the values would load "corrected": no fix to approve with one click
     [p] = list(s.svc.settings.proposals_dir.glob("p-*"))
     v = json.loads((p / "validation.json").read_text())
     assert v["proofs"]["basis"]["ok"] is False and why in v["proofs"]["basis"]["why"]

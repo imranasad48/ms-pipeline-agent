@@ -195,9 +195,9 @@ def parses(monkeypatch):
     seen = []
     real = readers.profile_file
 
-    def counted(slot, spec, tokens):
+    def counted(slot, spec, tokens, **how):
         seen.append(slot.rel)
-        return real(slot, spec, tokens)
+        return real(slot, spec, tokens, **how)
     monkeypatch.setattr(readers, "profile_file", counted)
     return seen
 

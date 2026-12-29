@@ -14,7 +14,7 @@ from pipeline_agent.healing import checks as CK
 from pipeline_agent.healing import heal as HL
 from pipeline_agent.runtime.storage import workspace as SW
 from tests.lifecycle.test_bikeshare_lifecycle import RENAMED, alias_agent, rename
-from tests.lifecycle.test_bikeshare_outcomes import Sys2, _contract, _decide, _rewrite
+from tests.lifecycle.test_bikeshare_outcomes import Sys2, _contract, _decide, _rewrite, _tried
 
 
 @pytest.fixture(params=[1, 3], ids=["one load at a time", "three loads at once"])
@@ -111,7 +111,7 @@ def test_a_containment_of_other_rows_than_the_findings_select_is_never_ready(sys
     s.agent = _contain_other_rows
     s.work()
     inc = s.inc(inc["check_id"])
-    assert inc["status"] == "heal_failed", inc["reason"]
+    assert _tried(s, inc), inc["reason"]
     v = _validation(s, inc)
     proof = v["proofs"]["containment"]
     assert proof["ok"] is False and proof["expected"] != proof["quarantined"]

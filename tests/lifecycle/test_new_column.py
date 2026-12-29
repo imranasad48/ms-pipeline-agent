@@ -13,7 +13,7 @@ from pipeline_agent import feed as F
 from pipeline_agent.contracts.schema import validate_contract
 from tests.bikeshare.world import TEST_DAY
 from tests.lifecycle.test_bikeshare_lifecycle import DAY
-from tests.lifecycle.test_bikeshare_outcomes import Sys2, _contract, _trips
+from tests.lifecycle.test_bikeshare_outcomes import Sys2, _contract, _tried, _trips
 
 COLS = ["ride_ref", "bike_ref", "dock_from", "dock_to", "started_at", "minutes", "fare_eur", "helmet"]
 CHECK = "schema.new_column:helmet"
@@ -189,7 +189,7 @@ def test_a_load_proposal_that_does_not_load_the_delivered_values_or_changes_the_
     s.client.post("/internal/incidents/action", {"action": "load_column", "incident_id": inc["incident_id"]})
     s.work()
     cur = s.store.incident(inc["incident_id"])
-    assert cur["status"] == "heal_failed" and cur["needs_human"] == 1
+    assert _tried(s, cur), cur["reason"]
     v = json.loads((s.svc.settings.proposals_dir / cur["proposal_id"] / "validation.json").read_text())
     assert said in v["proofs"]["column"]["rides.helmet"]["why"]
 
@@ -244,7 +244,7 @@ def test_a_column_whose_records_do_not_reach_the_table_on_the_case_data_is_prove
     v = json.loads((s.svc.settings.proposals_dir / cur["proposal_id"] / "validation.json").read_text())
     p = v["proofs"]["column"]["dock_feed.zone"]
     if blank:                                          # a pipeline that never loads the value fails the probe too
-        assert cur["status"] == "heal_failed" and not p["ok"] and "empty although the files deliver values" in p["why"]
+        assert _tried(s, cur) and not p["ok"] and "empty although the files deliver values" in p["why"]
         return
     assert cur["status"] == "proposal_ready", (cur["status"], p)
     assert p["ok"] and p["by_probe"] and p["loaded_values"] == 0 and p["added_columns"] == ["start_dock_zone"]
