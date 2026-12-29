@@ -262,7 +262,7 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
     update_index(settings, proposal_id, status=APPLIED, applied_files=changed,
                  confirmed_redefined=sorted(need), **(decided or decision_record(channel, settings.actor)))
     if lifecycle is not None:        # incidents -> applied; the verify job runs the pipeline and re-evaluates
-        lifecycle.applied(proposal_id, meta["pipeline_id"], pending=entry.get("decision") == "CONTAIN_PENDING",
+        lifecycle.applied(proposal_id, meta["pipeline_id"], installed=True, pending=entry.get("decision") == "CONTAIN_PENDING",
                           also=affected_pipelines(settings, meta, changed))
     return changed
 

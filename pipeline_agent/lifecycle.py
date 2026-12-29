@@ -1191,13 +1191,18 @@ class Lifecycle:
                 out.append(inc["incident_id"])
         return out
 
-    def applied(self, proposal_id: str, pipeline_id: str, pending: bool = False, also=()) -> str | None:
+    def applied(self, proposal_id: str, pipeline_id: str, pending: bool = False, also=(),
+                installed: bool = False) -> str | None:
         """A human approved and the change is installed: proposal_ready -> applied, and a verify job.
         ``also``: the other pipelines the change is for (they load again after the first).
-        ``pending``: the change is "contain pending confirmation" (verified, the incident waits)."""
+        ``pending``: the change is "contain pending confirmation" (verified, the incident waits).
+        ``installed``: the caller just put the change in place, so it is confirmed also when no finding on
+        record waits for it. Without it, a proposal no finding waits for changes nothing."""
         with self.store.tx():
             incs = self.store.incidents("proposal_id=? AND status=?", (proposal_id, S.PROPOSAL_READY))
-            for inc in incs:                    # none on record waits for it: the change is confirmed all the same
+            if not incs and not installed:
+                return None
+            for inc in incs:
                 self.store.transition(inc["incident_id"], S.APPLIED, f"proposal {proposal_id} approved and installed",
                                       confirmed=1)
             self._layouts(incs, proposal_id)
