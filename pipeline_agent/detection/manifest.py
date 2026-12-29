@@ -74,6 +74,10 @@ class SourceSpec:
     ready: dict = field(default_factory=dict, hash=False)
     # other names a file may give a declared column (contract `aliases`): read as that column
     aliases: dict = field(default_factory=dict, hash=False)
+    # what stands for "no value" in a column of numbers, dates or yes/no (contract `missing_values`): {column: (texts)}
+    missing_values: dict = field(default_factory=dict, hash=False)
+    # what each column is, where the contract says it (contract `roles`; otherwise learned: roles.py)
+    roles: dict = field(default_factory=dict, hash=False)
 
     @property
     def table(self) -> str | None:
@@ -94,7 +98,8 @@ class SourceSpec:
     @property
     def fingerprint(self) -> str:
         """Identity of the *checks* (the same source in two contracts -> the same value)."""
-        blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k not in ("observed", "ready")},
+        blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k not in ("observed", "ready")
+                           and (v or k not in ("missing_values", "roles"))},      # said only where a contract says it
                           sort_keys=True, default=_plain)
         return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
@@ -160,6 +165,8 @@ def compile_source(s: dict) -> SourceSpec:
         observed=dict(s.get("observed") or {}),
         ready=dict(s.get("ready") or {}),
         aliases={str(k): [v] if isinstance(v, str) else list(v) for k, v in (s.get("aliases") or {}).items()},
+        missing_values={str(k): tuple(str(x).strip() for x in v) for k, v in (s.get("missing_values") or {}).items()},
+        roles={str(k): str(v) for k, v in (s.get("roles") or {}).items()},
     )
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as dt
 from collections import defaultdict
 
+from .. import kinds as KD
 from ..manifest import sources_by_id
 from ..readers import profile_file
 from ..schedule import expected_files
@@ -86,7 +87,7 @@ def check_referential(manifests, business_date: dt.date, ctx: Context, profiles_
             continue
         _check_pair(child, ref, parents, business_date, ctx, profiles_of, out)
     _check_closed_sets({k: s for k, s in specs.items() if only is None or s.fingerprint in only},
-                       ctx, profiles_of, out)
+                       business_date, ctx, profiles_of, out)
     return out
 
 
@@ -132,6 +133,8 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
                     q.rel: {"why": why, "checks_not_run": [KNOWN]} for q in profiles}, WAITS))
                 parent_keys = None
                 break
+            fine = KD.values(ctx, child, ccol, business_date if child.dated else None)
+            parent_keys |= fine                                                   # values somebody said are fine
         bad = [v for v in vals if v not in parent_keys]
         ctx.stats.utilisation("referential.orphan", len(bad) / len(vals),
                               max(cfg["max_orphan_rate"], 1e-9))
@@ -153,14 +156,14 @@ def _check_pair(child, ref, parents, business_date, ctx, profiles_of, out) -> No
             orphans, rule=orphan_rule(ccol, values)))
 
 
-def _check_closed_sets(specs: dict, ctx: Context, profiles_of, out) -> None:
+def _check_closed_sets(specs: dict, business_date: dt.date, ctx: Context, profiles_of, out) -> None:
     for spec in specs.values():
         for col in spec.closed_sets:
             entry, _ = column_learned(ctx.cfg(spec), spec, "closed_sets", col)
             if entry is None or not entry.get("closed") or not entry.get("values"):
                 ctx.stats.evaluate("warming_up:referential.unknown_value")
                 continue
-            domain = set(entry["values"])
+            domain = set(entry["values"]) | KD.values(ctx, spec, col, business_date if spec.dated else None)
             out[spec.fingerprint] += value_findings(ctx, spec, col, Known(domain), profiles_of(spec),
                                                     "the closed set learned from the history")
             orphans = {}

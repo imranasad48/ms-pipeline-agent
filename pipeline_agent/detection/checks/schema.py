@@ -189,7 +189,7 @@ def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) ->
                 fmt = spec.formats.get(c)
                 hit(f"schema.type_change:{c}", "schema.type_change", c in spec.key_columns,
                     p.rel, {"bad_values": b["bad"], "non_null": b["non_null"],
-                            "examples": b["examples"]},
+                            "examples": b["examples"], "shapes": b.get("shapes", []), "texts": b.get("texts")},
                     {"dtype": spec.expected_schema[c], **({"format": fmt} if fmt else {})})
 
     findings = []

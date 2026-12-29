@@ -9,11 +9,13 @@ from html import escape as e
 from urllib.parse import quote
 
 from ... import feed as F
+from ... import normal as N
 from ... import plain as P
 from . import frame as U
 from . import kit as K
 from . import model as M
 from . import words as W
+from .acts import values_asked
 
 FEED_SHOWN = 6
 BUSINESS_SHOWN = 5
@@ -91,7 +93,9 @@ def need_actions(n: dict, back: str) -> str:
                              note="What you know about it, or want", note_required=True, note_name="instruction"))
         elif (action, case) == ("close", "stuck"):
             out.append(K.ask("Close it", "Nothing in your data or your tables is changed. It is closed with your name and your "
-                             "note, and is not raised again for the same data.", "/incident-action", f, back, "Close it",
+                             "note, and is not raised again for the same data." + (f" {fine}. The Rules page lists this and "
+                             "can take it back." if (fine := N.words(inc)) else ""), "/incident-action", f, back, "Close it",
+                             extra=values_asked(inc),
                              note="Why it can be closed (kept with your name)", note_required=True))
         elif (action, case) == ("load_again", "load"):
             out.append(K.ask("Load it again now", "The table is loaded once more, now. This closes when a load succeeds; if it "

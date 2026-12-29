@@ -85,13 +85,14 @@ def check_duplicates(spec: SourceSpec, profiles: list[FileProfile], ctx: Context
             files = {r: c for r, c in files.items() if rows.get(r) and c / rows[r] > usual[r]}
         if n > tolerance and files:
             cid = "duplicates.row" if key == ("*",) else f"duplicates.key:{'+'.join(key)}"
+            counted = {p.rel: p.row_count for p in readable}
             examples = [str(k)[:60] for k in list(dup_values)[:3]]
             findings.append(emit(
                 ctx, spec, "duplicates", cid, "duplicates.key",
                 key != ("*",) and any(c in spec.key_columns for c in key),
                 {"max_duplicate_keys": tolerance,
                  **({"usual_share_of_repeated_rows": round(max(usual.values()), 4)} if any(usual.values()) else {})},
-                {r: {"duplicate_keys": n, "extra_copies": c, "examples": examples,
+                {r: {"duplicate_keys": n, "extra_copies": c, "rows": counted.get(r), "examples": examples,
                      **({"rows_that_differ": differ, "differing": pairs} if differ else {})}
                  for r, c in sorted(files.items())},
                 rule={"rule": "repeat", "key": list(key)}))

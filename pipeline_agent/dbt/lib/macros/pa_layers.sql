@@ -28,6 +28,14 @@
   {{- return(srcs) -}}
 {%- endmacro -%}
 
+{#- the delivered text, or null where it is one of the texts that stand for "no value" in this column
+    (the contract's missing_values: how.missing) -#}
+{%- macro pa_said(x, how, col) -%}
+  {%- set marks = how.get('missing', {}).get(col, []) -%}
+  {%- if marks -%} (case when {{ pa_strip(x) }} in ({% for m in marks %}{{ pa_quote(m) }}{{ ", " if not loop.last }}{% endfor %}) then null else {{ x }} end)
+  {%- else -%} {{- x -}} {%- endif -%}
+{%- endmacro -%}
+
 {%- macro pa_cleaned(source_id, schema, aliases={}, how={}) -%}
   {%- set rel = source('pa_raw', source_id) -%}
   {%- set have = [] -%}
@@ -40,8 +48,8 @@
   select
   {%- for col, kind in schema.items() %}
     {%- set srcs = pa_read_from(col, aliases, how, have) %}
-    {% if srcs | length == 1 -%} {{ pa_cast(adapter.quote(srcs[0]), kind) }}
-    {%- elif srcs | length > 1 -%} coalesce({% for n in srcs %}{{ pa_cast(adapter.quote(n), kind) }}{{ ", " if not loop.last }}{% endfor %})
+    {% if srcs | length == 1 -%} {{ pa_cast(pa_said(adapter.quote(srcs[0]), how, col), kind) }}
+    {%- elif srcs | length > 1 -%} coalesce({% for n in srcs %}{{ pa_cast(pa_said(adapter.quote(n), how, col), kind) }}{{ ", " if not loop.last }}{% endfor %})
     {%- else -%} cast(null as {{ pa_type('string' if kind in ('date', 'datetime') else kind) }})
     {%- endif %} as {{ adapter.quote(col) }},
   {%- endfor %}
@@ -68,10 +76,10 @@
   from {{ rel }}
   {%- set typed = [] -%}
   {%- for col, kind in schema.items() if kind != 'string' -%}
-    {%- for n in pa_read_from(col, aliases, how, have) -%}{%- do typed.append((n, kind)) -%}{%- endfor -%}
+    {%- for n in pa_read_from(col, aliases, how, have) -%}{%- do typed.append((n, kind, col)) -%}{%- endfor -%}
   {%- endfor %}
-  where ({% for n, kind in typed -%}
-    not {{ pa_fits(adapter.quote(n), kind) }}{{ " or " if not loop.last }}
+  where ({% for n, kind, col in typed -%}
+    not {{ pa_fits(pa_said(adapter.quote(n), how, col), kind) }}{{ " or " if not loop.last }}
   {%- else -%} false {%- endfor %})
   {%- if '_unparsed' in have %} and _unparsed is null{% endif %}
 {%- endmacro -%}

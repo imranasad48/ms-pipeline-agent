@@ -41,7 +41,9 @@ def check_ordering(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) 
             if bad:
                 outside[p.rel] = {"outside_window": len(bad), "of": len(times),
                                   "window": [lo.isoformat(), hi.isoformat()],
-                                  "example": bad[0].isoformat()}
+                                  "example": bad[0].isoformat(),
+                                  "minutes_before": round(max((lo - min(bad)).total_seconds() / 60, 0), 3),
+                                  "minutes_after": round(max((max(bad) - hi).total_seconds() / 60, 0), 3)}
         descents = sum(b < a for a, b in zip(times, times[1:])) if ordered else 0
         if descents > cfg["max_descents"]:
             descending[p.rel] = {"descents": descents, "of": len(times)}

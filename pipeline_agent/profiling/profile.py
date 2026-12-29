@@ -201,6 +201,18 @@ def infer_type(values: list, native: bool) -> tuple[str, float, str | None]:
 
 
 # ------------------------------------------------------------------ reader options
+def missing_marks(values: list, native: bool) -> list:
+    """The texts that stand for "no value" in a column whose other values are all numbers, or all dates (roles.py)."""
+    from .. import roles as RO
+    from ..detection.config import load_config
+    words = load_config(workspace=False)["nulls"]["missing_words"]
+    for kinds in (("int64", "float64"), ("date", "datetime")):
+        got = RO.markers(values, lambda v, kinds=kinds: infer_type([v], native)[0] in kinds, words)
+        if got and infer_type([v for v in values if not (isinstance(v, str) and v.strip() in got)], native)[0] in kinds:
+            return got
+    return []
+
+
 def _csv_options(raw: bytes) -> tuple[dict, str | None]:
     note = None
     if raw.startswith(b"\xef\xbb\xbf"):
@@ -537,6 +549,10 @@ def _identifiers(prof: dict) -> None:
             why.setdefault(r["column"], f"reference child: contained in {r['parent']}.{r['parent_column']}")
     order = [c["name"] for c in prof.get("columns") or []]
     prof["identifier_columns"] = [{"column": c, "why": why[c]} for c in order if c in why]
+    from .. import roles as RO
+    for rec in prof["columns"]:
+        if rec["name"] in why and rec["type"] == "int64" and rec.get("role") == RO.MEASUREMENT:
+            rec["role"], rec["role_why"] = RO.IDENTIFIER, why[rec["name"]]
     if "closed_set_candidates" in prof:
         prof["closed_set_candidates"] = [c for c in prof["closed_set_candidates"] if c not in why]
 
@@ -612,10 +628,13 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             if c not in present:
                 order.append(c)
             present[c] = present.get(c, 0) + 1
+    from .. import roles as RO
+    from ..detection.config import load_config
+    cfg = load_config(workspace=False)
     cols, n_files = [], len(ok)
     unique_within, unique_across = [], []
     for c in order:
-        vals, nulls, total = [], 0, 0
+        vals, nulls, total, by_file = [], 0, 0, []
         per_date_unique, sorted_files, files_with = True, 0, 0
         within, within_n = 0, 0
         nu_distinct, nu_values = 0, 0
@@ -628,6 +647,7 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             nn = [v for v in fv if not _null(v, tokens)]
             nulls += len(fv) - len(nn)
             vals += nn
+            by_file.append(nn)
             if len(nn) >= NEAR_UNIQUE_MIN_VALUES:
                 nu_distinct += len({json.dumps(v, default=str) for v in nn})
                 nu_values += len(nn)
@@ -640,6 +660,12 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             if len(nn) != len(fv):
                 per_date_unique = False
         typ, share, note = infer_type(vals, native)
+        marks = missing_marks(vals, native) if typ == "string" else []
+        if marks:                                      # numbers or dates, with a text that stands for "no value"
+            kept = [v for v in vals if not (isinstance(v, str) and v.strip() in marks)]
+            nulls += len(vals) - len(kept)
+            vals = kept
+            typ, share, note = infer_type(vals, native)
         distinct = len({json.dumps(v, default=str) for v in vals})
         rec = {"name": c, "type": typ, "null_rate": round(nulls / total, 4) if total else None,
                "non_null": len(vals), "distinct": distinct}
@@ -649,6 +675,10 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
                 ex.append(v)
             if len(ex) == 3:
                 break
+        if marks:
+            rec["missing_values"] = marks
+            by_file = [[v for v in xs if not (isinstance(v, str) and v.strip() in marks)] for xs in by_file]
+        rec["role"], rec["role_why"] = RO.decide(typ, by_file, cfg)
         rec["examples"] = [v[:40] if isinstance(v, str) else v for v in ex]
         if nu_values and typ in ("string", "int64") and nu_distinct / nu_values >= NEAR_UNIQUE_SHARE:
             rec["near_unique_within_file"] = f"{round(100 * nu_distinct / nu_values, 1)}% of values are distinct"

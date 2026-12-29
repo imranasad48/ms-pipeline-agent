@@ -24,6 +24,9 @@ nulls:
   abs_delta: 0.05                # null rate may exceed the learned baseline by this much ...
   z: 3.0                         # ... or by z binomial std-errors for small files, if larger
   null_tokens: ["", "NULL", "null", "None", "NaN", "nan", "N/A"]
+  # words people and programs write for "no value"; taken as that only in a column whose other values are all numbers or
+  # dates, and written into the contract (missing_values), where it can be changed. Signs alone (-, ?, ...) count too
+  missing_words: ["na", "n/a", "n.a.", "#n/a", "nan", "nil", "none", "null", "missing", "unknown", "not available", "no data", "\\N"]
 
 duplicates:
   max_duplicate_keys: 0          # distinct key values allowed to repeat within a day's data
@@ -110,6 +113,12 @@ loading:
 files:                           # the books on files (ledger.py); every count is of all of them, whatever is written out
   named_in_finding: 20           # files without a place written out one by one in a finding: what a person reads in one go
   shown_on_page: 10              # files of each state listed on the page of a source, the newest first
+
+roles:                           # what a column is, from its values (roles.py)
+  unique_share: 0.9              # nine of ten values differ within a file: they name records, they do not repeat
+  min_values: 10                 # fewer values than this are all different by chance
+  min_files: 3                   # two files can follow each other by chance
+  up_share: 0.9                  # a series of numbers may start again once in a while: one file in ten
 
 running:                         # when a chart may not add a number up (dashboards/running.py)
   agree_share: 0.95              # a running total may be corrected downwards now and then: one move in twenty

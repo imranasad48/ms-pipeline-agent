@@ -142,7 +142,7 @@ def parse_file(spec, data_root: Path, rel: str, label, tokens, cache=None, diges
             return FileRead(shown, label, hit["status"], hit["detail"], hit["rows"], hit["size"],
                             hit["columns"], hit["records"], corrupt=hit["corrupt"],
                             rows_as_read=hit["rows_as_read"], digest=digest)
-    prof = profile_file(_slot(spec, Path(data_root), rel, None, None), spec, tokens)
+    prof = profile_file(_slot(spec, Path(data_root), rel, None, None), spec, tokens, as_delivered=True)
     columns, records = as_delivered(prof)
     f = FileRead(prof.rel, label, prof.status, prof.detail, prof.row_count, prof.size,
                  columns, records,
@@ -445,9 +445,9 @@ class Sources:
         if typed:
             for col, dtype in schema.items():
                 vals = data[col]
-                out = []
+                out, tokens = [], self._tokens | set(spec.missing_values.get(col, ()))
                 for i, v in enumerate(vals):
-                    if _is_null(v, self._tokens):
+                    if _is_null(v, tokens):
                         out.append(None)
                         continue
                     try:

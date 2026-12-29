@@ -162,7 +162,9 @@ def facts(prof: dict, entry: dict) -> dict:
     weekday = max(arr.get("arrival_weekday") or {}, key=(arr.get("arrival_weekday") or {}).get, default=None)
     per = prof.get("periods") or {}
     cols = [{"name": c["name"], "type": c.get("type"), "examples": [str(x) for x in (c.get("examples") or [])[:3]],
-             "null_rate": c.get("null_rate"), "min": c.get("min"), "max": c.get("max"), "distinct": c.get("distinct")}
+             "null_rate": c.get("null_rate"), "min": c.get("min"), "max": c.get("max"), "distinct": c.get("distinct"),
+             **({"missing_values": c["missing_values"]} if c.get("missing_values") else {}),
+             **({"role": c["role"], "role_why": c.get("role_why")} if c.get("role") else {})}
             for c in prof.get("columns") or []]
     names = {c["name"] for c in cols}
     keys = [list(k["columns"]) for k in prof.get("candidate_keys") or [] if set(k.get("columns") or []) <= names]

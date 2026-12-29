@@ -32,3 +32,18 @@ recorded; the raw table stays as it is.
 The reader calls a column the file gives no name `(no name)`, a second one `(no name) (2)`. A name the header
 repeats is `name (2)` the second time. They are columns like any other: they are loaded, and a person can
 ignore, map or rename them.
+
+## Roles
+
+What a column is, decided from its values and never from its name (`pipeline_agent/roles.py`): identifier, running
+number, moment in time, measurement, category or free text. The profile states it at setup, `pa learn` settles it from
+the whole history (`learned/<source>.yaml`, `roles`), and the page of the source shows it with the reason. The
+contract may say otherwise (`roles:`); then the contract counts.
+
+The checks apply by role. No usual range is learned for an identifier, a running number or a moment, and no "highest
+so far" is told about them; only a measurement can be stuck at one value. Two numbers are never two spellings of one
+word.
+
+A text that stands for "no value" does not make a column of numbers a column of text: it is written into the contract
+(`missing_values`) when everything else in the column is a number or a date, and the text is one of the usual ways to
+write it (`nulls.missing_words` in `detection/config.yaml`) or has no letter or digit.

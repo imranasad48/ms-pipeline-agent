@@ -35,8 +35,9 @@ from __future__ import annotations
 import unicodedata
 
 from ...contracts.rowrules import VALUES_CAP
+from .. import kinds as KD
 from ..status import column_learned
-from .common import emit
+from .common import as_number, emit
 from .context import Context
 
 SEPARATORS = set("-_/\\.,:;|'\"()[]{}#")
@@ -106,11 +107,13 @@ class Known:
     def drift_of(self, v: str) -> str | None:
         """The known value `v` (already stripped, not known) is a differently written form of."""
         hit = self.folded.get(fold(v))
+        if hit and as_number(v) is not None:                    # 1.1 and 11 are two numbers, not one word written twice
+            hit = [k for k in hit if as_number(k) == as_number(v)]
         return sorted(hit)[0] if hit else None
 
     def near_of(self, v: str, min_length: int) -> str | None:
         """The one known value a single edit away from `v`, None if there is none or several."""
-        if len(v) < min_length:
+        if len(v) < min_length or as_number(v) is not None:       # a number is no misspelt word
             return None
         if self._by_len is None:
             self._by_len = {}
@@ -241,7 +244,9 @@ def check_hygiene(spec, profiles: list, ctx: Context) -> list:
                             {"padded_share_at_most": round(limit, 6), "learned_share": entry.get("padded_rate", 0.0)},
                             per_file, rule={"rule": "padded", "column": col}))
         if entry.get("known") and col not in spec.closed_sets:
-            more = {v.strip() for vals in _accepted_values(ctx, spec, f"hygiene.format_drift:{col}", col, tokens) for v in vals}
+            slot = next((p.slot for p in profiles if p.slot.start is not None), None)
+            more = {str(v).strip() for v in KD.values(ctx, spec, col, slot.start.date() if slot and spec.dated else None)}
+            more |= {v.strip() for vals in _accepted_values(ctx, spec, f"hygiene.format_drift:{col}", col, tokens) for v in vals}
             out += value_findings(ctx, spec, col, Known([*entry["known"], *sorted(more - set(entry["known"]))]), profiles,
                                   "the values this column held in the history",
                                   drift_base=float(entry.get("drift_rate") or 0.0))

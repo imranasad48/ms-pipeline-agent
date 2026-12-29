@@ -306,6 +306,8 @@ def assemble(project: Path, contracts: dict, folders: dict, known: dict | None =
         aliases = {names[c]: more for c, ns in COL.other_delivered(s).items() if c in names
                    for more in [[r for r in dict.fromkeys(COL.plain(n) for n in ns) if r.lower() != names[c].lower()]] if more}
         how = {k: v for k, v in COL.reading(s, (known or {}).get(sid)).items() if v}
+        if missing := {names[c]: [str(x).strip() for x in v] for c, v in (s.get("missing_values") or {}).items() if c in names}:
+            how["missing"] = missing                       # what stands for "no value" in a column of numbers or dates
         more = "".join(f", {json.dumps(x)}" for x in ([aliases, how] if how else [aliases] if aliases else []))
         raw_test, cl_test = test_name(f"raw__{sid}", RAW_TEST), test_name(f"cleaned__{sid}", CLEANED_TEST)
         src_doc["sources"][0]["tables"].append({

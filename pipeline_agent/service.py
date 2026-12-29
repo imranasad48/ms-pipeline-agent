@@ -181,7 +181,7 @@ class Service:
         return out
 
     def incident_action(self, action: str, incident_id: str, note: str = "", channel: str = "dashboard",
-                        tables=None, file: str = "", rows="", like: bool = False) -> dict:
+                        tables=None, file: str = "", rows="", like: bool = False, only=None) -> dict:
         """A person's decision on one incident (dashboard, or the CLI through the internal API):
         heal_this (a backlog incident goes through the normal queue), confirm (rows set aside pending
         confirmation are bad), release (they are real: the rule is removed, validated), resolve (the
@@ -189,7 +189,7 @@ class Service:
         return incident_action(self.settings, self.life, action, incident_id, note, channel, log=self.log,
                                busy=bool(self.jobs.active()), trigger=self._run_after_release,
                                rebuild=self._run_rebuild, tables=tables, file=file, rows=rows, like=like,
-                               again=self._run_again)
+                               again=self._run_again, only=only)
 
     def files_taken_back(self, key: str, channel: str = "dashboard") -> dict:
         """The owner takes back that files are set aside (ledger.py); the next check looks at them."""
@@ -1319,7 +1319,7 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
     return None
 
 
-INCIDENT_ACTIONS = ("load_again", "set_files_aside", "heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
+INCIDENT_ACTIONS = ("fine", "load_again", "set_files_aside", "heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
                     "meant_table", "leave_out", "reopen")
 
 
@@ -1390,7 +1390,7 @@ def start_rebuild(ws_root, pipeline_id: str, decided: dict, trigger=None) -> str
 
 def incident_action(settings, life, action: str, incident_id: str, note: str = "", channel: str = "cli",
                     log=lambda *_: None, busy: bool = False, trigger=None, rebuild=None, tables=None,
-                    file: str = "", rows="", like: bool = False, again=None) -> dict:
+                    file: str = "", rows="", like: bool = False, again=None, only=None) -> dict:
     """One person's decision on one incident, with or without a running service (Service.incident_action)."""
     from .healing.proposals import decision_record
     decided = decision_record(channel, settings.actor)
@@ -1406,6 +1406,10 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
             log(f"incident {incident_id}: leaving out {len(asked['rows'])} row(s) of {asked['file']} chosen via {channel}")
             return {"incident_id": incident_id, "status": out["incident"]["status"], "heal_jobs": out["heal_jobs"],
                     "file": asked["file"], "left_out": _rows_said(asked["rows"])}
+        if action == "fine":
+            inc = life.fine_from_now_on(incident_id, note, decided, only)
+            log(f"incident {incident_id}: fine from now on, said via {channel}")
+            return {"incident_id": incident_id, "status": inc["status"]}
         if action == "set_files_aside":
             files = life.set_files_aside(incident_id, note, decided, like=like)
             log(f"incident {incident_id}: {len(files)} file(s) set aside via {channel}" + (", and those named like them" if like else ""))
@@ -1457,7 +1461,7 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
             inc = life.confirm_contained(incident_id, note, decided)
         elif action in ("resolve", "close"):
             inc = (life.resolve_reported(incident_id, note, decided) if action == "resolve"
-                   else life.close_with_note(incident_id, note, decided))
+                   else life.close_with_note(incident_id, note, decided, only))
             from .healing.checks import clean_incident_trials
             left = clean_incident_trials(settings, incident_id)     # the test area of its attempts (X1, F4)
             if left:

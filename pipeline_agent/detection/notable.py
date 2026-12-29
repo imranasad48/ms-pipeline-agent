@@ -5,6 +5,7 @@ the smallest of every delivery so far. It is told as one line and is never a fin
 run, and no count of data faults takes it in. What a check raised about the same thing is not said again here."""
 from __future__ import annotations
 
+from .. import roles as ROLES
 from . import recent as RC
 
 ROWS_LOW, ROWS_HIGH, VALUE_HIGH, VALUE_LOW = "rows_low", "rows_high", "value_high", "value_low"
@@ -31,6 +32,8 @@ def of_delivery(spec, ctx, profiles, findings) -> list:
                 if old is None or abs(note["value"] - note["usual"]) > abs(old["value"] - old["usual"]):
                     out[(kind, "")] = note
         for col, (kind, value, was, n) in _records(spec, ctx, rel).items():
+            if not ROLES.has_range(ctx.cfg(spec), spec, col[0]):
+                continue                                        # a new highest number comes with every delivery
             if f"value_range.out_of_bounds:{col[0]}" in raised:
                 continue
             old = out.get((kind, col[0]))

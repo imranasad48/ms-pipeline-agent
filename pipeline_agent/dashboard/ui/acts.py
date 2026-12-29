@@ -62,16 +62,19 @@ def person_actions(w, inc: dict, back: str, need: dict | None = None, rows: bool
     has = {a for a, _ in ((need or {}).get("choices") or [])}
     out = []
     if not can["close"] and not has & {"resolve", "close"}:
-        mine = by_person(inc) or owned is not None
+        mine, fine = by_person(inc) or owned is not None, N.words(inc)
         out.append(K.ask("Close with a note",
                          "Nothing in your data or your pipelines is changed. It is closed with your name and your note"
                          + ("." if mine else ", and the same finding is not raised again for the same data."
-                            + ((" From now on the file's layout is the expected one" if N.subject(inc.get("check_id") or "") == N.LAYOUT
-                                else " From now on this much counts as normal for this check") + "; the Rules page lists it and can "
-                               "take it back." if N.moves(inc.get("check_id") or "") else "")),
+                            + (f" {fine}. The Rules page lists this and can take it back." if fine else "")),
                          "/incident-action", {"incident_id": iid, "action": "close"}, back,
-                         "Close it", note="Why it can be closed (kept in the decision record)",
+                         "Close it", extra="" if mine else values_asked(inc), note="Why it can be closed (kept in the decision record)",
                          note_required=not mine))
+    if str(inc.get("status") or "") == "resolved" and waits_for_word(w, inc):
+        out.append(K.ask("This is fine from now on", f"{N.words(inc)}. The same in a later delivery is no finding any more; what goes "
+                         "beyond it still is. Nothing in your data is changed. The Rules page lists this and can take it back.",
+                         "/incident-action", {"incident_id": iid, "action": "fine"}, back, "Yes, this is fine",
+                         extra=values_asked(inc), note="Why (optional)"))
     if not can["send_back"] and "treat" not in has:
         out.append(K.ask("Send back with an instruction",
                          "Say in your words what you want instead. The system looks at it again and comes back with a "
@@ -86,3 +89,39 @@ def person_actions(w, inc: dict, back: str, need: dict | None = None, rows: bool
                          "/incident-action", {"incident_id": iid, "action": "reopen"}, back, "Open it again",
                          note="Why (kept in the decision record)"))
     return "".join(out)
+
+
+def waits_for_word(w, inc: dict) -> bool:
+    """A closed finding that would be raised again by the next delivery like it, until a person says it is fine."""
+    from ... import normal as N
+    from ...detection import kinds as KD
+    if not N.covers(inc) or not KD.answerable(inc.get("check_id") or ""):
+        return False
+    said = [r["fine"] for r in N.active(w.root).values() if (r["source"], r["check_id"]) == (inc.get("source_id"), inc.get("check_id"))
+            and r.get("fine")]
+    return not KD.covered(inc, said)
+
+
+VALUES_ASKED = 40                    # values of a finding that get a box of their own; one box stands for the rest
+
+
+def _fine_values(inc: dict) -> list:
+    from ... import normal as N
+    return list((N.covers(inc) or {}).get("values") or ())
+
+
+def values_not_listed(inc: dict) -> list:
+    return [str(v) for v in _fine_values(inc)[VALUES_ASKED:]]
+
+
+def values_asked(inc: dict) -> str:
+    """The values a finding is about, each with a box: which of them are fine. What is left out is found again."""
+    vals = _fine_values(inc)
+    if len(vals) < 2:
+        return ""
+    box = lambda name, value, label: (f'<label style="display:block"><input type="checkbox" name="{name}" value="{K.e(value)}" '     # noqa: E731
+                                      f'checked> {K.h(label)}</label>')
+    rest = len(vals) - VALUES_ASKED
+    return ('<input type="hidden" name="fine_asked" value="1"><p class="muted">These are fine from now on. Untick the ones that '
+            "are not: the next check finds them again.</p>" + "".join(box("fine", str(v), str(v)) for v in vals[:VALUES_ASKED])
+            + (box("fine_rest", "1", f"and the {rest:,} others") if rest > 0 else ""))

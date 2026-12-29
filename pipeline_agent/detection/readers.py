@@ -388,7 +388,39 @@ def as_delivered(p: FileProfile) -> tuple[list, list]:
     return list(p.delivered), [{back.get(k, k): v for k, v in r.items()} for r in p.records]
 
 
-def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfile:
+SHAPES_KEPT = 50             # ways of writing kept of the values that do not fit a column's type; beyond it: any text
+
+
+def _say_shape(shapes: set, texts: set, v) -> None:
+    """What a value that does not fit its column's type is instead; a text as it is written, with every run of
+    digits as one 9, so that "1,163.0" and "2,040.5" are one way of writing."""
+    if isinstance(v, bool):
+        shapes.add("true and false")
+    elif isinstance(v, (dict, list)):
+        shapes.add("nested values")
+    elif isinstance(v, (int, float)):
+        shapes.add("whole numbers" if float(v).is_integer() else "numbers with a fraction")
+    else:
+        s = str(v).strip()
+        if re.fullmatch(r"[+-]?\d+", s):
+            shapes.add("whole numbers")
+        elif re.fullmatch(r"[+-]?(\d+\.\d*|\.\d+)([eE][+-]?\d+)?", s):
+            shapes.add("numbers with a fraction")
+        else:
+            shapes.add("text")
+            if len(texts) <= SHAPES_KEPT:
+                texts.add(re.sub(r"\d+", "9", s)[:80])
+
+
+def without_markers(records: list, missing: dict) -> list:
+    """The records with nothing where a text stands for "no value" (contract ``missing_values``)."""
+    if not missing or not records:
+        return records
+    marks = {c: frozenset(v) for c, v in missing.items()}
+    return [{k: None if k in marks and isinstance(v, str) and v.strip() in marks[k] else v for k, v in r.items()} for r in records]
+
+
+def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens, as_delivered: bool = False) -> FileProfile:
     """Stat and (for csv/json/sqlite) parse one expected file. The columns are known by the names the contract
     declares, whichever of its declared names the file uses (``as_delivered`` gives the file's own back)."""
     tokens = frozenset(null_tokens)
@@ -426,7 +458,8 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
     cols, recs = by_declared_names(cols, recs, spec.aliases)
     p.content_hash = hashlib.sha1(
         json.dumps(recs, sort_keys=True, default=str).encode()).hexdigest() if recs else ""
-    p.columns, p.records, p.row_count = cols, recs, len(recs)
+    kept, recs = recs, without_markers(recs, spec.missing_values)
+    p.columns, p.records, p.row_count = cols, kept if as_delivered else recs, len(recs)
     strict, cells = spec.format in NATIVE_FORMATS, spec.format == "xlsx"
     for col in cols:
         vals = [r.get(col) for r in recs]
@@ -435,7 +468,7 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
         if dtype is None:
             continue
         rx = re.compile(spec.formats[col]) if col in spec.formats else None
-        bad, examples, non_null = 0, [], 0
+        bad, examples, non_null, shapes, texts = 0, [], 0, set(), set()
         for v in vals:
             if _is_null(v, tokens):
                 continue
@@ -446,9 +479,11 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens) -> FileProfi
                                                or rx.match(v.strip()) is not None)
             if not ok:
                 bad += 1
+                _say_shape(shapes, texts, v)
                 if len(examples) < 3 and repr(v)[:40] not in examples:
                     examples.append(repr(v)[:40])
-        p.bad_values[col] = {"bad": bad, "non_null": non_null, "examples": examples}
+        p.bad_values[col] = {"bad": bad, "non_null": non_null, "examples": examples, "shapes": sorted(shapes),
+                             "texts": sorted(texts) if len(texts) <= SHAPES_KEPT else None}
     return p
 
 

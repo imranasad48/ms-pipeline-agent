@@ -185,12 +185,21 @@ def normal_part(w: M.World, back: str) -> str:
                      r["period"], N.says(r), f'{r.get("by") or "unknown"} · {W.scrub(str(r.get("how") or ""))[:160]}',
                      K.when(r.get("at"), w.now) or "", K.Raw(K.post_button("/policy/normal-undo", "Take it back", {"key": k}, back, sm=True))])
     n = len(rows)
-    return K.section("What counts as normal by now",
+    asks = [[f'{P.name(r["check_id"])}' + (f", column {c}" if (c := r["check_id"].partition(":")[2]) else "") + f', in {w.source_name(r["source"])}',
+             r["period"], N.says(r),
+             K.Raw(K.ask("Fine from now on", N.says(r) + " Later deliveries with the same are quiet; what goes beyond it is still found.",
+                         "/incident-action", {"incident_id": r["incident"], "action": "fine"}, back, "Yes, this is fine", note="Why (optional)"))]
+            for r in reversed(N.explained(w.root)) if r.get("incident")]
+    waiting = (K.section("Explained, and not yet said to be fine",
+                         '<div class="bd vstack"><p class="muted">The system looked at these and had nothing to change. Each is told again '
+                         "with every delivery like it until you say that it is fine.</p>"
+                         + K.table(["What was seen", "Delivery", "What your word would cover", ""], asks) + "</div>", hid="explained") if asks else "")
+    return waiting + K.section("What counts as normal by now",
                      '<div class="bd vstack"><p class="muted">Limits follow the deliveries that were accepted. When a finding is '
-                     "closed because nothing was wrong, that delivery counts as normal for its check. Take one back and the "
-                     "limit is as if it had not been accepted.</p>"
+                     "closed because nothing was wrong, or a change for it was approved, the same thing in a later delivery is "
+                     "not a finding any more; more than that still is. Take one back and it is checked as before.</p>"
                      + (f'<details{" open" if n <= 20 else ""}><summary class="faint">{n:,} in the list</summary>' if n else "")
-                     + K.table(["What was seen", "Delivery", "What it moved", "Accepted by", "When", ""], rows, "Nothing was accepted so far.")
+                     + K.table(["What was seen", "Delivery", "What it covers", "Accepted by", "When", ""], rows, "Nothing was accepted so far.")
                      + ("</details>" if n else "") + "</div>", hid="normal")
 
 

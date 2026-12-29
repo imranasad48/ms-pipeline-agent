@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from ..dashboard.ui.words import count as _count
 
+from .. import roles as ROLES
 from .readers import CONTENT_FORMATS
 
 ACTIVE, WARMING, NA = "active", "warming up", "not applicable"
@@ -108,7 +109,11 @@ def source_status(cfg: dict, spec, manifests=None) -> dict:
     parts = []
     for col, r in spec.ranges.items():
         declared = any(k in r for k in ("min", "max", "min_exclusive", "max_exclusive"))
-        if r.get("learn"):
+        role = ROLES.role(cfg, spec, col)
+        if r.get("learn") and role[0] in ROLES.NO_RANGE:
+            parts.append((ACTIVE if declared else NA, f"{col}: {role[0]}, so no usual range"
+                          + (", declared bounds only" if declared else "")))
+        elif r.get("learn"):
             e, why = column_learned(cfg, spec, "value_ranges", col)
             if e and e["min"] != e["max"]:
                 parts.append((ACTIVE, f"{col} learned"))

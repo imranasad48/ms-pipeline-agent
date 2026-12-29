@@ -70,12 +70,12 @@ def check_stale(spec, business_date: dt.date, profiles: list, ctx: Context) -> l
         if not (cur.content_hash and cur.content_hash == prev.content_hash):
             continue
         if not snapshot:
-            hits[cur.rel] = {"identical_to": prev.rel, "rows": cur.row_count}
+            hits[cur.rel] = {"identical_to": prev.rel, "rows": cur.row_count, "content": cur.content_hash}
             continue
         run = unchanged_run(spec, business_date, slot, ctx, limit)
         ctx.stats.utilisation("stale.unchanged_periods", run, max(limit, 1))
         if run > limit:
-            hits[cur.rel] = {"identical_to": prev.rel, "rows": cur.row_count,
+            hits[cur.rel] = {"identical_to": prev.rel, "rows": cur.row_count, "content": cur.content_hash,
                              "unchanged_periods": run, "max_unchanged_periods": limit}
     if not hits:
         return []

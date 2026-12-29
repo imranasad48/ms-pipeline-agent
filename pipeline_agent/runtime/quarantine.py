@@ -59,12 +59,13 @@ def _select_rule(r: dict, spec) -> dict:
 def known_as(f, spec) -> list:
     """The records of a file under the names the contract declares, which are the names its rules use: a
     column that came under a declared other name is that column (detection/readers.py)."""
-    from ..detection.readers import by_declared_names
+    from ..detection.readers import by_declared_names, without_markers
     recs, aliases = f.records or [], getattr(spec, "aliases", None)
+    missing = getattr(spec, "missing_values", None)
     if not aliases or not recs:
-        return recs
+        return without_markers(recs, missing)
     cols = getattr(f, "columns", None) or list(dict.fromkeys(k for r in recs for k in r))
-    return by_declared_names(cols, recs, aliases)[1]
+    return without_markers(by_declared_names(cols, recs, aliases)[1], missing)
 
 
 def _repeated(files: list, picked: dict, r: dict) -> None:

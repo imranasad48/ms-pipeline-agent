@@ -57,10 +57,12 @@ from pathlib import Path
 import yaml
 
 from .checks.common import as_number, parse_ts
+from .. import roles as ROLES
 from .readers import CONTENT_FORMATS, cached_profile
 from .schedule import due_dates, expected_files
 
 METHODS = {
+    "roles": "from each column's type and values, file by file (roles.py)",
     "row_count": "robust extremes of per-period row counts (median/MAD fence on signed log1p)",
     "value_ranges": "robust extremes of per-period minima and maxima (median/MAD fence on signed log1p)",
     "null_rates": "median of per-period null rates",
@@ -103,7 +105,7 @@ def _num(v: float):
     return round(v, 6) if isinstance(v, float) else v
 
 
-def learn_source(spec, ctx, dates=None, exclude=()) -> dict:
+def learn_source(spec, ctx, dates=None, exclude=(), refers=()) -> dict:
     """The learned document for one source (no I/O besides reading its files). ``exclude``: source
     periods (as the runtime names them: a day, an ISO week) with a confirmed incident; they are
     left out, so a period a human confirmed as bad is never learned as normal."""
@@ -151,6 +153,10 @@ def learn_source(spec, ctx, dates=None, exclude=()) -> dict:
         return doc
     vals = doc["values"]
     rels = [p.rel for _, p in periods]
+
+    # ---- what each column is (roles.py)
+    vals["roles"] = {"columns": ROLES.learned(spec, [p for _, p in periods if p.row_count], ctx.config, refers),
+                     "periods": len(periods), "method": METHODS["roles"]}
 
     # ---- row counts
     counts = [p.row_count for _, p in periods]
@@ -299,11 +305,17 @@ def learn(manifests, ctx, only: set | None = None, exclude: dict | None = None) 
     """source_id -> learned document for every (or the named) source of the contracts.
     ``exclude``: {source_id: {periods with a confirmed incident}} (lifecycle.confirmed_periods)."""
     out: dict = {}
+    refers: dict = {}                           # source -> its columns that are one side of a reference
+    for m in manifests:
+        for r in m.references:
+            for sid, col in (r.child, *r.parents):
+                refers.setdefault(sid, set()).add(col)
     for m in manifests:
         for spec in m.sources:
             if spec.source_id in out or (only and spec.source_id not in only):
                 continue
-            out[spec.source_id] = learn_source(spec, ctx, exclude=(exclude or {}).get(spec.source_id, ()))
+            out[spec.source_id] = learn_source(spec, ctx, exclude=(exclude or {}).get(spec.source_id, ()),
+                                               refers=refers.get(spec.source_id, ()))
     return out
 
 

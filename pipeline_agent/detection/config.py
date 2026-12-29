@@ -143,6 +143,7 @@ def load_config(path: Path | None = None, learned: Path | None = None,
     if ws is not None:
         from .. import normal
         cfg["accepted"] = normal.by_source(ws.root)      # what somebody said is normal (brief X8, D2)
+        cfg["fine"] = normal.fine(ws.root)               # and what each answer covers (kinds.py)
     return cfg
 
 
@@ -152,9 +153,9 @@ def source_config(cfg: dict, source_id: str) -> dict:
     if source_id not in cache:
         over = (cfg.get("per_source") or {}).get(source_id)
         if over:
-            shared = ("_per_source_cache", "learned", "per_source", "accepted")
+            shared = ("_per_source_cache", "learned", "per_source", "accepted", "fine")
             merged = merge({k: v for k, v in cfg.items() if k not in shared}, over)
-            merged.update({k: cfg[k] for k in ("learned", "per_source", "accepted") if k in cfg})
+            merged.update({k: cfg[k] for k in ("learned", "per_source", "accepted", "fine") if k in cfg})
             cache[source_id] = merged
         else:
             cache[source_id] = cfg

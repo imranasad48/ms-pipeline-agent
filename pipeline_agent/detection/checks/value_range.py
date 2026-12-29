@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from ... import roles as ROLES
 from .. import recent as RC
 from ..manifest import SourceSpec
 from ..readers import FileProfile
@@ -33,7 +34,7 @@ def column_bounds(spec: SourceSpec, col: str, cfg: dict, ctx: Context | None = N
     lo_x = hi_x = False
     origin = []
     learned = None
-    if r.get("learn"):
+    if r.get("learn") and ROLES.has_range(cfg, spec, col):
         e, _ = column_learned(cfg, spec, "value_ranges", col)
         m = cfg["value_range"]["margin"]
         followed = _followed(spec, col, ctx, rel, (e or {}).get("periods", 0)) if rel else None
@@ -95,7 +96,7 @@ def check_value_range(spec: SourceSpec, profiles: list[FileProfile], ctx: Contex
             ctx.stats.evaluate("value_range.column")
             n = bad = 0
             examples = []
-            worst = 0.0
+            worst, lowest, highest = 0.0, float("inf"), float("-inf")
             for r in p.records:
                 v = as_number(r.get(col))
                 if v is None:
@@ -103,6 +104,7 @@ def check_value_range(spec: SourceSpec, profiles: list[FileProfile], ctx: Contex
                 n += 1
                 if _outside(v, lo, lo_x, hi, hi_x):
                     bad += 1
+                    lowest, highest = min(lowest, v), max(highest, v)
                     if len(examples) < 3:
                         examples.append(v)
                 elif learned:
@@ -114,7 +116,7 @@ def check_value_range(spec: SourceSpec, profiles: list[FileProfile], ctx: Contex
                         worst = max(worst, (learned["min"] - v) / (learned["min"] - lo))
             if n and bad / n > max_rate:
                 bounds[col] = per[col, p.rel]            # the limits the finding is reported against
-                hits[col][p.rel] = {"out_of_bounds": bad, "of": n, "examples": examples}
+                hits[col][p.rel] = {"out_of_bounds": bad, "of": n, "examples": examples, "lowest": lowest, "highest": highest}
             elif learned:
                 ctx.stats.utilisation("value_range(margin used)", worst, 1.0)
 

@@ -42,7 +42,7 @@ def test_closed_as_nothing_wrong_it_is_normal_shown_and_can_be_taken_back(system
     assert "Counts as normal:" in said and "Counts as normal no longer:" in said and "Noor" in said
 
 
-def test_a_finding_without_a_limit_is_closed_and_moves_none(system):
+def test_a_finding_no_answer_can_hold_for_is_closed_and_moves_none(system):
     s = system
-    assert N.accept(s.ws.root, {"source_id": "rides", "check_id": "schema.renamed:a->b", "period": str(TEST_DAY)}, "Noor", "x") is None
+    assert N.accept(s.ws.root, {"source_id": "rides", "check_id": "run_health.dag_paused", "period": str(TEST_DAY)}, "Noor", "x") is None
     assert N.active(s.ws.root) == {}

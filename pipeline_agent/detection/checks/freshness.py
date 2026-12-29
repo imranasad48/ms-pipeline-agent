@@ -16,6 +16,16 @@ _KIND = {"missing": "freshness.missing_file", "empty": "freshness.empty_file",
          "truncated": "freshness.truncated_file", "unreadable": "freshness.unreadable_file"}
 
 
+def _sha_of(p: FileProfile) -> str:
+    if p.status in ("missing", "empty"):
+        return ""
+    from ..watch import file_sha
+    try:
+        return file_sha(p.slot.path)
+    except OSError:
+        return ""
+
+
 def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) -> list[Finding]:
     """Calendar-driven: absence is detected because the *schedule* says a file is due."""
     cfg = ctx.cfg(spec)
@@ -36,7 +46,8 @@ def check_freshness(spec: SourceSpec, profiles: list[FileProfile], ctx: Context)
             continue
         if p.status != "ok":
             groups.setdefault(_KIND[p.status], {})[p.rel] = (
-                {"detail": p.detail or "file absent (calendar says it is due)"})
+                {"detail": p.detail or "file absent (calendar says it is due)",
+                 **({"sha": sha} if (sha := _sha_of(p)) else {})})         # which delivery it was: an answer is about it alone
             continue
         avail = p.slot.available_at
         if avail is None or p.mtime is None:

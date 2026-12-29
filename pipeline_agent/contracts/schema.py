@@ -34,7 +34,7 @@ TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
                "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed", "ready",
-               "optional_columns", "aliases", "stored_names"}
+               "optional_columns", "aliases", "stored_names", "missing_values", "roles"}
 READY_KEYS = {"settle_seconds", "signal", "marker", "checksum", "change"}
 READY_SIGNALS = ("marker", "checksum", "record_count")
 CHANGE_KEYS = {"kind", "column"}
@@ -245,6 +245,29 @@ def _source(e: _Errors, where: str, s) -> None:
                     e.at(f"{where}.stored_names.{c}", f"{n!r} is not a name of letters, digits and underscores")
                 elif taken.setdefault(n.lower(), c) != c:
                     e.at(f"{where}.stored_names.{c}", f"{n!r} is already the stored name of {taken[n.lower()]!r}")
+    marks = s.get("missing_values")          # what stands for "no value" in a column that is not text
+    if marks is not None:
+        if not isinstance(marks, dict) or not marks:
+            e.at(f"{where}.missing_values", "must be a mapping {column: [texts that stand for no value]}")
+        else:
+            for c, v in marks.items():
+                if c not in schema:
+                    e.at(f"{where}.missing_values.{c}", "is not a column of the source's expected_schema")
+                elif schema[c] == "string":
+                    e.at(f"{where}.missing_values.{c}", "is a text column: every text in it is a value")
+                if not isinstance(v, list) or not v or not all(isinstance(x, str) and x.strip() for x in v):
+                    e.at(f"{where}.missing_values.{c}", "must be a non-empty list of texts")
+    said = s.get("roles")                    # what each column is, where a person or a build settled it (roles.py)
+    if said is not None:
+        from ..roles import ROLES
+        if not isinstance(said, dict) or not said:
+            e.at(f"{where}.roles", "must be a mapping {column: what it is}")
+        else:
+            for c, r in said.items():
+                if c not in schema:
+                    e.at(f"{where}.roles.{c}", "is not a column of the source's expected_schema")
+                if r not in ROLES:
+                    e.at(f"{where}.roles.{c}", f"must be one of {', '.join(ROLES)}, not {r!r}")
     opt = s.get("optional_columns")          # columns a file of this source may lack, for every reader
     if opt is not None:
         if not isinstance(opt, list) or not opt or not all(isinstance(c, str) for c in opt):

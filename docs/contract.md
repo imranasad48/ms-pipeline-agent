@@ -191,6 +191,8 @@ ignored_columns:
 | `formats` | no | `{column: regex}`: a string column's values must match (a date-format drift shows as a type change) |
 | `null_tolerance` | no | `{column: 0..1}`: allowed absolute rise of the null rate over its learned baseline, replacing the generic threshold. `1.0` exempts a free-text column |
 | `ranges` | no | `{column: {learn, min, max, min_exclusive, max_exclusive}}` for numeric columns. `learn: true` checks against the envelope learned from the history. Declared bounds are hard limits and are intersected with the learned envelope. A column absent here is not range-checked |
+| `missing_values` | no | `{column: [texts]}`: what stands for "no value" in a column of numbers, dates or yes/no (e.g. `NA`). The raw layer keeps the text; the cleaned layer and every check read it as empty |
+| `roles` | no | `{column: role}`: what a column is, when the values alone do not say it ([columns.md](columns.md#roles)). It counts before what was learned |
 | `closed_sets` | no | columns whose values must come from the set learned from the history (closed value sets) |
 | `ordering` | no | `{time_column, within_period, sorted}`. `within_period`: every timestamp falls inside the file's period (or the JSON document's declared window). `sorted`: the timestamps are non-decreasing |
 | `series` | no | `{entity_column, time_column, value_columns}`: one row per entity per reading. Enables the series checks: cadence gaps (an entity silent for `gap_multiple` × its learned interval, or an always-on entity missing) and flatlines (a value column constant for `flatline_min_run` readings) |

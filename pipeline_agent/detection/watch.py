@@ -37,6 +37,7 @@ from .checks.context import Context
 from .checks.freshness import check_silence
 from .checks.hygiene import merge
 from .checks.referential import check_referential
+from . import kinds as KD
 from . import notable as NOTABLE
 from .engine import check_source, profile_source
 from .readers import CONTENT_FORMATS
@@ -109,7 +110,7 @@ def config_hash(cfg: dict, spec) -> str:
     """Everything but the data that a source's results depend on."""
     from .config import source_config
     own = source_config(cfg, spec.source_id)
-    plain = {k: v for k, v in own.items() if k not in ("learned", "per_source", "_per_source_cache", "run_health", "accepted")}
+    plain = {k: v for k, v in own.items() if k not in ("learned", "per_source", "_per_source_cache", "run_health", "accepted", "fine")}
     learned = ((cfg.get("learned") or {}).get(spec.source_id) or {}).get("values") or {}
     return _sha([spec.fingerprint, plain, learned])
 
@@ -198,6 +199,10 @@ def build_units(manifests, ctx: Context, files: dict, listing: dict, as_of: dt.d
             said = {c: sorted(f for f, (per, _) in fs.items() if per <= period) for c, fs in
                     ((ctx.config.get("accepted") or {}).get(spec.source_id) or {}).items()}
             parts["limits"] = _sha([prefix[spec.source_id].upto(day - _DAY), {c: f for c, f in said.items() if f}])
+        fine = [[r["check_id"], r["fine"]] for r in KD.answers(ctx.config, spec.source_id, day if day is not None or spec.dated is False
+                                                               else today)]
+        if fine:                                    # what somebody said is fine for this period (kinds.py)
+            parts["fine"] = _sha(fine)
         units[(spec.source_id, period)] = {
             "spec": spec, "day": day, "slots": slots, "parts": parts, "evidence": ev,
             "signature": _sha(parts), "extra": extra}
@@ -281,7 +286,7 @@ def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime, notes: dic
             continue
         if key[1] == SILENCE:
             try:
-                out[key] = [_finding(f) for f in check_silence(u["spec"], as_of.date(), ctx)]
+                out[key] = [_finding(f) for f in KD.heed(ctx, u["spec"], as_of.date(), check_silence(u["spec"], as_of.date(), ctx))]
             except Exception as ex:                                   # noqa: BLE001
                 out[key] = [_finding(lost(key, "silence", "whether the source still sends files", ex))]
             continue
@@ -303,7 +308,8 @@ def evaluate(manifests, ctx: Context, todo: dict, as_of: dt.datetime, notes: dic
         for key in keys:
             spec = todo[key]["spec"]
             try:
-                found = merge(check_source(spec, day, ctx, profiles_of(spec)), cross.get(spec.fingerprint, []))
+                found = KD.heed(ctx, spec, day if spec.dated else None, merge(check_source(spec, day, ctx, profiles_of(spec)),
+                                                                              cross.get(spec.fingerprint, [])))
             except Exception as ex:                                   # noqa: BLE001
                 out[key] = [_finding(lost(key, "reading", "everything: the file could not be read for its checks", ex))]
                 continue

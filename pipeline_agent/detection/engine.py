@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+from . import kinds as KD
 from .checks.context import Context
 from .checks.duplicates import check_duplicates
 from .checks.freshness import check_freshness, check_silence
@@ -93,8 +94,8 @@ def run_date(manifests: list[Manifest], business_date: dt.date, ctx: Context) ->
         findings = []
         for spec in m.sources:
             if spec.fingerprint not in cache:
-                cache[spec.fingerprint] = merge(check_source(spec, business_date, ctx, profiles_of(spec)),
-                                                cross.get(spec.fingerprint, []))
+                cache[spec.fingerprint] = KD.heed(ctx, spec, business_date if spec.dated else None, merge(
+                    check_source(spec, business_date, ctx, profiles_of(spec)), cross.get(spec.fingerprint, [])))
             findings += cache[spec.fingerprint]
         findings += check_run_health(m, business_date, ctx)
         incidents += [to_incident(f, m.pipeline_id, business_date, detected_at)

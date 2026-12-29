@@ -303,8 +303,20 @@ def further_columns(further: list) -> str:
             f"uses. They are kept as delivered: {said}{more}.</p></div>")
 
 
+def what_it_is(w: M.World, spec, col: str, typ) -> K.Raw:
+    """The kind of value, what the column is and why the checks take it as that (roles.py)."""
+    from ... import roles as RO
+    from ...detection.config import load_learned
+    if spec is None:
+        return K.Raw(e(W.type_word(typ)))
+    role, why, origin = RO.role({"learned": load_learned(Path(w.paths.learned) / f"{spec.source_id}.yaml")}, spec, col)
+    marks = (getattr(spec, "missing_values", None) or {}).get(col) or ()
+    return K.Raw(e(W.type_word(typ)) + (f'<div class="faint">{e(role)}: {e(why)} ({e(origin)})</div>' if role else "")
+                 + (f'<div class="faint">{e(", ".join(marks))} in it means that there is no value</div>' if marks else ""))
+
+
 def columns_section(w: M.World, kind: str, ident: str, cols: list, eng: bool, check_cell=None, query: dict | None = None,
-                    base: str = "", beside: dict | None = None, after: str = "") -> str:
+                    base: str = "", beside: dict | None = None, after: str = "", what=None) -> str:
     """The columns, with a search; 10 then "Show all"."""
     query = query or {}
     q = (query.get("cq") or [""])[0].strip().lower()
@@ -319,7 +331,7 @@ def columns_section(w: M.World, kind: str, ident: str, cols: list, eng: bool, ch
         if (beside or {}).get(col):
             label += f'<div class="faint">{e(beside[col])}</div>'
         cells = [K.Raw(label), K.Raw(f'<span class="muted">{e(meaning or "")}</span>' if meaning else '<span class="faint">not described</span>'),
-                 W.type_word(typ)]
+                 W.type_word(typ) if what is None else what(col, typ)]
         if check_cell is not None:
             cells.append(check_cell(col))
         rows.append(cells)
@@ -667,7 +679,8 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
                          open_=True)
     cols = list((getattr(spec, "expected_schema", None) or {}).items())
     called = names_of_columns(w, sid)
-    columns = columns_section(w, "source", sid, cols, eng, None, query, base, called["beside"], further_columns(called["further"]))
+    columns = columns_section(w, "source", sid, cols, eng, None, query, base, called["beside"], further_columns(called["further"]),
+                              what=lambda c, t: what_it_is(w, spec, c, t))
     recent = changes_section(w, changes(w, sid=sid), f"/activity?source={quote(sid)}", base)
     files = files_section(w, sid, base)
     engineer = ""

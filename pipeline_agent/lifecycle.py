@@ -210,6 +210,7 @@ UNCONFIRMED = "run_health.change_unconfirmed"       # an approved change no load
 OWNED = "owned:"                              # meta key prefix: this occurrence is a person's to close
 ASKED_REASON = "a person asked for this to be treated differently"
 NEW_COLUMN = "schema.new_column"
+SYSTEM = "the system"
 REPEATS = "duplicates."                       # the checks whose id names what identifies a row
 ASK_NOTE = "says to ask first"                # in the reason of an incident that waits because the policy asks
 BLOCK_NOTE = "the load is blocked until a person decides"
@@ -790,6 +791,8 @@ class Lifecycle:
                 # the business's treatment policy comes next: what a person has set a treatment for
                 # (and what asks by default) is treated that way; the rest goes on as before
                 mine, jobs = self._by_policy(mine, gid, occ, pid, src, period, forced or ())
+                if not forced:
+                    mine = self._known_already(mine)
                 out.heal_jobs += jobs
                 queued = queued or bool(jobs)            # its outcome decides the alert, not the finding
                 targets = [i for i in mine if self.policy.to_agent(i)]
@@ -819,7 +822,8 @@ class Lifecycle:
                 for i in mine:
                     if i["incident_id"] not in healed and i["severity"] in ("warn", "critical") and i["status"] == S.OPEN:
                         self.store.transition(i["incident_id"], S.ESCALATED, POLICY_REASON, needs_human=1)
-            if not queued and any(i["severity"] == "critical" for i in live):
+            if not queued and any(i["severity"] == "critical" for i in (self.store.incident(x["incident_id"]) for x in live)
+                                  if i["resolution"] != S.NO_CHANGE or i["status"] != S.RESOLVED):
                 if self._alert(gid, occ, "raised", BROKE):
                     out.alerts.append((gid, occ, BROKE))
 
@@ -1096,33 +1100,78 @@ class Lifecycle:
         self.store.transition(inc["incident_id"], S.RESOLVED, f"no change needed ({how})", severity="info",
                               resolution=S.NO_CHANGE, accepted_fingerprint=inc["fingerprint"], needs_human=0,
                               proposal_id=proposal_id)
-        self._normal(inc, "the system", "the agent found nothing to change" if proposal_id else
-                     "compared without an agent: the table is the same with and without it")
+        how = ("the agent found nothing to change" if proposal_id else
+               "compared without an agent: the table is the same with and without it")
+        self._normal(inc, SYSTEM, how)
+        self._explained(inc, how, proposal_id)
 
-    def _normal(self, inc: dict, by: str, how: str) -> None:
+    def _explained(self, inc: dict, how: str, proposal_id: str | None) -> None:
+        """What only a person can call fine is kept with its explanation (normal.py: explain)."""
+        from . import normal
+        from .detection import kinds
+        if kinds.answerable(inc["check_id"]) and not kinds.itself(inc["check_id"]):
+            try:
+                normal.explain(self.root, inc, how, proposal_id)
+            except OSError as ex:
+                self.log(f"incident {inc['incident_id']}: its explanation is not written down: {ex}")
+
+    def _known_already(self, incs: list) -> list:
+        """The incidents of a pass that an earlier explanation does not cover; the others are closed with it, and
+        cost no agent run. They stay in the list with what was said, and a person can say that they are fine."""
+        from . import normal
+        left = []
+        for inc in incs:
+            rec = normal.explained_before(self.root, inc) if inc["status"] == S.OPEN and not inc.get("backlog") else None
+            if rec is None:
+                left.append(inc)
+                continue
+            self.store.transition(inc["incident_id"], S.RESOLVED, f"no change needed: the same as in {rec['period']}, where "
+                                  f"{rec['how']}", severity="info", resolution=S.NO_CHANGE, accepted_fingerprint=inc["fingerprint"],
+                                  needs_human=0, proposal_id=rec.get("proposal"))
+        return left
+
+    def fine_from_now_on(self, incident_id: str, note: str, decided: dict | None = None, only=None) -> dict:
+        """A person says that what a closed finding showed is fine: later deliveries with the same are quiet."""
+        from . import normal
+        inc = self._mine(incident_id)
+        if inc["status"] != S.RESOLVED or not normal.covers(inc):
+            raise ValueError(f"{incident_id} is not a closed finding an answer could cover")
+        text = " ".join(str(note or "").split())
+        self._normal(inc, (decided or {}).get("decided_by") or "unknown", "said to be fine" + (f": {text}" if text else ""), only)
+        self.store.note(incident_id, self._said("this is fine from now on: said by", decided, text))
+        return self.store.incident(incident_id)
+
+    def _normal(self, inc: dict, by: str, how: str, only=None) -> None:
         """The delivery of a closed finding is normal for its check from now on (brief X8, D2): written where
         the Rules page and the decision record show it, and where it can be taken back."""
         from . import normal
+        from .detection import kinds
+        if by == SYSTEM and normal.subject(inc["check_id"]) != normal.LAYOUT and not kinds.itself(inc["check_id"]):
+            return                          # for this kind only a person's word holds for later deliveries
         try:
             files = [f.split("#", 1)[0] for f in json.loads(inc.get("affected_files_json") or "[]")]
             shas = {r["rel"]: r["sha"] for r in self.store.query("SELECT rel, sha FROM files")} if files else {}
-            if normal.accept(self.root, inc, by, how, {f: shas.get(f) for f in files}) is not None:
+            if normal.accept(self.root, inc, by, how, {f: shas.get(f) for f in files}, only) is not None:
                 self.log(f"incident {inc['incident_id']}: {inc['check_id']} of {inc['source_id']} {inc['period']} counts as "
                          f"normal from now on (Rules page, to undo)")
         except OSError as ex:
             self.log(f"incident {inc['incident_id']}: not written to the list of what is normal: {ex}")
 
-    def _layouts(self, incs: list, proposal_id: str, taken_back: str = "") -> None:
-        """An approved change to how a source's file is read makes that file's layout the expected one: the files
-        after it are laid out the same way, and are not reported for it every day (brief X9, A6). Taken back when
-        the change does not hold."""
+    def _expected(self, incs: list, proposal_id: str, taken_back: str = "", fixed: bool = True) -> None:
+        """What an approved change was made for is expected in the files after it, and is not reported for them
+        every day: the layout of the file it reads (brief X9, A6), and, of a fix, the type and the spelling of the
+        values it handles (detection/kinds.py, ``after``). Rows a change only sets aside stay a finding. Taken back
+        when the change does not hold."""
         from . import normal
-        for inc in {(i["source_id"], i["period"]): i for i in incs if i["check_id"].startswith("schema.")}.values():
-            seen = {**inc, "check_id": normal.LAYOUT}
+        from .detection import kinds
+        seen = list({(i["source_id"], i["period"]): {**i, "check_id": normal.LAYOUT} for i in incs
+                     if i["check_id"].startswith("schema.")}.values())
+        seen += [i for i in incs if fixed and kinds.expected_after(i["check_id"]) and normal.subject(i["check_id"]) != normal.LAYOUT]
+        for inc in seen:
             if not taken_back:
-                self._normal(seen, "the system", f"the change that reads this file was approved ({proposal_id})")
+                self._normal(inc, normal.CHANGE, f"the change that reads this file was approved ({proposal_id})")
                 continue
-            k = normal.key(inc["source_id"], normal.LAYOUT, inc["period"])
+            k = normal.key(inc["source_id"], inc["check_id"], inc["period"])
             if proposal_id and proposal_id in str((normal.active(self.root).get(k) or {}).get("how")):
                 normal.undo(self.root, k, f"the system: {taken_back}"[:200])
 
@@ -1194,12 +1243,13 @@ class Lifecycle:
         return out
 
     def applied(self, proposal_id: str, pipeline_id: str, pending: bool = False, also=(),
-                installed: bool = False) -> str | None:
+                installed: bool = False, fixed: bool = True) -> str | None:
         """A human approved and the change is installed: proposal_ready -> applied, and a verify job.
         ``also``: the other pipelines the change is for (they load again after the first).
         ``pending``: the change is "contain pending confirmation" (verified, the incident waits).
         ``installed``: the caller just put the change in place, so it is confirmed also when no finding on
-        record waits for it. Without it, a proposal no finding waits for changes nothing."""
+        record waits for it. Without it, a proposal no finding waits for changes nothing. ``fixed``: the change
+        handles what was found, and does not only set rows aside."""
         with self.store.tx():
             incs = self.store.incidents("proposal_id=? AND status=?", (proposal_id, S.PROPOSAL_READY))
             if not incs and not installed:
@@ -1207,7 +1257,7 @@ class Lifecycle:
             for inc in incs:
                 self.store.transition(inc["incident_id"], S.APPLIED, f"proposal {proposal_id} approved and installed",
                                       confirmed=1)
-            self._layouts(incs, proposal_id)
+            self._expected(incs, proposal_id, fixed=fixed and not pending)
             return self.store.enqueue(
                 "verify", {"proposal_id": proposal_id, "pipeline_id": pipeline_id,
                            "incident_ids": [i["incident_id"] for i in incs],
@@ -1251,7 +1301,7 @@ class Lifecycle:
                 self.unconfirmed(job["payload"]["pipeline_id"], str(job["payload"].get("proposal_id") or ""),
                                  f"verify__{job['payload'].get('proposal_id')}__{job['attempts']}", detail)
             if not ok:
-                self._layouts(targets, str(job["payload"].get("proposal_id") or ""), "the approved change did not hold")
+                self._expected(targets, str(job["payload"].get("proposal_id") or ""), "the approved change did not hold")
                 for gid, occ in sorted({(i["group_id"], i["group_occurrence"]) for i in targets if i["group_id"]}):
                     self._alert(gid, occ, "verified", HUMAN, detail=detail,
                                 proposal_id=job["payload"].get("proposal_id"))
@@ -1313,9 +1363,11 @@ class Lifecycle:
                                   accepted_fingerprint=None if by_person(inc) else inc["fingerprint"])
         return self.store.incident(incident_id)
 
-    def close_with_note(self, incident_id: str, note: str, decided: dict | None = None) -> dict:
+    def close_with_note(self, incident_id: str, note: str, decided: dict | None = None, only=None) -> dict:
         """A person closes an incident with a note (brief X2): nothing is changed in any pipeline or
-        table; the same evidence does not raise it again. Refused where person_can says why."""
+        table; the same evidence does not raise it again. Refused where person_can says why. What the answer covers
+        of later deliveries is written down (normal.py); ``only``: the values the person said are fine, when not all
+        of them are -- the others are raised by the next check."""
         inc = self._mine(incident_id)
         why_not = person_can(inc, self.owned(inc))["close"]       # first, always: never a way round a decision
         if why_not:
@@ -1328,7 +1380,7 @@ class Lifecycle:
         with self.store.tx():
             self.store.transition(incident_id, S.RESOLVED, self._said("closed with a note by", decided, text),
                                   resolution=S.BY_PERSON, needs_human=0, accepted_fingerprint=inc["fingerprint"])
-        self._normal(inc, (decided or {}).get("decided_by") or "unknown", "closed with a note: " + text)
+        self._normal(inc, (decided or {}).get("decided_by") or "unknown", "closed with a note: " + text, only)
         return self.store.incident(incident_id)
 
     def set_files_aside(self, incident_id: str, note: str, decided: dict | None = None, like: bool = False) -> list:

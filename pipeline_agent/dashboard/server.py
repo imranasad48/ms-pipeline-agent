@@ -910,15 +910,20 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     return self._redirect(f"Reported as {out['incident_id']}: the healing agent will diagnose it; "
                                           "only a person closes it.")
                 action, iid = f("action"), f("incident_id")
+                # the values the owner ticked as fine, where the page lists them (acts.py: values_asked)
+                fine = [v for v in form.get("fine") or [] if v] if f("fine_asked") else None
+                if fine is not None and f("fine_rest"):
+                    from .ui.acts import values_not_listed
+                    fine += values_not_listed((lifecycle or service.life).store.incident(iid) or {})
                 if service is not None:
                     out = service.incident_action(action, iid, note=f("note"), channel="dashboard", tables=form.get("table") or [],
                                                   file=f("file"), rows=",".join([*(form.get("row") or []), f("rows")]),
-                                                  like=bool(f("like")))
+                                                  like=bool(f("like")), only=fine)
                 elif lifecycle is not None:
                     from ..service import incident_action
                     out = incident_action(settings, lifecycle, action, iid, note=f("note"), channel="dashboard",
                                           tables=form.get("table") or [], file=f("file"),
-                                          rows=",".join([*(form.get("row") or []), f("rows")]), like=bool(f("like")))
+                                          rows=",".join([*(form.get("row") or []), f("rows")]), like=bool(f("like")), only=fine)
                 else:
                     return self._redirect("No life cycle in this process: use `pa heal`.", True)
                 said = {"heal_this": "The system is looking into it. You are asked before anything is changed.",
@@ -939,6 +944,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         "load_again": "The table is being loaded again now. This closes by itself when that load succeeds.",
                         "set_files_aside": f"{len(out.get('files') or [])} file(s) set aside: they are in no table, and are listed "
                                            "on the page of the source, where you can take this back.",
+                        "fine": "Written down: the same in a later delivery is no finding any more. The Rules page lists it.",
                         "close": "It is closed with your note; nothing was changed."}.get(action, f"{iid}: {out.get('status', 'done')}")
                 return self._redirect(said + " The decision is recorded.")
             except (SystemExit, KeyError, ValueError) as ex:

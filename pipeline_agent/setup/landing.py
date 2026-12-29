@@ -98,7 +98,14 @@ def types(data_root, source: dict, restricted=()) -> dict:
                 if not PR._null(v, tokens):
                     values[c].setdefault((type(v).__name__, str(v)), v)
     native = source["format"] != "csv"
-    return {"columns": {c: PR.infer_type(list(v.values()), native)[0] for c, v in values.items()},
+    kinds, missing = {}, {}
+    for c, v in values.items():
+        every = list(v.values())
+        kinds[c] = PR.infer_type(every, native)[0]
+        if kinds[c] == "string" and (marks := PR.missing_marks(every, native)):
+            missing[c] = marks
+            kinds[c] = PR.infer_type([x for x in every if not (isinstance(x, str) and x.strip() in marks)], native)[0]
+    return {"columns": kinds, "missing": missing,
             "optional": sorted(lacking), "read": read, "unread": unread}
 
 
@@ -133,6 +140,8 @@ def declaration(source: dict, measured: dict) -> dict:
     if key:
         out["unique"] = [[own(c) for c in key]]
         out["critical_columns"] = [own(c) for c in key]
+    if measured.get("missing"):
+        out["missing_values"] = {own(c): v for c, v in measured["missing"].items()}
     if measured["optional"]:
         out["optional_columns"] = [own(c) for c in measured["optional"]]
     return out

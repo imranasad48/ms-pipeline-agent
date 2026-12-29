@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 from collections import defaultdict
 
+from ... import roles as ROLES
 from ..manifest import SourceSpec
 from ..readers import FileProfile
 from ..status import learned_value
@@ -33,7 +34,8 @@ def check_series(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) ->
     limit = dt.timedelta(minutes=interval * scfg["gap_multiple"])
     always_on = set(learned.get("always_on_entities", []))
     ent_col, time_col = spec.series["entity_column"], spec.series["time_column"]
-    value_cols = list(spec.series.get("value_columns") or [])
+    # only a measurement can be stuck: the reading of a meter may stand still for hours
+    value_cols = [c for c in spec.series.get("value_columns") or [] if ROLES.can_be_stuck(cfg, spec, c)]
     min_run = scfg["flatline_min_run"]
     gaps, flats = {}, defaultdict(dict)
     for p in profiles:

@@ -37,7 +37,11 @@ WHAT IS YOURS TO DECIDE (the judgement the platform cannot make)
   - which validation checks matter for the destination table, with typed check types; a `custom`
     check only when no built-in type expresses it;
   - per source: the id, expected_schema (the types of the SOURCE values, from the profile's
-    observed types: a column with leading-zero digits or mixed values is `string`), unique keys,
+    observed types: a column with leading-zero digits or mixed values is `string`), missing_values (copy
+    what the profile states for a column: the texts that stand for "no value" in it; the column keeps
+    the type of its other values), roles (only where the profile's `role` of a column is wrong for
+    what the column means, e.g. a number that is a code: `roles: {<column>: identifier}`; one of
+    identifier, running number, moment in time, measurement, category, free text), unique keys,
     critical columns, ranges, closed sets, ordering, series, null tolerances, delivery
     (incremental or snapshot with max_unchanged_periods), the schedule and reader options;
   - references between sources (by source id, also into sources of other contracts);
