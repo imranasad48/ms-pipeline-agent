@@ -20,6 +20,7 @@ import json
 import shutil
 from pathlib import Path
 
+from ..columns import stored
 from ..contracts import kinds as K
 from ..runtime import sources as S
 from ..runtime.storage import types as T
@@ -263,7 +264,7 @@ class DuckArea(Area):
                 got = eng.stores[K.RAW].period_file(sid, w["fresh"] if w["build"] != WHOLE else None, path)
                 if got is None:                                  # nothing was ever delivered: an empty raw table
                     path.write_text("")
-                    got = {"rows": 0, "columns": [S.raw_name(c) for c in self.sources[sid].get("expected_schema") or {}]
+                    got = {"rows": 0, "columns": list(stored(self.sources[sid]).values())
                            + list(S.RAW_META)}
                 self._said(sid, w, got["rows"], w["fresh"] if w["build"] != WHOLE else None)
                 steps.append({"into": ["raw", sid], "rows": str(path),
@@ -296,7 +297,8 @@ class DuckArea(Area):
         self.rows_read += n
 
     def declared_types(self, sid) -> dict:
-        return {S.raw_name(c): DUCK("string" if t in ("date", "datetime") else str(t))
+        names = stored(self.sources[sid])
+        return {names[c]: DUCK("string" if t in ("date", "datetime") else str(t))
                 for c, t in (self.sources[sid].get("expected_schema") or {}).items()}
 
     def profile(self, project: Path) -> None:

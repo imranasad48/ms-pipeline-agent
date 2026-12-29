@@ -33,6 +33,7 @@ from pathlib import Path
 
 import yaml
 
+from .. import columns as COL
 from ..contracts import shared as SH
 
 REPO = Path(__file__).resolve().parents[2]
@@ -279,6 +280,17 @@ def run_staged(staging: Path, pid: str, data_root: Path, restricted=(), python: 
     return res
 
 
+def _live_sources(live_dir, pid: str, replacing: str | None) -> list:
+    """The sources of the live contract a staged one takes the place of ([] for a new pipeline)."""
+    for name in dict.fromkeys(filter(None, (replacing, pid))):
+        try:
+            return [s for s in (SH.load(Path(live_dir) / f"{name}.yaml") or {}).get("sources") or []
+                    if isinstance(s, dict) and isinstance(s.get("expected_schema"), dict)]
+        except (OSError, TypeError, ValueError, yaml.YAMLError):
+            continue
+    return []
+
+
 def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: Path, restricted=(),
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
                     python: str | None = None, source_names: bool = False, trial=None,
@@ -356,6 +368,13 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
                                 "pipeline's job or proposal")
     promoted = {sid: d for sid, d in staged_shared.items() if sid not in live_shared}
     rep.errors += [f"contract: {x}" for x in SH.validate_declarations(promoted)]
+    was = {str(s["id"]): s for s in _live_sources(live_dir, pid, replacing)}
+    for s in (raw or {}).get("sources") or [] if isinstance(raw, dict) else []:
+        if isinstance(s, dict) and str(s.get("id")) in was and isinstance(s.get("expected_schema"), dict):
+            for c, before, now in COL.moved(s, was[str(s["id"])]):
+                rep.errors.append(f"contract: {s['id']}: the column {c!r} is kept as {before} and would become {now}. A "
+                                  f"column keeps its stored name: state it in the source's declaration, stored_names: "
+                                  f"{{{json.dumps(c)}: {before}}}")
     declared_elsewhere = set()
     for p in sorted(live_dir.glob("*.yaml")) if live_dir else []:
         if p.stem in (pid, replacing):

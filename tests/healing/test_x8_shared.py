@@ -62,11 +62,10 @@ def test_a_renamed_column_that_is_ignored_does_not_stop_the_load(tmp_path):
         assert code == 0, (pid, text[-600:])
 
 
-def test_two_spellings_in_one_file_are_still_refused():
-    from pipeline_agent.runtime.sources import SourceError, raw_names
-    with pytest.raises(SourceError, match="would both be"):
-        raw_names(["A/B", "A_B"])
-    assert raw_names(["A/B", "A_B"], [("f1", ["A/B"]), ("f2", ["A_B"])]) == {"A/B": "A_B", "A_B": "A_B"}
+def test_two_spellings_are_two_columns_each_with_its_own_name():
+    """Changed by brief AC, stage 2: they were refused in one file, and one column in different files."""
+    from pipeline_agent.columns import assign
+    assert assign(["A/B", "A_B"], {}) == {"A/B": "A_B", "A_B": "A_B_2"}
 
 
 def test_an_ignored_column_under_another_name_goes_on_being_ignored_and_is_recorded():

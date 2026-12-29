@@ -508,6 +508,11 @@ def profile_entry(entry: dict, data_root: Path, restricted=(), max_files: int = 
     out["closed_set_candidates"] = [c["name"] for c in out["columns"]
                                     if c["type"] == "string" and 2 <= c["distinct"] <= CLOSED_SET_MAX
                                     and c["non_null"] >= 5 * c["distinct"]]
+    from ..columns import stored                             # what a dbt model calls a column whose name is no identifier
+    other = {c: n for c, n in stored({"expected_schema": {(_snake(c["name"]) if fmt == "xlsx" else c["name"]): c["type"]
+                                                          for c in out["columns"]}}).items() if c != n}
+    if other:
+        out["stored_names"] = other
     _identifiers(out)
     out["series_candidates"] = _series(ok, out["columns"])
     if pers and len(rels) > 1:

@@ -142,6 +142,22 @@ def _others_end_with_a_break(path: Path | None) -> bool:
     return False
 
 
+def header_names(names) -> list:
+    """The names of a file's columns, each one its own (pipeline_agent/columns.py): a column the file gives no
+    name is "(no name)", and a name the header repeats is "name (2)" the second time. No two columns of a
+    file are read as one."""
+    out, seen = [], set()
+    for n in names:
+        base = str(n) if n is not None and str(n).strip() else "(no name)"
+        name, k = base, 1
+        while name in seen:
+            k += 1
+            name = f"{base} ({k})"
+        seen.add(name)
+        out.append(name)
+    return out
+
+
 def _read_csv(raw: bytes, spec: SourceSpec, path: Path | None = None) -> tuple[list, list, str, str]:
     """Return (columns, records, status, detail) for CSV bytes, per the contract's reader options
     (delimiter, quotechar, encoding, header; without a header the columns are expected_schema's,
@@ -157,7 +173,7 @@ def _read_csv(raw: bytes, spec: SourceSpec, path: Path | None = None) -> tuple[l
     if rd.get("header", True):
         if not rows:
             return [], [], "empty", "no header"
-        header, body = rows[0], rows[1:]
+        header, body = header_names(rows[0]), rows[1:]
     else:
         header, body = list(spec.expected_schema), rows
     ragged = [i for i, r in enumerate(body) if len(r) != len(header)]
@@ -305,8 +321,18 @@ def _read_xlsx(path: Path, spec: SourceSpec) -> tuple[dict, str, str]:
             best, best_i = hits, i
     if best_i is None or best < min(3, len(canon)):
         return info, "unreadable", f"header row not found (best match {best} columns)"
-    header = [canon.get(_norm_header(c), str(c).strip()) if c is not None else None
-              for c in rows[best_i]]
+    own = [str(c).strip() if c is not None and str(c).strip() else None for c in rows[best_i]]
+    known, header = {}, []
+    for exact in (True, False):                    # a header that IS a declared name comes before one like it
+        for i, c in enumerate(own):
+            col = canon.get(_norm_header(c)) if c is not None else None
+            if col is not None and col not in known.values() and i not in known and (c == col or not exact):
+                known[i] = col
+    filled = [any(i < len(r) and r[i] is not None for r in rows[best_i + 1:]) for i in range(len(own))]
+    for i, c in enumerate(own):                    # a column without a name is one when it holds something
+        header.append(known.get(i) or c or ("(no name)" if filled[i] else None))
+    names = iter(header_names([h for h in header if h is not None]))
+    header = [next(names) if h is not None else None for h in header]
     cols = [c for c in header if c is not None]
     records = []
     for row in rows[best_i + 1:]:

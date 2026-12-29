@@ -303,13 +303,15 @@ class Policy:
 
 def same_as_ignored(finding: dict, ignored: list) -> str:
     """The ignored column a new one is, under another name, or '': the names are the same but for capitals and
-    separators, or they are nearly the same and the file no longer has the ignored one (brief X8, C2)."""
+    separators (a sign that carries meaning tells them apart: columns.py), or they are nearly the same and the file no longer has the ignored one (brief X8, C2)."""
     import re
     from difflib import SequenceMatcher
+
+    from .columns import NAMELESS, spelled
     kind, _, col = str(finding.get("check_id") or "").partition(":")
-    if kind != NEW_COLUMN or not col:
+    if kind != NEW_COLUMN or not col or col.startswith(NAMELESS):
         return ""
-    fold = lambda x: re.sub(r"[^a-z0-9]", "", str(x).lower())         # noqa: E731
+    fold = lambda x: re.sub(r"[^a-z0-9]", "", spelled(x).lower())     # noqa: E731
     there = set((finding.get("observed") or {}).get("columns_delivered") or [])
     for c in dict.fromkeys(ignored):
         if c not in there and fold(c) and (fold(c) == fold(col) or

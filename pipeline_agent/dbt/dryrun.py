@@ -30,13 +30,14 @@ def stand_in(schema: dict) -> str:
 
 def queries(project: Path, pid: str, raw: dict, folder: Path, env: dict, variables: dict, log=print) -> dict:
     """{"models/<name>.sql" or "check <id>": the query, standing alone}. Raises engine.DbtFailed."""
-    from ..runtime.sources import raw_name
+    from ..columns import stored
     from . import engine as E
     shutil.rmtree(project, ignore_errors=True)
     project.mkdir(parents=True)
     made = P.assemble(project, {pid: raw}, {pid: folder})
     for s in raw.get("sources") or []:
-        schema = {raw_name(c): str(t) for c, t in (s.get("expected_schema") or {}).items()}
+        names = stored(s)
+        schema = {names[c]: str(t) for c, t in (s.get("expected_schema") or {}).items()}
         (project / "models" / "cleaned" / f"{P.cleaned_name(str(s['id']))}.sql").write_text(stand_in(schema))
     ready = sorted((project / "models" / "ready" / pid).glob("*.sql"))
     for p in ready:

@@ -7,7 +7,8 @@ source is loaded period by period, proven on every full reload), the parse cache
 the record file, rows found by their content, and the record the warehouse checks compare with.
 
     table            the source's id, in the raw layer of the area the run loads
-    columns          every delivered column as text, then _source_file, _period, _row, _delivery
+    columns          every delivered column as text under its stored name (pipeline_agent/columns.py;
+                     the register in the raw layer's record says which is which), then _source_file, _period, _row, _delivery
                      (and _unparsed for a format read line by line)
     load state       in the raw layer's own record, under the source's id
 
@@ -21,6 +22,7 @@ import dataclasses
 import hashlib
 import json
 
+from .. import columns as COL
 from . import context as C
 from . import incremental as INC
 from .pipeline import Pipeline
@@ -55,10 +57,23 @@ class Landing(Pipeline):
         super().__init__(str(source["id"]))
         self.source = dict(source)
         self.request = request
+        self.names: dict = {}                    # {delivered column: its stored name}: read and added to in land()
         self._transform_fn = self._as_delivered
 
     def _as_delivered(self, sources):
-        return sources.as_delivered(self.id)
+        return sources.as_delivered(self.id, self.names)
+
+    def _names(self, store) -> dict:
+        """The stored names given so far, with one for every column the declaration has: a declared column has
+        its place from the start, before a file delivers another that would take it."""
+        known = COL.register(store, self.id)
+        if not known and store.info(self.id) is not None:
+            known = COL.before_the_register(self.source, list(columns_of(store, self.id).values()))
+        for c, name in COL.stored(self.source).items():
+            if c not in known:
+                known[c] = name if name.lower() not in {n.lower() for n in known.values()} else \
+                    COL.unique(c, known.values())
+        return known
 
     def contract(self, loc) -> dict:
         return raw_contract(self.source)
@@ -92,6 +107,8 @@ class Landing(Pipeline):
         the raw table, "plan": what was loaded and why, "columns": [(file, columns)]}. ``before_write``
         is called right before the load phase (it raises when this landing may not write any more)."""
         loc = dataclasses.replace(locations, holds=None, requests=None)
+        raw_store = INC.M.storage(loc.warehouse)
+        self.names = self._names(raw_store)
         self.run_phase("extract", run_id, loc, "airflow", log)
         files = self._load_extract(C.for_run(loc, run_id), run_id)
         plan, _ = self._load_plan(C.for_run(loc, run_id), run_id)
@@ -104,10 +121,15 @@ class Landing(Pipeline):
             self.run_phase(phase, run_id, loc, "airflow", log)
         if before_write is not None:
             before_write()
+        first: dict = {}
+        for rel, cols in columns:
+            for c in cols:
+                first.setdefault(str(c), rel)
+        COL.note(raw_store, self.id, self.names, first)     # before the rows: what a column is called is settled once
         out = self.run_phase("load", run_id, loc, "airflow", log)
         digest = {f.rel: f.digest for f in seen}
         if columns:                              # every load that reads this source judges them, not only the one that landed
-            INC.M.storage(loc.warehouse).execute(
+            raw_store.execute(
                 [["INSERT OR REPLACE INTO _pa_file_columns VALUES (?,?,?,?)",
                   [[self.id, rel, digest.get(rel), json.dumps(list(map(str, cols)))] for rel, cols in columns], "many"]],
                 ddl=COLUMNS_DDL)

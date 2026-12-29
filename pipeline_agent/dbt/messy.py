@@ -236,7 +236,7 @@ def _records(kinds: tuple, cols: list, recs: list, types: dict, fmt: str, note: 
 
 # ------------------------------------------------------------------ the formats
 def _csv(src: Path, dst: Path, s: dict, kinds: tuple, types: dict, note: dict) -> None:
-    from ..detection.readers import _encoding
+    from ..detection.readers import _encoding, header_names
     rd = s.get("reader") or {}
     enc = _encoding(rd.get("encoding"))
     rows = list(csv.reader(io.StringIO(src.read_bytes().decode(enc), newline=""), delimiter=rd.get("delimiter", ","),
@@ -246,14 +246,14 @@ def _csv(src: Path, dst: Path, s: dict, kinds: tuple, types: dict, note: dict) -
         shutil.copy2(src, dst)                              # not a table as delivered: left as it is
         note["skipped"] = "the file is not a whole table as delivered"
         return
+    if headed and list(rows[0]) != header_names(rows[0]):
+        shutil.copy2(src, dst)
+        note["skipped"] = "a column of the file has no name, or two have one name"
+        return
     header, body = (rows[0], rows[1:]) if headed else (list(s.get("expected_schema") or {}), rows)
     if not headed and "reordered" in kinds:
         kinds = tuple(k for k in kinds if k != "reordered")
         note["skipped"] = "a file without a header names its columns by their order"
-    if len(set(header)) != len(header):
-        shutil.copy2(src, dst)
-        note["skipped"] = "two columns have one name"
-        return
     cols, recs = _records(kinds, header, [dict(zip(header, r)) for r in body], types, "csv", note)
     buf = io.StringIO(newline="")
     w = csv.writer(buf, delimiter=rd.get("delimiter", ","), quotechar=rd.get("quotechar", '"'), lineterminator="\n")

@@ -144,6 +144,11 @@ has), and detection (a declared other name is not a missing, new or renamed colu
 renamed column is fixed in the declaration, which is the only fix a dbt pipeline has for it: a
 file without a declared column is refused when it is landed.
 
+A column's key in `expected_schema` is its permanent identity ([columns.md](columns.md)): a rename adds a
+name under `aliases` and never changes the key. The name the raw and cleaned layer keep a column in
+follows from it by a rule. `stored_names: {column: name}` settles it where the rule would give another
+one, for example because a column it was told apart from is gone.
+
 A source's own declaration may also list `optional_columns: [column, ...]` (a list, beside its
 `expected_schema`). That says it once for every pipeline that reads the source, which is what a
 shared declaration (`contracts/shared/sources.yaml`) needs: a column added to a shared source is

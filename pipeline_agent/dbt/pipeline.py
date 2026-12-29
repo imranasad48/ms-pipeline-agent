@@ -29,6 +29,7 @@ import pickle
 import shutil
 from pathlib import Path
 
+from .. import columns as COL
 from ..contracts import kinds as K
 from ..runtime import checks as CK
 from ..runtime import context as C
@@ -100,7 +101,12 @@ class DbtPipeline(Additions, Pipeline):
     def _project(self, loc, raw, run_id) -> tuple:
         d = self._scratch(loc, run_id) / "dbt"
         with TL.span("project: written", pipeline=self.id):
-            return d, P.assemble(d, {self.id: raw}, {self.id: self.folder})
+            return d, P.assemble(d, {self.id: raw}, {self.id: self.folder}, self._known(loc, raw))
+
+    def _known(self, loc, raw) -> dict:
+        """{source: {delivered column: the name raw keeps it in}} as the landings recorded it."""
+        store = self.stores(loc)[K.RAW]
+        return {str(s["id"]): COL.register(store, str(s["id"])) for s in raw["sources"]}
 
     def _engine(self, loc, run_id, kept=()) -> E.Engine:
         eng = E.engine_for(self.stores(loc), self.id, self._scratch(loc, run_id) / "build", kept)
@@ -143,13 +149,11 @@ class DbtPipeline(Additions, Pipeline):
     # ------------------------------------------------------------ extract: land raw, plan
     def _extract(self, loc, raw, run_id, log) -> dict:
         stores = self.stores(loc)
-        _, made = self._project(loc, raw, run_id)             # refuses a pipeline that is not whole, before any load
-        self._fp = made["fingerprint"]
+        self._project(loc, raw, run_id)                       # refuses a pipeline that is not whole, before any load
         day = ""
         if OC.reads_today(self.folder):                       # the table is another one each day
             (self._scratch(loc, run_id) / "today.txt").unlink(missing_ok=True)
             day = self._today(loc, run_id)
-            self._fp += DAY_MARK + day
         stores[K.RAW].ensure()
         request = self._request(loc)
         state = INC.read_state(loc.warehouse, self.id)
@@ -184,7 +188,8 @@ class DbtPipeline(Additions, Pipeline):
             log(f"[extract] {sid}: {len(got['files'])} file(s), {got['rows']} row(s) in raw as delivered "
                 f"({got['plan']['reason']})"
                 + (f", {len(bad)} not readable: " + ", ".join(f"{f.rel} ({f.status})" for f in bad[:5]) if bad else ""))
-        project = self._scratch(loc, run_id) / "dbt"
+        project, made = self._project(loc, raw, run_id)       # again: the landings settle what each column is called
+        self._fp = made["fingerprint"] + (DAY_MARK + day if day else "")
         with TL.span("cleaned: planned") as note:
             build, kept, why = CL.plan(stores[K.RAW], stores[K.CLEANED], sorted(files), project,
                                        CL.owner(self.id, run_id), log)
@@ -332,7 +337,7 @@ class DbtPipeline(Additions, Pipeline):
         values for the load; unparseable lines are contained only by a rule that says so."""
         from types import SimpleNamespace
 
-        from ..runtime.sources import RAW_META, UNPARSED, null_tokens, parse_file, raw_name
+        from ..runtime.sources import RAW_META, UNPARSED, null_tokens, parse_file
         rules = Q.rules_of(raw)
         specs, tokens = self._specs(raw), null_tokens()
 
@@ -348,11 +353,11 @@ class DbtPipeline(Additions, Pipeline):
                 pass
             return [record(sid, r, at) for r in good]
         named, also = {}, {}                                    # raw column -> the declared name a rule uses
+        known = self._known(loc, raw)
         for s in raw["sources"]:
-            for c in s.get("expected_schema") or {}:
-                named.setdefault(str(s["id"]), {})[raw_name(c)] = c
-            for c, names in (s.get("aliases") or {}).items():   # a column delivered under another name
-                also.setdefault(str(s["id"]), {})[c] = [raw_name(n) for n in ([names] if isinstance(names, str) else names)]
+            sid = str(s["id"])
+            where = COL.of_raw(s, known[sid])
+            named[sid], also[sid] = where["own"], where["also"]  # also: a column delivered under another name
 
         def record(sid, r, at):
             rec = {named.get(sid, {}).get(c, c): r[i] for c, i in at.items() if c not in RAW_META and c != UNPARSED}

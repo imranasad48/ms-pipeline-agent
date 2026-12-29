@@ -40,6 +40,17 @@ def read(ws) -> dict | None:
         return None
 
 
+def _known(ws, contracts: dict) -> dict:
+    """What the live raw layer calls the columns of these sources ({} before anything was loaded)."""
+    from .. import columns as COL
+    from ..runtime import metadata as M
+    try:
+        store = M.storage(ws.warehouse).sibling(K.RAW)
+        return {str(s["id"]): COL.register(store, str(s["id"])) for raw in contracts.values() for s in raw.get("sources") or []}
+    except Exception:                                         # noqa: BLE001  (a folder of its own, without a storage)
+        return {}
+
+
 def sync(ws, log=print) -> dict:
     """Write <workspace>/dbt from the contracts. {"pipelines", "changed", "fingerprint", "problems"}."""
     contracts = pipelines(ws)
@@ -58,7 +69,7 @@ def sync(ws, log=print) -> dict:
             bad += [f"{pid}: {m}" for m in why]
         else:
             good[pid] = raw
-    made = P.assemble(d, good, {pid: Path(ws.pipelines) / pid for pid in good})
+    made = P.assemble(d, good, {pid: Path(ws.pipelines) / pid for pid in good}, _known(ws, good))
     doc = {"written_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
            "fingerprint": made["fingerprint"], "pipelines": sorted(good), "left_out": bad,
            "tables": made["tables"], "tests": len(made["checks"])}

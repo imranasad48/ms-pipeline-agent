@@ -39,7 +39,10 @@ matters, say by what: `_period, _source_file, _row` is the order the files were 
 after file, row after row), or a timestamp of the data.
 
 A column whose name in the source is not a plain identifier (spaces, dots, other signs) has those
-characters as underscores in cleaned (`Unit Price` is `Unit_Price`). A column the source delivers
+characters as underscores in cleaned (`Unit Price` is `Unit_Price`). Two names of one source that differ
+only in signs or case are two columns: the one declared first has the plain name, the other has its signs
+written out (`Rate>5` is `Rate_5`, `Rate<5` beside it is `Rate_less_than_5`). `stored_names` in the source
+profile (`case/stored_names.json` in a repair) lists every column whose name differs. (docs/columns.md) A column the source delivers
 and the contract does not declare is there too, as text.
 
 A model may also read another model of the same pipeline (`{{ ref('<id>__<name>') }}`). It never

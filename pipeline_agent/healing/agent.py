@@ -187,7 +187,9 @@ THIS IS A dbt PIPELINE (`kind: dbt` in its contract). Its logic is SQL, not Pyth
   with it (models/*.sql).
 - A file without a declared column is refused when it is landed, before any model runs. A column
   the vendor RENAMED is therefore fixed in the source's declaration: `aliases: {{<declared>: [<new
-  name>]}}` (see the contract reference), which landing, the cleaned table and detection honour.
+  name>]}}` (see the contract reference), which landing, the cleaned table and detection honour. The key in
+  `expected_schema` never changes: it is what every model, check and answer knows the column by.
+  `case/stored_names.json`, when there, lists the columns the cleaned table has under another name.
 - A FIX is a change to a model, a custom check's .sql (a redefined check, listed for the approver and
   never evidence) or the contract (a source declaration, a check, optional_columns, quarantine).
   CONTAIN and CONTAIN_PENDING change only the contract's `quarantine:`, exactly as for a Python

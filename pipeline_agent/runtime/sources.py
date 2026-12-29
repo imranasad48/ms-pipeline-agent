@@ -36,6 +36,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from ..columns import assign
 from ..contracts import periods as P
 
 SOURCE_FILE, PERIOD = "_source_file", "_period"
@@ -72,48 +73,6 @@ def raw_text(v):
         import json
         return json.dumps(v, ensure_ascii=False, default=str)
     return str(v)
-
-
-def raw_name(column) -> str:
-    """The name a delivered column has in the raw table: itself when it is an identifier, else its
-    letters and digits with every other character as an underscore."""
-    import re
-    name = re.sub(r"[^A-Za-z0-9_]", "_", str(column))
-    if not name or name[0].isdigit():
-        name = "c_" + name
-    return "c" + name if name.startswith("_") else name
-
-
-def raw_names(columns, files=None) -> dict:
-    """{delivered column: its raw name}. Two spellings of one name (they differ only in case or punctuation)
-    are one raw column when different files deliver them: a renamed column goes on under the name it had
-    (brief X8, C2). SourceError when ONE file delivers both, because the raw table cannot keep both.
-    ``files``: [(file, its columns)]; None: all the columns are of one file."""
-    for rel, cols in files if files is not None else [("", columns)]:
-        seen: dict = {}
-        for c in cols:
-            n = raw_name(c)
-            if seen.setdefault(n.lower(), c) != c:
-                raise SourceError((f"{rel}: " if rel else "")
-                                  + f"columns {seen[n.lower()]!r} and {c!r} would both be the raw column {n!r}")
-    first: dict = {}
-    return {c: first.setdefault(raw_name(c).lower(), raw_name(c)) for c in columns}
-
-
-def other_names(aliases) -> dict:
-    """{raw column: [other raw names]} of a declaration's ``aliases``, without the ones that are the same raw
-    column anyway (another spelling of the declared name)."""
-    out = {}
-    for c, names in (aliases or {}).items():
-        known, more = {raw_name(c).lower()}, []
-        for n in ([names] if isinstance(names, str) else names):
-            r = raw_name(n)
-            if r.lower() not in known:
-                known.add(r.lower())
-                more.append(r)
-        if more:
-            out[raw_name(c)] = more
-    return out
 
 
 @dataclass
@@ -359,13 +318,15 @@ class Sources:
                               f"{', '.join(self._specs) or 'none'}")
         return self._specs[source_id]
 
-    def as_delivered(self, source_id: str) -> pd.DataFrame:
+    def as_delivered(self, source_id: str, names: dict | None = None) -> pd.DataFrame:
         """Every row of every ready file of the source exactly as it was delivered, for the raw
         layer: every delivered column as text (``raw_text``), declared columns first, a declared
         column no file delivered left out, nothing typed, cleaned or dropped; plus the file the row
         came from, the period its name states, the row's place in the file and the file's content
         digest (which delivery it is). A line a reader could not parse is a row too, with its text
-        in ``_unparsed`` and every other column empty (formats read line by line)."""
+        in ``_unparsed`` and every other column empty (formats read line by line). ``names``: {delivered
+        name: stored name} the raw layer has already given (pipeline_agent/columns.py); every further
+        column gets its own, and is added to it."""
         spec = self._spec(source_id)
         if self._loader is not None and any(f.deferred for f in self._files.get(source_id, [])):
             self._loader(source_id)
@@ -384,7 +345,8 @@ class Sources:
                 if c not in seen:
                     seen.append(c)
         cols = [c for c in declared if c in seen] + [c for c in seen if c not in declared]
-        names = raw_names(cols, [(f.rel, f.columns) for f in files])
+        names = {} if names is None else names
+        names.update(assign(cols, names))
         lines = spec.format == "jsonl"
         data = {names[c]: [] for c in cols}
         said: dict = {}                              # raw column -> the spellings the files deliver it under

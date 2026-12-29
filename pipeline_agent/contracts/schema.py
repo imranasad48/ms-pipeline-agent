@@ -34,7 +34,7 @@ TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
                "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed", "ready",
-               "optional_columns", "aliases"}
+               "optional_columns", "aliases", "stored_names"}
 READY_KEYS = {"settle_seconds", "signal", "marker", "checksum", "change"}
 READY_SIGNALS = ("marker", "checksum", "record_count")
 CHANGE_KEYS = {"kind", "column"}
@@ -232,6 +232,19 @@ def _source(e: _Errors, where: str, s) -> None:
                     elif n in seen and seen[n] != c:
                         e.at(f"{where}.aliases.{c}", f"{n!r} is already an alias of {seen[n]!r}")
                     seen[n] = c
+    said = s.get("stored_names")             # the name of a column in the raw and cleaned layer, where it is settled
+    if said is not None:
+        if not isinstance(said, dict) or not said:
+            e.at(f"{where}.stored_names", "must be a mapping {declared column: its stored name}")
+        else:
+            taken: dict = {}
+            for c, n in said.items():
+                if c not in schema:
+                    e.at(f"{where}.stored_names.{c}", "is not a column of the source's expected_schema")
+                if not isinstance(n, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", n):
+                    e.at(f"{where}.stored_names.{c}", f"{n!r} is not a name of letters, digits and underscores")
+                elif taken.setdefault(n.lower(), c) != c:
+                    e.at(f"{where}.stored_names.{c}", f"{n!r} is already the stored name of {taken[n.lower()]!r}")
     opt = s.get("optional_columns")          # columns a file of this source may lack, for every reader
     if opt is not None:
         if not isinstance(opt, list) or not opt or not all(isinstance(c, str) for c in opt):

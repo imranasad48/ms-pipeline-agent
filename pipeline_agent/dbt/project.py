@@ -264,10 +264,10 @@ def _dump(doc) -> str:
             + yaml.safe_dump(json.loads(json.dumps(doc, default=str)), sort_keys=False, allow_unicode=True, width=110))
 
 
-from ..runtime.sources import other_names, raw_name  # noqa: E402
+from .. import columns as COL  # noqa: E402
 
 
-def assemble(project: Path, contracts: dict, folders: dict) -> dict:
+def assemble(project: Path, contracts: dict, folders: dict, known: dict | None = None) -> dict:
     """Write the dbt project of these pipelines into ``project`` (emptied first, except dbt's own
     target and logs). ``contracts``: {pipeline id: contract as read, shared sources resolved};
     ``folders``: {pipeline id: its folder (models/, tests/)}. Returns what was written:
@@ -300,9 +300,13 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
                                           "tables": []}]}
     cleaned_doc = {"version": 2, "models": []}
     for sid, s in sorted(sources.items()):
-        # a column is known in raw and cleaned by its raw name (an identifier in every engine)
-        schema = {raw_name(c): str(t) for c, t in (s.get("expected_schema") or {}).items()}
-        aliases = other_names(s.get("aliases"))
+        # a column is known in cleaned by its stored name (an identifier in every engine: columns.py)
+        names = COL.stored(s)
+        schema = {names[c]: str(t) for c, t in (s.get("expected_schema") or {}).items()}
+        aliases = {names[c]: more for c, ns in COL.other_delivered(s).items() if c in names
+                   for more in [[r for r in dict.fromkeys(COL.plain(n) for n in ns) if r.lower() != names[c].lower()]] if more}
+        how = {k: v for k, v in COL.reading(s, (known or {}).get(sid)).items() if v}
+        more = "".join(f", {json.dumps(x)}" for x in ([aliases, how] if how else [aliases] if aliases else []))
         raw_test, cl_test = test_name(f"raw__{sid}", RAW_TEST), test_name(f"cleaned__{sid}", CLEANED_TEST)
         src_doc["sources"][0]["tables"].append({
             "name": sid, "identifier": "{{ var('pa_raw_prefix', '') }}" + sid,
@@ -310,11 +314,11 @@ def assemble(project: Path, contracts: dict, folders: dict) -> dict:
         (project / "models" / "cleaned" / f"{cleaned_name(sid)}.sql").write_text(
             f"{{#- Written by the system from the declaration of the source {sid}. Do not edit. -#}}\n"
             f"{{{{ config(alias={json.dumps(sid)}) }}}}\n"
-            + (f"{{{{ pa_cleaned({json.dumps(sid)}, {json.dumps(schema)}, {json.dumps(aliases)}) }}}}\n" if aliases else
-               f"{{{{ pa_cleaned({json.dumps(sid)}, {json.dumps(schema)}) }}}}\n"))
+            + f"{{{{ pa_cleaned({json.dumps(sid)}, {json.dumps(schema)}{more}) }}}}\n")
         cleaned_doc["models"].append({"name": cleaned_name(sid), "data_tests": [
             {"pa_types_hold": {"name": cl_test, "arguments": {"source_id": sid, "declared": schema,
-                                                              **({"aliases": aliases} if aliases else {})}}}]})
+                                                              **({"aliases": aliases} if aliases else {}),
+                                                              **({"how": how} if how else {})}}}]})
         checks[raw_test] = {"pipeline_id": None, "check_id": f"raw.{sid}.{RAW_TEST}", "type": RAW_TEST, "layer": K.RAW,
                             "table": sid, "description": f"every delivered line of {sid} could be parsed"}
         checks[cl_test] = {"pipeline_id": None, "check_id": f"cleaned.{sid}.{CLEANED_TEST}", "type": CLEANED_TEST,

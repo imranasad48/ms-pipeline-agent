@@ -142,6 +142,14 @@ def write_context(settings, case, told: dict) -> None:
     if told["events"]:
         (folder / "business_events.json").write_text(json.dumps(told, indent=1, default=str))
     try:
+        from ..columns import beside
+        from ..contracts import shared as SH
+        names = {str(s["id"]): beside(s) for s in (SH.load(case.staging / case.contract_rel) or {}).get("sources") or []}
+        if any(names.values()):                            # what the models call the columns
+            (folder / "stored_names.json").write_text(json.dumps({s: n for s, n in names.items() if n}, indent=1))
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    try:
         doc = _earlier(settings, case, folder)
     except Exception as ex:                                # noqa: BLE001  (context, not a gate)
         print(f"[context] the earlier rows could not be collected: {type(ex).__name__}: {str(ex)[:200]}")

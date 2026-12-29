@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from html import escape as e
+from pathlib import Path
 from urllib.parse import quote
 
 from ... import names as N
@@ -257,8 +258,53 @@ def _check_cell(checks, result, said) -> str:
     return K.Raw(f'{st}<div class="faint" style="font-size:12.5px;margin-top:2px">' + "<br>".join(e(said(c)) for c in checks) + "</div>")
 
 
+def names_of_columns(w: M.World, sid: str) -> dict:
+    """What a source's columns are called apart from the name shown (pipeline_agent/columns.py): {"beside":
+    {declared column: words}, "further": [(delivered name, stored name)] no contract declares}."""
+    from ... import columns as COL
+    from ...contracts import kinds as K_
+    from ...contracts import shared as SH
+    from ...runtime import metadata as RM
+    decl = None
+    for f in sorted(Path(w.paths.manifests).glob("*.yaml")):
+        try:
+            raw = SH.load(f) or {}
+            decl = next((s for s in raw.get("sources") or [] if s.get("id") == sid), None) if K_.is_dbt(raw) else None
+        except Exception:                                  # noqa: BLE001  (a contract that cannot be read is told elsewhere)
+            continue
+        if decl:
+            break
+    if not decl:
+        return {"beside": {}, "further": []}
+    try:
+        known = COL.register(RM.storage(w.paths.warehouse).sibling(K_.RAW), sid)
+    except Exception:                                      # noqa: BLE001  (nothing loaded yet)
+        known = {}
+    names, other = COL.stored(decl), COL.other_delivered(decl)
+    beside = {}
+    for c, n in names.items():
+        said = ([f"kept as {n}"] if n != c else []) + ([f"also delivered as {', '.join(other[c])}"] if other.get(c) else [])
+        if said:
+            beside[c] = "; ".join(said)
+    mine = {*names, *[n for ns in other.values() for n in ns]}
+    return {"beside": beside, "further": [(d, r) for d, r in known.items() if d not in mine]}
+
+
+FURTHER_SHOWN = 10
+
+
+def further_columns(further: list) -> str:
+    if not further:
+        return ""
+    said = ", ".join(f"<b>{e(d)}</b>" + (f' <span class="faint">(kept as {e(r)})</span>' if d != r else "")
+                     for d, r in further[:FURTHER_SHOWN])
+    more = f" and {len(further) - FURTHER_SHOWN:,} more" if len(further) > FURTHER_SHOWN else ""
+    return (f'<div class="bd" id="further"><p class="muted">Its files also give {W.count(len(further), "column")} that no table '
+            f"uses. They are kept as delivered: {said}{more}.</p></div>")
+
+
 def columns_section(w: M.World, kind: str, ident: str, cols: list, eng: bool, check_cell=None, query: dict | None = None,
-                    base: str = "") -> str:
+                    base: str = "", beside: dict | None = None, after: str = "") -> str:
     """The columns, with a search; 10 then "Show all"."""
     query = query or {}
     q = (query.get("cq") or [""])[0].strip().lower()
@@ -270,6 +316,8 @@ def columns_section(w: M.World, kind: str, ident: str, cols: list, eng: bool, ch
         if q and q not in (name + " " + col + " " + (meaning or "")).lower():
             continue
         label = f'<b style="font-weight:600">{e(name)}</b>' + (f' <span class="faint mono">({e(col)})</span>' if (eng or name.lower().replace(" ", "_") != col.lower()) and name != col else "")
+        if (beside or {}).get(col):
+            label += f'<div class="faint">{e(beside[col])}</div>'
         cells = [K.Raw(label), K.Raw(f'<span class="muted">{e(meaning or "")}</span>' if meaning else '<span class="faint">not described</span>'),
                  W.type_word(typ)]
         if check_cell is not None:
@@ -283,7 +331,7 @@ def columns_section(w: M.World, kind: str, ident: str, cols: list, eng: bool, ch
             if len(shown) < total else "")
     search = (f'<div class="bd" style="padding-bottom:0"><form class="filters" method="get" action="{e(base)}#columns">'
               f'{K.search("cq", (query.get("cq") or [""])[0], "Find a column")}</form></div>')
-    return K.section("Columns", f'<div style="border-top:1px solid var(--line)">{search}{table}{more}</div>',
+    return K.section("Columns", f'<div style="border-top:1px solid var(--line)">{search}{table}{more}{after}</div>',
                      right=K.chip(str(len(cols))), open_=bool(q or show_all), hid="columns")
 
 
@@ -618,7 +666,8 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
     overview = K.section("Overview", f'<div style="border-top:1px solid var(--line)"><div class="bd">{flow}{cleaned}</div></div>',
                          open_=True)
     cols = list((getattr(spec, "expected_schema", None) or {}).items())
-    columns = columns_section(w, "source", sid, cols, eng, None, query, base)
+    called = names_of_columns(w, sid)
+    columns = columns_section(w, "source", sid, cols, eng, None, query, base, called["beside"], further_columns(called["further"]))
     recent = changes_section(w, changes(w, sid=sid), f"/activity?source={quote(sid)}", base)
     files = files_section(w, sid, base)
     engineer = ""

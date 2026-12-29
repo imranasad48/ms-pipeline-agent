@@ -287,7 +287,7 @@ class Additions:
         """The ready model as the local engine would be asked it (a warehouse's own words are not ones the
         rule reads): put together, never run."""
         d = self._scratch(loc, run_id) / "dbt_here"
-        P.assemble(d, {self.id: raw}, {self.id: self.folder})
+        P.assemble(d, {self.id: raw}, {self.id: self.folder}, self._known(loc, raw))
         eng = E.DuckEngine({}, self.id, self._scratch(loc, run_id) / "rule")
         eng.day = self._today(loc, run_id)
         eng.scratch.mkdir(parents=True, exist_ok=True)

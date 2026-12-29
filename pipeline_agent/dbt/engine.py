@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from ..columns import stored
 from ..contracts import kinds as K
 from ..runtime.storage import types as T
 
@@ -222,7 +223,7 @@ class DuckEngine(Engine):
         for sid, decl in sorted(sources.items()):
             got = raw.fetch(sid) if raw.exists() else None
             if got is None:                                 # nothing was ever delivered: an empty raw table
-                cols = [S.raw_name(c) for c in decl.get("expected_schema") or {}] + list(S.RAW_META)
+                cols = list(stored(decl).values()) + list(S.RAW_META)
                 rows = []
             else:
                 cols, rows = got

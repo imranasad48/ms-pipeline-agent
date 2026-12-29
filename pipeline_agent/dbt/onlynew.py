@@ -31,6 +31,7 @@ import json
 import re
 from pathlib import Path
 
+from ..columns import stored
 from ..contracts import kinds as K
 from ..runtime import context as C
 from . import project as P
@@ -197,7 +198,8 @@ def judge(sql: str, raw: dict, moving, parse) -> dict:
     tables, types = {}, {}
     for s in raw["sources"]:
         sid = str(s["id"])
-        cols = {P.raw_name(c): str(t) for c, t in (s.get("expected_schema") or {}).items()}
+        names = stored(s)
+        cols = {names[c]: str(t) for c, t in (s.get("expected_schema") or {}).items()}
         tables[("seen", sid.lower())] = (sid, [*cols, "_source_file", "_period", "_row"])
         types.update({(sid, c): t for c, t in cols.items()})
     fixed = set(got["fixed"]) - {"age"}                     # with one argument it counts from the current day
