@@ -117,6 +117,11 @@ def covers(key: str, rel: str) -> bool:
 
 
 # ------------------------------------------------------------------ where a file belongs
+def evidence_of(st) -> str:
+    """What a file is known by while it has no place: its size and its time of change."""
+    return f"{st.st_size}:{st.st_mtime_ns}"
+
+
 @dataclass
 class Place:
     rel: str

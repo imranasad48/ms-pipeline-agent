@@ -392,6 +392,22 @@ def failure_words(db, pid: str, run_id: str | None, log=None) -> str:
 
 
 # ------------------------------------------------------------------ reading (dashboards, jobs)
+def latest_done(db: Path, pid: str) -> dict | None:
+    """The run the table stands on: the latest that succeeded. One that is still loading has written its list of
+    files already and its rows not yet, so nothing may be concluded from it about the table."""
+    st = storage(db)
+    if not st.exists():
+        return None
+
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_pa_runs'").fetchone():
+            return None
+        return con.execute("SELECT run_id FROM _pa_runs WHERE pipeline_id=? AND status IN ('succeeded','success') "
+                           "ORDER BY finished_at DESC, rowid DESC LIMIT 1", (pid,)).fetchone()
+    row = st.read(q, timeout_s=10)
+    return run_of(db, pid, row[0]) if row else None
+
+
 def latest_run(db: Path, pid: str) -> dict | None:
     """The latest run of a pipeline with its sources, files and checks (None if never run)."""
     return run_of(db, pid, None)

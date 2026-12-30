@@ -389,6 +389,7 @@ class Watcher:
 
     def poll(self) -> list:
         from . import clock as CK
+        from . import ledger as LG
         specs = self._load_specs()
         now = self.now()
         first = not self.started
@@ -414,9 +415,14 @@ class Watcher:
                 old = self.seen.get(rel)
                 if old is None:
                     own = st.st_mtime if st.st_mtime <= now + 1 else 0.0
+                    # one that lay here without a place and got it now (an approved change of its source) was not
+                    # delivered now either: it is dated by when it was first seen, or a load started at once skips it
+                    lay = self.strays.get(rel)
+                    known = lay is not None and lay["evidence"] == LG.evidence_of(st)
+                    since = own if stock else (lay["at"] or own) if known else now
                     obs = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "value": value, "sha": None,
-                           "changed_at": own if stock else now, "state": None, "dirty": not first,
-                           "unsettled_since": None if stock else now}
+                           "changed_at": since, "state": None, "dirty": not first,
+                           "unsettled_since": None if stock or known else now}
                 else:
                     obs = old
                     changed = (value != old["value"]) if value is not None else (
