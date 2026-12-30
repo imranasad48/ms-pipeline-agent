@@ -99,7 +99,7 @@ BLOCKED_BY_DEFAULT = ("freshness.missing_file", "freshness.incomplete_file", "fr
                       "stale.identical_to_previous", "stale.unchanged_periods")
 DEFAULTS = {**{k: BLOCK for k in BLOCKED_BY_DEFAULT}, "schema.new_column": ASK,
             **{k: ASK for k in P.KINDS if k.startswith(WAREHOUSE)}}
-NOT_IN_POLICY = ("run_health.", "person.", "files.")  # always told at once / a person's own report / the books
+NOT_IN_POLICY = ("run_health.", "person.", "files.", "result.")  # always told at once / a person's own report / the books
 MAX_FRACTION = 0.5                                   # the largest share of one file a policy rule may set aside
 DEFAULT_FRACTION = 0.05
 DEFAULT_NOTIFY_ROWS = 100

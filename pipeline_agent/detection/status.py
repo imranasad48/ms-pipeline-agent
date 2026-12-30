@@ -14,7 +14,7 @@ from .readers import CONTENT_FORMATS
 
 ACTIVE, WARMING, NA = "active", "warming up", "not applicable"
 FAMILIES = ("freshness", "schema", "volume", "nulls", "duplicates", "stale_data", "out_of_order",
-            "value_range", "referential", "closed_sets", "series", "hygiene")
+            "value_range", "referential", "closed_sets", "series", "steps", "mix", "hygiene")
 
 
 def _need(cfg: dict, kind: str, spec) -> int:
@@ -152,6 +152,7 @@ def source_status(cfg: dict, spec, manifests=None) -> dict:
                                   f"{len(v['always_on_entities'])} always-on") if v else (WARMING, why))
     else:
         out["series"] = (NA, "no series declared")
+    out["steps"], out["mix"] = _along(cfg, spec)
     from .checks.hygiene import text_columns
     text = text_columns(spec)
     v, why = learned_value(cfg, spec, "text_hygiene")
@@ -169,6 +170,24 @@ def source_status(cfg: dict, spec, manifests=None) -> dict:
                           + (f"; format drift and near-miss values of {', '.join(against)} against their known values"
                              if against else ""))
     return out
+
+
+def _along(cfg: dict, spec) -> tuple:
+    """The two checks that look along the deliveries (checks/lasting.py)."""
+    if not spec.dated:
+        return (NA, "static source: one file"), (NA, "static source: one file")
+    n = ((((cfg.get("learned") or {}).get(spec.source_id) or {}).get("provenance") or {}).get("periods_read")) or 0
+    moments = [c for c, t in spec.expected_schema.items() if t in ("date", "datetime")]
+    need = cfg["steps"]["min_periods"]
+    steps = ((NA, "its series are looked at one by one") if spec.series else
+             (NA, "no column of dates or times") if not moments else
+             (WARMING, f"{n} of the {need} files needed") if n < need else
+             (ACTIVE, "wherever records come at an even step of time"))
+    cats = [c for c in spec.expected_schema if ROLES.role(cfg, spec, c)[0] == ROLES.CATEGORY]
+    need = cfg["mix"]["min_periods"]
+    mix = ((NA, "no category among its columns") if not cats else (WARMING, f"{n} of the {need} files needed") if n < need else
+           (ACTIVE, f"the shares of the values of {', '.join(cats[:5])}{f' and {len(cats) - 5} more' if len(cats) > 5 else ''}"))
+    return steps, mix
 
 
 def status_table(cfg: dict, manifests) -> list:

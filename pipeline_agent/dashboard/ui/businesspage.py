@@ -62,6 +62,18 @@ def _rule_menu(r: dict, n_open: int, back: str) -> str:
             f'{K.icon("more")}</summary><div class="askbox"><div class="vstack" style="gap:8px">{close}{remove}</div></div></details>')
 
 
+def offered_part(doc: dict, live: bool) -> str:
+    """Rules that were ticked before their number was known, and raise many: a person says yes or no to the number."""
+    rows = []
+    for o in doc.get("offered") or []:
+        r = o["rule"]
+        end = (f'<div class="bt nowrap">{K.post_button("/business/take", "Switch it on", {"id": r["id"]}, BASE, sm=True)}'
+               f'{K.post_button("/business/leave", "Leave it out", {"id": r["id"]}, BASE, sm=True)}</div>' if live else "")
+        rows.append(K.row(r["name"], f"Not switched on yet. Alert when {B.describe(r)}: on the data loaded when it was proposed that is "
+                          f"{o['alerts']:,} alerts ({o['rows']:,} rows).", end))
+    return f'<div data-offered>{K.rows(rows, "", "")}</div>' if rows else ""
+
+
 def rules_part(w: M.World, doc: dict, per_rule: dict, live: bool) -> str:
     rows = []
     for r in doc["rules"]:
@@ -239,7 +251,7 @@ def render(w: M.World, query: dict, live: bool = True) -> str:
                  + (f'<p class="faint" style="font-size:12.5px">Things happening in the real world that the business wants '
                     f'to hear about: the data is correct, the event is real. Dates “in the past” are judged against the '
                     f'workspace clock{": " + ck if ck else ""}.</p>') + "</div>"
-                 + f'<div style="border-top:1px solid var(--line)">{rules_part(w, doc, per_rule, live)}</div>')
+                 + f'<div style="border-top:1px solid var(--line)">{offered_part(doc, live)}{rules_part(w, doc, per_rule, live)}</div>')
     elif s == "alerts":
         inner = f'<div class="bd" style="padding-bottom:0"><div class="bt">{seg}</div></div>' + alerts_part(w, doc, query, live)
     else:

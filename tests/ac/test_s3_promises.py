@@ -192,6 +192,7 @@ CASES = {
     "series.cadence_gap": (SERIES, one, put(lambda rig, i: [{**r, "code": "north"} for r in dropped(8, 12)(rig, i)]),
                            put(lambda rig, i: [{**r, "code": "north"} for r in dropped(3, 20)(rig, i)])),
     "series.flatline:amount": (SERIES, one, put(frozen(9)), put(frozen(20))),
+    "series.steps_missing:at": ({}, None, put(dropped(8, 12)), put(dropped(3, 20))),
     "checks.not_run:weight": ({"ranges": {"weight": {"learn": True}}}, None, put(lambda rig, i: rig.rows(i)), None),
     "stale.identical_to_previous": ({"delivery": "snapshot", "max_unchanged_periods": 1}, None, "run", None),
 }
@@ -314,6 +315,7 @@ def test_every_kind_that_can_be_answered_has_a_case_here():
     here = {c.split(":")[0] for c in CASES} | set(SAME_FILE) | {"freshness.empty_file", "freshness.silence"}
     elsewhere = {"schema.header_row_shift", "schema.sheet_renamed",      # the same answer as column_order: the layout
                  "freshness.truncated_file", "freshness.incomplete_file", # the same bound as unreadable_file
+                 "mix.changed", "result.far_out", "result.more_than_there",
                  "freshness.late_file", "checks.waits"}                   # below: their answers, on the finding itself
     assert {n for n, k in KD.KINDS.items() if not k.no_answer and not k.retired} == here | elsewhere
 
@@ -321,6 +323,9 @@ def test_every_kind_that_can_be_answered_has_a_case_here():
 @pytest.mark.parametrize("cid, shown, same, more", [
     ("freshness.late_file", {"hours_late": 5.0}, {"hours_late": 4.0}, {"hours_late": 9.0}),
     ("freshness.truncated_file", {"sha": "a1"}, {"sha": "a1"}, {"sha": "b2"}),
+    ("mix.changed:code", {"shares": {"a": 0.7, "b": 0.3}, "allowed": 0.2}, {"shares": {"a": 0.6, "b": 0.4}}, {"shares": {"a": 0.2, "b": 0.8}}),
+    ("result.far_out:hours", {"most": 9000.0}, {"most": 8000.0}, {"most": 90000.0}),
+    ("result.more_than_there:hours", {"times": 1.5}, {"times": 1.5}, {"times": 2.5}),
     ("checks.waits:code", {"why": "the list is not there", "checks_not_run": ["references to unknown records"]},
      {"why": "the list is not there", "checks_not_run": ["references to unknown records"]},
      {"why": "the list cannot be read", "checks_not_run": ["references to unknown records"]})])

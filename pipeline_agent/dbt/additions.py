@@ -164,7 +164,7 @@ class Additions:
         self._keep_lineage(loc, run_id, project)
         if not work["rule_sql"]:
             work["rule_sql"] = sql if area.eng.dialect == "duckdb" else self._read_here(loc, raw, run_id, log)
-        self._count_new(loc, run_id, area, work, log)
+        self._count_new(loc, raw, run_id, area, work, log)
         usual = self._usual(area, raw, work, run_id, loc)
         work["done"] = {"how": how, "why": why, "keys": [k["column"] for k in keys or []], "whole": old is None,
                         "columns": columns, "added": added, "gone": gone, "rows": n, "rows_read": area.rows_read,
@@ -197,7 +197,7 @@ class Additions:
     def _label(schema: str, table: str) -> str:
         return table.partition("__kept__")[2] or table
 
-    def _count_new(self, loc, run_id, area, work, log) -> None:
+    def _count_new(self, loc, raw, run_id, area, work, log) -> None:
         def found():
             area.look(RL.REBUILD)                              # what the query reads is every cleaned row now
             here = area.eng if area.eng.dialect == "duckdb" else self._parser(loc, run_id)[1]
@@ -207,6 +207,35 @@ class Additions:
                              lambda _s, t: area.name("ready" if "__kept__" in t else "seen", t),
                              bigquery=area.eng.dialect == "bigquery")
         self._keep_flow(loc, run_id, work["table"], log, found)
+        duck = area.eng.dialect == "duckdb"
+        self._keep_figures(loc, raw, run_id, work["rule_sql"], area.columns("ready", work["table"]), area.name("will", work["table"]),
+                           (lambda s, t: f'"{s}"."{t}"') if duck else (lambda _s, t: area.name("seen", t)),
+                           (lambda q: area.do([{"ask": "x", "sql": q}])["x"]["rows"]) if duck else area.ask, not duck, log)
+
+    def _keep_figures(self, loc, raw, run_id, sql, columns, table, place, rows_of, big, log) -> None:
+        """The figures the table works out, looked at where they are (dbt/derived.py). Never a reason for a load to
+        fail: what could not be looked at is said in the log and the finding of the load before stays."""
+        from . import derived as DV
+        ltc = raw["destination"].get("load_time_column")
+        try:
+            with TL.span("figures: looked at"):
+                got = DV.worked_out(sql, raw, self._without_time(columns, ltc), self._parser(loc, run_id)[0], self._label)
+                found = DV.ask(got, table, self._without_time(columns, ltc), rows_of, place, self._results(loc), big, self._label)
+            M.storage(loc.warehouse).execute([DV.record(self.id, run_id, {"columns": found}, M.utc_now())], ddl=DV.DDL)
+            off = [c for c, d in found.items() if d.get("beyond")]
+            log(f"[transform] {len(found)} figure(s) the table works out were looked at"
+                + (f"; far outside the others: {', '.join(off)}" if off else ""))
+        except Exception as ex:                                # noqa: BLE001
+            log(f"[transform] the figures the table works out could not be looked at: {type(ex).__name__}: {str(ex)[:300]}")
+
+    def _results(self, loc) -> dict:
+        from ..detection import config as DC
+        from .. import workspace as W
+        try:
+            ws = W.load(loc.workspace) if loc.workspace else False
+        except Exception:                                      # noqa: BLE001  (a bare run: the package's own)
+            ws = False
+        return DC.source_config(DC.load_config(workspace=ws), self.id)["results"]
 
     @staticmethod
     def _ask_all(do, ask, queries: dict) -> dict:
@@ -239,6 +268,22 @@ class Additions:
             self._note_extra(loc, run_id, eng, area)
             return got
         self._keep_flow(loc, run_id, table, log, found)
+        if eng.dialect == "duckdb":
+            info = eng.do([{"ask": "x", "sql": f"select column_name, data_type from information_schema.columns where table_schema = 'ready' and "
+                                               f"table_name = '{table}' order by ordinal_position"}])["x"]["rows"]
+            self._keep_figures(loc, raw, run_id, CHK.compiled(project, [table])[table], [[c, E.kind_of_duck(t)] for c, t in info],
+                               f'"ready"."{table}"', lambda s, t: f'"{s}"."{t}"',
+                               lambda q: eng.do([{"ask": "x", "sql": q}])["x"]["rows"], False, log)
+        elif not raw.get("quarantine"):
+            area = A.WarehouseArea(eng, raw, {"table": table, "sources": {}, "moving": []}, None, {})
+            var = eng.variables()
+
+            def at(_schema, t):
+                p = (var.get("pa_places") or {}).get(P.cleaned_name(t)) or {"schema": var["pa_cleaned_schema"], "prefix": var["pa_cleaned_prefix"]}
+                return f"`{area.project}.{p['schema']}.{p['prefix']}{t}`"
+            self._keep_figures(loc, raw, run_id, self._read_here(loc, raw, run_id, log), area.columns("ready", table), area.name("ready", table),
+                               at, area.ask, True, log)
+            self._note_extra(loc, run_id, eng, area)
 
     @staticmethod
     def _without_time(types: list, ltc) -> list:

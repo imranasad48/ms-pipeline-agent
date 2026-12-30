@@ -19,7 +19,7 @@ from . import model as M
 from . import words as W
 
 MOVED = {"/overview": "/", "/governance/audit": "/governance"}       # address -> what pages.route calls it
-BACK = re.compile(r"/(?:$|\?|data(?:/|$|\?)|health(?:/|$|\?)|activity(?:$|\?)|governance(?:$|\?|/)|settings(?:$|\?|/)|review/|evidence/"
+BACK = re.compile(r"/(?:$|\?|data(?:/|$|\?)|health(?:/|$|\?)|activity(?:$|\?)|governance(?:$|\?|/)|settings(?:$|\?|/)|review/|evidence/|case/"
                   r"|(?:overview|pipelines|incidents|proposals|rules|system)(?:$|\?))")
 
 
@@ -163,6 +163,9 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
     if p.startswith("/review/"):
         from . import review
         return page(review.render_review(world(), unquote(p[len("/review/"):]), eng, generating), "There is no such change to review.")
+    if p.startswith("/case/"):
+        from . import casepage
+        return page(casepage.render(world(), unquote(p[len("/case/"):]), eng, flash, err), "There is no such case.")
     if p.startswith("/evidence/"):
         from . import review
         return page(review.render_evidence(world(), unquote(p[len("/evidence/"):]), eng, flash, err), "Nothing is recorded under this address.")

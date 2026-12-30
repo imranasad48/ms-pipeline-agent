@@ -41,7 +41,7 @@ def entries(w: M.World) -> list:
     for c in w.cards:
         k, n = len(out), c["parts"][0]
         add(c["at"], "needs", "Needs you", c["title"], c["text"], H.need_actions(n, back) if len(c["parts"]) == 1 else
-            "".join(H.need_row(x, back) for x in c["parts"]))
+            H.case_actions(c, back) + "".join(H.need_row(x, back) for x in c["parts"]))
         if len(out) > k:
             out[-1]["need"], out[-1]["key"] = n if len(c["parts"]) == 1 else {}, c["key"].replace(":", "-")
     for x in w.feed:

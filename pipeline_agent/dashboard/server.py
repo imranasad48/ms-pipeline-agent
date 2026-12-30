@@ -73,6 +73,12 @@ _ORCH = re.compile(r"^/pipeline/([a-z][a-z0-9_]{1,47})/(orchestrate|replace|remo
 NOT_DONE = ("That did not work, because of an error on the system's side. What it was is written in the service's log. "
             "Please try once more.")
 
+def _case_closed(out: dict) -> str:
+    n, left = len(out.get("closed") or []), out.get("left") or {}
+    return (f"{n} finding{'' if n == 1 else 's'} of the case closed with your note; nothing was changed."
+            + (f" {len(left)} stay{'s' if len(left) == 1 else ''} open: {'; '.join(sorted(set(left.values())))}." if left else ""))
+
+
 def _pipeline_ids(paths: Paths) -> set:
     import yaml
     out = set()
@@ -371,7 +377,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._feed_post(form)
             if self.path in ("/policy/set", "/policy/unset", "/policy/rows", "/policy/save", "/policy/normal-undo", "/policy/worth"):
                 return self._policy_post(form)
-            if self.path in ("/business/rule", "/business/remove", "/business/close"):
+            if self.path in ("/business/rule", "/business/remove", "/business/close", "/business/take", "/business/leave"):
                 return self._business_post(form)
             if self.path == "/set-aside":
                 def f(k):
@@ -681,6 +687,18 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         f"Saved rule “{out['rule']['name']}”. In the data loaded now it matches {_count(out['rows'], 'row')} "
                         f"in {_count(out['groups'], 'alert')}; those are listed as already in the data. Logged with your name.",
                         to="/business")
+                if self.path in ("/business/take", "/business/leave"):
+                    was = next((o for o in B.load(root)["offered"] if o["rule"]["id"] == f("id")), None)
+                    if was is None:
+                        return self._redirect("That rule no longer waits for an answer.", True, to="/business")
+                    if self.path == "/business/leave":
+                        B.leave(root, f("id"), decided)
+                        return self._redirect(f"“{was['rule']['name']}” is left out. Logged with your name.", to="/business")
+                    out = B.add_rule(root, was["rule"], paths.warehouse, CK.load(root).now(), decided)
+                    if service is not None:
+                        service.business_tick(force=True)
+                    return self._redirect(f"“{was['rule']['name']}” is switched on: {_count(out['groups'], 'alert')} already in the "
+                                          "data. Logged with your name.", to="/business")
                 if self.path == "/business/remove":
                     B.remove_rule(root, f("id"), decided)
                     return self._redirect("Rule removed; its alerts stay on record. Logged with your name.", to="/business")
@@ -968,6 +986,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         "set_files_aside": f"{len(out.get('files') or [])} file(s) set aside: they are in no table, and are listed "
                                            "on the page of the source, where you can take this back.",
                         "fine": "Written down: the same in a later delivery is no finding any more. The Rules page lists it.",
+                        "close_case": _case_closed(out),
                         "close": "It is closed with your note; nothing was changed."}.get(action, f"{iid}: {out.get('status', 'done')}")
                 return self._redirect(said + " The decision is recorded.")
             except (SystemExit, KeyError, ValueError) as ex:

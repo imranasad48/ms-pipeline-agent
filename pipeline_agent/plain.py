@@ -49,6 +49,10 @@ KINDS = {
     "referential.unknown_value": ("Values outside the allowed list", "Some values of {col} are not in the list of allowed values."),
     "series.cadence_gap": ("Readings are missing", "A series of readings stopped arriving for longer than its normal rhythm."),
     "series.flatline": ("Readings stopped changing", "A series of readings shows exactly the same value again and again."),
+    "result.far_out": ("A figure is far outside the others", "A figure of {col} is far outside the other figures of its table."),
+    "result.more_than_there": ("A total is larger than its source", "{col} holds more in all than the source it is added up from."),
+    "series.steps_missing": ("Steps of time are missing", "Records come at an even step of time, and some steps have none."),
+    "mix.changed": ("The mix of values changed", "The shares of the values of {col} are not what they were."),
     "hygiene.padding": ("Stray spaces around values", "Some values of {col} have spaces or invisible characters around them."),
     "hygiene.format_drift": ("Known values written differently", "Some values of {col} are a known value written in another way (case, spacing or separators)."),
     "hygiene.near_miss": ("Possible typing mistakes", "Some values of {col} are one keystroke away from a known value."),
@@ -103,8 +107,12 @@ def in_general(kind: str) -> str:
 
 
 def _obs(inc: dict) -> dict:
+    """What a finding saw: of a row of the record, or of a finding as a check makes it."""
+    v = inc.get("observed_json", inc.get("observed"))
+    if isinstance(v, dict):
+        return v
     try:
-        return json.loads(inc.get("observed_json") or "{}") or {}
+        return json.loads(v or "{}") or {}
     except ValueError:
         return {}
 
@@ -168,6 +176,12 @@ def seen(inc: dict, names=None) -> str:
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
     if k == "schema.columns_changed":
         return columns_changed(obs, lambda c: column_label(inc, c, names))
+    if k == "mix.changed":
+        return mix_changed(obs, _expected(inc), column_label(inc, col, names))
+    if k.startswith("result."):
+        return result_off(k, obs, column_label(inc, col, names))
+    if k == "series.steps_missing":
+        return steps_missing(obs, _expected(inc))
     if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": both real names (X4, 4.4)
         col = column_label(inc, col, names)
     elif k.startswith("referential.") and "->" in col and names:   # "<column>-><source>.<its column>": said as words
@@ -195,6 +209,67 @@ def seen(inc: dict, names=None) -> str:
     n = next((obs[x] for x in ("failing_rows", "rows_affected", "count", "affected_rows", "n_bad", "bad_rows")
               if isinstance(obs.get(x), int)), None)
     return text + ((" 1 row is affected." if n == 1 else f" {n:,} rows are affected.") if n else "")
+
+
+def _expected(inc: dict) -> dict:
+    v = inc.get("expected_json", inc.get("expected")) or {}
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            v = {}
+    return v if isinstance(v, dict) else {}
+
+
+def _percent(x: float) -> str:
+    return "none" if not x else "under 1%" if x < 0.01 else f"{100 * x:.0f}%"
+
+
+def mix_changed(obs: dict, expected: dict, col: str) -> str:
+    """Which values became more and which less, the largest changes first. What it means is not known by counting."""
+    per, usual = [x for x in (obs.get("per_file") or {}).values() if isinstance(x, dict)], expected.get("usual_shares") or {}
+    if not per:
+        return f"The shares of the values of {col} are not what they were."
+    x = max(per, key=lambda d: d.get("share_changed") or 0)
+    now = x.get("shares") or {}
+    moved = sorted({*now, *usual}, key=lambda v: (-abs(now.get(v, 0) - usual.get(v, 0)), str(v)))[:4]
+    said = "; ".join(f"“{v}” {_percent(now.get(v, 0))} instead of {_percent(usual.get(v, 0))}" for v in moved)
+    return (f"The values of {col} are the known ones or new ones, but their shares are not what they were: {said}. That is another value "
+            f"in {_percent(x.get('share_changed') or 0)} of the {int(x.get('rows') or 0):,} rows. It is told once; later deliveries like "
+            "this one go with it. Whether the business changed or the way it is written down is for you to say.")
+
+
+def _figure(x) -> str:
+    return f"{x:,.0f}" if abs(x) >= 100 or float(x) == int(x) else f"{x:,.4g}"
+
+
+def result_off(kind: str, obs: dict, col: str) -> str:
+    x = next((d for d in (obs.get("per_file") or {}).values() if isinstance(d, dict)), None)
+    if not x:
+        return KINDS[kind][1].replace("{col}", col)
+    if kind == "result.more_than_there":
+        return (f"{col} adds up to {_figure(x['total'])} in this table, and the source holds {_figure(x['there'])} in all: {x['times']:,.2f} times "
+                "as much. Rows were counted more than once when the table was built. Nothing is changed by itself: “Report a problem” on the "
+                "table's page has it looked into.")
+    rows = "; ".join(", ".join(f"{k} {_figure(v) if isinstance(v, (int, float)) else v}" for k, v in r.items() if v is not None) for r in x.get("at") or [])
+    n = int(x["count"])
+    return (f"{n:,} of the {int(x['of']):,} figures of {col} {'is' if n == 1 else 'are'} far outside the others: up to {_figure(x['most'])}, where "
+            f"99 of 100 stay below {_figure(x['usual'])}. " + (f"The largest: {rows}. " if rows else "")
+            + "The table works this figure out, so the files can be right and the figure wrong. Nothing is changed by itself: “Report a "
+              "problem” on the table's page has it looked into, and “This is fine” says that figures up to this size are true.")
+
+
+def steps_missing(obs: dict, expected: dict) -> str:
+    per = [x for x in (obs.get("per_file") or {}).values() if isinstance(x, dict)]
+    n, of = sum(int(x.get("missing") or 0) for x in per), sum(int(x.get("of") or 0) for x in per)
+    every, usual = float(expected.get("every_minutes") or 0), int(expected.get("usual_missing") or 0)
+    step = (f"every {every / 1440:g} days" if every > 1440 else "every day") if every >= 1440 else \
+        ("every hour" if every == 60 else f"every {every / 60:g} hours") if every >= 60 else f"every {every:g} minutes"
+    holes = sorted((h for x in per for h in x.get("stretches") or []), key=lambda h: -int(h[2]))[:3]
+    said = "; ".join(f"{str(a).replace('T', ' ')[:16]}" + (f" to {str(b).replace('T', ' ')[:16]}" if a != b else "") for a, b, _ in holes)
+    return (f"Records come {step}. {n:,} of {of:,} steps have none" + (f" in {len(per)} files" if len(per) > 1 else "")
+            + (f": {said}{' and more' if sum(len(x.get('stretches') or []) for x in per) > 3 else ''}." if said else ".")
+            + (f" Up to {usual:,} missing in a file is usual here." if usual else " Usually none is missing."))
 
 
 def columns_changed(obs: dict, label=str, most: int = 6) -> str:
@@ -688,6 +763,8 @@ def goes_away(inc: dict) -> str:
         "run_health.table_empty": "the table is loaded with rows.",
         "run_health.sums_differ": "the next load leaves a table with the counts and sums of a full rebuild.",
         "run_health.values_unfit": "every value of the table can be read as its type: after a corrected file, or an approved change of how the column is read.",
+        "result.far_out": "a load leaves no figure that far outside the others, or you say that figures of this size are true.",
+        "result.more_than_there": "a load leaves a table that adds up to no more than its source holds, or you say that it is meant so.",
         "files.unplaced": "every file here belongs to a source, is set aside by you, or is gone from the folder.",
         "freshness.missing_file": "the file arrives: it is looked for at every check.",
         "freshness.late_file": "never by itself: a late file stays late. Close it with a note when it does not matter.",

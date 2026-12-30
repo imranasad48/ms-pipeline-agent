@@ -140,10 +140,12 @@ def test_no_change_needed_closes_the_incident_quietly_and_a_new_occurrence_is_tr
 
 
 def test_a_heal_job_is_scoped_to_its_source_period(toy):
-    """No date is passed anywhere: each source period that has a problem is its own group and job."""
+    """No date is passed anywhere: each source period with a problem of its own is its own group and job. The same
+    problem again in a later period is one case with the first: it waits for that answer (brief AC, stage 7)."""
     _fresh(toy)
     toy.detect(unit("toy_csv", findings=[finding(RENAMED)]),
-               unit("toy_csv", "2026-10-20", findings=[finding(RENAMED, files=("crm/toy_2026-10-20.csv",))]))
+               unit("toy_csv", "2026-10-19", findings=[finding(RENAMED, files=("crm/toy_2026-10-19.csv",))]),
+               unit("toy_csv", "2026-10-20", findings=[finding("nulls.spike:amount", files=("crm/toy_2026-10-20.csv",))]))
     jobs = toy.store.jobs(kind="heal")
     assert sorted(j["payload"]["period"] for j in jobs) == ["2026-08-14", "2026-10-20"]
     assert len({j["payload"]["group_id"] for j in jobs}) == 2

@@ -135,6 +135,8 @@ def test_c_escalate_failed_validation_and_failed_each_email_once(toy, mk):
         [job] = [j for j in toy.store.jobs(kind="heal") if j["payload"]["period"] == period]
         assert job["result"]["verdict"] == want, (period, job)
         assert a.deliver_pending() == 1 and a.deliver_pending() == 0
+        for i in job["payload"]["incident_ids"]:                        # over, so the next one is a case of its own
+            toy.store.transition(i, "resolved", "looked at", needs_human=0)
     msgs = [_read(p) for p in _emls(mk.outbox)]
     assert len(msgs) == 3 and all("] The system could not fix this by itself: A column was renamed: Toy csv" in " ".join(m["Subject"].split()) for m in msgs)
     toy.seen("toy_csv", period="2026-08-17")                           # a heal that only ever crashes: also once

@@ -28,6 +28,7 @@ NOT_A_WAREHOUSE = {
     "dashboard/ui/model.py": "the incident store, read-only: what the pages show, to know when their cache is stale",
     "evaluation/faults.py": "a SOURCE that is a SQLite file in the data root: read, and a copy with the fault written beside it",
     "evaluation/scorer.py": "the incident store of an evaluation replay",
+    "setup/howmany.py": "a scratch file that goes with its connection: the files' own rows, to count what a proposed alert would raise",
     "evaluation/healing_arm.py": "the incident stores of an evaluation replay",
 }
 

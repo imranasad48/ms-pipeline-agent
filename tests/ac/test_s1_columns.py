@@ -71,6 +71,9 @@ def test_what_a_column_holds_is_compared_by_its_values(was, now, lost):
 
         def rows(self, name):
             return ["c"], [(v,) for v in self.vals]
+
+        def each(self, name, fn):
+            return fn(*self.rows(name))
     assert bool(column_loss(compare(T(now), T(was), "t"))) == lost
 
 

@@ -411,7 +411,9 @@ def apply(ws, d: dict, decided: dict, source_ids: dict, sources: dict, alerts: l
 
     # ---- business rules: only on tables that exist now, checked against the loaded data
     import datetime as dt
-    have = {r["id"] for r in B.load(ws.root)["rules"]}
+    have = {x["id"] for d_ in [B.load(ws.root)] for x in [*d_["rules"], *(o["rule"] for o in d_["offered"])]}
+    from . import howmany as HM
+    most = HM.limits()["ask_beyond"]
     for a in alerts:
         rule = a["rule"]
         if not d["alerts"].get(rule["id"]):
@@ -422,8 +424,18 @@ def apply(ws, d: dict, decided: dict, source_ids: dict, sources: dict, alerts: l
         if rule["id"] in have:
             continue
         try:
-            got = B.add_rule(ws.root, rule, ws.warehouse, as_of or dt.datetime.now(), decided)
-            done("alerts", f"“{rule['name']}” is switched on. In the data loaded now it matches {_count(got['rows'], 'row')}.")
+            now = as_of or dt.datetime.now()
+            if a.get("would") is None:                    # nobody could say its number when it was ticked: it is said now
+                got = B.validate(rule, ws.warehouse, now)
+                if got["groups"] > most:
+                    B.offer(ws.root, rule, got, decided)
+                    done("alerts", f"“{rule['name']}” is not switched on yet: on the data loaded now it would raise {got['groups']:,} "
+                                   "alerts, and that could not be known when you ticked it. On Rules, under Business alerts, you switch "
+                                   "it on or leave it out.", False)
+                    continue
+            got = B.add_rule(ws.root, rule, ws.warehouse, now, decided)
+            done("alerts", f"“{rule['name']}” is switched on. In the data loaded now it raises {_count(got['groups'], 'alert')} "
+                           f"({_count(got['rows'], 'row')}).")
         except (B.RuleError, ValueError, OSError) as ex:
             done("alerts", f"“{rule['name']}” could not be switched on: {ex}", False)
     return out

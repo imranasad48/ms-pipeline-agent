@@ -912,7 +912,16 @@ class Service:
             except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
                 self.log(f"airflow-poller: the values of {m.pipeline_id} that could not be read are not known now: {type(ex).__name__}: {ex}")
                 unfit = None
-            self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off, unfit) if f],
+            from . import normal as N
+            from .detection.config import source_config
+            from .dbt import derived as DV
+            try:                                              # the figures the table works out (dbt/derived.py)
+                results = DV.findings(self.ws.warehouse, m.pipeline_id, m.dest_table, source_config(cfg, m.pipeline_id),
+                                      N.fine(self.ws.root).get(f"warehouse.{m.dest_table}") or ())
+            except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
+                self.log(f"airflow-poller: the figures of {m.pipeline_id} are not known now: {type(ex).__name__}: {ex}")
+                results = []
+            self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off, unfit) if f] + results,
                                        over=self._load_again_fine(m.pipeline_id, dags[m.pipeline_id]),
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}",
                                                 OC.SOURCE_PREFIX + m.pipeline_id))
@@ -1353,7 +1362,7 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
 
 
 INCIDENT_ACTIONS = ("fine", "load_again", "set_files_aside", "heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
-                    "meant_table", "leave_out", "reopen")
+                    "meant_table", "leave_out", "reopen", "close_case")
 
 
 def _rows_said(rows: list) -> str:
@@ -1490,6 +1499,13 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
             log(f"incident {incident_id}: the change of {out['table']} was made on purpose, said via {channel}")
             return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"],
                     "resolution": "resolved_by_person", **out}
+        if action == "close_case":
+            from .healing.checks import clean_incident_trials
+            out = life.close_case(incident_id, note, decided)
+            for iid in out["closed"]:
+                clean_incident_trials(settings, iid)
+            log(f"case {incident_id}: {len(out['closed'])} finding(s) closed via {channel}")
+            return {"incident_id": incident_id, "status": "resolved", **out}
         if action == "confirm":
             inc = life.confirm_contained(incident_id, note, decided)
         elif action in ("resolve", "close"):

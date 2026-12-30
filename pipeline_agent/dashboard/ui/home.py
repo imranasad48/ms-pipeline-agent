@@ -282,8 +282,24 @@ def card_row(c: dict, back: str) -> str:
         return need_row(c["parts"][0], back)
     return (f'<div class="need group" data-card="{e(c["key"])}"><span class="bar"></span><div class="grow">'
             f'<div class="ttl" style="font-weight:600">{e(c["title"])}</div>'
-            f'<div class="muted" style="font-size:13.5px">{e(c["text"])}</div>'
+            f'<div class="muted" style="font-size:13.5px">{e(c["text"])}</div>' + case_actions(c, back)
             + "".join(need_row(n, back) for n in c["parts"]) + "</div></div>")
+
+
+def case_actions(c: dict, back: str) -> str:
+    """What answers a whole case at once: one note that closes everything in it that a note can close."""
+    if not c.get("case"):
+        return ""
+    return (f'<div class="acts"><a class="btn sm" href="/case/{quote(c["case"])}">See the whole case</a>'
+            + close_case(c["case"], len(c["parts"]), back) + "</div>")
+
+
+def close_case(case_id: str, n: int, back: str) -> str:
+    return K.ask("Close all of it", f"Nothing in your data or your tables is changed. The {n} findings of this case are closed with your "
+                 "name and one note, and are not raised again for the same data. What is owed a decision of its own (a change that "
+                 "waits for review, a new column, rows set aside) stays, and you are told how many.", "/incident-action",
+                 {"incident_id": case_id, "action": "close_case"}, back, "Close them all",
+                 note="Why it can be closed (kept with your name)", note_required=True)
 
 
 def working_row(x: dict) -> str:

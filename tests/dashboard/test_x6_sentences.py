@@ -92,6 +92,7 @@ def test_the_comparison_knows_a_new_column_that_holds_no_value():
     class S:
         def __init__(self, cols, rows): self.got = (cols, rows)
         def rows(self, _): return self.got
+        def each(self, _, fn): return fn(*self.got)
     out = SW.compare(S(["id", "tier", "kind"], [(1, None, "a"), (2, None, None)]), S(["id"], [(1,), (2,)]), "t")
     assert out["columns_added"] == ["tier", "kind"] and out["columns_empty"] == ["tier"]
 

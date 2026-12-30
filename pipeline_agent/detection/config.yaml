@@ -128,6 +128,33 @@ roles:                           # what a column is, from its values (roles.py)
   min_files: 3                   # two files can follow each other by chance
   up_share: 0.9                  # a series of numbers may start again once in a while: one file in ten
 
+steps:                           # records that come at an even step of time (checks/lasting.py)
+  min_steps: 6                   # fewer different moments in a file than this can be evenly apart by chance
+  min_periods: 7                 # files seen before a step is expected: as for every learned value
+  even_share: 0.9                # nine of ten moments, in nine of ten files, are one same step apart: the source has a step
+  usual_share: 0.9               # what one delivery in ten left out before is ordinary for the source
+
+alert_rules:                     # the business's own alerts, when they are proposed (setup/howmany.py)
+  ask_beyond: 100                # a rule that would raise more on the data that is there is offered with its number,
+                                 # not switched on: a list of more than a hundred is not read one by one
+  count_rows: 2000000            # rows read to count what a proposed rule would raise; beyond it the page says "the newest
+                                 # files": a person waits for the proposal, and this takes under a minute
+
+mix:                             # the shares of the values of a category (checks/lasting.py)
+  max_values: 50                 # with more different values in one file a share says little
+  min_rows: 50                   # in fewer rows one record moves a share by more than two in a hundred
+  min_periods: 7                 # files seen before a mix is expected, and like each other before a new one is the usual one
+  newest: 26                     # the newest files that say what is usual: half a year of weeks, a month of days
+  least_change: 0.2              # one row in five has another value than usual: smaller shifts come and go in any trade
+  beyond: 1.5                    # and half as far again as any file before it went
+  z: 3.0                         # and more than chance does to so few rows: three standard errors
+
+results:                         # the figures a table works out, looked at in every load (dbt/derived.py)
+  beyond: 100                    # a figure this many times the one that 99 of 100 stay below: sums of money, durations and
+                                 # counts that come in all sizes stay within some tens of times it
+  min_figures: 100               # with fewer figures "99 of 100" says nothing
+  tolerance: 1.0e-6              # what the rounding of many small parts can add up to
+
 running:                         # when a chart may not add a number up (dashboards/running.py)
   agree_share: 0.95              # a running total may be corrected downwards now and then: one move in twenty
   moves_min: 30                  # fewer moves than this happen to go one way by chance
@@ -174,3 +201,7 @@ severity:
   hygiene.near_miss:         warn
   series.cadence_gap:        critical
   series.flatline:           warn
+  series.steps_missing:      warn
+  result.far_out:            warn    # a table's own figure: it may be true, a person knows
+  result.more_than_there:    warn
+  mix.changed:               warn    # the business may have changed, or how the source writes it: a person knows which

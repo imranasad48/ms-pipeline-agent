@@ -297,6 +297,28 @@ def _set(setup, fn) -> None:
         fn(doc["build"])
 
 
+def doubtful(setup, built) -> list:
+    """What the first loads show that cannot be right as it stands (dbt/derived.py), in the words of the finding:
+    said before a dashboard is drafted on it."""
+    from .. import normal as NO
+    from .. import plain as PL
+    from ..contracts import shared as SH
+    from ..dbt import derived as DV
+    from ..detection.config import load_config, source_config
+    ws, out = setup.ws, []
+    names = {t["id"]: t["name"] for t in (setup.doc().get("plan") or {}).get("tables") or []}
+    for tid in built:
+        try:
+            pid = tid
+            table = (SH.load(Path(ws.contracts) / f"{pid}.yaml").get("destination") or {}).get("table") or tid
+            cfg = source_config(load_config(workspace=ws), pid)
+            for f in DV.findings(ws.warehouse, pid, table, cfg, NO.fine(ws.root).get(f"warehouse.{table}") or ()):
+                out.append(f"{names.get(tid, tid)}: {PL.seen(f)}")
+        except Exception as ex:                           # noqa: BLE001  (the finding itself comes from the service)
+            S.record(ws.root, "Build", "The figures of a table could not be looked at", f"{tid}: {type(ex).__name__}: {ex}", setup.decided(), "applied")
+    return out
+
+
 def draft_dashboard(setup) -> str:
     """Brief X3, stage 4: once the tables are built and loaded, the dashboard agent drafts a dashboard
     from what the person said they want to see (nothing when they skipped). Returns what to tell them."""
@@ -495,6 +517,8 @@ def run(setup) -> None:
         status = "done" if built and not failed else "partial" if built else "failed"
         _set(setup, lambda b: b.update(status=status, finished_at=S.now()))
         n = len(built)
+        for text in doubtful(setup, sorted(built)):       # before anything is drawn from it
+            setup.session.say("system", "Look at this before you use the numbers. " + text)
         drafting = draft_dashboard(setup) if built else ""
         setup.session.say("system", (f"Done. {n} table{'s are' if n != 1 else ' is'} built and loaded. " if n else "")
                           + (f"{len(failed)} could not be built; each says why and what you can do. " if failed else "")

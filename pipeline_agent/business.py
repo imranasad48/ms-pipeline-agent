@@ -58,8 +58,9 @@ MAX_ALERTS_PER_RULE = 20000
 
 
 class Matches(list):
-    """The newest matches of a rule (at most MAX_ALERTS_PER_RULE), and how many there are in all."""
+    """The newest matches of a rule (at most MAX_ALERTS_PER_RULE), and how many matches and rows there are in all."""
     total = 0
+    all_rows = 0
 
 
 READS = re.compile(r"^[^\W\d_][^_]*[a-z]{3}")          # a value that reads as words, not as a code or a date
@@ -102,14 +103,15 @@ def load(workspace_root) -> dict:
     """{version, rules: [rule, ...]} as written (an absent file: no rules)."""
     p = folder(workspace_root) / FILE
     if not p.exists():
-        return {"version": 0, "rules": []}
+        return {"version": 0, "rules": [], "offered": []}
     try:
         doc = yaml.safe_load(p.read_text()) or {}
     except (OSError, yaml.YAMLError) as ex:
         raise RuleError(f"{p} cannot be read: {ex}") from None
     if not isinstance(doc, dict) or not isinstance(doc.get("rules", []), list):
         raise RuleError(f"{p} must hold `rules:` as a list")
-    return {"version": int(doc.get("version") or 0), "rules": [check_shape(r) for r in doc.get("rules") or []]}
+    return {"version": int(doc.get("version") or 0), "rules": [check_shape(r) for r in doc.get("rules") or []],
+            "offered": [{**o, "rule": check_shape(o["rule"])} for o in doc.get("offered") or [] if isinstance(o, dict) and o.get("rule")]}
 
 
 def history(workspace_root) -> list:
@@ -126,7 +128,8 @@ def history(workspace_root) -> list:
 def _save(workspace_root, doc: dict, decided: dict, what: str) -> dict:
     d = folder(workspace_root)
     d.mkdir(parents=True, exist_ok=True)
-    new = {"version": int(doc.get("version") or 0) + 1, "rules": doc["rules"]}
+    new = {"version": int(doc.get("version") or 0) + 1, "rules": doc["rules"],
+           **({"offered": doc["offered"]} if doc.get("offered") else {})}
     head = ("# Business rules of this workspace: what the business wants to hear about in correctly loaded data.\n"
             "# Set by a person (the Business page of the dashboard, or `pa business`); every change is logged in\n"
             "# rules.log.jsonl. Not part of any generated contract.\n")
@@ -484,7 +487,7 @@ def build_sql(rule: dict, schema: dict, as_of: dt.datetime) -> tuple[str, list]:
     describing = [c for c in schema[t] if c not in told][:30] if per else []
     # (the count of every group: a window over the grouped rows, worked out before the limit)
     sel = ", ".join([*(per or ["''"]), f"{day} AS day", "COUNT(*) AS n", f"{worst} AS worst", f"{limit} AS lim",
-                     f"MIN({stamp}) AS first_at", f"MAX({stamp}) AS last_at", "COUNT(*) OVER () AS every",
+                     f"MIN({stamp}) AS first_at", f"MAX({stamp}) AS last_at", "COUNT(*) OVER () AS every", "SUM(COUNT(*)) OVER () AS every_row",
                      *(f'CASE WHEN MIN(t."{c}") = MAX(t."{c}") AND COUNT(t."{c}") = COUNT(*) THEN MIN(t."{c}") END AS "about:{c}"'
                        for c in describing)])
     sql = (f'SELECT {sel} FROM "{t}" t{join} WHERE ' + " AND ".join(where)
@@ -509,10 +512,10 @@ def evaluate_rule(con, rule: dict, as_of: dt.datetime, schema: dict | None = Non
     per = rule.get("per") or []
     out = Matches()
     cur = con.execute(sql, args)
-    named = [d[0].removeprefix("about:") for d in cur.description[max(len(per), 1) + 7:]]
+    named = [d[0].removeprefix("about:") for d in cur.description[max(len(per), 1) + 8:]]
     for row in cur:
         ent = dict(zip(per, row[:len(per)])) if per else {}
-        day, n, worst, lim, first, last, out.total, *rest = row[max(len(per), 1):]
+        day, n, worst, lim, first, last, out.total, out.all_rows, *rest = row[max(len(per), 1):]
         # what the row says of itself in words (the room, the customer, the product): not codes or figures
         vals = {c: v for c, v in zip(named, rest) if isinstance(v, str) and v.strip() and len(v) <= 60}
         said = {c for c, v in vals.items() if READS.search(v) and _says_where(c)}
@@ -571,7 +574,7 @@ def validate(rule: dict, warehouse, as_of: dt.datetime) -> dict:
                                 "(they must be written like 2026-08-14 or 2026-08-14T09:30:00)")
         return found
     found = _read(warehouse, q)
-    return {"rule": r, "groups": found.total, "rows": sum(f["rows"] for f in found), "listed": len(found), "examples": found[:5]}
+    return {"rule": r, "groups": found.total, "rows": found.all_rows, "listed": len(found), "examples": found[:5]}
 
 
 def evaluate(warehouse, rules: list, as_of: dt.datetime) -> dict:
@@ -605,10 +608,33 @@ def add_rule(workspace_root, rule: dict, warehouse, as_of: dt.datetime, decided:
     if old == r:
         raise RuleError(f"rule {r['id']} already says exactly this")
     doc["rules"] = [x for x in doc["rules"] if x["id"] != r["id"]] + [r]
+    doc["offered"] = [o for o in doc.get("offered") or [] if o["rule"]["id"] != r["id"]]
     new = _save(workspace_root, doc, decided,
                 f"{'changed' if old else 'added'} rule {r['id']} (“{r['name']}”): alert when {describe(r)}; "
                 f"{TREATMENT_LABEL[r['treatment']]}")
     return {**checked, "version": new["version"], "changed": old is not None}
+
+
+def offer(workspace_root, rule: dict, checked: dict, decided: dict) -> dict:
+    """A rule a person ticked before anyone could say how many alerts it raises, and that raises many: kept beside
+    the rules with its number, not evaluated, until a person takes it or leaves it."""
+    doc = load(workspace_root)
+    r = check_shape(rule)
+    doc["offered"] = [o for o in doc["offered"] if o["rule"]["id"] != r["id"]] + [
+        {"rule": r, "alerts": checked["groups"], "rows": checked["rows"], "at": decided.get("decided_at") or _now()}]
+    return _save(workspace_root, doc, decided, f"rule {r['id']} (“{r['name']}”) is not switched on yet: it would raise "
+                 f"{checked['groups']:,} alerts on the data that is loaded")
+
+
+def leave(workspace_root, rule_id: str, decided: dict) -> dict:
+    """An offered rule a person does not want."""
+    doc = load(workspace_root)
+    old = next((o for o in doc["offered"] if o["rule"]["id"] == rule_id), None)
+    if old is None:
+        raise RuleError(f"no rule {rule_id!r} waits for an answer")
+    doc["offered"] = [o for o in doc["offered"] if o is not old]
+    _save(workspace_root, doc, decided, f"left out rule {rule_id} (“{old['rule']['name']}”), which would raise {old['alerts']:,} alerts")
+    return old["rule"]
 
 
 def remove_rule(workspace_root, rule_id: str, decided: dict) -> dict:

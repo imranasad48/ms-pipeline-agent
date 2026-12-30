@@ -684,11 +684,24 @@ class World:
             self._cards_of = (self.needs, self._cards())
         return self._cards_of[1]
 
+    def _cases(self) -> dict:
+        """{finding: the case it belongs to} (cases.py); {} for a workspace whose record has none yet."""
+        from ...state import read_only
+        rows = _safe(lambda: read_only(self.paths.incidents, "SELECT c.incident_id, c.case_id FROM cases c JOIN incidents i ON "
+                                       "i.incident_id=c.incident_id AND i.occurrence=c.occurrence"), []) if getattr(self, "paths", None) else []
+        return {r["incident_id"]: r["case_id"] for r in rows}
+
+    def case(self, case_id: str) -> list:
+        """The findings of one case, in the order of the deliveries."""
+        of = self._cases()
+        got = [i for i in self.incidents if of.get(i["incident_id"], i["incident_id"]) == case_id]
+        return sorted(got, key=lambda i: (str(i.get("period") or ""), str(i["incident_id"])))
+
     def _cards(self) -> list:
         """``needs`` as Home and Activity show and count them (brief X6): one bad file is ONE card that
         lists its parts, however many checks and tables found something in it. Presentation only: every
         finding, and every decision about it, is as it was. [{"key", "title", "text", "at", "parts": [need]}]."""
-        groups: dict = {}
+        groups, cases = {}, self._cases()
         for n in self.needs:
             if not n.get("incident"):                                         # a decision about no finding: a card of its own
                 groups[n.get("key") or f"need-{len(groups)}"] = [n]
@@ -697,7 +710,8 @@ class World:
             sid, per = str(inc.get("source_id") or ""), str(inc.get("period") or "-")
             one_file = sid and per not in ("", "-") and not sid.startswith(("table.", "airflow.", "warehouse.")) \
                 and P.kind_of(str(inc.get("check_id") or "")) != "person.report"
-            groups.setdefault((sid, per) if one_file else n["key"], []).append(n)
+            own = cases.get(str(inc.get("incident_id") or ""))
+            groups.setdefault(("case", own) if one_file and own else (sid, per) if one_file else n["key"], []).append(n)
         out = []
         for key, parts in groups.items():
             card = {**{k: parts[0].get(k) for k in ("key", "title", "text", "at")}, "parts": parts}
@@ -706,8 +720,17 @@ class World:
                 for n in parts:                                   # two parts never read the same: each names its table
                     if same.count(n["title"]) > 1:
                         n["title"] += f" (for the table {self.table_name(self.pipeline_table(str(n['pipeline_id'] or '')))})"
-                card.update(title=f"{self.source_name(key[0])}, {W.period_word(key[1])}: one file, {len(parts)} things to decide",
-                            text="Everything below comes from this one delivered file.")
+                about = [self.related_finding(n["incident"]) or n["incident"] for n in parts]
+                sid, days = str(about[0].get("source_id") or ""), sorted({str(x.get("period") or "") for x in about})
+                if len(days) == 1:
+                    card.update(title=f"{self.source_name(sid)}, {W.period_word(days[0])}: one file, {len(parts)} things to decide",
+                                text="Everything below comes from this one delivered file.")
+                else:
+                    card.update(title=f"{self.source_name(sid)}: the same in {len(days)} deliveries, {W.period_word(days[0])} to "
+                                f"{W.period_word(days[-1])}", text=f"{len(parts)} findings, one case: what is decided for the first is "
+                                "tried on the others too, and those it answers close with it.")
+                if isinstance(key, tuple) and key[0] == "case":
+                    card["case"] = key[1]
             out.append(card)
         return out
 

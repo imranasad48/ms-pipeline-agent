@@ -750,6 +750,8 @@ class Setup:
                                        "unchanged. Please ask again.")
             return ""
         plan = A.as_left(before, plan, request)
+        from . import howmany as HM
+        HM.add(plan, doc["sources"], self.ws.data_root, self.ws.restricted_files)
         changed = A.plan_changes(before, plan)
         samples = self._samples(doc)
         reply = A._one_line((res["answer"] or {}).get("reply"), REPLY_MAX) if res["ok"] else ""

@@ -20,6 +20,9 @@ class Held:
     def rows(self, table):
         return self._t
 
+    def each(self, table, fn):
+        return fn(*self._t)
+
 
 # ------------------------------------------------------------------ a key that changes its type
 def test_a_key_that_changes_its_type_still_names_the_same_rows():

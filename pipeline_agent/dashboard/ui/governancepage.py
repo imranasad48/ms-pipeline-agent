@@ -128,7 +128,7 @@ def record_csv(w: M.World) -> str:
 
 GROUPS = (("Files arriving", ("freshness.", "stale.")), ("Columns and structure", ("schema.",)),
           ("Rows and records", ("volume.", "nulls.", "duplicates.", "ordering.")),
-          ("Values", ("value_range.", "referential.", "hygiene.")), ("Readings", ("series.",)), ("Warehouse", ("warehouse.",)))
+          ("Values", ("value_range.", "referential.", "hygiene.")), ("Readings", ("series.", "mix.")), ("Warehouse", ("warehouse.",)))
 GROUP_SHOWN = 4
 TABS = (("rules", "Rules"), ("business", "Business rules"), ("record", "Decision record"), ("guarantees", "Guarantees"))
 

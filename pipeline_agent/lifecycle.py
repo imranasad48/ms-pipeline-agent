@@ -79,6 +79,7 @@ from .contracts import shared as SH
 from .detection import kinds as K
 
 from . import ledger as LEDGER
+from . import cases as CS
 from . import state as S
 from . import treatment as T
 from .runtime import holds as H
@@ -88,7 +89,8 @@ NEVER_HEALED_PREFIX = "run_health."          # about the warehouse and Airflow, 
 # what is never healed: the loads themselves, and the warehouse checks (a table that is not what its
 # loads wrote is rebuilt from its sources, or a person says the change was meant)
 WAREHOUSE_FAMILY, WAREHOUSE_PREFIX = "warehouse", "warehouse."
-NEVER_HEALED = (NEVER_HEALED_PREFIX, WAREHOUSE_PREFIX)
+RESULT_PREFIX = "result."                     # a figure a table works out (dbt/derived.py): told, never repaired by itself
+NEVER_HEALED = (NEVER_HEALED_PREFIX, WAREHOUSE_PREFIX, RESULT_PREFIX)
 REBUILD = "rebuild:"                          # meta key prefix: a rebuild from the sources was chosen for this occurrence
 BROKE, STAGED, HUMAN = "PIPELINE BROKE", "FIX STAGED", "NEEDS A HUMAN"
 READY_VERDICT, ESCALATED_VERDICT = "READY_FOR_APPROVAL", "ESCALATED"
@@ -471,8 +473,36 @@ class Lifecycle:
                 self.store.set_meta("books", json.dumps(result.get("books") or {}))
             self._after_raise(raised_by_unit, out)
             self._after_resolved(out.resolved)
+            self._left_behind(out)
         self.publish_holds()
         return out
+
+    def _left_behind(self, out: PassSummary) -> None:
+        """Findings that waited for another one's outcome, and are still there now that it is closed (cases.py)."""
+        waiting = CS.left_behind(self.store)
+        for incs in waiting.values():
+            for i in incs:
+                self.store.transition(i["incident_id"], S.OPEN, "the finding it went with is closed and this one is still there: "
+                                      "it is looked at for itself", needs_human=0)
+        if waiting:
+            again = PassSummary()
+            self._after_raise({k: [i["incident_id"] for i in v] for k, v in waiting.items()}, again)
+            out.heal_jobs += again.heal_jobs
+            out.alerts += again.alerts
+
+    def _goes_with(self, mine: list, case: dict) -> list:
+        """The findings that are not the same one again, of a problem that is being dealt with already. Those wait for
+        its outcome: one explanation, one agent run and one decision for the case (brief AC, stage 7)."""
+        left = []
+        for i in mine:
+            line = case.get(i["incident_id"]) or {}
+            if line.get("how") != CS.AGAIN or i["status"] != S.OPEN or int(i.get("needs_human") or 0):
+                left.append(i)
+                continue
+            lead = self.store.incident(line["lead"])
+            self.store.transition(i["incident_id"], S.ESCALATED, f"{CS.JOINED} the same finding in {lead['period']} "
+                                  f"({lead['incident_id']}): one decision answers both", needs_human=1)
+        return left
 
     def no_longer_expected(self, units) -> list:
         """The findings of source periods the contract does not name any more (its schedule was changed) are over."""
@@ -651,7 +681,9 @@ class Lifecycle:
                 "AND status<>?", (pipeline_id, S.RESOLVED))}
             for src in sorted(set(by_src) | known | set(sources) | {f"airflow.{pipeline_id}"}):
                 # what a pipeline's own files show is no history to catch up with: it is raised at once
-                new = src not in seen and not src.startswith("pipeline.")
+                # and what a table works out is watched from its first load on
+                new = src not in seen and not src.startswith("pipeline.") and not any(
+                    f["check_id"].startswith(RESULT_PREFIX) for f in by_src.get(src, []))
                 still, said = [], {}
                 here = {f["check_id"] for f in by_src.get(src, [])}
                 for check in (LOAD_FAILED, UNCONFIRMED) if src == f"airflow.{pipeline_id}" else ():
@@ -803,6 +835,7 @@ class Lifecycle:
             out.groups.append((gid, occ))
             for i in live:
                 self.store.update_incident(i["incident_id"], group_id=gid, group_occurrence=occ)
+            case = CS.place(self.store, live)
             queued = False
             for pid in sorted({i["pipeline_id"] for i in live}):
                 mine = [self.store.incident(i["incident_id"]) for i in live if i["pipeline_id"] == pid]
@@ -818,7 +851,7 @@ class Lifecycle:
                 # (and what asks by default) is treated that way; the rest goes on as before
                 mine, jobs = self._by_policy(mine, gid, occ, pid, src, period, forced or ())
                 if not forced:
-                    mine = self._known_already(mine)
+                    mine = self._goes_with(self._known_already(mine), case)
                 out.heal_jobs += jobs
                 queued = queued or bool(jobs)            # its outcome decides the alert, not the finding
                 targets = [i for i in mine if self.policy.to_agent(i)]
@@ -1303,7 +1336,7 @@ class Lifecycle:
                            "incident_ids": [i["incident_id"] for i in incs],
                            "occurrences": {i["incident_id"]: i["occurrence"] for i in incs},
                            "units": sorted({(i["source_id"], i["period"]) for i in incs}), "pending": bool(pending),
-                           "also": list(also)},
+                           "case_units": CS.other_units(self.store, incs), "also": list(also)},
                 dedupe_key=f"verify:{proposal_id}", max_attempts=2, timeout_s=self.policy.verify_timeout_s)
 
     def verify_started(self, job: dict) -> list:
@@ -1424,6 +1457,26 @@ class Lifecycle:
                                   resolution=S.BY_PERSON, needs_human=0, accepted_fingerprint=inc["fingerprint"])
         self._normal(inc, (decided or {}).get("decided_by") or "unknown", "closed with a note: " + text, only)
         return self.store.incident(incident_id)
+
+    def close_case(self, case_id: str, note: str, decided: dict | None = None) -> dict:
+        """Close every finding of a case with one note. One that is owed a decision of its own (rows set aside, a new
+        column, a change that waits for review) is left as it is and named: {"closed": [..], "left": {finding: why}}."""
+        if not " ".join(str(note or "").split()):
+            raise ValueError("say why the case can be closed: the note is kept in the decision record")
+        out = {"case_id": case_id, "closed": [], "left": {}}
+        for inc in CS.members(self.store, case_id):
+            if inc["status"] == S.RESOLVED:
+                continue
+            why_not = person_can(inc, self.owned(inc))["close"]
+            if why_not:
+                out["left"][inc["incident_id"]] = why_not
+            else:
+                self.close_with_note(inc["incident_id"], note, decided)
+                out["closed"].append(inc["incident_id"])
+        if not out["closed"]:
+            raise ValueError("nothing in this case can be closed here: " + ("; ".join(sorted(set(out["left"].values()))) or
+                                                                         "everything in it is closed already"))
+        return out
 
     def set_files_aside(self, incident_id: str, note: str, decided: dict | None = None, like: bool = False) -> list:
         """The owner says that the files of this finding are not for the tables (ledger.py): they are written down

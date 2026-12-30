@@ -27,7 +27,7 @@ from .. import workspace as W
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULTS_FILE = PACKAGE_DIR / "config.yaml"
-NOT_PER_SOURCE = ("loading", "running", "learning", "severity", "run_health", "referential")
+NOT_PER_SOURCE = ("loading", "running", "learning", "severity", "run_health", "referential", "alert_rules")
 
 
 class ThresholdsError(ValueError):
@@ -35,7 +35,8 @@ class ThresholdsError(ValueError):
 
 
 # The sections whose fixed numbers a new workspace carries in its own thresholds.yaml, each with its reason
-STARTER = ("schema", "volume", "nulls", "value_range", "hygiene", "learning", "limits", "loading", "running")
+STARTER = ("schema", "volume", "nulls", "value_range", "hygiene", "steps", "mix", "results", "alert_rules", "learning", "limits", "loading",
+           "running")
 
 
 def starter() -> str:

@@ -25,6 +25,9 @@ A kind of finding exists only as an entry of `KINDS` in `pipeline_agent/detectio
 | a source that is silent | the silence after that file, until another comes |
 | dates outside the period, gaps, stuck values | the distance, the length seen |
 | a check that cannot run | that reason and those checks |
+| steps of time that are missing | the share of steps seen |
+| a changed mix of values | that mix |
+| a figure a table works out | up to the size seen |
 
 Answers are lines in `<workspace>/policy/normal.jsonl` (`pipeline_agent/normal.py`), hold from the period they were
 given for, and can be taken back on the Rules page. Who can give one:

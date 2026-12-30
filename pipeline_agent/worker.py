@@ -367,12 +367,29 @@ class Worker:
         except NotAsProven as ex:
             self._verify_failed(job, proposal, f"Airflow run {run_id} succeeded, but {ex}")
             return
+        ended = self._rest_of_the_case(p, summary)
+        more += [f"{_count(ended, 'other finding')} of the same case closed with it: what they had found is gone"] if ended else []
         self.life.verify_finished(job, True, f"Airflow run {run_id} succeeded ({checks}); "
                                   f"{_count(len(units), 'source period')} re-evaluated with nothing new"
                                   + (f" beyond what the proposal said would be seen, which stays on record ({', '.join(seen)})"
                                      if seen else "")
                                   + (f"; {proven}" if proven else "") + "".join(f"; {m}" for m in more),
                                   stays=still_repeated(self._validation(proposal)))
+
+    def _rest_of_the_case(self, p: dict, summary) -> int:
+        """The other findings of the case are looked at again under the change that is in place now: those whose
+        condition is gone close with it. How many did. What is still found stays open and is dealt with by itself."""
+        ended = {i for i in summary.resolved}
+        rest = {(s, per) for s, per in p.get("case_units") or []}
+        if rest:
+            try:
+                result = self.detect_fn(rest)
+                if result.get("errors"):
+                    raise RuntimeError("; ".join(result["errors"][:2]))
+                ended |= set(self.life.apply_pass(result).resolved)
+            except Exception as ex:                                   # noqa: BLE001  (they stay open; the next look finds out)
+                self.log(f"verify {p.get('proposal_id')}: the other deliveries of the case were not looked at again: {ex}")
+        return len(ended)
 
     def _holds_again(self, pids: list, verifying: set) -> None:
         """What holds the loads of these tables is looked at again under the contract as it is now: an approved

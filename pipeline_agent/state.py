@@ -13,6 +13,7 @@ Tables
     events      every state change of every incident (the audit trail)
     groups      incidents raised from the same source period in the same pass; `occurrence` counts
                 the passes that raised or re-raised something there
+    cases       which findings are one case (cases.py): one line per finding
     files       detection ledger: content hash of every source file as last seen
     units       detection ledger: the signature each (source, period) was last evaluated with
     jobs        the durable queue: generate, replace, remove, orchestrate, heal, verify, learn
@@ -101,6 +102,8 @@ CREATE INDEX IF NOT EXISTS ix_events_incident ON events(incident_id);
 CREATE TABLE IF NOT EXISTS groups (
     group_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, period TEXT NOT NULL,
     occurrence INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS cases (
+    incident_id TEXT PRIMARY KEY, occurrence INTEGER NOT NULL, case_id TEXT NOT NULL, how TEXT NOT NULL, lead TEXT, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files (
     rel TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, sha TEXT NOT NULL, seen_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS units (

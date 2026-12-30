@@ -8,6 +8,7 @@ from .checks.context import Context
 from .checks.duplicates import check_duplicates
 from .checks.freshness import check_freshness, check_silence
 from .checks.not_run import check_not_run, failed
+from .checks.lasting import check_mix, check_steps
 from .checks.ordering import check_ordering
 from .checks.referential import check_referential
 from .checks.run_health import check_run_health
@@ -63,6 +64,8 @@ def check_source(spec: SourceSpec, business_date: dt.date, ctx: Context,
                    ("ordering", "the times of the records", lambda: check_ordering(spec, profiles, ctx)),
                    ("value_range", "values outside the usual range", lambda: check_value_range(spec, profiles, ctx)),
                    ("series", "gaps in a series", lambda: check_series(spec, profiles, ctx)),
+                   ("steps", "whether a step of time is missing", lambda: check_steps(spec, profiles, ctx)),
+                   ("mix", "the shares of the values of a category", lambda: check_mix(spec, profiles, ctx)),
                    ("hygiene", "how the values are written", lambda: check_hygiene(spec, profiles, ctx)),
                    ("needs", "whether every check has what it needs", lambda: check_not_run(spec, profiles, ctx))]
     findings = []

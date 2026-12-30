@@ -155,6 +155,21 @@ def _content(f):
     return {"content": same} if same else None
 
 
+def _mixes(f):
+    xs = [d for d in per_file(f).values() if d.get("shares")]
+    return {"shares": [d["shares"] for d in xs], "within": max(d.get("allowed") or 0.0 for d in xs)} if xs else None
+
+
+def _mix_covered(d, b, _rel):
+    from .checks.lasting import apart
+    return bool(d.get("shares")) and any(apart(d["shares"], s) <= b["within"] for s in b["shares"])
+
+
+def _mix_words(shares: dict) -> str:
+    top = sorted(shares.items(), key=lambda kv: -kv[1])
+    return ", ".join(f"{k} {100 * v:.0f}%" for k, v in top[:5]) + (f" and {len(top) - 5} more" if len(top) > 5 else "")
+
+
 def _reasons(f):
     d = list(per_file(f).values())
     return {"why": sorted({x["why"] for x in d}), "checks": sorted({c for x in d for c in x["checks_not_run"]})} if d else None
@@ -309,6 +324,16 @@ KINDS: dict = dict((
                                               f"Nothing has to come from {_some(b['absent'], 20)}." if b["absent"] else "") if x)),
     _k("series.flatline", "series", "a measured value over time", bound=_runs, covers=_run_covered,
        says=lambda b, c: f"{c} may stay the same for up to {_num(b['most'])} readings."),
+    # ---- along the deliveries
+    _k("series.steps_missing", "steps", "records that come at an even step of time", bound=_most("missing", "of"), covers=_within("missing", "of"),
+       says=lambda b, c: f"Up to {_pct(b['most'])} of the steps of a file may be without a record."),
+    _k("mix.changed", "mix", "the shares of the values in earlier deliveries", bound=_mixes, covers=_mix_covered,
+       says=lambda b, c: f"This mix of the values of {c} is fine: {_mix_words(b['shares'][-1])}."),
+    # ---- what a table works out
+    _k("result.far_out", "", "the other figures of the same column", bound=_most("most"), covers=_within("most"),
+       says=lambda b, c: f"{c} may be up to {_num(b['most'])}."),
+    _k("result.more_than_there", "", "the source the figures are added up from", bound=_most("times"), covers=_within("times"),
+       says=lambda b, c: f"{c} may hold in all up to {_num(b['most'])} times what its source holds."),
     # ---- the checks themselves
     _k("checks.not_run", "checks", "the columns the contract names for the checks", after=CONTRACT, bound=_reasons, covers=_reason_covered,
        says=lambda b, c: f"These checks of {c} need not run: {', '.join(b['checks'])}."),

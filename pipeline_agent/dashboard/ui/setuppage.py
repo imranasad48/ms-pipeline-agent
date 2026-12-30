@@ -24,6 +24,7 @@ from urllib.parse import quote
 
 from ...setup import changes as CH
 from ...setup import decisions as D
+from ...setup import howmany as HM
 from ...setup import identity as ID
 from ...setup import session as S
 from ...setup import survey as SV
@@ -572,7 +573,7 @@ def _alerts(doc: dict, eng: bool) -> str:
         if t is None:
             continue
         out += _check(f'alert_{r["id"]}', r["name"], bool(d["alerts"].get(r["id"], True)),
-                      e(f'On {t["name"]}. {D.limit_basis(a, t, sources)}')
+                      e(f'On {t["name"]}. {D.limit_basis(a, t, sources)} {HM.in_words(a.get("would"))}')
                       + (f' <code class="mono">{e(r["kind"])} on {e(r["table"])}</code>' if eng else ""), form="pre")
     looked = bool(plan.get("planned_at"))          # the plan proposes them: until it is in, nothing was looked for yet
     return U.card("Real-world problems to tell you about",

@@ -14,10 +14,10 @@ from .limits import Point, Rule, walk
 from .readers import CONTENT_FORMATS, profile_file
 from .schedule import due_dates, expected_files
 
-VERSION = 2          # 2: columns known by their declared names, whatever name the file gives them
+VERSION = 3          # 3: the mix of the categories and the steps of the moments (checks/lasting.py)
 
 
-def _facts_of(p, spec) -> dict:
+def _facts_of(p, spec, cfg: dict) -> dict:
     """The numbers of one readable file that a limit is learned from."""
     from .checks.common import as_number
     from .checks.duplicates import repeated_rows
@@ -33,6 +33,8 @@ def _facts_of(p, spec) -> dict:
                 out["ranges"][c] = [min(xs), max(xs)]
         if not spec.unique_keys:
             out["repeats"] = repeated_rows(p.records) / p.row_count
+        from .checks.lasting import facts
+        out.update(facts(p, spec, cfg))
     return out
 
 
@@ -79,7 +81,7 @@ def history(spec, ctx) -> list:
             hit = kept.get(slot.rel)
             if hit is None or hit[0] != sig:
                 p = _read(slot, spec, tokens, ctx.cache)
-                hit, fresh = [sig, _facts_of(p, spec) if p.readable else None], True
+                hit, fresh = [sig, _facts_of(p, spec, ctx.cfg(spec)) if p.readable else None], True
             now[slot.rel] = hit
             if hit[1] is not None:
                 hour = slot.start.hour if spec.cadence == "hourly" and slot.start else None

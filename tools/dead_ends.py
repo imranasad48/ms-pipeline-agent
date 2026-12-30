@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # what is on every page, or only changes how things are shown: no way out of anything
 CHROME = ("/assistant", "/engineer-view", "/switch", "/workspaces", "/governance", "/rules", "/health", "/feed/ack", "/dashboards", "/policy/worth",
           "/files/take-back", "/settings")
-LEADS = ("/review/", "/jobs/", "/setup", "/evidence/")       # a page where the decision itself is made
+LEADS = ("/review/", "/jobs/", "/setup", "/evidence/", "/case/")       # a page where the decision itself is made
 
 
 class Offers(HTMLParser):
