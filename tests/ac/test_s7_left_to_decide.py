@@ -34,3 +34,19 @@ def test_a_new_column_found_in_old_data_has_its_two_answers_on_its_page(pages, m
     page = get(s, f"/evidence/{inc['incident_id']}")[1]
     assert 'value="load_column"' in page and 'value="ignore_column"' in page
     assert "Ignore" not in visible(get(s, "/")[1])                    # and it still asks nobody by itself
+
+
+def test_a_finding_being_worked_on_says_when_it_is_the_persons_again(pages):  # noqa: F811
+    """It ends by itself, and the page says after how long at the latest."""
+    s = pages
+    i = s.store.insert_incident(pipeline_id="trips", source_id="rides", check_id="duplicates.row", period="2027-04-10", severity="warn",
+                                files=["rides/rides_2027-04-10.csv"], status=S.HEALING, observed={"rows": 3})
+    text = visible(get(s, f"/evidence/{i}")[1])
+    assert "It closes by itself when nothing has to be changed" in text
+    assert "no sign of work for 30 minutes" in text and "240 minutes in all" in text and "then it waits for you here" in text
+
+
+def test_a_far_out_figure_names_the_button_that_is_there():
+    from pipeline_agent import plain as P
+    said = P.goes_away({"check_id": "result.far_out:seconds", "source_id": "warehouse.trips", "status": "escalated"})
+    assert "Closing it says that figures up to this size are true" in said and "This is fine" not in said

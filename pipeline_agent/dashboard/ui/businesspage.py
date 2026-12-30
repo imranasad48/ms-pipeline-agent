@@ -19,6 +19,7 @@ from ... import business as B
 from ... import clock as CK
 from . import kit as K
 from . import model as M
+from . import words as W
 
 BASE = "/rules?tab=business"
 GROUP_ROWS = 10
@@ -72,6 +73,23 @@ def offered_part(doc: dict, live: bool) -> str:
         rows.append(K.row(r["name"], f"Not switched on yet. Alert when {B.describe(r)}: on the data loaded when it was proposed that is "
                           f"{o['alerts']:,} alerts ({o['rows']:,} rows).", end))
     return f'<div data-offered>{K.rows(rows, "", "")}</div>' if rows else ""
+
+
+def offered_row(root) -> str:
+    """On Home's "Needs you" card, at low priority: alert rules that wait for a yes or no because they would raise many.
+    Setup says that it asks; without this the question stood only on a page nobody had a reason to open."""
+    try:
+        wait = B.load(root).get("offered") or []
+    except B.RuleError:
+        return ""                                          # said on the rules page, which cannot be read then
+    if not wait:
+        return ""
+    each = "; ".join(f"“{o['rule']['name']}” {o['alerts']:,}" for o in wait[:3]) + (f" and {len(wait) - 3} more" if len(wait) > 3 else "")
+    return (f'<div class="need low" data-low="alert-rules"><span class="bar"></span><div class="grow"><div class="ttl" style="font-weight:600">'
+            f'{W.count(len(wait), "alert rule")} {"waits" if len(wait) == 1 else "wait"} for your yes or no</div>'
+            f'<div class="muted" style="font-size:13.5px">Not switched on yet, because of how many alerts they would raise on the data that is '
+            f'loaded: {e(each)}.</div></div><div class="acts">{K.status("Low priority", "mut")}'
+            f'<a class="btn sm ghost" href="{e(BASE)}">Decide</a></div></div>')
 
 
 def rules_part(w: M.World, doc: dict, per_rule: dict, live: bool) -> str:

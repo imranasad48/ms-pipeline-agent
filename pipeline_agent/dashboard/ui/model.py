@@ -502,6 +502,13 @@ class World:
         return (f"It stopped because of the finding “{P.name(rel['check_id'])}” in {self.where(rel)}: {col}; "
                 "it closes when that is settled."), addr
 
+    def _at_the_latest(self) -> str:
+        """How long the system can be at it, so that a person knows when it is theirs again: the same limits the worker
+        ends a repair by (workspace.yaml, limits)."""
+        lim = getattr(self.ws, "limits", None) or {}
+        return (f"A try that shows no sign of work for {W.count(int(lim.get('heal_time_limit_min', 30)), 'minute')}, or takes more than "
+                f"{W.count(int(lim.get('heal_most_min', 240)), 'minute')} in all, is ended, and then it waits for you here.")
+
     def finding_state(self, inc: dict) -> dict:
         """Where one finding stands, ONE definition for Home, the evidence page, the review and the
         assistant (brief X4, 4.1): {"word", "next", "review"}. It reads the same lists Home shows: a
@@ -534,8 +541,9 @@ class World:
             word = ("approved fix being verified" if st in ("applied", "verifying") else "being worked on")
             nxt = ("The approved fix is being checked against the next load." if st in ("applied", "verifying") else
                    "The system is working on a fix. When it has one that passes every check in the test area, you "
-                   "are asked to approve it; nothing is changed until then. If the cause goes away first (for example "
-                   "the source sends the file again, corrected), it closes by itself.")
+                   "are asked to approve it; nothing is changed until then. It closes by itself when nothing has to be changed, or "
+                   "when the cause goes away first (for example the source sends the file again, corrected). "
+                   f"{self._at_the_latest()}")
             return {"word": word, "next": nxt, "review": review, "need": None}
         if str(inc.get("status")) == "open" and str(inc.get("severity")) == "info" and not int(inc.get("backlog") or 0):
             return {"word": "noted: nothing is being done about it, and nothing has to be", "next": P.goes_away(inc),

@@ -9,6 +9,8 @@ import pytest
 
 from pipeline_agent import business as B
 from pipeline_agent.setup import howmany as HM
+from tests.dashboard.test_ui import get, visible
+from tests.dashboard.test_ui import system as pages  # noqa: F401  (fixture)
 
 BY = {"decided_by": "Noor", "decided_via": "test", "decided_at": "2027-02-01T10:00:00"}
 RULE = {"id": "too_warm", "name": "Too warm", "kind": "limit", "table": "rooms", "column": "warmth", "direction": "above",
@@ -104,3 +106,17 @@ def test_a_flood_that_was_shown_before_it_was_ticked_is_switched_on(tmp_path):
     d = {**D.defaults(), "alerts": {"too_warm": True}}
     D.apply(ws, d, BY, {}, {}, [{"rule": B.check_shape(RULE), "would": {"alerts": 130}}], {"rooms"}, as_of=dt.datetime(2027, 2, 1))
     assert [r["id"] for r in B.load(ws.root)["rules"]] == ["too_warm"]
+
+
+def test_home_asks_about_the_rules_that_wait_for_an_answer(pages):  # noqa: F811
+    s = pages
+    assert "wait for your yes or no" not in visible(get(s, "/")[1])
+    for i, n in (("too_warm", 1300), ("too_cold", 700)):
+        B.offer(s.ws.root, B.check_shape({**RULE, "id": i, "name": i.replace("_", " ").title()}), {"groups": n, "rows": n}, BY)
+    text = get(s, "/")[1]
+    home = visible(text)
+    assert "2 alert rules wait for your yes or no" in home and "“Too Warm” 1,300; “Too Cold” 700" in home and "1 low priority" in home
+    assert 'href="/rules?tab=business"' in text and "Switch it on" in visible(get(s, "/rules?tab=business")[1])
+    B.leave(s.ws.root, "too_warm", BY)
+    B.leave(s.ws.root, "too_cold", BY)
+    assert "wait for your yes or no" not in visible(get(s, "/")[1])

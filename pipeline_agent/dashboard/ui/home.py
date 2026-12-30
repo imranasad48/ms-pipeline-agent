@@ -421,7 +421,9 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, ru
     from . import dashboardspage as DP
     low = DP.waiting(w.root)                   # brief X3: a dashboard draft waits at low priority, never amber
     drafting = DP.drafting_row(w)              # ... and one being drafted is said (setup's first one included)
-    if needs or w.working or low or drafting:
+    from . import businesspage as BP
+    rules = BP.offered_row(w.root)             # alert rules held back for their number: setup said "I ask you"
+    if needs or w.working or low or drafting or rules:
         shown = needs[:K.PAGE_ROWS]
         working = w.working[:max(0, K.PAGE_ROWS - len(shown))]
         rest = (f'<div class="ft"><a href="/activity?show=needs">See all {len(needs)} under Activity</a></div>'
@@ -430,9 +432,9 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, ru
         # headline always has a visible reason; it is not counted as waiting for you
         chips = (K.chip(f"{len(needs)} waiting", "warn", dot=True) if needs else "") + (
             K.chip(f"{len(w.working)} being worked on", "", dot=True) if w.working else "") + (
-            K.chip(f"{len(low)} low priority", "", dot=True) if low else "")
+            K.chip(f"{len(low) + bool(rules)} low priority", "", dot=True) if low or rules else "")
         need_card = K.card("Needs you", "".join(card_row(c, back) for c in shown)
-                           + "".join(working_row(x) for x in working) + drafting + "".join(DP.low_row(d) for d in low[:3]) + rest,
+                           + "".join(working_row(x) for x in working) + drafting + "".join(DP.low_row(d) for d in low[:3]) + rules + rest,
                            right=chips, hid="needs")
     rule = ""
     if eng:

@@ -256,7 +256,7 @@ def result_off(kind: str, obs: dict, col: str) -> str:
     return (f"{n:,} of the {int(x['of']):,} figures of {col} {'is' if n == 1 else 'are'} far outside the others: up to {_figure(x['most'])}, where "
             f"99 of 100 stay below {_figure(x['usual'])}. " + (f"The largest: {rows}. " if rows else "")
             + "The table works this figure out, so the files can be right and the figure wrong. Nothing is changed by itself: “Report a "
-              "problem” on the table's page has it looked into, and “This is fine” says that figures up to this size are true.")
+              "problem” on the table's page has it looked into, and closing it says that figures up to this size are true.")
 
 
 def steps_missing(obs: dict, expected: dict) -> str:
@@ -772,8 +772,8 @@ def goes_away(inc: dict) -> str:
         "run_health.table_empty": "the table is loaded with rows.",
         "run_health.sums_differ": "the next load leaves a table with the counts and sums of a full rebuild.",
         "run_health.values_unfit": "every value of the table can be read as its type: after a corrected file, or an approved change of how the column is read.",
-        "result.far_out": "a load leaves no figure that far outside the others, or you say that figures of this size are true.",
-        "result.more_than_there": "a load leaves a table that adds up to no more than its source holds, or you say that it is meant so.",
+        "result.far_out": "a load leaves no figure that far outside the others. Closing it says that figures up to this size are true.",
+        "result.more_than_there": "a load leaves a table that adds up to no more than its source holds. Closing it says that it is meant so.",
         "files.unplaced": "every file here belongs to a source, is set aside by you, or is gone from the folder.",
         "freshness.missing_file": "the file arrives: it is looked for at every check.",
         "freshness.late_file": "never by itself: a late file stays late. Close it with a note when it does not matter.",
