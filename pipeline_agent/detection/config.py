@@ -34,6 +34,21 @@ class ThresholdsError(ValueError):
     pass
 
 
+# Numbers earlier versions had and no check reads any more, with what is done instead. A workspace carries its own copy
+# of every number (``starter``), so one that is gone from the package is still written there: it has no effect, that is
+# said when the workspace starts, and it is no error. A name nobody ever had stays one.
+AGENT_PAIRS = "which column became which is found out by the agent and checked against the values, not guessed from the names"
+RETIRED = {("schema", "rename_min_name_similarity"): AGENT_PAIRS, ("schema", "rename_min_shared"): AGENT_PAIRS,
+           ("schema", "rename_clear_by"): AGENT_PAIRS}
+
+
+def retired(doc: dict) -> dict:
+    """{"section.name": what is done instead} of the numbers a workspace still names and nothing reads any more."""
+    parts = [(doc or {}).get("defaults") or {}, *((doc or {}).get("sources") or {}).values()]
+    return {f"{a}.{b}": why for (a, b), why in RETIRED.items()
+            if any(isinstance(p, dict) and isinstance(p.get(a), dict) and b in p[a] for p in parts)}
+
+
 # The sections whose fixed numbers a new workspace carries in its own thresholds.yaml, each with its reason
 STARTER = ("schema", "volume", "nulls", "value_range", "hygiene", "steps", "mix", "results", "alert_rules", "learning", "limits", "loading",
            "running")
@@ -70,18 +85,20 @@ def _yaml(path) -> dict:
     return (yaml.safe_load(p.read_text()) or {}) if p.exists() else {}
 
 
-def _check_keys(base, over, where: str, errors: list) -> None:
+def _check_keys(base, over, where: str, errors: list, path: tuple = ()) -> None:
     if not isinstance(over, dict):
         errors.append(f"{where}: must be a mapping")
         return
     for k, v in over.items():
         w = f"{where}.{k}" if where else str(k)
+        if (*path, k) in RETIRED:
+            continue
         if not isinstance(base, dict) or k not in base:
             if where.split(".")[-1] == "severity":
                 continue                    # severity rules may name any check kind
             errors.append(f"{w}: unknown threshold (see pipeline_agent/detection/config.yaml)")
         elif isinstance(base[k], dict):
-            _check_keys(base[k], v, w, errors)
+            _check_keys(base[k], v, w, errors, (*path, k))
 
 
 def validate_thresholds(doc: dict, defaults: dict) -> list:

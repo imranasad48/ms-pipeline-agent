@@ -186,6 +186,26 @@ def containers(ws, say=print) -> tuple:
     return ok and all(p["ok"] for p in parts), not any(p["did"] or p["found"] != "running" for p in parts)
 
 
+def no_longer_used(ws) -> list:
+    """One line about the numbers this workspace still names and this version reads no more (detection/config.py)."""
+    from .detection import config as C
+    gone = C.retired(C._yaml(ws.thresholds))
+    if not gone:
+        return []
+    return [f"  {ws.thresholds.name} names {len(gone)} {'limit' if len(gone) == 1 else 'limits'} this version no longer uses, and "
+            f"{'it has' if len(gone) == 1 else 'they have'} no effect: {', '.join(gone)} ({'; '.join(dict.fromkeys(gone.values()))})"]
+
+
+def limits_wrong(ws) -> str:
+    """What is wrong with the workspace's own limits: no check runs with them, so nothing is started ("" when nothing is)."""
+    from .detection import config as C
+    try:
+        C.load_config(workspace=ws)
+    except C.ThresholdsError as ex:
+        return str(ex)
+    return ""
+
+
 def bring_up(ws, port=None, restart: bool = False, say=print, ask=lambda q: False) -> int:
     """The whole system, in the background. 0 when every part works, else 1 (each line says why)."""
     from . import cli, internal_api
@@ -196,6 +216,10 @@ def bring_up(ws, port=None, restart: bool = False, say=print, ask=lambda q: Fals
     pending = setup_flow.before_build(ws)                     # no data yet: there is no scheduler to look at
     if not pending and not compose.docker_ready():
         say(NO_DOCKER)
+        return 1
+    if wrong := limits_wrong(ws):
+        say(f"nothing was started: the limits of this workspace cannot be read, so no check could run. Correct them and run "
+            f"pa up again.\n{wrong}")
         return 1
     ws.ensure_dirs()
     was = service_state(ws)
@@ -211,6 +235,8 @@ def bring_up(ws, port=None, restart: bool = False, say=print, ask=lambda q: Fals
     if ok:
         ok = checking(ws, was_well and was is not None, say)
         ok = watching(ws, port, say) and ok
+    for said in no_longer_used(ws):
+        say(said)
     say(f"everything works ({round(time.monotonic() - t0)} s). `pa status` shows each part; `pa down` stops everything"
         if ok else f"NOT everything works ({round(time.monotonic() - t0)} s): the lines above say what does not, and why")
     return 0 if ok else 1
