@@ -152,7 +152,7 @@ def incident_choices(r: dict) -> list:
     if str(r.get("check_family") or "") == "person" and status != "resolved":
         return [("resolve", "reported")]
     if check.startswith("schema.new_column:") and status in ("open", "escalated", "heal_failed") \
-            and int(r.get("needs_human") or 0):
+            and (int(r.get("needs_human") or 0) or int(r.get("backlog") or 0)):
         return [("load_column", "column"), ("ignore_column", "column")]
     if check in ("run_health.airflow_run_failed", "run_health.change_unconfirmed") and status in ("open", "escalated"):
         return [("load_again", "load")]

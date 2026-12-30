@@ -586,7 +586,8 @@ class World:
             hold = held.get(iid)
             # something found in data that was already there when the system first looked is on record
             # (the engineers' incident list) and is not acted on: it does not wait for anybody
-            decide = [c for c in choices if c[1] != "queue"]
+            decide = [c for c in choices if c[1] != "queue"
+                      and not (c[1] == "column" and int(inc.get("backlog") or 0) and not int(inc.get("needs_human") or 0))]
             waits = bool(decide) or hold is not None or int(inc.get("needs_human") or 0) or \
                 str(inc.get("status")) in ("escalated", "heal_failed")
             if not waits:

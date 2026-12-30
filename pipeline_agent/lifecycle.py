@@ -63,7 +63,8 @@ unchanged is never healed again, whatever happened to its proposal.
 Backlog: incidents found the first time a source is ever evaluated (a new workspace, a new
 pipeline over an existing history) or because a contract, threshold or learned value changed are
 recorded (`backlog`) but neither healed nor alerted: only data that arrives or changes, or the
-clock, starts a heal.
+clock, starts a heal. A file whose approved change is being confirmed is the exception: what is
+found in it is new.
 """
 from __future__ import annotations
 
@@ -431,7 +432,9 @@ class Lifecycle:
                 elif cause != "verify" and self._old_and_unchanged(src, period, u.get("parts") or {}):
                     cause = "config"            # nothing was delivered: another table, a parent or a limit is new (D5)
                 # a file that belongs nowhere is no history to catch up with: it is told whenever it is first seen
-                backlog = period != LEDGER.PERIOD and cause != "verify" and (src not in seen or cause == "config")
+                # and what a change a person approved leaves to decide in its own file is new, whichever pass sees it first
+                backlog = period != LEDGER.PERIOD and cause != "verify" and (src not in seen or cause == "config") \
+                    and not self._being_confirmed(src, period)
                 findings = []
                 for f in u.get("findings") or []:
                     ev = {r: (u.get("evidence") or {}).get(r) for r in f.get("files") or []}
@@ -720,6 +723,11 @@ class Lifecycle:
             others = [i["check_id"] for i in self.store.incidents("pipeline_id=? AND source_id=?", (pipeline_id, src)) if i["check_id"] != UNCONFIRMED]
             raised, _ = self._reconcile(pipeline_id, src, "-", [f], False, "data", set(), unchecked=tuple(others))
             self._after_raise({(src, "-"): raised}, out)
+
+    def _being_confirmed(self, src: str, period: str) -> bool:
+        """Is an approved change for this file of the source installed and not yet confirmed? The ordinary pass can come
+        before the one of the confirmation; what they find must not depend on which was first."""
+        return bool(self.store.incidents("source_id=? AND period=? AND status IN (?,?)", (src, period, S.APPLIED, S.VERIFYING)))
 
     def _reconcile(self, pid: str, src: str, period: str, findings: list, backlog: bool, cause: str,
                    verifying: set, unchecked=(), because=None) -> tuple[list, list]:

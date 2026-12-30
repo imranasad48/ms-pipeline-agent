@@ -61,6 +61,11 @@ def person_actions(w, inc: dict, back: str, need: dict | None = None, rows: bool
     can = {**person_can(inc, owned), **person_can_also(inc, owned)}
     has = {a for a, _ in ((need or {}).get("choices") or [])}
     out = []
+    if rows and need is None:                    # a new column found in old data asks nobody; its own page still has both answers
+        from ..render import incident_choices
+        from .home import need_actions
+        both = [c for c in incident_choices(inc) if c[1] == "column"]
+        out += [need_actions({"incident": inc, "choices": both, "tables": w.could_take(inc)}, back)] if both else []
     if not can["close"] and not has & {"resolve", "close"}:
         mine, fine = by_person(inc) or owned is not None, N.words(inc)
         out.append(K.ask("Close with a note",
