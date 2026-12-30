@@ -125,7 +125,10 @@ def test_every_table_of_the_source_is_compared_and_every_warning_is_kept(tmp_pat
 
     def agent(settings, case):
         aliased(case)
-        return done(case, tables={}, warnings=["the new files hold more than one row for a place"])
+        # what the new file holds in these two columns is not what they held before: such a pair needs its reason said
+        return done(case, tables={}, warnings=["the new files hold more than one row for a place"], mapping={
+            "counts.Land/Area": "the lands are counted in parts now, each with a name of its own",
+            "counts.Head Count": "a part of a land has fewer heads than the whole land had"})
     case, verdict = run_heal(w.settings, iid, agent_fn=agent)
     assert verdict == "READY_FOR_APPROVAL", said(case)
     cmp_ = json.loads((case.root / "preview_compare.json").read_text())
