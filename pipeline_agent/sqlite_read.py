@@ -18,11 +18,17 @@ for a "hot" one that must be rolled back first, which a read-only connection may
    files are never written;
 3. both repeated with a short back-off until ``timeout_s``; then ``WarehouseUnavailable``.
 
+A container can go on seeing old pages of a file the host has written since, for as long as nothing else changes it:
+the file is whole, and every read of it fails in the same way. So a read that failed is repeated on what the disk
+holds, not on what this system remembers of it (``_forget``, and a copy read past that memory).
+
 ``fn`` must only read. Errors that are answers rather than contention (no such table, a bad query)
 propagate unchanged.
 """
 from __future__ import annotations
 
+import mmap
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -47,6 +53,45 @@ def _contention(err: Exception) -> bool:
 
 def _sidecars(db: Path) -> list:
     return [Path(f"{db}{s}") for s in ("-journal", "-wal")]
+
+
+def _forget(paths) -> None:
+    """Drop what the system remembers of these files (Linux: the pages it cached), so the next read asks the disk."""
+    if not hasattr(os, "posix_fadvise"):
+        return
+    for p in paths:
+        try:
+            fd = os.open(p, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
+def _copy(src: Path, dst: Path) -> None:
+    """A copy read from the disk itself where the system can do that; the ordinary way otherwise."""
+    if not hasattr(os, "O_DIRECT"):
+        shutil.copyfile(src, dst)
+        return
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_DIRECT)
+    except FileNotFoundError:
+        raise
+    except OSError:                                  # the file system does not take it
+        shutil.copyfile(src, dst)
+        return
+    try:
+        with open(dst, "wb") as out, mmap.mmap(-1, 1 << 20) as buf:       # memory that starts at a page, as it asks for
+            while n := os.readv(fd, [buf]):
+                out.write(buf[:n])
+    except OSError:
+        shutil.copyfile(src, dst)
+    finally:
+        os.close(fd)
 
 
 def _state(paths) -> tuple:
@@ -81,7 +126,7 @@ def _snapshot(db: Path, fn):
         for p in paths:
             if p.exists():
                 try:
-                    shutil.copyfile(p, Path(tmp) / p.name)
+                    _copy(p, Path(tmp) / p.name)
                 except FileNotFoundError:            # the writer finished and removed its journal meanwhile
                     return False, None
         if _state(paths) != before:
@@ -115,6 +160,7 @@ def read(db, fn, timeout_s: float = 30.0, poll_s: float = 0.25, busy_s: float = 
             if not _contention(e):
                 raise
             last = e
+        _forget([db] + _sidecars(db))
         if time.monotonic() >= deadline:
             raise WarehouseUnavailable(f"{db}: no consistent read within {timeout_s:.0f}s ({last})")
         time.sleep(poll_s)

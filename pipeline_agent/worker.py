@@ -100,7 +100,7 @@ class Worker:
             for jid, kind in list(self.running.items()):
                 if kind in PIPELINE_KINDS:
                     try:
-                        self.jobs.cancel(jid)
+                        self.jobs.cancel(jid, service_stops=True)
                     except KeyError:
                         pass
         end = time.monotonic() + wait_s

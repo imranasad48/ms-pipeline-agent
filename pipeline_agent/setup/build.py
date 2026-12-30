@@ -43,8 +43,12 @@ WHY = (
     (r"did not pass validation", "What was written for this table did not pass the checks in the test area, so "
                                  "nothing was installed.",
      "Try again: each attempt is written afresh. If it fails again, go back and say more plainly what the table is for."),
+    (r"service was stopped", "The system was stopped while this table was being built. Nothing was installed.", "Try again."),
     (r"first run, in the test area, failed|tasks did not run",
      "Its first load, in the test area, did not succeed. Your live tables were not touched and the table was not kept.",
+     "Try again. If it fails the same way, an engineer can read the recorded error."),
+    (r"Airflow run failed at task",
+     "It passed in the test area, but its first load for real did not succeed. The table was not kept.",
      "Try again. If it fails the same way, an engineer can read the recorded error."),
     (r"generation agent (?:reported|exited|finished)|without reporting",
      "The part that writes how a table is built could not finish its work. Nothing was installed.",
@@ -72,17 +76,18 @@ def as_asked(prompt: str) -> str:
     return "\n".join(KEEP_REPEATS if ln.startswith(DROP_REPEATS) else ln for ln in prompt.split("\n"))
 
 
-RECORDED = (r"does not accept ([\w./ -]+): (.+)", r"check ([\w.-]+) failed: (.+)", r"run: step:(\w+) fail(?:ed)?: (.+)")
+RECORDED = (r"What it recorded: (.+)", r"does not accept ([\w./ -]+): (.+)", r"check ([\w.-]+) failed: (.+)", r"run: step:(\w+) fail(?:ed)?: (.+)")
 NOT_AGAIN = r"Cancelled|scheduler that runs|docker|already running|answer key"     # another try changes nothing here
 
 
 def reason(error: str) -> str:
     """What was recorded when a build was refused, short, for the page: '' when nothing says it."""
-    text = re.sub(r"\s+", " ", error.split("did not pass validation:", 1)[-1]).strip() if "did not pass validation:" in error else ""
+    text = re.sub(r"\s+", " ", error.split("did not pass validation:", 1)[-1]).strip() if "did not pass validation:" in error \
+        or "What it recorded:" in error else ""
     for rx in RECORDED:
         m = re.search(rx, text)
         if m:
-            text = m.group(0)
+            text = m.group(1) if rx.startswith("What it") else m.group(0)
             break
     return (text[:300].rstrip() + ("…" if len(text) > 300 else "")) if text else ""
 
@@ -111,7 +116,7 @@ def explain(error: str) -> tuple[str, str]:
     """(what happened, what the person can do) for a job's error, in plain words. The error text
     itself is never part of either."""
     from .. import plain as P
-    for rx, what, can in WHY[:4]:
+    for rx, what, can in WHY[:6]:
         if re.search(rx, error, re.I):
             return what, can
     for rx, what, more in P.FAILED_BECAUSE:
@@ -421,7 +426,8 @@ def run(setup) -> None:
             def follow(**kw):
                 _set(setup, lambda b: b["tables"][tid].update(**kw))
             job, error = _job(setup, form, follow)
-            if job is not None and job.get("status") == "failed" and not re.search(NOT_AGAIN, str(job.get("error") or ""), re.I) \
+            if job is not None and job.get("status") == "failed" and not job.get("storage_fault") \
+                    and not re.search(NOT_AGAIN, str(job.get("error") or ""), re.I) \
                     and not known_already(setup.doc(), tid, str(job.get("error") or "")):
                 # one more try by itself, told what stopped the first (brief X8, E1); a person sees both
                 first = str(job.get("error") or "")

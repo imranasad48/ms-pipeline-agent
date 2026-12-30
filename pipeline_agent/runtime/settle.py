@@ -171,6 +171,17 @@ def same_answer(error: str) -> bool:
     return text.split(":", 1)[0].strip() in SAME_ANSWER and not warehouse_fault(text)
 
 
+PASSING = ("WarehouseUnavailable", "StorageUnavailable", "ServiceUnreachable", "ConnectionError", "TimeoutError")
+
+
+def passing(error: str) -> bool:
+    """Is what stopped this load the storage or the way to it, and so no word on what was to be loaded? A first load
+    that ends like this is tried once more as it is: nobody has to write the pipeline again for it."""
+    from .storage.bigquery import warehouse_fault
+    text = str(error or "")
+    return text.split(":", 1)[0].strip().rsplit(".", 1)[-1] in PASSING or warehouse_fault(text)
+
+
 def times_again(db, run_id: str, limit: int = 20) -> int:
     """How many starts-again in a row led to this run, from the record."""
     n = 0

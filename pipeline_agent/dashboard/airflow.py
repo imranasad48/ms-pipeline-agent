@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import hashlib
 import os
 import subprocess
 import threading
@@ -29,6 +30,9 @@ SYSTEM_DAGS_DIR = PKG / "airflow" / "dags"           # ship with the package, mo
 CONTAINER_DAGS = "/opt/airflow/dags"
 CONTAINER_PIPELINES = CONTAINER_DAGS + "/pipelines"   # the workspace's pipelines/
 CONTAINER_DATA = "/opt/pa/data"                       # the workspace's data_root (read-only)
+CONTAINER_CONTRACTS = "/opt/pa/workspace/contracts"
+SEEN_WITHIN_S = 180.0         # how long a container may take to see files as they are on this computer: it is seconds,
+#                               at worst about a minute; three times that, and something else is wrong
 NOT_RUNNING = "Airflow is not running; start it with: pa up"
 
 
@@ -53,6 +57,18 @@ def not_manageable_msg(dag_id: str) -> str:
         return f"'{dag_id}' is a system DAG; the dashboard never changes it."
     return f"'{dag_id}' is not a workspace pipeline (system DAG or unknown); the dashboard never changes it."
 TERMINAL_RUN = ("success", "failed")
+
+_SEEN = r'''
+import hashlib, json, sys
+out = {}
+for p in sys.argv[1:]:
+    try:
+        with open(p, "rb") as f:
+            out[p] = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        out[p] = None
+print("@@" + json.dumps(out))
+'''
 
 _PARSE = r'''
 import json, sys
@@ -289,6 +305,21 @@ class AirflowCLI:
         catchup, schedule). With sync, register just this DAG in Airflow's database."""
         return self._py(_PARSE, f"{CONTAINER_PIPELINES}/{dag_id}_dag.py", dag_id, "sync" if sync else "-")
 
+    def unseen(self, dag_id: str) -> list:
+        """The files of this pipeline (its DAG file, its code, its contract) that the container does not see as they
+        are on this computer. A folder shared with a container can show an older state of itself for a while: a file
+        just written is not there yet, or still says what it said before."""
+        if self.pipelines_dir is None:
+            return []
+        here = {f"{CONTAINER_PIPELINES}/{p.relative_to(self.pipelines_dir)}": p for p in
+                [self.pipelines_dir / f"{dag_id}_dag.py", *sorted((self.pipelines_dir / dag_id).rglob("*"))]
+                if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith(".")}
+        contract = self.pipelines_dir.parent / "contracts" / f"{dag_id}.yaml"
+        if contract.is_file():
+            here[f"{CONTAINER_CONTRACTS}/{contract.name}"] = contract
+        there = self._py(_SEEN, *here) if here else {}
+        return [p.name for k, p in here.items() if there.get(k) != hashlib.sha256(p.read_bytes()).hexdigest()]
+
     def status_all(self) -> dict:
         return self._py(_STATUS)
 
@@ -415,6 +446,19 @@ def orchestrate(af, dag_id: str, run_id: str, deadline: float, log=print, cancel
     if not af.manageable(dag_id):
         return stop("failed", not_manageable_msg(dag_id))
     try:
+        # 0. the container sees the pipeline as it was installed: nothing is parsed or run from an older state of it
+        waited, told = time.monotonic(), False
+        while hasattr(af, "unseen") and (missing := patient(lambda: af.unseen(dag_id), deadline, log, "the pipeline's files")):
+            if time.monotonic() - waited > SEEN_WITHIN_S:
+                return stop("failed", f"StorageUnavailable: the container does not see the newest state of {', '.join(missing[:5])} "
+                                      f"after {SEEN_WITHIN_S / 60:g} minutes. Restart Docker and try again.")
+            if not told:
+                log(f"airflow: waiting until the container sees the newest state of {', '.join(missing[:5])}")
+                told = True
+            x = interrupted()
+            if x:
+                return stop(*x)
+            time.sleep(min(poll_s, 2.0))
         # 1. parsed by Airflow (and registered in its database)
         log(f"airflow: parsing pipelines/{dag_id}_dag.py with Airflow")
         while True:

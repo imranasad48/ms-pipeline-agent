@@ -530,6 +530,7 @@ class JobManager:
         self._lock = threading.RLock()
         self._active: str | None = None
         self._cancel: set = set()
+        self._stopping: set = set()                       # stopped because the service stops, not because a person asked
         self._procs: dict = {}
         self._threads: dict = {}
         Path(self.cfg.jobs_dir).mkdir(parents=True, exist_ok=True)
@@ -841,14 +842,17 @@ class JobManager:
         target(job_id)
         return self.get(job_id)
 
-    def cancel(self, job_id: str) -> str:
-        """Ask the job thread to stop; it kills the whole process group within ~0.2 s."""
+    def cancel(self, job_id: str, service_stops: bool = False) -> str:
+        """Ask the job thread to stop; it kills the whole process group within ~0.2 s. ``service_stops``: nobody
+        cancelled it, and its record says so."""
         with self._lock:
             job = self.get(job_id)
             if not job:
                 raise KeyError(job_id)
             if job["status"] not in ACTIVE or job_id != self._active:
                 return f"Job is {job['status']}; nothing to cancel."
+            if service_stops:
+                self._stopping.add(job_id)
             self._cancel.add(job_id)
         return "Cancelling: the process group is being stopped."
 
@@ -1031,6 +1035,42 @@ class JobManager:
         self._log(job_id, "the agent finished; its files are in staging/")
         return ""
 
+    def _orchestrate(self, job_id: str, pid: str, run_id: str, deadline: float, warehouse) -> dict:
+        """One run of the pipeline through Airflow. When the storage or the way to it stopped it, one more: that
+        says nothing about the pipeline, so it is no reason to have it written again."""
+        def once(rid):
+            return afl.orchestrate(self.airflow, pid, rid, deadline, log=lambda t: self._log(job_id, t),
+                                   cancelled=lambda: job_id in self._cancel, poll_s=self.cfg.airflow_poll_s,
+                                   on_unpaused=lambda: self._update(job_id, dag_enabled=True))
+        res = once(run_id)
+        if res["ok"] or res["outcome"] in ("cancelled", "timeout"):
+            return res
+        from ..runtime import settle as SE
+        try:
+            why = str((SE.run_of(warehouse, pid, run_id) or {}).get("error") or "")
+        except Exception as ex:                             # noqa: BLE001  (its record cannot be read: that is a reason too)
+            why = f"{type(ex).__name__}: {ex}"
+        def told(r, reason):
+            """The run's error with what the load itself recorded: "it failed at a task" names no cause."""
+            reason = _withhold(" ".join(reason.split())[:400], self.cfg.restricted_files).strip()
+            return {**r, "error": f"{r['error']} What it recorded: {reason}" if reason else r["error"]}
+        if res["error"].startswith("StorageUnavailable:"):   # it never started: the files are not seen (it waited for them)
+            self._update(job_id, storage_fault=True)
+            return res
+        if not SE.passing(why):
+            return told(res, why)
+        self._log(job_id, f"the run was stopped by the storage, not by the pipeline ({why[:300]}): it is started once more as it is")
+        res = {**once(f"{run_id}__again"), "run_id": f"{run_id}__again"}
+        if res["ok"] or res["outcome"] in ("cancelled", "timeout"):
+            return res
+        try:
+            why = str((SE.run_of(warehouse, pid, res["run_id"]) or {}).get("error") or "")
+        except Exception as ex:                             # noqa: BLE001
+            why = f"{type(ex).__name__}: {ex}"
+        if SE.passing(why):
+            self._update(job_id, storage_fault=True)        # writing the pipeline again would change nothing
+        return told(res, why)
+
     def _first_run_in_test(self, job_id: str, pid: str, table: str, deadline: float) -> tuple | None:
         """A new pipeline's first run through Airflow loads into the TEST AREA (the run's id says so:
         runtime/context.py). Only when it succeeded there does the job go on to load live. Returns
@@ -1049,9 +1089,7 @@ class JobManager:
         holds = self._holds_file()
         H.set_trial(holds, pid, job_id, max(deadline - time.monotonic(), 1.0) + 60)
         try:
-            res = afl.orchestrate(self.airflow, pid, run_id, deadline, log=lambda t: self._log(job_id, t),
-                                  cancelled=lambda: job_id in self._cancel, poll_s=self.cfg.airflow_poll_s,
-                                  on_unpaused=lambda: self._update(job_id, dag_enabled=True))
+            res = self._orchestrate(job_id, pid, run_id, deadline, trial)
         finally:
             H.clear_trial(holds, pid)
         if not res["ok"]:
@@ -1098,10 +1136,10 @@ class JobManager:
                 return stopped
         self._log(job_id, f"orchestrating through Airflow: the run reads {job['airflow_data']} and writes "
                           f"table '{table}' in {self.cfg.airflow_warehouse}")
-        res = afl.orchestrate(self.airflow, pid, job["airflow_run_id"], deadline,
-                              log=lambda t: self._log(job_id, t), cancelled=lambda: job_id in self._cancel,
-                              poll_s=self.cfg.airflow_poll_s,
-                              on_unpaused=lambda: self._update(job_id, dag_enabled=True))
+        res = self._orchestrate(job_id, pid, job["airflow_run_id"], deadline, self.cfg.warehouse)
+        if res.get("run_id"):                                # the run the page and the messages are about
+            job["airflow_run_id"] = res["run_id"]
+            self._update(job_id, airflow_run_id=res["run_id"])
         self._update(job_id, airflow_state=res["state"], airflow_schedule=res["schedule"],
                      airflow_catchup=res["catchup"], airflow_failed_task=res["failed_task"],
                      airflow_log_tail=res["log_tail"], dag_enabled=res["ok"])
@@ -1172,6 +1210,8 @@ class JobManager:
             self._finish(job_id, status, error, warnings)
 
     def _finish(self, job_id: str, status: str, error: str, warnings: list) -> None:
+        if status == "cancelled" and job_id in self._stopping:
+            status, error = "interrupted", "The service was stopped while this was running."
         try:
             if status != "succeeded":
                 self._undo(job_id)
@@ -1190,6 +1230,7 @@ class JobManager:
         finally:
             with self._lock:
                 self._cancel.discard(job_id)
+                self._stopping.discard(job_id)
                 if self._active == job_id:
                     self._active = None
 
