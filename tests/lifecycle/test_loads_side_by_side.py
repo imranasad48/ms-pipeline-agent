@@ -117,7 +117,9 @@ def test_a_containment_of_other_rows_than_the_findings_select_is_never_ready(sys
     assert proof["ok"] is False and proof["expected"] != proof["quarantined"]
     assert "not exactly the rows" in proof["why"]
     assert v["after"]["contain:exactly_the_failing_rows"] == "fail"
-    assert _nothing_left_in_the_test_area(s)
+    assert f"{SW.scope_name(inc['proposal_id'])}__preview" in SW.scopes(s.ws)       # tried: a person may still approve it
+    s.svc.reject_proposal(inc["proposal_id"], "not these rows")
+    assert _nothing_left_in_the_test_area(s)                                        # and once it is refused, nothing stays
     assert not [t for t in threading.enumerate() if t.name.startswith("test-load-")]
 
 
