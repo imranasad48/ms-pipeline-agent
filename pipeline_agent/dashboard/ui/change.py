@@ -432,6 +432,12 @@ def refused(v: dict, source_name, descriptions: dict, tables: dict | None = None
             out.append(f"It brought to light what could not be checked before: {words(k)}{more}.")
     for r in v.get("model_rules") or []:
         out.append(f"It breaks a rule every pipeline follows: {say(r)}.")
+    own = [k for k in v.get("redefined_targets") or [] if not k.startswith("step:")]
+    if not out and not v.get("target_keys") and own:         # something failed, but the change rewrites the rule it failed at
+        one = len(own) == 1
+        out.append(f"What failed before is a rule that the change itself rewrites: {'; '.join(words(k) for k in own[:4])}"
+                   + (f" and {len(own) - 4} more" if len(own) > 4 else "") + f". That {"it passes" if one else "they pass"} now is therefore no proof: "
+                   f"whether the {'rule is' if one else 'rules are'} right as rewritten is for you to decide.")
     if not out and not v.get("target_keys"):
         out.append("Nothing failed before the change, so the trial had nothing to show that the change repairs what was found"
                    + (". All the files load with it and every check of the tables passes." if v.get("outcome") == "TRIED_NOT_PROVEN" else "."))

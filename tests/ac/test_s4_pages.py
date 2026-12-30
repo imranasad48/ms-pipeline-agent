@@ -56,6 +56,16 @@ def test_the_exact_objection_is_said():
     assert refused({"target_keys": ["x"], "stopped": "it could not be loaded"})[0].startswith("It cannot be offered at all")
 
 
+def test_a_rule_the_change_rewrites_is_named_as_what_failed_before():
+    """Something did fail before, so "nothing failed" would be wrong; it is no proof all the same."""
+    v = {"target_keys": [], "redefined_targets": ["step:validate", "validate:till_open"], "outcome": "TRIED_NOT_PROVEN",
+         "before": {"step:validate": "fail", "validate:till_open": "fail"}}
+    [said] = refused(v)
+    assert "a rule that the change itself rewrites" in said and "no proof" in said and "Nothing failed" not in said
+    [said] = refused({**v, "redefined_targets": ["validate:till_open", "validate:sold_twice"]})
+    assert "the rules are right as rewritten" in said and "they pass now" in said
+
+
 def test_what_the_agent_asks_the_owner_is_kept_word_for_word():
     assert C.decide({"decisions": ["Which clock is it?", " "]}) == ["Which clock is it?"]
     assert C.decide(None) == []
