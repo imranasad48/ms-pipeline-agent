@@ -87,7 +87,9 @@ def _show(project: Path, sql: str, eng, log) -> tuple:
 
 def _words(text: str) -> str:
     lines = [ln.strip() for ln in str(text).splitlines() if ln.strip()]
-    keep = [ln for ln in lines if "rror" in ln or "not found" in ln.lower()] or lines[-4:]
+    first = next((i for i, ln in enumerate(lines) if "rror" in ln or "not found" in ln.lower()), None)
+    # from there on: what the warehouse itself says stands on the lines after "Database Error in ..."
+    keep = [ln for ln in lines[first:] if not ln.lower().startswith("compiled code at")] if first is not None else lines[-4:]
     return " ".join(keep)[:800] or "dbt printed nothing"
 
 

@@ -6,7 +6,8 @@ the same text by its own rules, and may refuse what the other took (a column and
 function's arguments). The warehouse is therefore asked to CHECK each query without running it: a dry run reads
 no data and is not billed. The queries stand alone: the cleaned tables are empty stand-ins with the declared
 columns, and every table of the pipeline is written into the query that reads it, so nothing needs to be there.
-The platform's own checks are not asked: they look up the columns of the finished table, which is not there yet."""
+Of the platform's own checks only what the contract itself words is asked (the ``equals`` and ``where`` of a total): the rest
+looks up the columns of the finished table, which is not there yet."""
 from __future__ import annotations
 
 import json
@@ -28,6 +29,19 @@ def stand_in(schema: dict) -> str:
     return "{{ config(materialized='ephemeral') }}\nselect " + ",\n  ".join(cols) + "\nlimit 0\n"
 
 
+def worded(raw: dict) -> dict:
+    """{check id: a query with the words the contract gives for a total}, on the source's stand-in."""
+    out = {}
+    for c in raw.get("validation_checks") or []:
+        p = c.get("params") or {}
+        if c.get("type") == "reconcile" and p.get("source") and p.get("equals"):
+            out[str(c["id"])] = (
+                "{{ config(materialized='ephemeral') }}\nselect sum(cast((" + str(p["equals"]) + ") as {{ pa_type('float64') }})) as v from "
+                "{{ ref('" + P.cleaned_name(str(p["source"])) + "') }} as {{ adapter.quote(" + json.dumps(str(p["source"])) + ") }}"
+                + (" where " + str(p["where"]) if p.get("where") else "") + "\n")
+    return out
+
+
 def queries(project: Path, pid: str, raw: dict, folder: Path, env: dict, variables: dict, log=print) -> dict:
     """{"models/<name>.sql" or "check <id>": the query, standing alone}. Raises engine.DbtFailed."""
     from ..columns import stored
@@ -42,12 +56,17 @@ def queries(project: Path, pid: str, raw: dict, folder: Path, env: dict, variabl
     ready = sorted((project / "models" / "ready" / pid).glob("*.sql"))
     for p in ready:
         p.write_text("{{ config(materialized='ephemeral') }}\n" + p.read_text())
+    words = {}
+    for i, (cid, sql) in enumerate(worded(raw).items()):
+        words[f"{pid}__words_{i}"] = cid
+        (project / "models" / "ready" / pid / f"{pid}__words_{i}.sql").write_text(sql)
     checks = {n: c for n, c in made["checks"].items() if c["pipeline_id"] == pid and c["type"] == "custom"}
-    got = E.run_dbt(project, ["compile", "--select", f"path:models/ready/{pid}", *checks, "--quiet"], env, variables, log,
-                    timeout=600)
+    got = E.run_dbt(project, ["compile", "--indirect-selection", "empty", "--select", f"path:models/ready/{pid},resource_type:model",
+                              *checks, "--quiet"], env, variables, log, timeout=600)
     if got["code"]:
         raise E.DbtFailed("the models could not be put together: " + got["output"].strip()[-600:])
     out = {f"models/{n}.sql": q for n, q in compiled(project, [p.stem for p in ready]).items()}
+    out.update({f"check {words[n]}": q for n, q in compiled(project, sorted(words)).items()})
     out.update({f"check {checks[n]['check_id']}": q for n, q in compiled(project, sorted(checks)).items()})
     return out
 

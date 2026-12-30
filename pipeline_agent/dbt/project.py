@@ -251,6 +251,10 @@ def _check_test(pid: str, check: dict, aside=(), sources: dict | None = None) ->
             p["equals_distinct_of"] = {"source": cleaned_name(eq["source"]), "columns": list(eq["columns"])}
             if one_row_per_record((sources or {}).get(str(eq["source"])), eq["columns"]):
                 p["equals_distinct_of"]["one_per_record"] = True
+    if typ == "reconcile":                                # the check's words may name the source by its id, wherever it is kept
+        p["named"] = str(p["source"])
+        if p.get("where"):                                # dbt keeps the word "where" for itself: it would filter the finished table
+            p["only"] = p.pop("where")
     if typ in ("foreign_key", "reconcile"):
         p["source"] = cleaned_name(p["source"])
     body = {"name": test_name(pid, check["id"])}

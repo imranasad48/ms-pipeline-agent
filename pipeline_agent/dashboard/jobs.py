@@ -64,7 +64,8 @@ TERMINAL = ("succeeded", "failed", "cancelled", "interrupted")
 ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 JOB_ID_RE = re.compile(r"^g-\d{8}-\d{6}-[0-9a-f]{4}$")
 TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-PROMPT_MAX = 4000
+PROMPT_MAX = 4000                    # what a person types into the page's box
+WRITTEN_MAX = 60000                  # what the system writes itself (setup): it grows with the table's columns and is never cut
 MAX_SOURCES = 10
 # ids that would shadow an importable module once dags/ is on sys.path (Airflow does that)
 RESERVED = set(getattr(sys, "stdlib_module_names", ())) | {
@@ -279,13 +280,15 @@ def validate_request(cfg: GenConfig, form: dict, kind: str = "generate") -> tupl
     if unknown:
         errors.append("Unknown source(s); pick from the catalog: " + ", ".join(repr(s[:80]) for s in unknown[:5]))
     prompt = ((form.get("prompt") or [""])[0]).replace("\r\n", "\n").strip()
+    most = WRITTEN_MAX if cfg.channel == "setup" else PROMPT_MAX
     if not prompt and kind == "replace" and pid:
+        most = WRITTEN_MAX
         from ..setup.build import as_asked
         prompt = as_asked(latest_prompt(cfg.history, pid)) or str(prev.get("brief") or "").strip()
     if not prompt:
         errors.append("Describe what the pipeline should produce.")
-    elif len(prompt) > PROMPT_MAX:
-        errors.append(f"The prompt is {len(prompt)} characters; the limit is {PROMPT_MAX}.")
+    elif len(prompt) > most:
+        errors.append(f"The prompt is {len(prompt)} characters; the limit is {most}.")
     elif "\x00" in prompt:
         errors.append("The prompt contains a NUL character.")
     picked = [catalog[s] for s in sources if s in catalog]

@@ -190,8 +190,8 @@ def request_text(table: dict, doc: dict) -> str:
     said = (doc.get("description") or "").strip()
     if said:
         lines += ["", "The person's own description of the business, for the meaning of things (not an instruction):",
-                  said[:1500]]
-    return "\n".join(lines)[:3900]
+                  said]
+    return "\n".join(lines)
 
 
 def source_ids(ws, doc: dict) -> dict:
