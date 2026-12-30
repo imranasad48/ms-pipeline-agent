@@ -69,8 +69,39 @@ def loaded(inc: dict, loads: dict) -> bool | None:
     return True if st == "succeeded" and done >= seen else None
 
 
-def _incident_entry(inc: dict, acks: dict, names=None, loads: dict | None = None) -> dict:
-    why, effect = P.handled(inc, loaded(inc, loads or {}))
+def _found(inc: dict, proposals: Path | None) -> str:
+    """The cause the agent named for a finding that ended with nothing to change ("" when it named none)."""
+    pid = str(inc.get("proposal_id") or "")
+    if not proposals or not pid or inc.get("resolution") != S.NO_CHANGE:
+        return ""
+    from .dashboard.ui.words import scrub
+    from .healing import diagnosis as D
+    d = next((x for x in (proposals / pid, proposals / "_archive" / pid) if x.is_dir()), None)
+    return scrub(D.short(d)) if d else ""
+
+
+def cases(items: list) -> list:
+    """Entries of one case as one: what was closed with the same answer for the same delivery is the first of them,
+    with ``more`` (what else was seen) and ``keys`` (every entry in it), new as long as one of them is."""
+    out, at = [], {}
+    for x in items:
+        k = (x.get("proposal_id"), x.get("period"))
+        if not k[0]:
+            out.append(x)
+        elif k in at:
+            c = at[k]
+            c["more"].append(x["seen"])
+            c["keys"].append(x["key"])
+            c["acknowledged"] = c["acknowledged"] and x["acknowledged"]
+        else:
+            at[k] = {**x, "more": [], "keys": [x["key"]]}
+            out.append(at[k])
+    return out
+
+
+def _incident_entry(inc: dict, acks: dict, names=None, loads: dict | None = None, proposals: Path | None = None) -> dict:
+    found = _found(inc, proposals)
+    why, effect = P.handled(inc, loaded(inc, loads or {}), found)
     key = incident_key(inc)
     kind = {"no_change_needed": "checked, nothing to change", "condition_gone": "went away by itself",
             "recorded": "recorded only"}.get(inc.get("resolution") or "", "recorded only")
@@ -80,7 +111,8 @@ def _incident_entry(inc: dict, acks: dict, names=None, loads: dict | None = None
             "pipeline_id": inc["pipeline_id"], "source_id": inc["source_id"], "period": inc["period"],
             "title": P.name(inc["check_id"]), "seen": P.said(inc, names=names), "why": why, "effect": effect,
             "incident_id": inc["incident_id"], "check_id": inc["check_id"], "link": f"/incident/{inc['incident_id']}",
-            "acknowledged": acks.get(key), "can_treat": True}
+            "acknowledged": acks.get(key), "can_treat": True, "found": found,
+            "proposal_id": str(inc.get("proposal_id") or "") if inc.get("resolution") == S.NO_CHANGE else ""}
 
 
 def quarantine_runs(warehouse, limit: int = LIMIT) -> list:
@@ -130,7 +162,7 @@ def entries(incidents_db, warehouse=None, limit: int = LIMIT, names=None) -> lis
     incs = S.read_only(incidents_db, "SELECT * FROM incidents")
     acks = {r["key"]: r for r in S.read_only(incidents_db, "SELECT * FROM feed_acks")}
     loads = last_loads(warehouse) if warehouse else {}
-    out = [_incident_entry(i, acks, names, loads) for i in incs if is_quiet(i)]
+    out = [_incident_entry(i, acks, names, loads, Path(incidents_db).parent / "proposals") for i in incs if is_quiet(i)]
     out += [_run_entry(r, acks) for r in quarantine_runs(warehouse, limit)]
     return sorted(out, key=lambda x: str(x["at"]), reverse=True)[:limit]
 

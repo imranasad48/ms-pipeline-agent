@@ -10,6 +10,7 @@ from html import escape as e
 from urllib.parse import quote
 
 from ... import business as B
+from ... import feed as F
 from ... import plain as P
 from ... import treatment as T
 from ... import worth as WO
@@ -44,7 +45,7 @@ def entries(w: M.World) -> list:
             H.case_actions(c, back) + "".join(H.need_row(x, back) for x in c["parts"]))
         if len(out) > k:
             out[-1]["need"], out[-1]["key"] = n if len(c["parts"]) == 1 else {}, c["key"].replace(":", "-")
-    for x in w.feed:
+    for x in F.cases(w.feed):
         add(x.get("at"), "handled", "Handled", H.feed_title(w, x), H.feed_text(x), H.feed_actions(x, back))
         out[-1:] and out[-1].setdefault("key", str(x.get("key") or ""))
     for x in load_entries(w):
@@ -334,7 +335,7 @@ def render(w: M.World, eng: bool, show: str = "all", flash: str = "", flash_erro
     if (query.get("part") or [""])[0] == "activity-list":
         return lst
     week = w.now - dt.timedelta(days=M.RECENT_DAYS)
-    unseen = sum(1 for x in w.feed if not x.get("acknowledged"))
+    unseen = len(F.unacknowledged(F.cases(w.feed)))
     open_biz = sum(g["open"] for g in w.business_groups())
     counts = {"needs": (len(w.cards), "warn"), "handled": (f"{unseen} new" if unseen else "", ""),
               "business": (f"{open_biz:,}" if open_biz else "", "biz")}

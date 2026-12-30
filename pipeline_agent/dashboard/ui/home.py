@@ -134,7 +134,9 @@ def feed_actions(x: dict, back: str) -> str:
     if x.get("incident_id"):
         out.append(f'<a class="btn" href="/evidence/{quote(x["incident_id"])}">See the evidence</a>')
     if not x.get("acknowledged"):
-        out.append(K.post_button("/feed/ack", "I have seen this", {"key": x["key"]}, back))
+        keys = "".join(K.hidden({"key": k}) for k in x.get("keys") or [x["key"]])
+        out.append(f'<form method="post" action="/feed/ack" class="inl">{keys}{K.hidden({"back": back})}'
+                   '<button class="btn" type="submit">I have seen this</button></form>')
     if x.get("can_treat") and x.get("incident_id"):
         out.append(K.ask("Treat this differently", "Say what you want instead. I look at it again with your "
                          "instruction and come back with a change for you to approve, or tell you why it cannot be "
@@ -147,11 +149,16 @@ def feed_actions(x: dict, back: str) -> str:
 def feed_title(w: M.World, x: dict) -> str:
     """"Repeated records in <source>: nothing to change"."""
     where = w.where(x)
-    return f'{x.get("title") or "Something was handled"}{f" in {where}" if where else ""}: {x.get("kind") or "handled"}'
+    n = len(x.get("more") or [])
+    return (f'{x.get("title") or "Something was handled"}{f" in {where}" if where else ""}'
+            f'{f" and {n} more of the same case" if n else ""}: {x.get("kind") or "handled"}')
 
 
 def feed_text(x: dict) -> str:
-    return " ".join(str(x.get(k) or "").strip() for k in ("seen", "why", "effect") if x.get(k))
+    """The cause first when one was named: it says more than what was seen, and a long text is cut at its end."""
+    more = x.get("more") or []
+    return " ".join(str(v).strip() for v in ((x.get("why") if x.get("found") else ""), x.get("seen"), *more,
+                                             ("" if x.get("found") else x.get("why")), x.get("effect")) if v)
 
 
 # ------------------------------------------------------------------ the page
@@ -374,14 +381,14 @@ def data_card(w: M.World) -> str:
 
 
 def activity_card(w: M.World) -> str:
-    feed = w.feed
+    feed = F.cases(w.feed)
     unseen = F.unacknowledged(feed)
     handled = []
     for x in (unseen or feed)[:ACTIVITY_ROWS]:
         at = W.parse_time(x.get("at"))
         where = w.where(x)
         title = f'{x.get("title") or "Something was handled"}{f" in {where}" if where else ""}'
-        sub = str(x.get("effect") or x.get("why") or "").strip()
+        sub = str(x.get("found") or x.get("effect") or x.get("why") or "").strip()
         end = K.chip("New", "acc") if not x.get("acknowledged") else ""
         handled.append(K.row(title, sub, end, href=f"/activity?show=handled#e-{quote(x.get('key') or '')}",
                              lead=f'<span class="tm">{e(K.short_day(at, w.now))}</span>'))

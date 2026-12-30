@@ -383,6 +383,11 @@ def _panel(doc: dict, key: str, eng: bool, busy: bool) -> str:
         return ""
     names = {c["name"]: (u.get("columns") or {}).get(c["name"]) or {} for c in f.get("columns") or []}
     facts_of = {c["name"]: c for c in f.get("columns") or []}
+    from ... import roles as RO                                      # a link that is understood is what makes a column refer to something
+    for ln in u.get("links") or []:
+        to = ((doc["sources"].get(ln["to"]) or {}).get("understanding") or {}).get("name") or ln["to"]
+        if (facts_of.get(ln["column"]) or {}).get("role"):
+            facts_of[ln["column"]] = {**facts_of[ln["column"]], "role": RO.IDENTIFIER, "role_why": f"it refers to a record of {to}"}
     cols = "".join(
         f'<li><b>{e(v.get("name") or c)}</b>' + (f' <code class="mono">{e(c)}</code>' if eng else "")
         + (f': {e(v["meaning"])}' if v.get("meaning") else "") + _its_role(facts_of.get(c) or {})

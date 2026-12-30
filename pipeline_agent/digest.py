@@ -72,7 +72,8 @@ def collect(ws, store) -> dict:
             add("set_aside", x["key"], f"{x['seen']} {x['effect']}", x["link"], str(x.get("title") or ""))
         else:
             where = ", ".join(v for v in (x["pipeline_id"], called("source", x["source_id"]), x["period"] if P.has_period(x["period"]) else "") if v)
-            add("handled", x["key"], f"{x['title']} ({where}). {x['seen']} {x['why']} {x['effect']}", x["link"], str(x.get("title") or ""))
+            add("handled", x["key"], f"{x['title']} ({where}). {x['seen']} {x['why']} {x['effect']}", x["link"],
+                str(x.get("found") or x.get("title") or "").rstrip(". "))
     from .dashboard.data import Paths
     from .dashboard.ui import model as M
     world = M.World(Paths.from_workspace(ws))

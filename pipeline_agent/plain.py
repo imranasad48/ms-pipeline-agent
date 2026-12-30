@@ -672,10 +672,13 @@ def as_delivered(loaded: bool | None) -> str:
             }.get(loaded, "Nothing was changed in the data.")
 
 
-def handled(inc: dict, loaded: bool | None = None) -> tuple[str, str]:
+def handled(inc: dict, loaded: bool | None = None, found: str = "") -> tuple[str, str]:
     """(why nothing more was done, the effect on the loaded data) for an incident the system ended
-    or only recorded without a person. ``loaded``: see ``as_delivered``."""
+    or only recorded without a person. ``loaded``: see ``as_delivered``. ``found``: the cause the agent named."""
     res, reason = inc.get("resolution") or "", str(inc.get("reason") or "")
+    if res == "no_change_needed" and inc.get("proposal_id") and found:
+        return (f"What the system found: {found.rstrip('. ')}. Nothing had to be changed: the pipeline passes every one of its "
+                "checks on this data.", as_delivered(loaded))
     if res == "no_change_needed" and inc.get("proposal_id"):
         return ("The system examined it and found nothing to change: the pipeline passes every one of its checks on "
                 "this data.", as_delivered(loaded))

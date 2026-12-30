@@ -16,6 +16,7 @@ import json
 import re
 from pathlib import Path
 
+from .. import roles as RO
 from ..contracts import periods as P
 from ..profiling import profile as PR
 
@@ -38,6 +39,8 @@ def is_quantity(column: str, facts: dict) -> bool:
         return False
     if c["type"] == "float64":
         return True
+    if c.get("role") == RO.RUNNING:                      # what its values say it is (roles.py)
+        return False
     if any(w in _NAMES_A_RECORD or re.fullmatch(r"(id|no|nr)\d*", w) for w in _words(column)):
         return False
     if any(ln["column"] == column for ln in facts.get("links") or []):

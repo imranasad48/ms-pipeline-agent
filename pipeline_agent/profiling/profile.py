@@ -572,8 +572,9 @@ def _identifiers(prof: dict) -> None:
     prof["identifier_columns"] = [{"column": c, "why": why[c]} for c in order if c in why]
     from .. import roles as RO
     for rec in prof["columns"]:
-        if rec["name"] in why and rec["type"] == "int64" and rec.get("role") == RO.MEASUREMENT:
-            rec["role"], rec["role_why"] = RO.IDENTIFIER, why[rec["name"]]
+        # a number inside another source's numbers is a hint and no more: small numbers fall inside each other by chance
+        if rec["type"] == "int64" and rec.get("role") == RO.MEASUREMENT and not why.get(rec["name"], "reference").startswith("reference"):
+            rec["role"], rec["role_why"] = RO.IDENTIFIER, "almost no value comes twice in a file"
     if "closed_set_candidates" in prof:
         prof["closed_set_candidates"] = [c for c in prof["closed_set_candidates"] if c not in why]
 
