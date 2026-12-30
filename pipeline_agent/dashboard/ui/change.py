@@ -523,7 +523,9 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
         out.append(f"The problem selects {W.count(n, 'row')} in the files; the fix set aside {W.count(q, 'row')}"
                    + (", exactly those." if cp.get("exact") else ", which are not the same rows."))
     bp = proofs.get("basis")
-    if bp:
+    if bp and bp.get("values_unchanged"):
+        out.append("No value that was found unusual is changed by this: they load as they were delivered.")
+    elif bp:
         out.append(f"{W.count(int(bp.get('flagged_rows') or 0), 'row')} would load with other values. "
                    + ("The delivery states the basis for that." if bp.get("ok") else
                       "The delivery does not state the basis for that."))

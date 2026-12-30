@@ -285,7 +285,7 @@ def columns_changed(obs: dict, label=str, most: int = 6) -> str:
     def some(cols, what):
         said = ", ".join(map(what, cols[:most])) + (f" and {len(cols) - most:,} more" if len(cols) > most else "")
         return ("the column " if len(cols) == 1 else f"{len(cols):,} columns ") + (said if len(cols) == 1 else f"({said})")
-    text = f"The file does not have {some(gone, label)} it used to have, and it has {some(new, str)} it never had."
+    text = f"The file does not have {some(gone, label)} it used to have, and it has {some(new, str)} your tables do not know."
     # values that several columns hold (prices near one another, a flag, a small count) tell nothing about any one of them
     alone = [p for (g, n), p in share.items() if sum(g == x for x, _ in share) == 1 and sum(n == x for _, x in share) == 1]
     if alone:

@@ -64,3 +64,10 @@ def test_what_a_rewritten_model_touches(change, touched):
     from pipeline_agent.healing.touched import touches
     head = "with a as (select shop, weight as w, colour from stock), b as (select shop, tint, colour from more)\n"
     assert touches(head + "select shop, w, colour from a", head + change, ["weight"]) is touched
+
+
+def test_a_change_that_touches_no_value_is_not_told_as_one_that_does():
+    from pipeline_agent.dashboard.ui import change as C
+    v = {"verdict": "READY_FOR_APPROVAL", "proofs": {"basis": {"ok": True, "values_unchanged": True, "why": "nothing names it"}}}
+    said = " ".join(C.tested(v, None, lambda s: s, {}, None, {}))
+    assert "they load as they were delivered" in said and "other values" not in said

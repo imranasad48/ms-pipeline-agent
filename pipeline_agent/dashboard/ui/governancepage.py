@@ -213,7 +213,8 @@ def worth_part(w: M.World, back: str) -> str:
                                  {"kind": k, "told": "1" if k in no else "0"}, back, sm=True))] for k, name in WO.KINDS.items()]
     return K.section("Worth knowing",
                      '<div class="bd vstack"><p class="muted">Unusual and still valid: a delivery with far fewer or more rows '
-                     "than this source usually has, or a value larger or smaller than every one before it. It is one line in "
+                     "than this source usually has, a value larger or smaller than every one before it, or a column that may be missing "
+                     "and stopped coming. It is one line in "
                      "Activity and in the daily summary. It never holds a load, asks for a decision or counts as a fault.</p>"
                      + K.table(["What", "Now", "Recorded so far", ""], rows, "") + "</div>", hid="worth")
 

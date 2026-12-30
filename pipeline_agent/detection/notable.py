@@ -1,7 +1,8 @@
 """Worth knowing (brief X9, C4): what is unusual in a delivery and still valid. Deterministic, from the same
 history the limits come from (recent.py): a number of rows inside its limits but further from what is usual, or
 from the delivery before, than the source's own ups and downs go; and a value of a column that is the largest or
-the smallest of every delivery so far. It is told as one line and is never a finding: no status, no hold, no agent
+the smallest of every delivery so far; and a column that may be missing, that the delivery before still filled and
+this one does not have: allowed, and the end of something all the same (brief AC, stage 1). It is told as one line and is never a finding: no status, no hold, no agent
 run, and no count of data faults takes it in. What a check raised about the same thing is not said again here."""
 from __future__ import annotations
 
@@ -9,8 +10,10 @@ from .. import roles as ROLES
 from . import recent as RC
 
 ROWS_LOW, ROWS_HIGH, VALUE_HIGH, VALUE_LOW = "rows_low", "rows_high", "value_high", "value_low"
+STOPPED = "column_stopped"
 KINDS = {ROWS_LOW: "Fewer rows than usual", ROWS_HIGH: "More rows than usual",
-         VALUE_HIGH: "The largest value so far", VALUE_LOW: "The smallest value so far"}
+         VALUE_HIGH: "The largest value so far", VALUE_LOW: "The smallest value so far",
+         STOPPED: "A column stopped coming"}
 
 
 def of_delivery(spec, ctx, profiles, findings) -> list:
@@ -31,6 +34,8 @@ def of_delivery(spec, ctx, profiles, findings) -> list:
                 old = out.get((kind, ""))
                 if old is None or abs(note["value"] - note["usual"]) > abs(old["value"] - old["usual"]):
                     out[(kind, "")] = note
+        if gone := _stopped(spec, ctx, p):
+            out[(STOPPED, "")] = {"kind": STOPPED, "column": "", "file": rel, "columns": gone}
         for col, (kind, value, was, n) in _records(spec, ctx, rel).items():
             if not ROLES.has_range(ctx.cfg(spec), spec, col[0]):
                 continue                                        # a new highest number comes with every delivery
@@ -40,6 +45,21 @@ def of_delivery(spec, ctx, profiles, findings) -> list:
             if old is None or (value > old["value"]) == (kind == VALUE_HIGH):
                 out[(kind, col[0])] = {"kind": kind, "column": col[0], "file": rel, "value": value, "before": was, "deliveries": n}
     return list(out.values())
+
+
+def _stopped(spec, ctx, p) -> list:
+    """The columns this file may lack and lacks, and the file before it still had with values."""
+    from .checks.schema import said_of_columns
+    may = said_of_columns(ctx, spec)[0]
+    before = None
+    for _, _, r, f in RC.history(spec, ctx) if may else ():
+        if r == p.rel:
+            break
+        before = f
+    else:
+        return []                                               # no file with a place in the history
+    had = (before or {}).get("nulls") or {}
+    return [c for c in spec.expected_schema if c in may and c not in p.columns and had.get(c, 1) < 1]
 
 
 def _records(spec, ctx, rel: str) -> dict:

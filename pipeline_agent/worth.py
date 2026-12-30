@@ -7,9 +7,10 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from .detection.notable import KINDS, ROWS_HIGH, ROWS_LOW, VALUE_HIGH
+from .detection.notable import KINDS, ROWS_HIGH, ROWS_LOW, STOPPED, VALUE_HIGH
 
 FILE = "notable.jsonl"
+SHOWN = 12                       # names of columns in one line; the rest is a count
 
 
 def path(root) -> Path:
@@ -87,6 +88,11 @@ def says(n: dict, source: str, column: str = "", period: str = "") -> tuple:
         if b:
             pct = round(100 * abs(n["value"] - b) / b)
             text += f", and the delivery before had {_num(b)}" + (f" ({pct}% {'fewer' if n['value'] < b else 'more'} now)" if pct else "")
+    elif n["kind"] == STOPPED:
+        cols = n["columns"]
+        one, more = len(cols) == 1, f" and {len(cols) - SHOWN:,} more" if len(cols) > SHOWN else ""
+        text = (f"{where}: the file does not have {'the column' if one else f'{len(cols):,} columns:'} {', '.join(cols[:SHOWN])}{more}, which the "
+                f"delivery before still had. {'It' if one else 'They'} may be missing, so the file is loaded without {'it' if one else 'them'}")
     else:
         edge = "largest" if n["kind"] == VALUE_HIGH else "smallest"
         text = (f"{where}: {column or n['column']} reached {_num(n['value'])}, the {edge} in the {_num(n['deliveries'] + 1)} "
