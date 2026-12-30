@@ -35,6 +35,7 @@ import yaml
 
 from .. import columns as COL
 from ..contracts import shared as SH
+from ..dbt import unfit as UF
 
 REPO = Path(__file__).resolve().parents[2]
 IGNORED_TOP = {"context", "scratch", "agent_out", ".claude", "case"}   # case/: a healing proposal's evidence
@@ -290,8 +291,6 @@ def _first_and_one_more(rep: Report, staging: Path, pid: str, raw: dict, data_ro
     load, which holds everything. None: load everything at once instead (there is no second delivery, or the
     history without the newest one does not load); what was learnt is said in the report."""
     from . import onemore as OM
-    if raw.get("quarantine"):
-        return None                                      # every load of it reads every row: there is no other way to try
     try:
         held = OM.newest(Path(staging) / "contracts" / f"{pid}.yaml", data_root, _defaults(), restricted)
     except Exception as ex:                              # noqa: BLE001  (the ordinary load says what is wrong)
@@ -503,7 +502,11 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
     for k, v in (res.get("results") or {}).items():
         rep.lines.append(f"  {k:<48} {v}")
     for c in rep.checks:
-        if not c["passed"]:
+        if c["passed"]:
+            continue
+        if UF.is_unfit(c["check_id"]) and UF.source_of(c["check_id"]) in live_shared:
+            rep.warnings.append(f"{c['message']}. How this source is read was approved before and is not this table's to change")
+        else:
             rep.errors.append(f"check {c['check_id']} failed: {c['message']}")
     if rep.run and not rep.run.get("rows_written"):
         rep.errors.append("run: the table has no rows")

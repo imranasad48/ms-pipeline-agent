@@ -747,6 +747,9 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         for cid, p in proofs["shown"].items():
             if p["before"] == FAIL:
                 before[TR.SHOWN + cid], after[TR.SHOWN + cid] = FAIL, PASS if p["ok"] else FAIL
+    from ..dbt import unfit as UF
+    UF.as_before(before, after, baseline.get("checks") or [], res.get("checks") or [],
+                 {t.get("source_id") for t in case.targets or [case.incident] if str(t.get("check_id")).startswith("schema.type_change")})
     non_evidence = R.non_evidence(red, set(before) | set(after))
     targets = select_targets(before, case.detection_keys)
     if decision in CONTAINS and CONTAIN_KEY[decision] in before and CONTAIN_KEY[decision] not in targets:

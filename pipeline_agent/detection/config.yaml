@@ -159,6 +159,7 @@ severity:
   run_health.dag_paused:     info
   run_health.dag_never_run:  info
   run_health.sums_differ:    info      # the load that saw it has built the whole table again
+  run_health.values_unfit:   warn      # the rows are in the table, a cell of each is empty
   schema.corrupt_line:       warn
   schema.sheet_renamed:      warn
   schema.header_row_shift:   warn

@@ -54,13 +54,11 @@ WHOLE = "whole"
 
 def allowed(loc, raw: dict, run_id: str) -> str:
     """Why this load cannot go the short way at all ("" = it can): a try in the test area builds what it
-    tries as a whole, and rows set aside by rule are chosen from all rows."""
+    tries as a whole."""
     if loc.rewrite or C.test_scope_of(run_id) or (loc.holds is None and not loc.as_live):
         return "a try in the test area builds the whole table"
     if not loc.cache:
         return "this load has no folder to keep what the next one builds on"
-    if raw.get("quarantine"):
-        return "rows are set aside by rules that look at every row"
     if len(K.tables(raw)[K.READY]) != 1:
         return "it keeps several tables that are built together"
     return ""
@@ -132,8 +130,10 @@ def as_left(store, table: str) -> str | None:
     return now if r and r["identity"] == now and now != "absent" else None
 
 
-def decide(stores: dict, raw: dict, project: Path, build: dict, state: dict, plan, fp: str, kept: dict | None) -> dict:
-    """What this load builds on. ``build``: the cleaned tables it has to bring up to date; ``kept``: what the
+def decide(stores: dict, raw: dict, project: Path, build: dict, state: dict, plan, fp: str, kept: dict | None,
+           others: dict | None = None) -> dict:
+    """What this load builds on. ``others``: {source: why a rule sets other rows of its earlier deliveries aside
+    now} (dbt/aside.py). ``build``: the cleaned tables it has to bring up to date; ``kept``: what the
     local engine's own copy says it holds (None: it has none, or keeps none)."""
     pid, table = str(raw["pipeline_id"]), str(raw["destination"]["table"])
     meta, had = state["meta"] or {}, rule_of(stores[K.READY], pid)
@@ -143,7 +143,7 @@ def decide(stores: dict, raw: dict, project: Path, build: dict, state: dict, pla
            "the table is not as its last load left it" if not live else
            "the model, the contract or the day it counts from changed" if meta.get("fingerprint") != fp else
            "how it was made is not on record" if not had or had["fingerprint"] != fp or had["identity"] != live
-           or not had["rule_sql"] else "")
+           or not had["rule_sql"] else next((w for _, w in sorted((others or {}).items())), ""))
     if plan.request_id or not live:
         kept = None
     # the copy is of the table one load wrote: a load that went the long way since then wrote another, also when a cheap
@@ -201,6 +201,9 @@ def judge(sql: str, raw: dict, moving, parse) -> dict:
         names = stored(s)
         cols = {names[c]: str(t) for c, t in (s.get("expected_schema") or {}).items()}
         tables[("seen", sid.lower())] = (sid, [*cols, "_source_file", "_period", "_row"])
+        # the rows the rules leave of it: a row stays or goes by itself, and what was decided about it before holds
+        # (decide: ``others``), so new rows of the source are new rows here
+        tables[("ready", P.kept_name(str(raw["pipeline_id"]), sid).lower())] = tables[("seen", sid.lower())]
         types.update({(sid, c): t for c, t in cols.items()})
     fixed = set(got["fixed"]) - {"age"}                     # with one argument it counts from the current day
     return RL.judge(doc["statements"][0]["node"], tables, set(moving), fixed, set(got["aggregates"]), types)

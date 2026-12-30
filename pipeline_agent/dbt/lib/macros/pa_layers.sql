@@ -15,6 +15,13 @@
   {{- (place['prefix'] if place else var('pa_' ~ layer ~ '_prefix', '')) ~ (custom_alias_name or node.name) -}}
 {%- endmacro -%}
 
+{#- the numbers of the rows of a source this pipeline's rules set aside (dbt/aside.py), one row each:
+    `source_file`, `pa_row`. The runtime puts the table beside the build and says where -#}
+{%- macro pa_aside(source_id) -%}
+  {%- set place = var('pa_aside', {'schema': 'aside', 'prefix': ''}) -%}
+  {{- api.Relation.create(database=target.database, schema=place['schema'], identifier=place['prefix'] ~ source_id, type='table') -}}
+{%- endmacro -%}
+
 {#- the cleaned table of one source: every declared column as its declared type, every other
     delivered column as text, and the file and period each row came from; lines that could not
     be parsed are left out (they stay in raw). A declared column a file delivered under one of its

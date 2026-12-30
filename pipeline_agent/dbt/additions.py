@@ -14,6 +14,7 @@ from ..runtime.storage import CHECK
 from ..runtime.storage import changes as CH
 from .. import timeline as TL
 from . import areas as A
+from . import aside as AS
 from . import checking as CHK
 from . import cleaned as CL
 from . import engine as E
@@ -21,6 +22,7 @@ from . import flow as FL
 from . import onlynew as ON
 from . import project as P
 from . import rule as RL
+from . import unfit as UF
 
 WORK = "work.json"
 REBUILD_WORDS = "worked out again as a whole"
@@ -68,7 +70,7 @@ class Additions:
         (self._scratch(loc, run_id) / WORK).write_text(json.dumps(work))
 
     # ------------------------------------------------------------ extract: what this load builds on
-    def _decide(self, loc, raw, run_id, stores, project, build, state, plan, log) -> None:
+    def _decide(self, loc, raw, run_id, stores, project, build, state, plan, log, others: dict | None = None) -> None:
         (self._scratch(loc, run_id) / WORK).unlink(missing_ok=True)
         no = ON.allowed(loc, raw, run_id)
         if no:
@@ -76,7 +78,7 @@ class Additions:
             return
         eng = self._engine(loc, run_id, ())
         kept = None if isinstance(eng, E.WarehouseEngine) else A.kept_says(eng, self._keep_file(loc))
-        work = ON.decide(stores, raw, project, build, state, plan, self._fp, kept)
+        work = ON.decide(stores, raw, project, build, state, plan, self._fp, kept, others)
         self._keep_work(loc, run_id, work)
         for sid, w in sorted(work["sources"].items()):
             n = sum(w["parts"][p][0] for p in w["moved"])
@@ -114,6 +116,7 @@ class Additions:
         with TL.span("new rows: brought in", engine=eng.name):
             area.start()
             area.profile(project)
+            self._leave_out(loc, run_id, eng)
         eng.extra = area.raw_place() if isinstance(eng, E.WarehouseEngine) else {}
         build = sorted(s for s, w in work["sources"].items() if w["build"])
         if build:
@@ -200,7 +203,8 @@ class Additions:
             here = area.eng if area.eng.dialect == "duckdb" else self._parser(loc, run_id)[1]
             return FL.follow(work["rule_sql"], lambda steps: here._helper({"op": "do", "steps": steps}),
                              lambda qs: self._ask_all(area.do if area.eng.dialect == "duckdb" else None, area.ask, qs), self._label,
-                             None if area.eng.dialect == "duckdb" else lambda _s, t: area.name("seen", t),
+                             None if area.eng.dialect == "duckdb" else
+                             lambda _s, t: area.name("ready" if "__kept__" in t else "seen", t),
                              bigquery=area.eng.dialect == "bigquery")
         self._keep_flow(loc, run_id, work["table"], log, found)
 
@@ -221,12 +225,12 @@ class Additions:
                 def hands(steps):
                     return eng._helper({"op": "do", "steps": steps})
                 return FL.follow(CHK.compiled(project, [table])[table], hands, lambda qs: self._ask_all(hands, None, qs), self._label)
-            if raw.get("quarantine"):
-                return {"why": "rows of its sources are set aside by a rule, and the warehouse holds what is left only while it builds"}
             area = A.WarehouseArea(eng, raw, {"table": table, "sources": {}, "moving": []}, None, {})
             var = eng.variables()
 
             def place(_schema, t):
+                if "__kept__" in t:
+                    return f"`{area.project}.{var['pa_ready_schema']}.{var['pa_ready_prefix']}{t}`"
                 p = (var.get("pa_places") or {}).get(P.cleaned_name(t)) or {"schema": var["pa_cleaned_schema"], "prefix": var["pa_cleaned_prefix"]}
                 return f"`{area.project}.{p['schema']}.{p['prefix']}{t}`"
             here = self._parser(loc, run_id)[1]
@@ -354,7 +358,10 @@ class Additions:
                 continue
             path = d / f"new_{sid}.jsonl"
             whole = w["build"] == ON.WHOLE
-            rec = CL.record_statements(sid, cl["build"][sid], me, self._layer_tests(d, sid), w["parts"], w["shape"])
+            tests = self._layer_tests(d, sid)
+            if not whole:
+                tests = UF.add_up(tests, CL.tests_of(stores[K.CLEANED], sid))
+            rec = CL.record_statements(sid, cl["build"][sid], me, tests, w["parts"], w["shape"])
             stores[K.CLEANED].execute([], ddl=CL.DDL + ON.PARTS_DDL)
             with TL.span("publish: table loaded", table=f"{K.CLEANED}.{sid}"):
                 n = area.file("cleaned", sid, path)
@@ -368,7 +375,7 @@ class Additions:
         stores[K.READY].ensure()
         cols = [list(c) for c in done["columns"]] + ([[ltc, "timestamp"]] if ltc else [])
         st = stores[K.READY]
-        record = INC.full_record(self.id, run_id, table, [[c, st.mapping[k]] for c, k in cols], None, {}, plan, files, [], stamp)
+        record = INC.full_record(self.id, run_id, table, [[c, st.mapping[k]] for c, k in cols], None, {}, plan, files, None, stamp)
         at = M.utc_now()
         record += [["INSERT OR REPLACE INTO _pa_table_rule VALUES (?,?,?,?,?,?,?,?,?,?)",
                     [self.id, table, plan.fingerprint, done["words"]["how"], done["words"]["words"], work["rule_sql"],
@@ -379,7 +386,8 @@ class Additions:
                      json.dumps({"off": done["off"], "keys": done["keys"], "rows": done["rows"],
                                  "sources": {s: {"new": sum(w["parts"][p][0] for p in w["moved"]), "held": w["held"],
                                                  "cleaned": w["build"] or "as it is kept"} for s, w in work["sources"].items()}}), at]]]
-        st.execute([], ddl=M.DDL + INC.DDL + ON.DDL)
+        record += AS.record(self.id, self._aside_at(loc, run_id))
+        st.execute([], ddl=M.DDL + INC.DDL + ON.DDL + AS.DDL)
         added, gone = d / "added.jsonl", d / "gone.jsonl"
         with TL.span("publish: table loaded", table=f"{K.READY}.{table}", rows=done["added"]):
             if done["whole"]:
@@ -415,13 +423,7 @@ class Additions:
             return None
         own = {c: t for c, t in area.types("ready", area.table)}
 
-        def as_kept(c, k):
-            x = area.ident(c)
-            if k == "string" and own.get(c) == "TIMESTAMP":
-                return (f"format_timestamp(if(extract(microsecond from {x}) = 0, '%Y-%m-%dT%H:%M:%S+00:00', "
-                        f"'%Y-%m-%dT%H:%M:%E6S+00:00'), {x}) as {x}")
-            return x if own.get(c) == st.mapping[k] else f"cast({x} as {st.mapping[k]}) as {x}"
-        new = ", ".join(as_kept(c, k) for c, k in done["columns"])
+        new = ", ".join(E.kept_as(area.ident(c), own.get(c), k, st.mapping[k]) for c, k in done["columns"])
         new += f", timestamp({area.quote(stamp)}) as {area.ident(ltc)}" if ltc else ""
         if done["whole"]:
             return f"select {new} from {area.name('will', area.table)}"

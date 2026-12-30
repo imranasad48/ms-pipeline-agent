@@ -147,6 +147,7 @@ def test_a_line_that_cannot_be_parsed_fails_a_test_on_raw(tmp_path):
 
 
 def test_a_value_of_the_wrong_type_fails_a_test_on_cleaned(tmp_path):
+    """The test tells it, with its count. It does not keep the other rows out (brief AC, stage 6)."""
     def spoil(path):
         import json
         lines = [json.loads(ln) for ln in path.read_text().splitlines()]
@@ -157,7 +158,7 @@ def test_a_value_of_the_wrong_type_fails_a_test_on_cleaned(tmp_path):
     c = checks["cleaned.telemetry.types_hold"]
     assert not c["passed"] and c["failing_rows"] == 2
     assert checks["raw.telemetry.lines_parsed"]["passed"]
-    assert res["results"]["step:load"] == "skipped"
+    assert res["results"]["step:validate"] == "pass" and res["results"]["step:load"] == "pass", res["errors"]
 
 
 def test_a_line_a_rule_contains_is_set_aside_and_the_rest_loads(tmp_path):

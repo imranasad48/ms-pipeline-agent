@@ -11,6 +11,7 @@ stays a difference.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import math
 from collections import Counter
 
@@ -65,3 +66,73 @@ def unmatched(a, b) -> tuple[list, list]:
         else:
             g.pop(hit)
     return left_a, [r for g in groups.values() for _n, r in g]
+
+
+# ------------------------------------------------------------------ tables of any size
+AT_ONCE = 100_000                             # rows without an equal that are held against each other in one go
+
+
+def _plain(v):
+    """One form for values Python calls equal (1, 1.0 and True), so that equal rows have one mark."""
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, float) and v.is_integer() and abs(v) < 2 ** 53:
+        return int(v)
+    return v
+
+
+def mark(row) -> int:
+    return int.from_bytes(hashlib.blake2b(repr([_plain(v) for v in row]).encode(), digest_size=8).digest(), "big", signed=True)
+
+
+def _place(row, of: int) -> int:
+    """Which part a row belongs to: by what must be exactly equal, so two rows that are the same are in one part
+    (the values of a column have one type within a table)."""
+    return hash(tuple(None if isinstance(v, float) else v for v in row)) % of if of > 1 else 0
+
+
+def _excess(a, b):
+    """{mark: how many more rows ``a`` has of it} from two sorted arrays of marks."""
+    import numpy as np
+    ka, na = np.unique(a, return_counts=True)
+    kb, nb = np.unique(b, return_counts=True)
+    if len(kb):
+        at = np.minimum(np.searchsorted(kb, ka), len(kb) - 1)
+        na = na - np.where(kb[at] == ka, nb[at], 0)
+    more = na > 0
+    return dict(zip(ka[more].tolist(), na[more].tolist()))
+
+
+def differences(a, b, each=None) -> dict:
+    """``unmatched`` for tables of any size. ``a`` and ``b``: functions that call what they are given with the rows,
+    one by one, and may be called again (``Storage.each``). A row is held as eight bytes; only rows without an equal
+    are held as rows, ``AT_ONCE`` at a time, for the comparison that forgives a rounding. ``each(only a, only b)``
+    is given them part by part. Gives {"a": rows, "b": rows, "only_a": how many, "only_b": how many}."""
+    import numpy as np
+    ka, kb = (np.sort(side(lambda rows: np.fromiter((mark(r) for r in rows), dtype="<i8"))) for side in (a, b))
+    more_a, more_b = _excess(ka, kb), _excess(kb, ka)
+    out = {"a": len(ka), "b": len(kb), "only_a": 0, "only_b": 0}
+    del ka, kb
+    many = sum(more_a.values()) + sum(more_b.values())
+    parts = max(1, -(-many // AT_ONCE))
+
+    def of(side, more, part):
+        if not more:
+            return []
+
+        def take(rows):
+            left, got = dict(more), []
+            for r in rows:
+                k = mark(r)
+                if left.get(k) and _place(r, parts) == part:
+                    left[k] -= 1
+                    got.append(tuple(r))
+            return got
+        return side(take)
+    for part in range(parts if many else 0):
+        only_a, only_b = unmatched(of(a, more_a, part), of(b, more_b, part))
+        out["only_a"] += len(only_a)
+        out["only_b"] += len(only_b)
+        if each:
+            each(only_a, only_b)
+    return out

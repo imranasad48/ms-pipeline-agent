@@ -21,12 +21,10 @@ The whole-table fingerprint, and everything the warehouse checks compare, is der
 """
 from __future__ import annotations
 
-import array
 import collections
 import hashlib
 import json
 import math
-import sys
 import zlib
 
 WHOLE = ""                                     # the "period" of a table that is not loaded by period
@@ -72,29 +70,37 @@ def keys_of(rows, types) -> list:
     return [key(canon_row(r, types)) for r in rows]
 
 
+def _sorted(keys):
+    """The keys as one sorted array of numbers (8 bytes each, whatever they came in)."""
+    import numpy as np
+    return np.sort(np.asarray(keys if hasattr(keys, "__len__") else list(keys), dtype="<i8"))
+
+
 def pack(keys) -> bytes:
-    a = array.array("q", sorted(keys))
-    if sys.byteorder != "little":
-        a.byteswap()
-    return zlib.compress(a.tobytes(), 6)
+    return zlib.compress(_sorted(keys).tobytes(), 6)
 
 
 def unpack(blob) -> list:
-    if not blob:
-        return []
-    a = array.array("q")
-    a.frombytes(zlib.decompress(blob))
-    if sys.byteorder != "little":
-        a.byteswap()
-    return a.tolist()
+    return numbers(blob).tolist()
+
+
+def numbers(blob):
+    """The packed keys as an array."""
+    import numpy as np
+    return np.frombuffer(zlib.decompress(blob) if blob else b"", dtype="<i8")
 
 
 def fingerprint(keys) -> str:
     """Order-independent: the same multiset of rows gives the same text."""
-    a = array.array("q", sorted(keys))
-    if sys.byteorder != "little":
-        a.byteswap()
-    return hashlib.blake2b(a.tobytes(), digest_size=16).hexdigest()
+    return hashlib.blake2b(_sorted(keys).tobytes(), digest_size=16).hexdigest()
+
+
+def together(blobs, more=()) -> tuple:
+    """(how many, the fingerprint) of the rows of several parts: packed ones and arrays of new keys."""
+    import numpy as np
+    every = [numbers(b) for b in blobs] + [np.asarray(m, dtype="<i8") for m in more]
+    data = np.sort(np.concatenate(every)) if every else np.zeros(0, dtype="<i8")
+    return len(data), hashlib.blake2b(data.astype("<i8").tobytes(), digest_size=16).hexdigest()
 
 
 def change(blob, out, new) -> tuple:
@@ -103,7 +109,7 @@ def change(blob, out, new) -> tuple:
     import numpy as np
     raw = zlib.decompress(blob) if blob else b""
     have = np.frombuffer(raw, dtype="<i8")
-    if out:
+    if len(out):
         gone = np.sort(np.array(out, dtype="<i8"))
         # the i-th copy of a key takes the i-th place that key has in the sorted array
         at = np.searchsorted(have, gone) + np.arange(len(gone)) - np.searchsorted(gone, gone)
@@ -112,10 +118,30 @@ def change(blob, out, new) -> tuple:
         keep = np.ones(len(have), dtype=bool)
         keep[at] = False
         have = have[keep]
-    if new:
+    if len(new):
         have = np.concatenate([have, np.array(new, dtype="<i8")])
     data = np.sort(have).astype("<i8").tobytes()
     return zlib.compress(data, 6), len(data) // 8, hashlib.blake2b(data, digest_size=16).hexdigest()
+
+
+def stream(rows, types):
+    """The sorted keys of rows as they are read, eight bytes each."""
+    import numpy as np
+    return np.sort(np.fromiter((key(canon_row(r, types)) for r in rows), dtype="<i8"))
+
+
+def minus(have, gone) -> tuple:
+    """(what stays of the sorted array ``have`` without the keys ``gone``, how many of them it did not hold)."""
+    import numpy as np
+    gone = _sorted(gone)
+    if not len(gone) or not len(have):
+        return have, len(gone)
+    at = np.searchsorted(have, gone) + np.arange(len(gone)) - np.searchsorted(gone, gone)      # as in ``change``
+    there = at < len(have)
+    there[there] = have[at[there]] == gone[there]
+    keep = np.ones(len(have), dtype=bool)
+    keep[at[there]] = False
+    return have[keep], int(len(gone) - there.sum())
 
 
 def take(have: dict, wanted) -> list:

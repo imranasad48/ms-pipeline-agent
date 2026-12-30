@@ -44,6 +44,7 @@ from __future__ import annotations
 from ...dashboard.ui.words import count as _count, counted as _counted
 
 import re
+from collections import Counter
 from pathlib import Path
 
 from . import Storage, open_storage
@@ -377,21 +378,66 @@ def save(ws, backend: str | None = None, bigquery: dict | None = None):
 
 
 # ------------------------------------------------------------------ a test table beside live
+class Column:
+    """What a column of a table holds, seen value by value: its kind, and of numbers the total and the bounds."""
+
+    def __init__(self):
+        self.n, self.kinds, self.total, self.low, self.high, self.numbers = 0, set(), 0, None, None, True
+
+    def see(self, v) -> None:
+        if v is None:
+            return
+        self.n += 1
+        if len(self.kinds) < 2 and (k := value_kind((v,))):
+            self.kinds.add(k)
+        if not self.numbers:
+            return
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            self.numbers = False
+            return
+        self.total += v
+        self.low = v if self.low is None or v < self.low else self.low
+        self.high = v if self.high is None or v > self.high else self.high
+
+    @property
+    def kind(self) -> str:
+        return "mixed" if len(self.kinds) > 1 else next(iter(self.kinds), "")
+
+
+def _seen(rows, width: int) -> tuple:
+    """(how many rows, [what each column holds])"""
+    cols, n = [Column() for _ in range(width)], 0
+    for r in rows:
+        n += 1
+        for c, v in zip(cols, r):
+            c.see(v)
+    return n, cols
+
+
 def _figures(cols: list, test: list, live: list, new: list, key: list) -> list:
+    return _figures_of(cols, _seen(test, len(cols))[1], _seen(live, len(cols))[1], _outside(new, _seen(live, len(cols))[1]), key)
+
+
+def _outside(new, live: list, into: list | None = None) -> list:
+    """[[new values, of them below what the column held, above it]] per column, added to ``into``."""
+    into = into or [[0, 0, 0] for _ in live]
+    for r in new:
+        for t, c, v in zip(into, live, r):
+            if v is None or not c.numbers or c.low is None or not isinstance(v, (int, float)):
+                continue
+            t[0] += 1
+            t[1] += v < c.low
+            t[2] += v > c.high
+    return into
+
+
+def _figures_of(cols: list, test: list, live: list, fresh: list, key: list) -> list:
     """The key figures of a table before and after: for every column that holds numbers (and names no row) its
     total, lowest and highest value now and in the test load, and how many of the new rows lie below or above
     everything the table held. A person sees there what a count of rows does not show."""
-    def numbers(rows, i):
-        return [r[i] for r in rows if r[i] is not None]
-    out = []
-    for i, c in enumerate(cols):
-        a, b = numbers(live, i), numbers(test, i)
-        if c in key or not a or not b or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in a + b):
-            continue
-        lo, hi, fresh = min(a), max(a), numbers(new, i)
-        out.append({"column": c, "total_live": sum(a), "total_test": sum(b), "min_live": lo, "max_live": hi, "min_test": min(b),
-                    "max_test": max(b), "new_rows": len(fresh), "below": sum(v < lo for v in fresh), "above": sum(v > hi for v in fresh)})
-    return out
+    return [{"column": c, "total_live": a.total, "total_test": b.total, "min_live": a.low, "max_live": a.high, "min_test": b.low,
+             "max_test": b.high, "new_rows": n, "below": lo, "above": hi}
+            for c, b, a, (n, lo, hi) in zip(cols, test, live, fresh) if c not in key and a.n and b.n and a.numbers and b.numbers]
 
 
 def value_kind(values) -> str:
@@ -439,46 +485,65 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
 
     {"test_rows", "live_rows" (None: not in live), "columns_added", "columns_removed",
      "added", "removed", "changed", "same", "identical", "text"}"""
-    from collections import Counter
+    import numpy as np
 
-    from .samerows import unmatched
-    t = test_storage.rows(table)
-    lv = live_storage.rows(table)
+    from .samerows import differences, mark
+
+    def look(store):
+        """(columns, how many rows, {column: what it holds})"""
+        got = store.each(table, lambda cols, rows: (cols, *_seen(rows, len(cols))))
+        return got and ([c for c in got[0] if c not in ignore], got[1], dict(zip(got[0], got[2])))
+    t, lv = look(test_storage), look(live_storage)
     if t is None:
-        return {"test_rows": None, "live_rows": len(lv[1]) if lv else None, "identical": False,
+        return {"test_rows": None, "live_rows": lv[1] if lv else None, "identical": False,
                 "text": f"The test load made no table {table}."}
-    tcols = [c for c in t[0] if c not in ignore]
+    tcols, n_test, held_t = t
     if lv is None:
-        return {"test_rows": len(t[1]), "live_rows": None, "columns_added": tcols, "columns_removed": [],
-                "added": len(t[1]), "removed": 0, "changed": 0, "same": 0, "identical": False,
-                "text": f"In the test area {table} has {_count(len(t[1]), 'row')} and {len(tcols)} column(s). "
+        return {"test_rows": n_test, "live_rows": None, "columns_added": tcols, "columns_removed": [],
+                "added": n_test, "removed": 0, "changed": 0, "same": 0, "identical": False,
+                "text": f"In the test area {table} has {_count(n_test, 'row')} and {len(tcols)} column(s). "
                         "There is no such table in live yet: approving creates it."}
-    lcols = [c for c in lv[0] if c not in ignore]
+    lcols, n_live, held_l = lv
     added_cols = [c for c in tcols if c not in lcols]
     removed_cols = [c for c in lcols if c not in tcols]
     shared = [c for c in tcols if c in lcols]
-    ti, li = [t[0].index(c) for c in shared], [lv[0].index(c) for c in shared]
-    kinds = {c: (value_kind(r[li[i]] for r in lv[1]), value_kind(r[ti[i]] for r in t[1])) for i, c in enumerate(shared)}
+    kinds = {c: (held_l[c].kind, held_t[c].kind) for c in shared}
     retyped = [{"column": c, "was": a, "now": b} for c, (a, b) in kinds.items() if a and b and a != b]
     other = {shared.index(x["column"]) for x in retyped}      # another type: held against each other as what they say
-    rows_t = [tuple(as_said(r[i]) if n in other else r[i] for n, i in enumerate(ti)) for r in t[1]]
-    rows_l = [tuple(as_said(r[i]) if n in other else r[i] for n, i in enumerate(li)) for r in lv[1]]
-    only_t, only_l = unmatched(rows_t, rows_l)
-    same = len(t[1]) - len(only_t)
-    kept = [Counter(r[n] for r in rows_t) == Counter(r[n] for r in rows_l) for n in range(len(shared))] if other else []
-    for x in retyped:
-        x["same_values"] = kept[shared.index(x["column"])]
-    changed = 0
+
+    def side(store):
+        """The rows on the columns both have, given to a function as they are read."""
+        def with_rows(fn):
+            def shown(cols, rows):
+                at = [cols.index(c) for c in shared]
+                return fn(tuple(as_said(r[i]) if n in other else r[i] for n, i in enumerate(at)) for r in rows)
+            return store.each(table, shown)
+        return with_rows
+    test, live = side(test_storage), side(live_storage)
+
+    def marks(rows):
+        cols = [[] for _ in other]
+        for r in rows:
+            for c, n in zip(cols, sorted(other)):
+                c.append(mark((r[n],)))
+        return [np.sort(np.array(c, dtype="<i8")) for c in cols]
+    if other:
+        for x, a, b in zip(sorted(retyped, key=lambda x: shared.index(x["column"])), test(marks), live(marks)):
+            x["same_values"] = bool(np.array_equal(a, b))
     key = [k for k in (key or []) if k in shared]
-    if key:
-        ki = [shared.index(k) for k in key]
-        tk = Counter(tuple(r[i] for i in ki) for r in only_t)
-        lk = Counter(tuple(r[i] for i in ki) for r in only_l)
-        changed = sum((tk & lk).values())
-    added, removed = len(only_t) - changed, len(only_l) - changed
+    ki, named, fresh = [shared.index(k) for k in key], ([], []), [[0, 0, 0] for _ in shared]
+    was = [held_l[c] for c in shared]
+
+    def apart(only_t, only_l):
+        _outside(only_t, was, fresh)
+        for into, rows in zip(named, (only_t, only_l)):
+            into += [mark(tuple(r[i] for i in ki)) for r in rows] if key else []
+    diff = differences(test, live, apart)
+    changed = sum((Counter(named[0]) & Counter(named[1])).values()) if key else 0
+    added, removed, same = diff["only_a"] - changed, diff["only_b"] - changed, n_test - diff["only_a"]
     identical = not (added or removed or changed or added_cols or removed_cols or retyped)
-    figures = _figures(shared, [tuple(r[i] for i in ti) for r in t[1]], [tuple(r[i] for i in li) for r in lv[1]], only_t, key)
-    bits = [f"In the test area {table} has {_count(len(t[1]), 'row')}; live has {len(lv[1]):,}."]
+    figures = _figures_of(shared, [held_t[c] for c in shared], was, fresh, key)
+    bits = [f"In the test area {table} has {_count(n_test, 'row')}; live has {n_live:,}."]
     if identical:
         bits.append("The two hold exactly the same rows and columns.")
     else:
@@ -498,7 +563,7 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
         bits.append(over + "; ".join(parts) + f"; {_counted(same, 'row', 'is', 'are')} the same.")
         if not key:
             bits.append("No column names a row here, so a changed row counts as one removed and one added.")
-    return {"test_rows": len(t[1]), "live_rows": len(lv[1]), "columns_added": added_cols,
+    return {"test_rows": n_test, "live_rows": n_live, "columns_added": added_cols,
             "columns_removed": removed_cols, "columns_retyped": retyped, "added": added, "removed": removed, "changed": changed, "same": same,
-            "columns_empty": [c for c in added_cols if t[1] and all(r[t[0].index(c)] is None for r in t[1])],
+            "columns_empty": [c for c in added_cols if n_test and not held_t[c].n],
             "identical": identical, "text": " ".join(bits), "figures": figures}

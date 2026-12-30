@@ -129,6 +129,11 @@ itself, shared with other pipelines, keeps every row. The rows set aside are kep
 with their reason and original values when the run loads, the bound is the check
 `quarantine_bound:<rule>`, and lines that cannot be parsed are contained only by a rule that says so.
 
+Which rows a rule sets aside is decided once per delivery and kept (`dbt/aside.py`, `_pa_aside_files`), so a
+load judges its new deliveries and no others. Everything is judged again when the rules changed, and, for
+repeated rows, when an earlier delivery came late, was changed or was removed. A rule about unknown keys
+judges every delivery again when the table with the known keys changed.
+
 **A run with nothing new (brief T2).** When no delivered file is new or changed, nothing is built and
 no test is asked; the run records the checks of the load that built the table it serves, each
 marked "carried: nothing new since run X, which validated this table". Both kinds of pipeline do
@@ -186,8 +191,15 @@ what the last load read, added and removed are on the table's page and in `_pa_t
 **A full rebuild happens** on the first load; when the model, the contract, a declaration or the day the
 table counts from changed; when a delivery was changed, replaced or removed; when a table is not as its
 last load left it; when a person asks (`pa pipelines backfill ID`); and whenever the rule is unsure.
-**These always build everything**, and their page says so: a pipeline with rules that set rows aside, one
-that keeps several ready tables, and every try in the test area.
+**These always build everything**, and their page says so: a pipeline that keeps several ready tables, and
+every try in the test area. A pipeline with rules that set rows aside does not: its earlier rows are read
+again only when what was decided about them changed.
+
+**How much is held at a time.** Data moves in files and in pieces, not as whole tables: a delivery is read
+from its file, a table goes to the warehouse from a file of rows, two tables are compared row mark by row
+mark, and the engine of this computer spills to disk above `loading.engine_memory_mb`. What has to fit in
+memory: one delivered file, 16 bytes per row for the keys of a table, and, for the proof of a repair, the
+rows of the case. Pipelines of the older kind (Python) build their table in memory.
 
 **The proof.** Before publishing, the counts and sums per period of the table as it will be are compared
 with those of the whole query over the cleaned layer. A difference is a finding (`run_health.sums_differ`)
@@ -231,7 +243,7 @@ never the warehouse.
 | `foreign_key` (against a source) | runtime check | test `pa_foreign_key`, against the source's cleaned table | ready | `[k_foreign_key]` |
 | `custom` | a Python function in `pipeline.py` | a query in `tests/<check id>.sql` | ready | `[k_custom]` |
 | a line that cannot be parsed | the reader fails the run | test `pa_lines_parsed` on the raw table (`raw.<source>.lines_parsed`) | raw | `test_a_line_that_cannot_be_parsed_fails_a_test_on_raw` |
-| a value that does not fit its declared type | the reader fails the run | test `pa_types_hold` on the cleaned table (`cleaned.<source>.types_hold`) | cleaned | `test_a_value_of_the_wrong_type_fails_a_test_on_cleaned` |
+| a value that does not fit its declared type | the reader fails the run | test `pa_types_hold` on the cleaned table (`cleaned.<source>.types_hold`). It counts such rows and stops no load: the value is empty in the cleaned table, the rest of the row is loaded, and a finding tells it (`schema.type_change` from the file, or `run_health.values_unfit` when only the engine saw it) | cleaned | `test_a_value_of_the_wrong_type_fails_a_test_on_cleaned` |
 | a file without a declared column | the reader fails the run | refused when it is landed, before anything is built | (extract) | `tests/dbt/test_dbt_pipeline.py::test_a_file_without_a_declared_column_is_refused_before_anything_is_built` |
 | missing, late, empty, cut-off, unreadable file; silence; repeated data; header, sheet, column order; volume, empty values, duplicates, ordering, ranges, references, series, hygiene | detection, on the files | unchanged: detection, on the files | (files) | the detection suite (`tests/detection/`), unchanged |
 | a table changed, or went missing, outside a load | warehouse checks and the expiry watch | unchanged, and now over the raw and cleaned tables too | all three | `tests/dbt/test_dbt_service.py::test_airflow_runs_it_and_every_layer_is_watched` |

@@ -11,8 +11,8 @@ caller's guess:
                       are copied into a DuckDB file in the run's scratch folder and dbt builds
                       there. DuckDB is a build engine only: nothing is kept in it.
 
-Both give the built tables back as typed frames (``frame``), so publishing is the same code for
-every storage. dbt is a program this system starts (``run_dbt``), never a library it imports: it
+Both give a built table back as a file of rows, written as they are read (``out``), so publishing is the
+same code for every storage and no table has to fit in this computer's memory. dbt is a program this system starts (``run_dbt``), never a library it imports: it
 lives in its own environment (requirements-dbt.txt).
 """
 from __future__ import annotations
@@ -23,8 +23,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-
-import pandas as pd
 
 from ..columns import stored
 from ..contracts import kinds as K
@@ -134,25 +132,12 @@ def cost_of(results: list) -> dict:
     return out
 
 
-def frame_of(columns: list, kinds: list, rows: list) -> pd.DataFrame:
-    """Canonical rows (storage/types.py) as a frame whose columns have the types a load keeps."""
-    data = {}
-    for i, (c, k) in enumerate(zip(columns, kinds)):
-        vals = [r[i] for r in rows]
-        if k == "int64":
-            data[c] = pd.array(vals, dtype="Int64")
-        elif k == "float64":
-            data[c] = pd.array([None if v is None else float(v) for v in vals], dtype="Float64").astype("float64")
-        elif k == "bool":
-            data[c] = pd.array([None if v is None else bool(v) for v in vals], dtype="boolean")
-        elif k == "datetime":
-            data[c] = pd.to_datetime(pd.Series(vals, dtype="object"))
-        elif k == "date":
-            import datetime as dt
-            data[c] = pd.Series([None if v is None else dt.date.fromisoformat(str(v)[:10]) for v in vals], dtype="object")
-        else:
-            data[c] = pd.Series([None if v is None else str(v) for v in vals], dtype="object")
-    return pd.DataFrame(data, columns=list(columns))
+def kept_as(x: str, own: str, kind: str, wanted: str) -> str:
+    """A built column as the live table keeps it, in the warehouse's words. ``own``: the type it was built with."""
+    if kind == "string" and own == "TIMESTAMP":
+        return (f"format_timestamp(if(extract(microsecond from {x}) = 0, '%Y-%m-%dT%H:%M:%S+00:00', "
+                f"'%Y-%m-%dT%H:%M:%E6S+00:00'), {x}) as {x}")
+    return x if own == wanted else f"cast({x} as {wanted}) as {x}"
 
 
 # ---------------------------------------------------------------------------------- the engines
@@ -166,6 +151,7 @@ class Engine:
         self.stores, self.pid, self.scratch = stores, pipeline_id, Path(scratch)
         self.kept = sorted(kept)
         self.day = ""                            # the workspace's day of the run (macro pa_today)
+        self.settings: dict = {}                 # the limits a local engine works under (its memory, where it spills)
         self.extra: dict = {}                    # what else dbt is told (where a load of new rows reads: dbt/areas.py)
 
     def start(self, sources: dict, log=print) -> None:
@@ -182,8 +168,18 @@ class Engine:
     def rows(self, layer: str, table: str) -> int | None:
         raise NotImplementedError
 
-    def frame(self, layer: str, table: str) -> pd.DataFrame:
+    def out(self, layer: str, table: str, path: Path) -> dict:
+        """A built table as a file of rows, written as they are read: {"rows", "columns": [[name, contract type]],
+        "made_there": a query the warehouse can write the live table from itself (None: it cannot; ``{stamp}``
+        stands where a load time is added)}."""
         raise NotImplementedError
+
+    def leave_out(self, tables: dict) -> None:
+        """Put the numbers of the rows the rules set aside ({source: file of JSON lines}) beside the build."""
+        raise NotImplementedError
+
+    def limit(self, project: Path) -> None:
+        """Tell dbt the limits of this engine (nothing where the engine is another computer)."""
 
     def account(self, cost: dict) -> None:
         """Count what the build asked of the warehouse (nothing where building costs nothing)."""
@@ -218,63 +214,62 @@ class DuckEngine(Engine):
         self.scratch.mkdir(parents=True, exist_ok=True)
         for f in (self.file, Path(str(self.file) + ".wal")):
             f.unlink(missing_ok=True)
-        raw = self.stores[K.RAW]
-        tables = []
+        steps = [{"sql": f"create schema if not exists {k}"} for k in ("raw", "cleaned", "ready", "aside")]
         for sid, decl in sorted(sources.items()):
-            got = raw.fetch(sid) if raw.exists() else None
-            if got is None:                                 # nothing was ever delivered: an empty raw table
-                cols = list(stored(decl).values()) + list(S.RAW_META)
-                rows = []
-            else:
-                cols, rows = got
-            types = [[c, "BIGINT" if c == S.ROW else "VARCHAR"] for c in cols]
             path = self.scratch / f"raw_{sid}.jsonl"
-            with open(path, "w") as fh:
-                for r in rows:
-                    fh.write(json.dumps(dict(zip(cols, r)), ensure_ascii=False) + "\n")
-            tables.append({"schema": "raw", "name": sid, "columns": types, "rows": str(path)})
+            got = self.stores[K.RAW].period_file(sid, None, path)
+            if got is None:                                 # nothing was ever delivered: an empty raw table
+                path.write_text("")
+                got = {"rows": 0, "columns": list(stored(decl).values()) + list(S.RAW_META)}
+            steps.append({"into": ["raw", sid], "rows": str(path),
+                          "columns": [[c, "BIGINT" if c == S.ROW else "VARCHAR"] for c in got["columns"]]})
         cleaned = self.stores[K.CLEANED]
         for sid in self.kept:                               # read where it is kept: copied in as it is
-            info, got = cleaned.info(sid), cleaned.fetch(sid)
+            path = self.scratch / f"cleaned_{sid}.jsonl"
+            info, got = cleaned.info(sid), cleaned.period_file(sid, None, path)
             if info is None or got is None:
                 raise DbtFailed(f"the cleaned table {sid} is not in {cleaned.name}")
-            cols, rows = got
-            types = [[c, DUCK_TYPES.get(cleaned.kind_of_type(t), "VARCHAR")] for c, t in info["columns"]]
-            path = self.scratch / f"cleaned_{sid}.jsonl"
-            with open(path, "w") as fh:
-                for r in rows:
-                    fh.write(json.dumps(dict(zip(cols, r)), ensure_ascii=False, default=str) + "\n")
-            tables.append({"schema": "cleaned", "name": sid, "columns": types, "rows": str(path)})
-        self._helper({"op": "in", "tables": tables})
-        for t in tables:
-            Path(t["rows"]).unlink(missing_ok=True)
+            types = {c: DUCK_TYPES.get(cleaned.kind_of_type(t), "VARCHAR") for c, t in info["columns"]}
+            steps.append({"into": ["cleaned", sid], "rows": str(path), "columns": [[c, types[c]] for c in got["columns"]]})
+        self.do(steps)
+        for s in steps:
+            if "into" in s:
+                Path(s["rows"]).unlink(missing_ok=True)
+
+    def do(self, steps: list) -> dict:
+        """Steps on the build file, under this engine's limits (dbt/duck.py)."""
+        return self._helper({"op": "do", "steps": steps, "settings": self.settings})
+
+    def limit(self, project: Path) -> None:
+        import yaml
+        if not self.settings:
+            return
+        p = Path(project) / "profiles.yml"
+        head, body = p.read_text().split("\npa:\n", 1)
+        doc = yaml.safe_load("pa:\n" + body)
+        doc["pa"]["outputs"]["local"]["settings"].update({k: str(v) for k, v in self.settings.items()})
+        p.write_text(head + "\n" + yaml.safe_dump(doc, sort_keys=False))
+
+    def leave_out(self, tables: dict) -> None:
+        self.do([{"sql": "create schema if not exists aside"}, *[
+            {"into": ["aside", sid], "rows": str(path), "columns": [["source_file", "VARCHAR"], ["pa_row", "BIGINT"]]}
+            for sid, path in sorted(tables.items())]])
 
     def env(self) -> dict:
         return {"PA_DBT_TARGET": "local", "PA_DBT_PATH": str(self.file)}
 
     def variables(self) -> dict:
         return {"pa_raw_schema": "raw", "pa_raw_prefix": "", "pa_cleaned_schema": "cleaned", "pa_cleaned_prefix": "",
-                "pa_ready_schema": "ready", "pa_ready_prefix": "", "pa_today": self.day, **self.extra}
+                "pa_ready_schema": "ready", "pa_ready_prefix": "", "pa_today": self.day,
+                "pa_aside": {"schema": "aside", "prefix": ""}, **self.extra}
 
     def rows(self, layer: str, table: str) -> int | None:
         return self._helper({"op": "count", "tables": [{"schema": layer, "name": table}]})[f"{layer}.{table}"]["rows"]
 
-    def frame(self, layer: str, table: str) -> pd.DataFrame:
-        path = self.scratch / f"out_{layer}_{table}.jsonl"
-        info = self._helper({"op": "out", "tables": [{"schema": layer, "name": table, "rows": str(path)}]})
-        cols = info[f"{layer}.{table}"]["columns"]
-        back = {v: k for k, v in DUCK_TYPES.items()}
-        kinds = []
-        for _c, t in cols:
-            t = str(t).upper()
-            kinds.append(back.get(t) or ("int64" if "INT" in t else "float64" if t in ("FLOAT", "REAL") or
-                                         t.startswith("DECIMAL") else "timestamp" if "TIME ZONE" in t else "string"))
-        with open(path) as fh:
-            rows = [json.loads(line) for line in fh]
-        path.unlink(missing_ok=True)
-        rows = [[T.from_warehouse(v, k) if k in ("datetime", "date") and v is not None else v
-                 for v, k in zip(r, kinds)] for r in rows]
-        return frame_of([c for c, _ in cols], ["string" if k == "timestamp" else k for k in kinds], rows)
+    def out(self, layer: str, table: str, path: Path) -> dict:
+        sql = f'select * from "{layer}"."{table}"'
+        got = self.do([{"rows": str(path), "sql": sql}])[str(path)]
+        return {"rows": got["rows"], "columns": [[c, kind_of_duck(t)] for c, t in got["columns"]], "made_there": None}
 
     def finish(self) -> None:
         for f in (self.file, Path(str(self.file) + ".wal")):
@@ -310,6 +305,8 @@ class WarehouseEngine(Engine):
         for layer, st in self.builds.items():
             p = st.place()
             out[f"pa_{layer}_schema"], out[f"pa_{layer}_prefix"] = p["schema"], p["prefix"]
+            if layer == K.CLEANED:
+                out["pa_aside"] = {"schema": p["schema"], "prefix": f"{p['prefix']}aside__"}
         if self.kept:                                       # an up-to-date cleaned table is read where it is kept
             from .project import cleaned_name
             live = self.stores[K.CLEANED].place()
@@ -321,14 +318,36 @@ class WarehouseEngine(Engine):
         info = self.builds[layer].info(table)
         return None if info is None else int(info["rows"])
 
-    def frame(self, layer: str, table: str) -> pd.DataFrame:
-        st = self.builds[layer]
+    def out(self, layer: str, table: str, path: Path) -> dict:
+        st, live = self.builds[layer], self.stores[layer]
         info = st.info(table)
         if info is None:
             raise DbtFailed(f"dbt reported {layer}.{table} built, but it is not in the build area")
-        cols, rows = st.fetch(table)
-        kinds = [st.kind_of_type(t) for _c, t in info["columns"]]
-        return frame_of(cols, ["string" if k == "timestamp" else k for k in kinds], rows)
+        kinds = [[c, "string" if (k := st.kind_of_type(t)) == "timestamp" else k] for c, t in info["columns"]]
+        n = 0
+        with open(path, "w", encoding="utf-8") as fh:
+            for rec in st.api.rows(st.prefix + table):
+                fh.write(json.dumps([T.from_warehouse(v, k) for v, (_c, k) in zip(rec, kinds)], ensure_ascii=False) + "\n")
+                n += 1
+        own = dict(info["columns"])
+        cols = ", ".join(kept_as(f"`{c}`", own[c], k, live.mapping[k]) for c, k in kinds)
+        return {"rows": n, "columns": kinds, "made_there": f"select {cols}{{stamp}} from `{st.project}.{st.dataset}.{st.prefix}{table}`"}
+
+    def leave_out(self, tables: dict) -> None:
+        st = self.builds[K.CLEANED]
+        cols = [["source_file", "STRING"], ["pa_row", "INT64"]]
+        for sid, path in sorted(tables.items()):
+            name = f"{st.prefix}aside__{sid}"
+            if not Path(path).stat().st_size:                 # a table without a row is made by a statement (dbt/areas.py)
+                st.api.run(f"create or replace table `{st.project}.{st.dataset}.{name}` (source_file STRING, pa_row INT64)")
+                continue
+
+            def rows(path=path):
+                with open(path, encoding="utf-8") as fh:
+                    for line in fh:
+                        r = json.loads(line)
+                        yield (r["source_file"], r["pa_row"])
+            st.api.load(name, cols, rows(), replace=True)
 
     def account(self, cost: dict) -> None:
         if cost.get("queries"):

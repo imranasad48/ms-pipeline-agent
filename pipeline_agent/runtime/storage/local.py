@@ -347,11 +347,12 @@ class LocalStorage(Storage):
                 with con:
                     con.execute(f'DROP TABLE IF EXISTS "{table}"')
                     con.execute(f'DROP TABLE IF EXISTS "{table}{BUILD_SUFFIX}"')
-                    for t in ("_pa_period_rows", "_pa_table_expect"):
+                    for t in ("_pa_period_rows", "_pa_table_expect", "_pa_deliveries"):
                         if con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone():
                             con.execute(f"DELETE FROM {t} WHERE table_name=?", (table,))
                 return 0
-            con.executescript(PERIOD_DDL + W.EXPECT_DDL)
+            from . import changes as CH
+            con.executescript(PERIOD_DDL + W.EXPECT_DDL + CH.DELIVERIES_DDL)
             cols = [c for c, _ in doc["columns"]]
             types = [T.LOCAL[k] for _, k in doc["columns"]]
 
@@ -361,20 +362,20 @@ class LocalStorage(Storage):
                 run_statements(c, doc.get("record") or [], check)
                 if record_fn:
                     record_fn(c, periods, check)
-            if doc["op"] == "rows":
-                from . import changes as CH
-                con.isolation_level = None
-                con.execute("BEGIN IMMEDIATE")
-                try:
-                    if doc["expect"] is not None and table_check(con, table) != doc["expect"]:
-                        raise Changed(f"{table} changed while the run was building; nothing was loaded (the next "
-                                      "run rebuilds it)")
-                    CH.apply(con, doc)
-                    after(con, {})
-                    con.execute("COMMIT")
-                except Exception:
-                    con.execute("ROLLBACK")
-                    raise
+            if doc["op"] in ("rows", "deliveries"):
+                with CH.aside(con, doc, str(self.path.resolve())) as made:
+                    con.isolation_level = None
+                    con.execute("BEGIN IMMEDIATE")
+                    try:
+                        if doc["expect"] is not None and table_check(con, table) != doc["expect"]:
+                            raise Changed(f"{table} changed while the run was building; nothing was loaded (the next "
+                                          "run rebuilds it)")
+                        (CH.apply if doc["op"] == "rows" else CH.apply_deliveries)(con, doc, made)
+                        after(con, {})
+                        con.execute("COMMIT")
+                    except Exception:
+                        con.execute("ROLLBACK")
+                        raise
             elif doc["op"] == "table":
                 check_names(table, cols)
                 defs = ", ".join(f'"{c}" {t}' for c, t in zip(cols, types))

@@ -56,9 +56,7 @@ def built_from(raw_store, source_id: str, project: Path) -> str:
     from .project import cleaned_name
     project = Path(project)
     h = hashlib.sha1()
-    periods = raw_store.periods(source_id)
-    h.update(json.dumps({p: [v.get("rows"), v.get("fingerprint")] for p, v in sorted(periods.items())},
-                        sort_keys=True).encode())
+    h.update(json.dumps(raw_store.parts(source_id), sort_keys=True).encode())
     model = project / "models" / "cleaned" / f"{cleaned_name(source_id)}.sql"
     h.update(model.read_bytes() if model.exists() else b"")
     for f in sorted((project / "macros").glob("*.sql")):

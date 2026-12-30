@@ -79,6 +79,10 @@ def run_statements(con, statements: list, check: str | None = None) -> None:
     for s in statements:
         if len(s) > 2 and s[2] == "many":
             con.executemany(s[0], [fill(p) for p in s[1]])
+        elif len(s) > 2 and s[2] == "file":            # its rows are in a file, read as they are written
+            import json
+            with open(s[1]) as fh:
+                con.executemany(s[0], (fill(json.loads(line)) for line in fh))
         else:
             con.execute(s[0], fill(s[1] if len(s) > 1 else []))
 
@@ -278,12 +282,35 @@ class Storage:
         doc["warehouse"] = self._send_rows(doc, made_there)
         if self.writes_here() or hand is None:
             return self._land_or_send(doc, record)
+        return self._handed(doc, record, Path(hand))
+
+    def take_deliveries(self, table: str, columns: list, order: list, parts: list, marks: dict, *, expect: str | None,
+                        record=None, hand: Path | None = None) -> int:
+        """Put whole deliveries in place, together or not at all, from one file of rows each (storage/changes.py).
+        ``columns``: [[name, contract type]] the table will have, those it has first; ``order``: what the values
+        of a line stand for; ``parts``: [[period, file or None, rows]]; ``marks``: {period: what it was made from}
+        (a period without one leaves the table); ``expect`` None: the table is made anew from them."""
+        doc = {"op": "deliveries", "table": table, "columns": [list(c) for c in columns], "order": list(order),
+               "whole": expect is None, "expect": expect, "marks": dict(marks),
+               "parts": [[p, str(f) if f else None, int(n)] for p, f, n in parts]}
+        doc["write_id"] = self._announce(doc)
+        doc["warehouse"] = self._send_deliveries(doc)
+        if self.writes_here() or hand is None:
+            return self._land_or_send(doc, record)
+        return self._handed(doc, record, Path(hand))
+
+    def _handed(self, doc: dict, record, hand: Path) -> int:
         from . import changes as CH
-        sent = CH.hand_over(doc, Path(hand))
+        doc["record"] = [list(s) for s in (record or [])]
+        sent = CH.hand_over(doc, hand)
         try:
-            return self._land_or_send(sent, record)
+            return self._land_or_send(sent, sent["record"])
         finally:
-            CH.cleared(sent, Path(hand))
+            CH.cleared(sent, hand)
+
+    def _send_deliveries(self, doc: dict) -> dict:
+        """As ``_send_table`` for a load of deliveries."""
+        return {}
 
     def _send_rows(self, doc: dict, made_there: str | None = None) -> dict:
         """As ``_send_table`` for a load of some rows."""
@@ -314,12 +341,18 @@ class Storage:
             return None
 
     def parts(self, table: str) -> dict:
-        """{period: [rows, fingerprint]} the table's loads recorded, without the keys of every row."""
+        """{period: [rows, what they are]} the table's loads recorded, without the keys of every row: the mark of
+        a delivery where it has one (the same files give the same, whatever columns the table got since)."""
         def q(con):
             if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_period_rows'").fetchone():
                 return {}
-            return {r[0]: [r[1], r[2]] for r in con.execute(
+            out = {r[0]: [r[1], r[2]] for r in con.execute(
                 "SELECT period, rows, fingerprint FROM _pa_period_rows WHERE table_name=?", (table,))}
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_deliveries'").fetchone():
+                for p, mark in con.execute("SELECT period, mark FROM _pa_deliveries WHERE table_name=?", (table,)):
+                    if p in out:
+                        out[p][1] = mark
+            return out
         try:
             return self.read(q, timeout_s=30)
         except FileNotFoundError:
@@ -404,8 +437,23 @@ class Storage:
         of one column does not show one value of it only (X6). Never a paid query."""
         return self.head(table, n)
 
+    def each(self, table: str, fn):
+        """``fn(columns, rows)`` with the rows of a table as a reader sees them, one by one as they are read; None if
+        the table is absent. For whatever looks at every row: no table has to fit in memory."""
+        def q(con):
+            cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
+            return fn(cols, con.execute(f'SELECT * FROM "{table}"')) if cols else None
+        try:
+            return self.read(q, tables=[table], timeout_s=600)
+        except FileNotFoundError:
+            return None
+
+    def each_there(self, table: str, fn):
+        """The same with the rows as the warehouse itself has them (``fetch``)."""
+        return self.each(table, fn)
+
     def rows(self, table: str) -> tuple | None:
-        """(columns, rows) of a table as a reader sees it (canonical values); None if absent."""
+        """(columns, rows) of a table as a reader sees it (canonical values), all of them at once; None if absent."""
         def q(con):
             cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
             return (cols, con.execute(f'SELECT * FROM "{table}"').fetchall()) if cols else None

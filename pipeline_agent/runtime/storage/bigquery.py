@@ -49,6 +49,7 @@ import datetime as dt
 import json
 import os
 import threading
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -172,8 +173,11 @@ class Steady:
                     if done is not None:
                         return done
 
-    def load(self, name: str, schema: list, rows, replace: bool, labels: dict | None = None) -> dict:
-        rows = list(rows)                                     # sent again as they are
+    def load(self, name: str, schema: list, rows, replace: bool, labels: dict | None = None, widen: bool = False) -> dict:
+        with Kept(rows) as kept:                              # sent again as they are
+            return self._load(name, schema, kept, replace, labels, widen)
+
+    def _load(self, name, schema, rows, replace, labels, widen) -> dict:
         before = None if replace else identity_of(self.get_table(name))
 
         def landed():
@@ -182,7 +186,33 @@ class Steady:
             return {"bytes": 0} if identity_of(self.get_table(name)) != before else None
         from ... import timeline as TL
         with TL.span("warehouse: load job", table=name, rows=len(rows)):
-            return self._again(lambda: self._inner.load(name, schema, rows, replace, labels), landed)
+            return self._again(lambda: self._inner.load(name, schema, rows, replace, labels, widen), landed)
+
+
+class Kept:
+    """Rows on their way to a load job, in a file on the disk: as many as there are, to be read as often as
+    the job is sent. Each row is a list of values JSON can hold."""
+
+    def __init__(self, rows):
+        self.fh = tempfile.TemporaryFile("w+", encoding="utf-8")
+        self.n = 0
+        for r in rows:
+            self.fh.write(json.dumps(list(r), ensure_ascii=False, allow_nan=False) + "\n")
+            self.n += 1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.fh.close()
+
+    def __len__(self):
+        return self.n
+
+    def __iter__(self):
+        self.fh.seek(0)
+        for line in self.fh:
+            yield json.loads(line)
 
 
 # ---------------------------------------------------------------------------------------- the API
@@ -286,13 +316,15 @@ class GoogleApi:
                 "rows": int(t.num_rows or 0), "bytes": int(t.num_bytes or 0), "created_ms": ms(t.created),
                 "modified_ms": ms(t.modified), "expires_ms": ms(t.expires), "view": t.table_type == "VIEW"}
 
-    def load(self, name: str, schema: list, rows, replace: bool, labels: dict | None = None) -> dict:
-        """One load job of newline-delimited JSON: replace the table, or append to it.
-        Returns {"bytes": uploaded bytes}."""
+    def load(self, name: str, schema: list, rows, replace: bool, labels: dict | None = None, widen: bool = False) -> dict:
+        """One load job of newline-delimited JSON: replace the table, or append to it (``widen``: the rows bring
+        columns the table does not have yet). Returns {"bytes": uploaded bytes}."""
+        with tempfile.TemporaryFile() as buf:
+            return self._load_from(buf, name, schema, rows, replace, labels, widen)
+
+    def _load_from(self, buf, name, schema, rows, replace, labels, widen) -> dict:
         import gzip
-        import io
         bq = self.bq
-        buf = io.BytesIO()
         n = 0
         with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=5) as gz:
             cols = [c for c, _ in schema]
@@ -311,6 +343,8 @@ class GoogleApi:
             schema=fields, source_format=bq.SourceFormat.NEWLINE_DELIMITED_JSON,
             write_disposition=bq.WriteDisposition.WRITE_TRUNCATE if replace else bq.WriteDisposition.WRITE_APPEND,
             create_disposition=bq.CreateDisposition.CREATE_IF_NEEDED, labels=dict(labels or {}))
+        if widen and not replace:
+            cfg.schema_update_options = [bq.SchemaUpdateOption.ALLOW_FIELD_ADDITION]
         size = buf.tell()
         buf.seek(0)
         self.client.load_table_from_file(buf, ref, job_config=cfg, rewind=True).result()
@@ -739,21 +773,31 @@ class BigQueryStorage(Storage):
         return out
 
     def _canonical_rows(self, table: str, info: dict) -> tuple:
+        """(columns, their kinds, the rows as they are listed)"""
         cols = [c for c, _ in info["schema"]]
         ks = [T.KIND_OF_BIGQUERY.get(t, "string") for _, t in info["schema"]]
-        rows = [tuple(T.from_warehouse(v, k) for v, k in zip(rec, ks)) for rec in self.api.rows(self._name(table))]
-        return cols, ks, rows
+        return cols, ks, (tuple(T.from_warehouse(v, k) for v, k in zip(rec, ks)) for rec in self.api.rows(self._name(table)))
+
+    def each_there(self, table, fn):
+        info = self.api.get_table(self._name(table))
+        if info is None:
+            return None
+        cols, _ks, rows = self._canonical_rows(table, info)
+        return fn(cols, rows)
 
     def _fetch_into_copy(self, table: str, info: dict, was) -> bool:
         """The table as BigQuery has it, into the copy. The copy is written only when what was
         listed is what BigQuery still records (no load landed while the rows were listed) and when
         no load brought the copy up to date meanwhile; else it is compared again at the next read."""
-        cols, ks, rows = self._canonical_rows(table, info)
-        if identity_of(self.api.get_table(self._name(table))) != identity_of(info):
-            return False
         from . import rowkeys as RK
+        cols, ks, rows = self._canonical_rows(table, info)
         local = [T.LOCAL[k] for k in ks]
-        canon = [list(RK.canon_row(r, local)) for r in rows]
+        with Kept(RK.canon_row(r, local) for r in rows) as canon:
+            if identity_of(self.api.get_table(self._name(table))) != identity_of(info):
+                return False
+            return self._into_copy(table, info, was, cols, local, canon)
+
+    def _into_copy(self, table, info, was, cols, local, canon) -> bool:
         defs = ", ".join(f'"{c}" {t}' for c, t in zip(cols, local))
         seen = (was or {}).get("identity")
         con = self.copy.connect()
@@ -771,7 +815,7 @@ class BigQueryStorage(Storage):
                 if (r2[0] if r2 else None) != seen:
                     raise _Newer()
                 self._set_state(c, table, info)
-                run_statements(c, [self._use_statement("rows listed", len(rows), int(info.get("bytes") or 0))])
+                run_statements(c, [self._use_statement("rows listed", len(canon), int(info.get("bytes") or 0))])
             try:
                 build_and_swap(con, table, defs, cols, None, [[None, canon]], after, shared=True)
             except _Newer:
@@ -828,6 +872,12 @@ class BigQueryStorage(Storage):
         import secrets
         from . import rowkeys as RK
         table, types = doc["table"], [T.LOCAL[k] for _, k in doc["columns"]]
+        if doc["op"] == "deliveries":
+            n, fp = self._deliveries_ahead(doc)
+            write_id = secrets.token_hex(12)
+            self.execute([W.write_of(write_id, table, [[c, T.BIGQUERY[k]] for c, k in doc["columns"]], n, fp)],
+                         ddl=W.WRITES_DDL)
+            return write_id
         if doc["op"] == "rows":
             from . import changes as CH
             given = doc["columns"][:-1] if doc.get("stamp") is not None else doc["columns"]
@@ -851,6 +901,26 @@ class BigQueryStorage(Storage):
         self.execute([W.write_statement(write_id, table, [[n, T.BIGQUERY[k]] for n, k in doc["columns"]], keys)],
                      ddl=W.WRITES_DDL)
         return write_id
+
+    def _deliveries_ahead(self, doc: dict) -> tuple:
+        """What the table will hold. A load that replaces a delivery or brings a new column reads the rows that
+        stay, from the read copy: it is brought in step first, and a load it cannot be had for is not made."""
+        from . import changes as CH
+        if doc["whole"]:
+            return CH.announced(None, doc, None)
+        table = doc["table"]
+        info = self.api.get_table(self._name(table))
+        if info is None or identity_of(info) != doc["expect"]:
+            raise Changed(f"{table} changed while the run was building; nothing was loaded (the next run rebuilds it)")
+        have = [c for c, _ in info["schema"]]
+        doc["widens"] = len(have) < len(doc["columns"])
+        with_rows = self.parts(table)
+        doc["leaves"] = [p for p, *_ in doc["parts"] if (with_rows.get(p) or [0])[0]]
+        if doc["widens"] or doc["leaves"]:
+            self.refresh([table], max_age=0)
+            if (self._state().get(table) or {}).get("identity") != doc["expect"]:
+                raise Changed(f"{table} changed while the run was building; nothing was loaded (the next run rebuilds it)")
+        return self.copy.read(lambda con: CH.announced(con, doc, have), timeout_s=600)
 
     def _held(self, table: str):
         """The packed keys of the rows the last load of the table recorded."""
@@ -1020,6 +1090,61 @@ class BigQueryStorage(Storage):
             used.append(self._use_statement("query", int(after["rows"]), int(asked.get("bytes_billed") or 0)))
         return {"info": after, "used": used, "bytes_billed": int((asked or {}).get("bytes_billed") or 0)}
 
+    def _send_deliveries(self, doc: dict) -> dict:
+        """Deliveries that only come are appended by a load job. Where one is replaced or leaves, the table is
+        written again from the read copy and the files, as a stream (this project may not be allowed to delete
+        rows, and a load job bills nothing)."""
+        from . import changes as CH
+        name, given = self._name(doc["table"]), doc["columns"]
+        ks = [k for _, k in given]
+        schema = [[c, T.BIGQUERY[k]] for c, k in given]
+        labels = {WRITE_LABEL: doc["write_id"]}
+
+        def new():
+            for _p, it, _n in CH._coming(doc):
+                for r in it:
+                    yield tuple(T.to_bigquery(v, k) for v, k in zip(r, ks))
+        n = sum(int(x) for *_, x in doc["parts"])
+        if doc["whole"]:
+            sent = self.api.load(name, schema, new(), replace=True, labels=labels)
+        elif not doc["leaves"]:
+            if not n:
+                return {"info": self.api.get_table(name), "used": []}
+            sent = self.api.load(name, schema, new(), replace=False, labels=labels, widen=doc["widens"])
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "stay.jsonl"
+                n += self.copy.read(lambda con: self._rows_staying(con, doc, path), timeout_s=600)
+
+                def both():
+                    with open(path) as fh:
+                        for line in fh:
+                            r = json.loads(line)
+                            r += [None] * (len(ks) - len(r))
+                            yield tuple(T.to_bigquery(v, k) for v, k in zip(r, ks))
+                    yield from new()
+                sent = self.api.load(name, schema, both(), replace=True, labels=labels)
+        self._renew(name)
+        return {"info": self.api.get_table(name),
+                "used": [self._use_statement("load job", n, int((sent or {}).get("bytes") or 0))]}
+
+    @staticmethod
+    def _rows_staying(con, doc: dict, path) -> int:
+        """The rows of every delivery that stays, from the copy into a file; those that leave are what was loaded."""
+        from . import changes as CH
+        table, held = doc["table"], CH.recorded(con, doc["table"])
+        info = list(con.execute(f'PRAGMA table_info("{table}")'))
+        names, types = [r[1] for r in info], [r[2] or "" for r in info]
+        for p in doc["leaves"]:
+            CH.as_loaded(con, table, p, held[p], names, types)
+        gone, at, n = {p for p, *_ in doc["parts"]}, names.index("_period"), 0
+        with open(path, "w") as fh:
+            for r in con.execute(f'SELECT * FROM "{table}"'):
+                if (r[at] or "") not in gone:
+                    fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+                    n += 1
+        return n
+
     def land(self, doc, record_fn=None) -> int:
         """What a load did, into the companion (its writer only): the read copy, the rows each
         period holds, the load state and the counters, in one transaction. The copy is brought up
@@ -1029,7 +1154,8 @@ class BigQueryStorage(Storage):
         table = doc["table"]
         con = self.copy.connect()
         try:
-            con.executescript(COPY_DDL + PERIOD_DDL + W.EXPECT_DDL)
+            from . import changes as CH
+            con.executescript(COPY_DDL + PERIOD_DDL + W.EXPECT_DDL + CH.DELIVERIES_DDL)
             if doc["op"] in ("drop", "drop_copy"):
                 with con:
                     con.execute(f'DROP TABLE IF EXISTS "{table}"')
@@ -1038,6 +1164,7 @@ class BigQueryStorage(Storage):
                     if doc["op"] == "drop":
                         con.execute("DELETE FROM _pa_period_rows WHERE table_name=?", (table,))
                         con.execute("DELETE FROM _pa_table_expect WHERE table_name=?", (table,))
+                        con.execute("DELETE FROM _pa_deliveries WHERE table_name=?", (table,))
                 return 0
             info = (doc.get("warehouse") or {}).get("info") or {}
             ident = identity_of(info)
@@ -1045,7 +1172,7 @@ class BigQueryStorage(Storage):
             types = [T.LOCAL[k] for _, k in doc["columns"]]
 
             def after(c, replace_all):
-                periods = {} if doc["op"] == "rows" else record_periods(c, table, doc["parts"], types,
+                periods = {} if doc["op"] in ("rows", "deliveries") else record_periods(c, table, doc["parts"], types,
                                                                         replace_all=replace_all)
                 W.record_expect(c, table, [[n, T.BIGQUERY[k]] for n, k in doc["columns"]], ident,
                                 info.get("expires_ms"))
@@ -1055,8 +1182,9 @@ class BigQueryStorage(Storage):
                 run_statements(c, doc.get("record") or [], ident)
                 if record_fn:
                     record_fn(c, periods, ident)
-            if doc["op"] == "rows":
-                self._land_rows(con, doc, ident, after)
+            if doc["op"] in ("rows", "deliveries"):
+                with CH.aside(con, doc, str(self.companion.resolve())) as made:
+                    self._land_rows(con, doc, ident, after, made)
             elif doc["op"] == "table":
                 defs = ", ".join(f'"{c}" {t}' for c, t in zip(cols, types))
                 build_and_swap(con, table, defs, cols, None, doc["parts"], lambda c, _r: after(c, True), shared=True)
@@ -1096,7 +1224,7 @@ class BigQueryStorage(Storage):
         finally:
             con.close()
 
-    def _land_rows(self, con, doc: dict, ident: str, after) -> None:
+    def _land_rows(self, con, doc: dict, ident: str, after, made: dict) -> None:
         """The read copy after a load of some rows: changed in the same way when it was in step before the
         load; else dropped, and fetched again at the next read. The record of which rows the table holds
         is changed either way: it is worked out from the record, not from the copy."""
@@ -1113,13 +1241,17 @@ class BigQueryStorage(Storage):
             if doc["whole"] or (there and r and r[0] == doc["expect"]):
                 con.execute("SAVEPOINT copy")
                 try:
-                    CH.apply(con, doc)
+                    (CH.apply if doc["op"] == "rows" else CH.apply_deliveries)(con, doc, made)
                     con.execute("RELEASE copy")
                     in_step = True
                 except Changed:
                     con.execute("ROLLBACK TO copy")
                     con.execute("RELEASE copy")
-            if not in_step:
+            if not in_step and doc["op"] == "deliveries":
+                self._deliveries_from_files(con, doc, there and r and r[0] == ident)
+                if not (there and r and r[0] == ident):
+                    con.execute(f'DROP TABLE IF EXISTS "{table}"')
+            elif not in_step:
                 given = doc["columns"][:-1] if doc.get("stamp") is not None else doc["columns"]
                 new = [RK.key(RK.canon_row(x, types)) for x in CH.rows(doc.get("added"), given, doc.get("stamp"))]
                 out = self._keys_leaving(doc, types) if doc["n_gone"] else []
@@ -1136,6 +1268,25 @@ class BigQueryStorage(Storage):
             con.execute("ROLLBACK")
             raise
 
+    @staticmethod
+    def _deliveries_from_files(con, doc: dict, fetched: bool) -> None:
+        """Which rows each delivery holds when the copy could not be changed with the load: read from the copy
+        where a fetch has brought it up to date already, else from the files."""
+        from . import changes as CH
+        types = [T.LOCAL[k] for _, k in doc["columns"]]
+        names = [c for c, _ in doc["columns"]]
+        if fetched:
+            comes = {p for p, *_ in doc["parts"]}
+            keys = {p: CH.keys_held(con, doc["table"], p, names, types)[0] for p in {*comes, *CH.recorded(con, doc["table"])}}
+        elif doc.get("widens"):
+            raise Changed(f"the read copy of {doc['table']} was lost while a new column was loaded; the next run loads it whole")
+        else:
+            import array
+
+            from . import rowkeys as RK
+            keys = {p: array.array("q", (RK.key(RK.canon_row(x, types)) for x in it)) for p, it, _n in CH._coming(doc)}
+        CH.record_deliveries(con, doc, keys)
+
     def period_rows(self, table, period):
         import pandas as pd
         from .local import rows_of_period
@@ -1148,8 +1299,8 @@ class BigQueryStorage(Storage):
         got = self.copy.read(lambda con: rows_of_period(con, table, period), timeout_s=60)
         return None if got is None else pd.DataFrame(got[1], columns=got[0])
 
-    def copy_rows(self, table: str, identity: str):
-        """(columns, rows) of the read copy of a table, when the copy says it is in step with
+    def copy_rows(self, table: str, identity: str, fn):
+        """``fn(columns, rows)`` with the rows of the read copy of a table, when the copy says it is in step with
         ``identity`` (the table as BigQuery has it now); None otherwise (it is fetched again at the
         next read, which is not a difference)."""
         st = self._state().get(table)
@@ -1158,8 +1309,8 @@ class BigQueryStorage(Storage):
 
         def q(con):
             cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
-            return (cols, con.execute(f'SELECT * FROM "{table}"').fetchall()) if cols else None
-        return self.copy.read(q, timeout_s=120)
+            return fn(cols, con.execute(f'SELECT * FROM "{table}"')) if cols else None
+        return self.copy.read(q, timeout_s=600)
 
     def spread(self, table, n: int = 20):
         info = self.api.get_table(self._name(table))
@@ -1189,7 +1340,7 @@ class BigQueryStorage(Storage):
         if info is None:
             return None
         cols, _ks, rows = self._canonical_rows(table, info)
-        return cols, rows
+        return cols, list(rows)
 
     def drop_table(self, table) -> None:
         self.api.delete_table(self._name(table))

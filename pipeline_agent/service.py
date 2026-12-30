@@ -905,11 +905,27 @@ class Service:
             except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
                 self.log(f"airflow-poller: {m.pipeline_id}'s last proof could not be read: {type(ex).__name__}: {ex}")
                 off = None
-            self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off) if f],
+            from .dbt import unfit as UF
+            try:                                              # what only the engine could not read (dbt/unfit.py)
+                mine = [s.source_id for s in m.sources]
+                unfit = UF.finding(self.ws.warehouse, m.pipeline_id, m.dest_table, mine, told=self._told_of_types(mine))
+            except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
+                self.log(f"airflow-poller: the values of {m.pipeline_id} that could not be read are not known now: {type(ex).__name__}: {ex}")
+                unfit = None
+            self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off, unfit) if f],
                                        over=self._load_again_fine(m.pipeline_id, dags[m.pipeline_id]),
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}",
                                                 OC.SOURCE_PREFIX + m.pipeline_id))
         self.deliver_alerts()
+
+    def _told_of_types(self, sources: list) -> set:
+        """The sources whose own finding about values of another type is open, or was answered by a person."""
+        from . import normal as N
+        from . import state as S
+        got = self.store.query("SELECT DISTINCT source_id FROM incidents WHERE check_id LIKE 'schema.type_change%' AND status<>?",
+                               (S.RESOLVED,))
+        answered = {str(x.get("source")) for x in N.active(self.ws.root).values() if str(x.get("check_id") or "").startswith("schema.type_change")}
+        return ({r["source_id"] for r in got} | answered) & set(sources)
 
     def _load_again_fine(self, pid: str, dag: dict):
         """For ``apply_run_health``: given the id of a failed run, what shows that a later load of the same table

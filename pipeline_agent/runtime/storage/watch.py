@@ -44,7 +44,6 @@ from __future__ import annotations
 
 from ...dashboard.ui.words import count as _count, counted as _counted
 
-import collections
 import json
 import time
 
@@ -150,10 +149,7 @@ def record_expect(con, table: str, columns: list, identity: str, expires_ms=None
     if len(held) == 1:
         n, fp = held[0]                             # one part: what is recorded of it is the table's
     else:
-        keys = []
-        for (blob,) in con.execute("SELECT keys FROM _pa_period_rows WHERE table_name=?", (table,)):
-            keys.extend(RK.unpack(blob))
-        n, fp = len(keys), RK.fingerprint(keys)
+        n, fp = RK.together(r[0] for r in con.execute("SELECT keys FROM _pa_period_rows WHERE table_name=?", (table,)))
     con.execute("INSERT OR REPLACE INTO _pa_table_expect VALUES (?,?,?,?,?,?,?)",
                 (table, json.dumps(columns), n, fp, identity,
                  dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(), expires_ms))
@@ -346,47 +342,51 @@ def _types(columns: list, mapping: dict) -> list:
 def full(st, table: str, expect: dict, periods: dict, identity: str | None = None) -> dict:
     """Every row read back and compared by content with what the loads recorded."""
     t0 = time.monotonic()
-    got = st.fetch(table)
-    out = {"tier": "full", "calls": 1}
-    if got is None:
-        out.update(present=False, seconds=round(time.monotonic() - t0, 3))
-        return out
-    cols, rows = got
     types = _types(expect["columns"], st.mapping)
     names = [c for c, _ in expect["columns"]]
-    out.update(present=True, rows=len(rows))
-    if cols != names:
-        out.update(comparable=False, seconds=round(time.monotonic() - t0, 3))
+    out = {"tier": "full", "calls": 1}
+
+    def seconds():
+        return round(time.monotonic() - t0, 3)
+
+    def keys(cols, rows):
+        return (cols, RK.stream(rows, types), None) if cols == names else (cols, None, sum(1 for _ in rows))
+    got = st.each_there(table, keys)
+    if got is None:
+        out.update(present=False, seconds=seconds())
         return out
-    have = collections.Counter()
-    sample_of = {}
-    for r in rows:
-        k = RK.key(RK.canon_row(r, types))
-        have[k] += 1
-        sample_of.setdefault(k, r)
-    left = collections.Counter(have)
-    missing = {}
+    cols, have, n = got
+    out.update(present=True, rows=n if have is None else len(have))
+    if have is None:
+        out.update(comparable=False, seconds=seconds())
+        return out
+    left, missing = have, {}
     for p in sorted(periods):
-        gone = 0
-        for k, n in collections.Counter(periods[p]["keys"]).items():
-            take = min(n, left.get(k, 0))
-            if take:
-                left[k] -= take
-            gone += n - take
+        left, gone = RK.minus(left, periods[p]["keys"])
         if gone:
             missing[p] = gone
-    extra = [k for k, n in left.items() for _ in range(n)]
-    out.update(comparable=True, fingerprint=RK.fingerprint(list(have.elements())),
-               missing=missing, missing_rows=sum(missing.values()), extra_rows=len(extra),
-               sample=[dict(zip(cols, sample_of[k])) for k in extra[:SAMPLE]],
-               seconds=round(time.monotonic() - t0, 3))
-    out["same"] = not missing and not extra
-    copy = st.copy_rows(table, identity) if identity and hasattr(st, "copy_rows") else None
+    wanted = list(dict.fromkeys(left[:SAMPLE].tolist()))
+
+    def looked_up(cols, rows):
+        found: dict = {}
+        for r in rows:
+            k = RK.key(RK.canon_row(r, types))
+            if k in wanted and k not in found:
+                found[k] = dict(zip(cols, r))
+                if len(found) == len(wanted):
+                    break
+        return found
+    sample = (st.each_there(table, looked_up) or {}) if wanted else {}
+    out.update(comparable=True, fingerprint=RK.fingerprint(have),
+               missing=missing, missing_rows=sum(missing.values()), extra_rows=len(left),
+               sample=[sample[k] for k in left[:SAMPLE].tolist() if k in sample], seconds=seconds())
+    out["same"] = not missing and not len(left)
+    copy = st.copy_rows(table, identity, keys) if identity and hasattr(st, "copy_rows") else None
     if copy is not None:
-        ck = collections.Counter(RK.key(RK.canon_row(r, types)) for r in copy[1]) if copy[0] == cols else None
-        out["copy"] = {"rows": len(copy[1]), "same": ck == have,
-                       "only_copy": None if ck is None else sum((ck - have).values()),
-                       "only_warehouse": None if ck is None else sum((have - ck).values())}
+        ck = copy[1]
+        only_copy, only_there = (None, None) if ck is None else (len(RK.minus(ck, have)[0]), len(RK.minus(have, ck)[0]))
+        out["copy"] = {"rows": copy[2] if ck is None else len(ck), "same": only_copy == 0 and only_there == 0,
+                       "only_copy": only_copy, "only_warehouse": only_there}
     return out
 
 

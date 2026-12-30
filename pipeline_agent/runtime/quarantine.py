@@ -71,6 +71,16 @@ def known_as(f, spec) -> list:
     return without_markers(by_declared_names(cols, recs, aliases)[1], missing)
 
 
+def original(rec: dict) -> str:
+    """A row as it is kept when it is set aside."""
+    return json.dumps(rec, default=str, sort_keys=True)
+
+
+def content(rec: dict) -> str:
+    """What a row holds: a column it has no value in is the same as a column its file does not have."""
+    return original({k: v for k, v in rec.items() if v is not None})
+
+
 def _repeated(files: list, picked: dict, r: dict) -> None:
     """Every copy after the first of a record identical in every delivered column, across the source's files."""
     seen: dict = {}
@@ -78,7 +88,7 @@ def _repeated(files: list, picked: dict, r: dict) -> None:
         if f.status != "ok":
             continue
         for i, rec in enumerate(f.records or []):
-            same = json.dumps(rec, default=str, sort_keys=True)
+            same = content(rec)
             if same in seen:
                 picked.setdefault(id(f), {}).setdefault(i, (r, "the same in every column as " + (
                     f"record {seen[same][1] + 1} of this file" if seen[same][0] == f.rel else
@@ -94,15 +104,23 @@ def mark(rec: dict) -> str:
     return hashlib.sha1(json.dumps(said, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
-def _named(files: list, picked: dict, r: dict) -> None:
+def _named(f, r: dict) -> dict:
     """The rows of one file a person named, each only while it is what the person saw: a file delivered anew
     with other rows in those places loads whole."""
-    for f in files:
-        if str(f.rel) != r["file"] or f.status != "ok":
-            continue
-        for n, same in zip(r["rows"], r["same"]):
-            if 0 < n <= len(f.records or []) and mark(f.records[n - 1]) == same:
-                picked.setdefault(id(f), {}).setdefault(n - 1, (r, f"row {n} of this file, left out by a person's decision"))
+    if str(f.rel) != r["file"] or f.status != "ok":
+        return {}
+    return {n - 1: f"row {n} of this file, left out by a person's decision" for n, same in zip(r["rows"], r["same"])
+            if 0 < n <= len(f.records or []) and mark(f.records[n - 1]) == same}
+
+
+def picks(r: dict, f, spec, tokens=(), parent_keys=None) -> dict:
+    """{row: reason} for the rows one rule takes of one file. Every rule but ``repeated``, which looks at the
+    other files too."""
+    if r["rule"] == "named":
+        return _named(f, r)
+    if f.status != "ok" or not f.records:
+        return {}
+    return RR.select(_select_rule(r, spec), known_as(f, spec), tokens, parent_keys=parent_keys)
 
 
 def _parent_keys(r: dict, files: dict, specs: dict) -> set:
@@ -125,16 +143,9 @@ def apply(raw: dict, specs: dict, files: dict, tokens=()) -> None:
         if r["rule"] == "repeated":
             _repeated(files.get(r["source"], []), picked, r)
             continue
-        if r["rule"] == "named":
-            _named(files.get(r["source"], []), picked, r)
-            continue
-        spec = specs[r["source"]]
-        rule = _select_rule(r, spec)
         parents = _parent_keys(r, files, specs) if r["rule"] == "orphan" else None
         for f in files.get(r["source"], []):
-            if f.status != "ok" or not f.records:
-                continue
-            for i, why in RR.select(rule, known_as(f, spec), tokens, parent_keys=parents).items():
+            for i, why in picks(r, f, specs[r["source"]], tokens, parents).items():
                 picked.setdefault(id(f), {}).setdefault(i, (r, why))
     for sid, fl in files.items():
         for f in fl:
@@ -150,7 +161,7 @@ def apply(raw: dict, specs: dict, files: dict, tokens=()) -> None:
                 r, why = mine[i]
                 out.append({"rule_id": r["id"], "rule": r["rule"], "reason": why, "source_id": sid,
                             "source_file": f.rel, "period": f.period, "row": i,
-                            "original": json.dumps(f.records[i], default=str, sort_keys=True)})
+                            "original": original(f.records[i])})
             if mine:
                 f.records = [rec for i, rec in enumerate(f.records) if i not in mine]
                 f.rows = len(f.records)
@@ -161,16 +172,31 @@ def entries(files: dict) -> list:
     return [q for fl in files.values() for f in fl for q in (getattr(f, "quarantined", None) or [])]
 
 
+def tally(files: dict) -> list:
+    """[{"source_id", "file", "rows": rows as read, "of_rule": {rule id: rows}}] of files whose rules were applied."""
+    out = []
+    for sid, fl in files.items():
+        for f in fl:
+            per: dict = {}
+            for q in getattr(f, "quarantined", None) or []:
+                per[q["rule_id"]] = per.get(q["rule_id"], 0) + 1
+            out.append({"source_id": sid, "file": f.rel, "rows": getattr(f, "rows_as_read", f.rows), "of_rule": per})
+    return out
+
+
 def outcomes(raw: dict, files: dict) -> list:
+    return outcomes_of(raw, tally(files))
+
+
+def outcomes_of(raw: dict, tallies: list) -> list:
     """One record per declared rule, plus one per source with unparseable lines and no rule for
     them: rows set aside, files touched, the worst share of one file, the bound, within it or not."""
     out = []
     declared = rules_of(raw)
     by_rule: dict = {}
-    for fl in files.values():
-        for f in fl:
-            for q in getattr(f, "quarantined", None) or []:
-                by_rule.setdefault(q["rule_id"], {}).setdefault(f.rel, [0, getattr(f, "rows_as_read", f.rows)])[0] += 1
+    for t in tallies:
+        for rid, n in t["of_rule"].items():
+            by_rule.setdefault(rid, {})[t["file"]] = [n, t["rows"]]
     for r in declared:
         per = by_rule.pop(r["id"], {})
         worst = max((n / max(of, 1) for n, of in per.values()), default=0.0)
@@ -188,12 +214,16 @@ def outcomes(raw: dict, files: dict) -> list:
 
 
 def check_results(raw: dict, files: dict) -> list:
+    return check_results_of(raw, tally(files))
+
+
+def check_results_of(raw: dict, tallies: list) -> list:
     """The validate phase's checks for the quarantine: the bound of every declared rule, and a
     failing check per source whose unparseable lines no rule contains."""
     from .checks import CheckResult
     res = []
-    for o in outcomes(raw, files):
-        total = sum(getattr(f, "rows_as_read", f.rows) for f in files.get(o["source_id"], []))
+    for o in outcomes_of(raw, tallies):
+        total = sum(t["rows"] for t in tallies if t["source_id"] == o["source_id"])
         if o["max_fraction"] is None:
             res.append(CheckResult(o["rule_id"], BLOCK, False, total, o["rows"], [],
                                    f"{o['rows']} line(s) of {o['source_id']} could not be parsed (first file: "

@@ -37,7 +37,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..columns import assign
 from ..contracts import periods as P
 from ..moments import with_offset
 
@@ -328,67 +327,6 @@ class Sources:
             raise SourceError(f"unknown source {source_id!r}: this pipeline's contract declares "
                               f"{', '.join(self._specs) or 'none'}")
         return self._specs[source_id]
-
-    def as_delivered(self, source_id: str, names: dict | None = None) -> pd.DataFrame:
-        """Every row of every ready file of the source exactly as it was delivered, for the raw
-        layer: every delivered column as text (``raw_text``), declared columns first, a declared
-        column no file delivered left out, nothing typed, cleaned or dropped; plus the file the row
-        came from, the period its name states, the row's place in the file and the file's content
-        digest (which delivery it is). A line a reader could not parse is a row too, with its text
-        in ``_unparsed`` and every other column empty (formats read line by line). ``names``: {delivered
-        name: stored name} the raw layer has already given (pipeline_agent/columns.py); every further
-        column gets its own, and is added to it."""
-        spec = self._spec(source_id)
-        if self._loader is not None and any(f.deferred for f in self._files.get(source_id, [])):
-            self._loader(source_id)
-        declared = list(spec.expected_schema)
-        files = []
-        for f in self._files.get(source_id, []):
-            if f.status in NOT_READY or f.status == REMOVED:
-                continue
-            if f.status not in ("ok", "empty"):
-                raise SourceError(f"{source_id}: {f.rel} is {f.status}" + (f" ({f.detail})" if f.detail else "")
-                                  + "; nothing of it can be landed as delivered")
-            files.append(f)
-        seen = []
-        for f in files:
-            for c in f.columns:
-                if c not in seen:
-                    seen.append(c)
-        cols = [c for c in declared if c in seen] + [c for c in seen if c not in declared]
-        names = {} if names is None else names
-        names.update(assign(cols, names))
-        lines = spec.format == "jsonl"
-        data = {names[c]: [] for c in cols}
-        said: dict = {}                              # raw column -> the spellings the files deliver it under
-        for c in cols:
-            said.setdefault(names[c], []).append(c)
-        meta = {k: [] for k in RAW_META}
-        unparsed = []
-        for f in files:
-            for i, rec in enumerate(f.records):
-                for n, spelt in said.items():
-                    data[n].append(raw_text(next((rec[c] for c in spelt if c in rec), None)))
-                meta[SOURCE_FILE].append(f.rel), meta[PERIOD].append(f.period), meta[ROW].append(i)
-                meta[DELIVERY].append(f.digest)
-                unparsed.append(None)
-            for n, text in (f.corrupt if lines else []):
-                for c in said:
-                    data[c].append(None)
-                meta[SOURCE_FILE].append(f.rel), meta[PERIOD].append(f.period), meta[ROW].append(int(n))
-                meta[DELIVERY].append(f.digest)
-                unparsed.append(text)
-        clash = [n for n in data if n in RAW_META or n == UNPARSED]
-        if clash:
-            raise SourceError(f"{source_id}: delivered column(s) {clash} have a name the raw table keeps for itself")
-        frame = pd.DataFrame({**{k: pd.Series(v, dtype="string") for k, v in data.items()},
-                              SOURCE_FILE: pd.Series(meta[SOURCE_FILE], dtype="string"),
-                              PERIOD: pd.Series(meta[PERIOD], dtype="string"),
-                              ROW: pd.Series(meta[ROW], dtype="Int64"),
-                              DELIVERY: pd.Series(meta[DELIVERY], dtype="string")})
-        if lines:
-            frame[UNPARSED] = pd.Series(unparsed, dtype="string")
-        return frame
 
     def delivered_columns(self, source_id: str) -> list:
         """[(file, [columns it delivered])] of the ready files of a source that hold rows."""

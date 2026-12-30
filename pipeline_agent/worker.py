@@ -435,7 +435,9 @@ class Worker:
         try:
             return self.ws.storage.read(lambda con: (lambda r: dict(zip(
                 ("status", "checks_total", "checks_failed", "carried"), r)) if r else None)(con.execute(
-                    "SELECT status, checks_total, checks_failed, (SELECT COUNT(*) FROM _pa_check_results c WHERE "
+                    # a value that cannot be read is told as a finding of its own and stops no load (dbt/unfit.py)
+                    "SELECT status, checks_total, (SELECT COUNT(*) FROM _pa_check_results c WHERE c.pipeline_id=r.pipeline_id "
+                    "AND c.run_id=r.run_id AND c.passed=0 AND c.check_type<>'types_hold'), (SELECT COUNT(*) FROM _pa_check_results c WHERE "
                     "c.pipeline_id=r.pipeline_id AND c.run_id=r.run_id AND c.message LIKE "
                     "'%(carried: nothing new since run%') FROM _pa_runs r WHERE pipeline_id=? AND run_id=?",
                     (pid, run_id)).fetchone()), timeout_s=10)

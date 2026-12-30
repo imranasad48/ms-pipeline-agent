@@ -608,7 +608,8 @@ def full_record(pid: str, run_id: str, table: str, columns: list, parts, sigs: d
               ["DELETE FROM _pa_load_files WHERE pipeline_id=?", [pid]],
               ["INSERT OR REPLACE INTO _pa_load_files VALUES (?,?,?,?,?,?,?,?,?,?)",
                [list(r) for r in _file_rows(pid, run_id, files, at)], "many"]]
-    record += _quarantine(pid, run_id, entries, at)
+    if entries is not None:                                    # None: the caller keeps them itself (dbt/aside.py)
+        record += _quarantine(pid, run_id, entries, at)
     record.append(_state_statement(pid, table, plan.mode, plan, columns_json, run_id, at, True))
     return record
 
@@ -619,17 +620,30 @@ def load_periods(db, pid: str, run_id: str, table: str, parts: dict, sigs: dict,
     """Replace exactly the processed periods' rows (found by their content), through the storage
     at ``db``, with the load state. ``Changed`` when the table is not as the plan saw it."""
     st = M.storage(db)
+    record = periods_record(pid, run_id, table, parts, sigs, plan, files, specs, entries, load_time, sorted(parts))
+    st.execute([], ddl=M.DDL + DDL)
+    return st.replace_periods(table, parts, expect_check, record, load_time_column)
+
+
+def periods_record(pid: str, run_id: str, table: str, parts: dict, sigs: dict, plan: Plan, files: dict, specs: dict,
+                   entries: list, load_time: str | None, periods: list, columns_json: str | None = None) -> list:
+    """The statements that record a load of some periods (written with the table). ``parts``: {period: its rows}
+    of those the table holds now; one of ``periods`` that is not among them left it. ``columns_json``: the
+    table's columns, when the load gave it new ones."""
     at = M.utc_now()
+    left = [p for p in periods if p not in parts]
     record = [["INSERT OR REPLACE INTO _pa_load_periods VALUES (?,?,?,?,?,?,?,?,?)",
                [[pid, p, sigs.get(p), None, None, len(fr), run_id, at, load_time] for p, fr in sorted(parts.items())],
                "many"],
-              ["DELETE FROM _pa_load_files WHERE pipeline_id=? AND period=?", [[pid, p] for p in sorted(parts)], "many"],
+              ["DELETE FROM _pa_load_periods WHERE pipeline_id=? AND period=?", [[pid, p] for p in left], "many"],
+              ["DELETE FROM _pa_load_files WHERE pipeline_id=? AND period=?", [[pid, p] for p in periods], "many"],
               ["INSERT OR REPLACE INTO _pa_load_files VALUES (?,?,?,?,?,?,?,?,?,?)",
-               [list(r) for r in _file_rows(pid, run_id, files, at, set(parts), specs)], "many"]]
-    record += _quarantine(pid, run_id, entries, at, sorted(parts))
+               [list(r) for r in _file_rows(pid, run_id, files, at, set(periods), specs)], "many"]]
+    record += _quarantine(pid, run_id, entries, at, periods)
     record.append(_state_statement(pid, table, plan.mode, plan, None, run_id, at, False))
-    st.execute([], ddl=M.DDL + DDL)
-    return st.replace_periods(table, parts, expect_check, record, load_time_column)
+    if columns_json is not None:
+        record.append(["UPDATE _pa_load_state SET columns_json=? WHERE pipeline_id=?", [columns_json, pid]])
+    return record
 
 
 def note_load(db: Path, pid: str, run_id: str, plan: Plan) -> None:

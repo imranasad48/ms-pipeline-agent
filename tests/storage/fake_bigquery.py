@@ -168,7 +168,7 @@ class FakeApi:
                 "bytes": sum(len(repr(r)) for r in t["rows"]), "created_ms": t["created_ms"],
                 "modified_ms": t["modified_ms"], "expires_ms": t["expires_ms"]}
 
-    def load(self, name: str, schema: list, rows, replace: bool, labels=None):
+    def load(self, name: str, schema: list, rows, replace: bool, labels=None, widen: bool = False):
         if self._d is None:
             raise JobFailed(f"Not found: Dataset {self.dataset_id}")
         typed = [tuple(_typed(v, t, c) for v, (c, t) in zip(rec, schema)) for rec in rows]
@@ -187,6 +187,10 @@ class FakeApi:
         elif replace:
             old.update(schema=[tuple(c) for c in schema], rows=typed, modified_ms=now)   # the expiry is kept
         else:
+            had = len(old["schema"])
+            if widen and [tuple(c) for c in schema[:had]] == [tuple(c) for c in old["schema"]]:
+                old["rows"] = [(*r, *[None] * (len(schema) - had)) for r in old["rows"]]
+                old["schema"] = [tuple(c) for c in schema]
             if [tuple(c) for c in schema] != list(old["schema"]):
                 raise JobFailed("the schema of the appended rows does not match the table")
             old["rows"] = old["rows"] + typed

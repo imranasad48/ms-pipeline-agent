@@ -54,8 +54,10 @@ def files_without(data_root, dest, leave_out: set, restricted=(), own: bool = Fa
 
 
 def passed(res: dict | None) -> bool:
+    from ..dbt.unfit import is_unfit                         # such values stop no load: they are judged by themselves
     got = (res or {}).get("results") or {}
-    return bool(got) and all(v == "pass" for k, v in got.items() if k.startswith(("step:", "validate:")))
+    return bool(got) and all(v == "pass" for k, v in got.items()
+                             if k.startswith(("step:", "validate:")) and not is_unfit(k.removeprefix("validate:")))
 
 
 def why(res: dict | None) -> str:

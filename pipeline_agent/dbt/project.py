@@ -120,14 +120,14 @@ def setaside_sources(raw: dict) -> list:
                    if isinstance(r, dict) and r.get("rule") != "unparseable" and r.get("source")})
 
 
-def kept_sql(pipeline_id: str, source_id: str, rows: dict | None = None) -> str:
-    """The kept-rows model: the cleaned table without the rows set aside ({file: [_row, ...]})."""
-    head = (f"{{#- Written by the system: the rows of {source_id} that {pipeline_id} keeps after its quarantine "
-            "rules. Do not edit. -#}\n")
-    body = "{{ config(materialized='view') }}\n" + f"select * from {{{{ ref('{cleaned_name(source_id)}') }}}}"
-    cond = [f"(_source_file = {{{{ pa_quote({json.dumps(f)}) }}}} and _row in ({', '.join(str(int(r)) for r in sorted(rs))}))"
-            for f, rs in sorted((rows or {}).items()) if rs]
-    return head + body + (("\nwhere not (\n  " + "\n  or ".join(cond) + "\n)") if cond else "") + "\n"
+def kept_sql(pipeline_id: str, source_id: str) -> str:
+    """The kept-rows model: the cleaned table without the rows the rules set aside. Which ones is data and not part
+    of the model: a table of row numbers beside the build (dbt/aside.py)."""
+    return (f"{{{{#- Written by the system: the rows of {source_id} that {pipeline_id} keeps after its quarantine "
+            "rules. Do not edit. -#}}\n"
+            "{{ config(materialized='view') }}\n" + f"select c.* from {{{{ ref('{cleaned_name(source_id)}') }}}} c\n"
+            f"where not exists (select 1 from {{{{ pa_aside({json.dumps(source_id)}) }}}} a\n"
+            "                  where a.source_file = c._source_file and a.pa_row = c._row)\n").replace("{{#-", "{#-").replace("-#}}", "-#}")
 
 
 _REF = re.compile(r"""ref\(\s*['"]cleaned_([A-Za-z0-9_]+)['"]\s*\)""")

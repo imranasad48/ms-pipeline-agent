@@ -94,15 +94,23 @@ def table_rows(db: Path, table: str, ignore=()) -> tuple[list, list] | None:
 
 def compare(db_a: Path, db_b: Path, table: str, ignore=()) -> dict:
     """Are two builds of the destination the same rows (as multisets)?"""
-    a, b = table_rows(db_a, table, ignore), table_rows(db_b, table, ignore)
-    if a is None or b is None:
+    from ..runtime.storage import open_storage
+    from ..runtime.storage.samerows import differences      # a rounding of the arithmetic itself is no difference
+    stores = [open_storage(db) for db in (db_a, db_b)]
+    cols = [st.each(table, lambda cols, _rows: [c for c in cols if c not in ignore]) for st in stores]
+    if None in cols:
         return {"equal": False, "why": "a destination table is missing"}
-    if a[0] != b[0]:
-        return {"equal": False, "why": f"columns differ: {a[0]} vs {b[0]}"}
-    left, right = unmatched(a[1], b[1])               # a rounding of the arithmetic itself is no difference
-    only_a, only_b = len(left), len(right)
-    return {"equal": not only_a and not only_b, "rows_a": len(a[1]), "rows_b": len(b[1]),
-            "only_in_a": only_a, "only_in_b": only_b}
+    if cols[0] != cols[1]:
+        return {"equal": False, "why": f"columns differ: {cols[0]} vs {cols[1]}"}
+
+    def side(st):
+        def shown(names, rows, fn):
+            at = [names.index(c) for c in cols[0]]
+            return fn(tuple(r[i] for i in at) for r in rows)
+        return lambda fn: st.each(table, lambda names, rows: shown(names, rows, fn))
+    got = differences(*map(side, stores))
+    return {"equal": not got["only_a"] and not got["only_b"], "rows_a": got["a"], "rows_b": got["b"],
+            "only_in_a": got["only_a"], "only_in_b": got["only_b"]}
 
 
 def all_pass(results: dict) -> bool:

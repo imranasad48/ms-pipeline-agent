@@ -60,6 +60,7 @@ KINDS = {
     "run_health.table_missing": ("A table is missing", "The table of this pipeline is not in the warehouse."),
     "run_health.table_empty": ("A table is empty", "The table of this pipeline holds no rows."),
     "run_health.sums_differ": ("A table was not what a full rebuild gives", "The table did not have the counts and sums of a full rebuild."),
+    "run_health.values_unfit": ("Some values could not be read", "Some values cannot be read as the type of their column, and are empty in the table."),
     "run_health.warehouse_unavailable": ("The warehouse cannot be read", "The warehouse could not be opened."),
     "warehouse.changed_outside_load": ("A table changed outside a load", "The table in the warehouse was changed, and no load of this system did it."),
     "warehouse.content_differs": ("A table holds other rows than its loads wrote", "The rows of the table in the warehouse are not the rows its loads wrote."),
@@ -155,7 +156,7 @@ def seen(inc: dict, names=None) -> str:
         if k == OUTSIDE:
             return f"{watched(names, key)} was changed in the warehouse, and no load of this system did it."
         return re.sub(rf"(?<![\w.]){re.escape(key)}(?![\w])", lambda _: watched(names, key), str(obs["text"]))
-    if k in ("run_health.airflow_run_failed", "run_health.sums_differ") and obs.get("text"):
+    if k in ("run_health.airflow_run_failed", "run_health.sums_differ", "run_health.values_unfit") and obs.get("text"):
         return str(obs["text"])                       # the run record says where the load stopped and why
     if k == "files.unplaced":
         return unplaced(obs)
@@ -686,6 +687,7 @@ def goes_away(inc: dict) -> str:
         "run_health.table_missing": "the table is loaded again.",
         "run_health.table_empty": "the table is loaded with rows.",
         "run_health.sums_differ": "the next load leaves a table with the counts and sums of a full rebuild.",
+        "run_health.values_unfit": "every value of the table can be read as its type: after a corrected file, or an approved change of how the column is read.",
         "files.unplaced": "every file here belongs to a source, is set aside by you, or is gone from the folder.",
         "freshness.missing_file": "the file arrives: it is looked for at every check.",
         "freshness.late_file": "never by itself: a late file stays late. Close it with a note when it does not matter.",

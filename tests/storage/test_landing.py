@@ -118,9 +118,11 @@ def test_a_new_column_is_landed_and_a_line_that_cannot_be_parsed_is_a_row(raw):
     rig.arrive(D(4), ("rides",))
     run()
     cols, got = st.fetch("rides")
-    assert cols[:8] == ["ride_ref", "bike_ref", "dock_from", "dock_to", "started_at", "minutes", "fare_eur", "helmet"]
-    assert {r[7] for r in got if r[cols.index("_period")] == D(4).isoformat()} == {"yes"}
-    assert {r[7] for r in got if r[cols.index("_period")] != D(4).isoformat()} == {None}
+    assert cols[:7] == ["ride_ref", "bike_ref", "dock_from", "dock_to", "started_at", "minutes", "fare_eur"]
+    helmet = cols.index("helmet")                                       # added after the columns that were there: no row is written again
+    assert helmet == len(cols) - 1
+    assert {r[helmet] for r in got if r[cols.index("_period")] == D(4).isoformat()} == {"yes"}
+    assert {r[helmet] for r in got if r[cols.index("_period")] != D(4).isoformat()} == {None}
 
     # a format read line by line: the line no reader can parse is kept, with its text
     (rig.root / "telemetry").mkdir(exist_ok=True)

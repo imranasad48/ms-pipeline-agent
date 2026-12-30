@@ -93,7 +93,7 @@ def storage_call(ws, what: str, body: dict) -> dict:
             return {"result": None}
         if what == "land":
             doc = body.get("doc") or {}
-            if doc.get("op") == "rows":                      # its rows are in files the load handed over
+            if doc.get("op") in ("rows", "deliveries"):                      # its rows are in files the load handed over
                 from .runtime.storage import changes as CH
                 doc = CH.received(doc, ws.state / "runtime" / CH.SENT)
             return {"result": st.land(doc)}

@@ -38,6 +38,7 @@ from ..runtime import metadata as M
 from ..runtime import quarantine as Q
 from ..runtime import turns as TN
 from ..runtime.landing import Landing, columns_of
+from ..runtime.storage import changes as CH
 from ..runtime.pipeline import Pipeline, ValidationFailed
 from ..runtime.sources import NOT_READY, SourceError
 from ..runtime.storage import Changed
@@ -46,6 +47,7 @@ from . import cleaned as CL
 from . import engine as E
 from . import ownclock as OC
 from . import project as P
+from . import unfit as UF
 from .. import timeline as TL
 
 COST_DDL = """
@@ -63,6 +65,7 @@ class BuildFailed(RuntimeError):
 
 
 from . import areas as A  # noqa: E402
+from . import aside as AS  # noqa: E402
 from . import onlynew as ON  # noqa: E402
 from .additions import WORK, Additions  # noqa: E402
 
@@ -111,6 +114,8 @@ class DbtPipeline(Additions, Pipeline):
     def _engine(self, loc, run_id, kept=()) -> E.Engine:
         eng = E.engine_for(self.stores(loc), self.id, self._scratch(loc, run_id) / "build", kept)
         eng.day = self._today(loc, run_id)
+        if isinstance(eng, E.DuckEngine):
+            eng.settings = self._engine_settings(loc, eng.scratch)
         return eng
 
     def _today(self, loc, run_id) -> str:
@@ -229,7 +234,8 @@ class DbtPipeline(Additions, Pipeline):
             CL.release(stores[K.CLEANED], CL.owner(self.id, run_id))
             build = {}
         if plan.kind != "none":
-            self._decide(loc, raw, run_id, stores, project, build, state, plan, log)
+            left = self._judge_rows(loc, raw, run_id, stores, log)
+            self._decide(loc, raw, run_id, stores, project, build, state, plan, log, (left or {}).get("changed") or {})
         d = self._scratch(loc, run_id)
         (d / "cleaned.json").write_text(json.dumps({"build": build, "kept": kept}))
         with open(d / "extract.pkl", "wb") as fh:
@@ -249,15 +255,18 @@ class DbtPipeline(Additions, Pipeline):
         rawloc = dataclasses.replace(loc, warehouse=raw_store.address, scratch=Path(loc.scratch) / "_raw",
                                      holds=None, requests=None)
         mine = f"{run_id}~{self.id}"
+        whole = ""
         for attempt in range(LAND_TRIES):
             try:
                 with TN.Turn(raw_store, f"landing:{source['id']}", f"the load of {self.id}", log) as turn:
-                    return Landing(source, asked).land(mine if attempt == 0 else f"{mine}~{attempt}", rawloc,
+                    return Landing(source, asked, whole, Path(loc.scratch) / CH.SENT).land(mine if attempt == 0 else f"{mine}~{attempt}", rawloc,
                                                        log=lambda *_: None, before_write=turn.still_mine)
             except (Changed, TN.Lost):
                 if attempt == LAND_TRIES - 1:
                     raise
                 log(f"[extract] {source['id']}: the raw table is not as this load saw it; looking again")
+                if attempt == LAND_TRIES - 2:           # looked at twice and still another: it is made anew from the files
+                    whole = "the raw table does not hold what its loads recorded"
 
     # ------------------------------------------------------------ transform: dbt builds in the build area
     def _transform_phase(self, loc, raw, run_id, log) -> dict:
@@ -279,34 +288,16 @@ class DbtPipeline(Additions, Pipeline):
         eng = self._engine(loc, run_id, cl["kept"])
         with TL.span("build area: made ready", engine=eng.name):
             eng.start({str(s["id"]): s for s in raw["sources"]}, log)
+            eng.limit(project)
+            self._leave_out(loc, run_id, eng)
         log(f"[transform] dbt builds {self.id} in {eng.name}"
             + (f"; it reads {', '.join('cleaned.' + s for s in cl['kept'])} where kept" if cl["kept"] else ""))
         skip = [P.cleaned_name(s) for s in cl["kept"]]
-        if Q.rules_of(raw):
-            # rows set aside by rule: the cleaned tables first, then the rules on the rows as delivered,
-            # then the pipeline's models, which read the kept rows of those sources
-            results = []
-            if cl["build"]:
-                out = E.run_dbt(project, ["run", "--select", *[P.cleaned_name(s) for s in sorted(cl["build"])]],
-                                eng.env(), eng.variables(), log)
-                self._note_cost(loc, run_id, eng, out["results"], "run")
-                if out["results"] is None:
-                    raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
-                results += out["results"]
-            if not [r for r in results if r.get("status") != "success"]:
-                with TL.span("set aside: rules applied to the delivered rows"):
-                    self._set_aside(loc, raw, run_id, project, log)
-                out = E.run_dbt(project, ["run", "--exclude", "path:models/cleaned"], eng.env(), eng.variables(), log)
-                self._note_cost(loc, run_id, eng, out["results"], "run")
-                if out["results"] is None:
-                    raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
-                results += out["results"]
-        else:
-            out = E.run_dbt(project, ["run", *(["--exclude", *skip] if skip else [])], eng.env(), eng.variables(), log)
-            results = out["results"]
-            self._note_cost(loc, run_id, eng, results, "run")
-            if results is None:
-                raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
+        out = E.run_dbt(project, ["run", *(["--exclude", *skip] if skip else [])], eng.env(), eng.variables(), log)
+        results = out["results"]
+        self._note_cost(loc, run_id, eng, results, "run")
+        if results is None:
+            raise BuildFailed("dbt did not run: " + _last_words(out["output"]))
         failed = [r for r in results if r.get("status") != "success"]
         for r in results:
             name = str(r.get("unique_id", "")).split(".")[-1]
@@ -330,92 +321,36 @@ class DbtPipeline(Additions, Pipeline):
         log(f"[transform] {n} row(s) in {raw['destination']['table']}")
         return {"rows_built": n}
 
-    def _set_aside(self, loc, raw, run_id, project: Path, log) -> None:
-        """The contract's quarantine rules on the rows of each source as delivered (the raw table),
-        by the same code as a Python pipeline's (runtime/quarantine.py): the rows they select are
-        left out of the kept-rows model of their source, and kept with their reason and original
-        values for the load; unparseable lines are contained only by a rule that says so."""
-        from types import SimpleNamespace
+    # ------------------------------------------------------------ the rows the rules set aside (dbt/aside.py)
+    def _aside_at(self, loc, run_id) -> Path:
+        return self._scratch(loc, run_id) / "aside"
 
-        from ..runtime.sources import RAW_META, UNPARSED, null_tokens, parse_file
-        rules = Q.rules_of(raw)
-        specs, tokens = self._specs(raw), null_tokens()
-
-        def as_read(sid, rel, period, good, at):
-            """The rows of one delivered file as a Python pipeline reads them (the shared reader, so
-            values have the types the reader gives), matched in order to the raw rows; the raw text
-            when the file is no longer there or no longer what was landed."""
-            try:
-                fr = parse_file(specs[sid], loc.data_root, rel, period, tokens)
-                if fr.status in ("ok", "truncated") and len(fr.records) == len(good):
-                    return [dict(r) for r in fr.records]
-            except Exception:                                   # noqa: BLE001  (the raw rows still say it)
-                pass
-            return [record(sid, r, at) for r in good]
-        named, also = {}, {}                                    # raw column -> the declared name a rule uses
-        known = self._known(loc, raw)
-        for s in raw["sources"]:
-            sid = str(s["id"])
-            where = COL.of_raw(s, known[sid])
-            named[sid], also[sid] = where["own"], where["also"]  # also: a column delivered under another name
-
-        def record(sid, r, at):
-            rec = {named.get(sid, {}).get(c, c): r[i] for c, i in at.items() if c not in RAW_META and c != UNPARSED}
-            for c, names in also.get(sid, {}).items():
-                if rec.get(c) in (None, ""):
-                    rec[c] = next((rec[n] for n in names if rec.get(n) not in (None, "")), rec.get(c))
-            return rec
-        unparseable = {r["source"] for r in rules if r["rule"] == Q.UNPARSEABLE}
-        wanted = set(P.setaside_sources(raw)) | unparseable
-        for r in rules:                                         # an orphan rule reads its parents' keys
-            wanted |= {p["source"] for p in r.get("parent") or []}
-        rawst = self.stores(loc)[K.RAW]
-        files: dict = {}
-        for sid in sorted(wanted):
-            got = rawst.fetch(sid)
-            cols, rows = got if got is not None else ([], [])
-            at = {c: i for i, c in enumerate(cols)}
-            by: dict = {}
-            for r in rows:
-                by.setdefault((r[at["_source_file"]], r[at["_period"]]), []).append(r)
-            fl = []
-            for (rel, period), rs in sorted(by.items(), key=lambda kv: str(kv[0])):
-                rs.sort(key=lambda r: int(r[at["_row"]] or 0))
-                good = [r for r in rs if UNPARSED not in at or r[at[UNPARSED]] is None]
-                bad = [r for r in rs if UNPARSED in at and r[at[UNPARSED]] is not None]
-                fl.append(SimpleNamespace(
-                    rel=rel, period=period, status="ok", rows=len(good), quarantined=[],
-                    records=as_read(sid, rel, period, good, at),
-                    raw_rows=[int(r[at["_row"]]) for r in good],
-                    corrupt=[(int(r[at["_row"]]), r[at[UNPARSED]]) for r in bad] if sid in unparseable else []))
-            files[sid] = fl
-        Q.apply(raw, self._specs(raw), files, null_tokens())
-        aside: dict = {}
-        for sid in P.setaside_sources(raw):
-            rows = {}
-            for f in files.get(sid, []):
-                picked = [f.raw_rows[q["row"]] for q in f.quarantined if q["rule"] != Q.UNPARSEABLE]
-                if picked:
-                    rows[f.rel] = picked
-            aside[sid] = rows
-            (project / "models" / "ready" / self.id / f"{P.kept_name(self.id, sid)}.sql").write_text(
-                P.kept_sql(self.id, sid, rows))
-        outcomes = Q.outcomes(raw, files)
+    def _judge_rows(self, loc, raw, run_id, stores, log) -> dict | None:
+        """The contract's quarantine rules on the rows as delivered: on the new deliveries, and on the others only
+        where what was decided about them may be another thing now."""
+        shutil.rmtree(self._aside_at(loc, run_id), ignore_errors=True)
+        if not Q.rules_of(raw):
+            return None
+        with TL.span("set aside: rules applied to the delivered rows"):
+            got = AS.Judge(self.id, raw, self._specs(raw), stores[K.RAW], stores[K.READY], loc.data_root,
+                           self._aside_at(loc, run_id), run_id=run_id, now=M.utc_now(), cache=self._cache(loc),
+                           rewritten=bool(loc.rewrite)).run()
+        for sid, n in sorted(got["judged"].items()):
+            log(f"[extract] {sid}: the rules that set rows aside looked at {n} row(s)")
+        outcomes = Q.outcomes_of(raw, got["files"])
         M.record_quarantine(loc.warehouse, self.id, run_id, outcomes)
         for o in outcomes:
             if o["rows"]:
-                log(f"[transform] quarantine {o['rule_id']} ({o['rule']}): {o['rows']} row(s) of {o['source_id']} "
+                log(f"[extract] quarantine {o['rule_id']} ({o['rule']}): {o['rows']} row(s) of {o['source_id']} "
                     f"set aside (worst file {o['worst_fraction']:.1%}, bound {o['max_fraction'] or 0:.1%})")
-        with open(self._scratch(loc, run_id) / "quarantine.pkl", "wb") as fh:
-            pickle.dump({"entries": Q.entries(files), "checks": Q.check_results(raw, files),
-                         "contained": sorted(unparseable)}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        return got
 
-    def _quarantine(self, loc, run_id) -> dict:
-        try:
-            with open(self._scratch(loc, run_id) / "quarantine.pkl", "rb") as fh:
-                return pickle.load(fh)
-        except OSError:
-            return {"entries": [], "checks": [], "contained": []}
+    def _leave_out(self, loc, run_id, eng) -> None:
+        """The numbers of the rows set aside, beside the build: what the kept-rows models leave out."""
+        at = self._aside_at(loc, run_id)
+        got = AS.read(at)
+        if got:
+            eng.leave_out({sid: at / f"left_{sid}.jsonl" for sid in got["sources"]})
 
     def _verdict(self, loc, run_id) -> Path:
         return self._scratch(loc, run_id) / "verdict.json"
@@ -510,11 +445,9 @@ class DbtPipeline(Additions, Pipeline):
                                               f"{res.sample[0].get('expected')})"
                                               if res.sample[0].get("found") is not None else "")
             found.append(res)
-        qa = self._quarantine(loc, run_id)
+        left = AS.read(self._aside_at(loc, run_id)) or {"files": [], "contained": []}
         by_id = {c["check_id"]: c for c in checks.values()}
-        layered = {r.id: r.__dict__.copy() for r in found if (by_id.get(r.id) or {}).get("pipeline_id") is None}
-        with open(self._scratch(loc, run_id) / "layer_checks.json", "w") as fh:
-            json.dump(layered, fh, default=str)               # kept with each cleaned table this run publishes
+        layered = {r.id for r in found if (by_id.get(r.id) or {}).get("pipeline_id") is None}
         cleaned_store = self.stores(loc)[K.CLEANED]
         for sid in cl["kept"]:                                # a kept table's tests are not run again: their result is
             for rid, t in sorted(CL.tests_of(cleaned_store, sid).items()):   # the one found when it was built
@@ -525,18 +458,24 @@ class DbtPipeline(Additions, Pipeline):
                                             t.get("description") or ""))
         for r in found:                                       # unparseable lines a rule of this contract contains
             src = r.id.split(".")[1] if r.id.startswith("raw.") and r.id.count(".") >= 2 else None
-            if src in qa["contained"] and not r.passed and not str(r.message).startswith("could not run"):
+            if src in left["contained"] and not r.passed and not str(r.message).startswith("could not run"):
                 r.passed = True
                 r.message = (f"{r.failing_rows} line(s) that cannot be parsed are set aside by this contract's "
                              f"quarantine rule (its bound is checked as quarantine_bound)")
-        found += list(qa["checks"])
+        found += Q.check_results_of(raw, left["files"])
         for r in found:
             log(CK.format_line(r))
-        M.record_checks(loc.warehouse, self.id, run_id, found)
+        unfit = [r for r in found if not r.passed and UF.is_unfit(r.id) and not str(r.message).startswith("could not run")]
+        for r in unfit:                                       # told, with its count; no reason for the other rows to stay out
+            r.message = UF.words(r.failing_rows, UF.source_of(r.id))
+        with open(self._scratch(loc, run_id) / "layer_checks.json", "w") as fh:
+            json.dump({r.id: r.__dict__.copy() for r in found if r.id in layered}, fh, default=str)   # kept with each
+        M.record_checks(loc.warehouse, self.id, run_id, found)               # cleaned table this run publishes
         broken = [r for r in found if not r.passed and str(r.message).startswith("could not run")]
-        failed = [r for r in found if not r.passed and r not in broken]
+        failed = [r for r in found if not r.passed and r not in broken and r not in unfit]
         log(f"[validate] {len(found) - len(failed) - len(broken)}/{len(found)} checks passed "
-            f"(dbt tests, in the build area, {asked} quer{'y' if asked == 1 else 'ies'})")
+            f"(dbt tests, in the build area, {asked} quer{'y' if asked == 1 else 'ies'})"
+            + (f"; {len(unfit)} tell of values that cannot be read" if unfit else ""))
         if failed or broken:
             text = failure_text(failed, broken, len(found))
             if not broken:                # a check that could not run is asked again: what it reads stays, and
@@ -567,30 +506,7 @@ class DbtPipeline(Additions, Pipeline):
             else:         # a load that fails keeps the build area: Airflow tries the load again, and
                           # the next run of the pipeline clears the area before it builds
                 stores[K.READY].execute([["DELETE FROM _pa_table_rule WHERE pipeline_id=?", [self.id]]], ddl=ON.DDL)
-                with TL.span("publish: built tables read back", tables=sum(len(built["tables"][x]) for x in (K.CLEANED, K.READY))):
-                    frames = [(layer, t, eng.frame(layer, t)) for layer in (K.CLEANED, K.READY)
-                              for t in built["tables"][layer]]
-                for layer, t, frame in frames:                # every built table read back before any is published
-                    if (layer, t) == (K.READY, table):
-                        continue
-                    stores[layer].ensure()
-                    if layer == K.CLEANED and t in cl["build"] and not CL.may_publish(
-                            stores[K.RAW], stores[K.CLEANED], t, cl["build"][t], CL.owner(self.id, run_id), d / "dbt"):
-                        log(f"[load] cleaned.{t}: another load has taken it over with newer rows; left to it")
-                        continue
-                    with TL.span("publish: table loaded", table=f"{layer}.{t}", rows=len(frame)):
-                        rows = stores[layer].replace_table(t, frame)
-                    if layer == K.CLEANED and t in cl["build"]:
-                        CL.record(stores[K.CLEANED], t, cl["build"][t], CL.owner(self.id, run_id), layer_tests(d, t))
-                    log(f"[load] {layer}.{t}: {rows} row(s)")
-                stores[K.READY].ensure()
-                frame = next(f for layer, t, f in frames if (layer, t) == (K.READY, table))
-                frame = self._stamped(frame, ltc, built["load_time"])
-                with TL.span("publish: table loaded", table=f"{K.READY}.{table}", rows=len(frame)):
-                    n = INC.load_full(loc.warehouse, self.id, run_id, table, frame, None, {}, plan, files,
-                                      self._quarantine(loc, run_id)["entries"], built["load_time"], ltc)
-                why = ON.allowed(loc, raw, run_id) or "what an earlier load kept is not what its record says"
-                stores[K.READY].execute(ON.whole_record(self.id, table, run_id, why, n, M.utc_now()), ddl=ON.DDL)
+                n = self._publish_whole(loc, raw, run_id, built, cl, eng, plan, files, log)
                 log(f"[load] {n} row(s) now in {table}")
             eng.finish()
             M.record_table_state(loc.warehouse, self.id, run_id, table, raw.get("version"))
@@ -599,6 +515,46 @@ class DbtPipeline(Additions, Pipeline):
                      finished_at=M.utc_now(), error=None)
         shutil.rmtree(d, ignore_errors=True)
         return {"rows_written": n}
+
+    def _publish_whole(self, loc, raw, run_id, built, cl, eng, plan, files, log) -> int:
+        """Every table this run built takes the place of its live one: from a file of rows each, or, where the
+        warehouse can, by its own query. No table is held in memory."""
+        d, stores = self._scratch(loc, run_id), self.stores(loc)
+        dest, hand = raw["destination"], Path(loc.scratch) / CH.SENT
+        table, ltc, stamp = dest["table"], dest.get("load_time_column"), built["load_time"]
+        with TL.span("publish: built tables read back", tables=sum(len(built["tables"][x]) for x in (K.CLEANED, K.READY))):
+            got = {(layer, t): eng.out(layer, t, d / f"out_{layer}_{t}.jsonl") for layer in (K.CLEANED, K.READY)
+                   for t in built["tables"][layer]}               # every one read back before any is published
+
+        def put(layer, t, stamped=None, record=None) -> int:
+            g, path, st = got[(layer, t)], d / f"out_{layer}_{t}.jsonl", stores[layer]
+            when = f", timestamp('{stamp}') as `{ltc}`" if stamped else ""
+            st.ensure()
+            with TL.span("publish: table loaded", table=f"{layer}.{t}", rows=g["rows"]):
+                n = st.change_rows(t, [*g["columns"], *([[ltc, "timestamp"]] if stamped else [])], added=path, n_added=g["rows"],
+                                   stamp=stamped, record=record, hand=hand,
+                                   made_there=g["made_there"] and g["made_there"].replace("{stamp}", when))
+            path.unlink(missing_ok=True)
+            return n
+        for layer, t in got:
+            if (layer, t) == (K.READY, table):
+                continue
+            if layer == K.CLEANED and t in cl["build"] and not CL.may_publish(
+                    stores[K.RAW], stores[K.CLEANED], t, cl["build"][t], CL.owner(self.id, run_id), d / "dbt"):
+                log(f"[load] cleaned.{t}: another load has taken it over with newer rows; left to it")
+                continue
+            rows = put(layer, t)
+            if layer == K.CLEANED and t in cl["build"]:
+                CL.record(stores[K.CLEANED], t, cl["build"][t], CL.owner(self.id, run_id), layer_tests(d, t))
+            log(f"[load] {layer}.{t}: {rows} row(s)")
+        cols = [*got[(K.READY, table)]["columns"], *([[ltc, "timestamp"]] if ltc else [])]
+        st = stores[K.READY]
+        why = ON.allowed(loc, raw, run_id) or "what an earlier load kept is not what its record says"
+        st.execute([], ddl=M.DDL + INC.DDL + ON.DDL + AS.DDL)
+        return put(K.READY, table, stamp if ltc else None, [
+            *INC.full_record(self.id, run_id, table, [[c, st.mapping[k]] for c, k in cols], None, {}, plan, files, None, stamp),
+            *AS.record(self.id, self._aside_at(loc, run_id)),
+            *ON.whole_record(self.id, table, run_id, why, got[(K.READY, table)]["rows"], M.utc_now())])
 
 
 def failure_text(failed: list, broken: list, total: int) -> str:
