@@ -260,8 +260,14 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
                              "(or --force-drift)")
     if meta.get("runtime"):
         pids = changed_pipelines(meta["pipeline_id"], changed)
-        for pid in pids:                    # all are tried before the first is installed: one approval, all or nothing
-            validate_runtime_proposal(settings, root, pid)
+        # all are tried, side by side, before the first is installed: one approval, all or nothing
+        from .checks import slot
+        from .heal import for_each
+
+        def tried(pid):
+            with slot(settings):
+                validate_runtime_proposal(settings, root, pid)
+        for_each(settings, pids, tried)
         for pid in pids:
             install_runtime_proposal(settings, root, pid, checked=True)
         install_shared(settings, root, changed)

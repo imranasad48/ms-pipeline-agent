@@ -155,7 +155,8 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
         else:
             approve = U.ask("Approve without proof" if f["tried"] else "Approve", (UNPROVEN if f["tried"] else "") + f"<b>This changes your live data pipeline.</b> The change is installed, {e(table)} is "
                         "loaded again, and the system checks that what was seen is gone. It is closed only if that "
-                        "check is clean. Recorded with your name.", "/approve",
+                        "check is clean. Before anything is installed, every table it changes is loaded once more in the test area: "
+                        "the answer to your press can take some minutes. Recorded with your name.", "/approve",
                         {"proposal_id": r["proposal_id"], "confirm": "apply"}, back, "Yes, approve and apply it",
                             primary=not f["tried"], extra=checks + (typed() if f["tried"] else ""))
     reject = U.ask("Reject", "Nothing is changed. What was seen stays open and waits for you.", "/reject",

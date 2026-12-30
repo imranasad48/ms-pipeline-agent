@@ -645,7 +645,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         proofs["basis"] = T.basis_proof(settings, case, basis)
         if proofs["basis"] is not None and not proofs["basis"]["ok"] and res["results"].get("step:load") == PASS:
             proofs["basis"] = (T.values_left_alone(settings, case, ahead.run)
-                               or (T.values_still_there(settings, case, basis)
+                               or ((T.values_still_there(settings, case, basis) or T.values_not_touched(case, basis))
                                    if baseline["pipeline"].get("step:load") != PASS else None) or proofs["basis"])
         if proofs["basis"] is None:
             proofs.pop("basis")

@@ -568,7 +568,19 @@ class World:
                 continue
             back = sent.get(iid)
             if back is not None and back.get("occurrence") == inc.get("occurrence"):
-                out.append(self._sent_back_need(inc, back))
+                change = tried.get(inc.get("proposal_id")) if str(inc.get("status")) == "escalated" else None
+                if change is None:
+                    out.append(self._sent_back_need(inc, back))
+                elif not any(x["proposal"] is change for x in out):      # one change, however many findings it is for
+                    asked = str(back.get("instruction") or "").strip()
+                    out.append({"key": "proposal:" + change["proposal_id"], "kind": "stuck", "at": seen_at(inc),
+                                "title": f"What you asked for in {self.where(inc)} was tried and is not proven",
+                                "text": (f"You asked: “{asked}”" + ("" if asked[-1:] in ".!?" else ".") + " " if asked else "")
+                                + "The change is ready to look at, with what speaks against it and the tables before and after. "
+                                  "You can approve it without proof, ask for something else, or close it.",
+                                "table": self.pipeline_table(str(inc.get("pipeline_id") or "")), "pipeline_id": inc.get("pipeline_id"),
+                                "source_id": inc.get("source_id") or "", "incident": inc, "proposal": change,
+                                "choices": self.ways_out(inc), "hold": None})
                 continue
             choices = incident_choices(inc)
             hold = held.get(iid)

@@ -476,6 +476,48 @@ def values_still_there(settings, case, basis: dict | None) -> dict | None:
                    f"{seen} value(s) looked for, all in the table. What is changed is what stopped the load"}
 
 
+def values_not_touched(case, basis: dict | None) -> dict | None:
+    """The same, where the flagged values are ones no table can be searched for (empty ones, say): nothing the change
+    rewrites reads a flagged column, or what is worked out from it, or decides which rows are kept (touched.py), and
+    nothing it declares anew names one. It is then a fix of what stopped the load. None when the agent says it changed
+    the values, when no other finding is in the case, or when this cannot be said."""
+    import yaml
+
+    from ..columns import plain, spelled
+    from .touched import touches
+    incs = [i for i in case.targets or [case.incident] if (rule_of(i) or {}).get("rule") in VALUE_RULES]
+    if basis or not incs or len(incs) == len(case.targets or [case.incident]):
+        return None
+    cols = sorted({c for i in incs for c in [rule_of(i).get("column"), *(rule_of(i).get("columns") or [])] if c})
+    if not cols:
+        return None
+    names = {x for c in cols for x in (c, plain(c), spelled(c)) if x}
+
+    def declared(path: Path) -> Counter:                             # what a contract declares, not how it is written or explained
+        doc = yaml.safe_load(path.read_text()) if path.is_file() else {}
+        doc = {k: v for k, v in (doc or {}).items() if k not in ("change_log", "version", "description")}
+        return Counter(ln.strip() for ln in yaml.safe_dump(doc, sort_keys=True, width=10 ** 6).splitlines())
+    text = lambda p: p.read_text() if p.is_file() else ""             # noqa: E731
+    mine = (case.staging / "pipelines" / case.pipeline_id).rglob("*")                       # with the files the change brings
+    for r in sorted({*case.live_files, *(p.relative_to(case.staging).as_posix() for p in mine if p.is_file())}):
+        old, new = case.originals / r, case.staging / r
+        if text(old) == text(new) or "__pycache__" in r:
+            continue
+        if r.endswith(".sql"):
+            if touches(text(old), text(new), names):
+                return None
+        elif r.startswith("contracts/"):
+            a, b = declared(old), declared(new)
+            rewritten = "\n".join([*(a - b), *(b - a)])
+            if any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(c)}(?![A-Za-z0-9_])", rewritten, re.I) for c in names):
+                return None
+        else:
+            return None
+    return {"ok": True, "basis": None, "values_unchanged": True, "why":
+            f"nothing the change rewrites reads {', '.join(cols[:6])}{' or the others' if len(cols) > 6 else ''}, or decides which rows "
+            "are kept: these values load as they were delivered, and what is changed is what stopped the load"}
+
+
 def basis_proof(settings, case, basis: dict | None) -> dict | None:
     """A FIX for a finding about cell values (out of range, null, frozen) leaves the flagged rows in
     the table with other values than the delivery holds, or without them. That is ready for
