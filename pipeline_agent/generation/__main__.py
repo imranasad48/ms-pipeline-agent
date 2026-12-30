@@ -49,6 +49,7 @@ def cmd_selftest(a) -> int:
 def cmd_agent(a) -> int:
     import anyio
     from claude_agent_sdk import query
+    from ..agent_end import until_answered
     from .containment import Containment
     from .instructions import system_prompt, task_text
     from .job import selftest_command, staging_dir
@@ -83,11 +84,14 @@ def cmd_agent(a) -> int:
           f"({len(opts.sandbox['filesystem']['denyRead'])} paths unreadable)")
     print("TASK-BEGIN\n" + task + "\nTASK-END", flush=True)
 
+    said = []                                             # what it wrote; its last line says how it ended
+
     async def go():
-        async for msg in query(prompt=task, options=opts):
+        async for msg in until_answered(query(prompt=task, options=opts), lambda: any("FINAL STATUS:" in t for t in said)):
             for block in getattr(msg, "content", []) or []:
                 t = getattr(block, "text", None)
                 if t:
+                    said.append(t)
                     print(t, flush=True)
                 name = getattr(block, "name", None)
                 if name:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from claude_agent_sdk import query
 
+from ..agent_end import until_answered
 from .case import Case
 from .checks import runner_argv
 from .settings import Settings
@@ -357,7 +358,8 @@ async def run_agent(settings: Settings, case: Case) -> dict:
     opts = box.options(system, max_turns=80)
     log: list = []
     try:
-        async for msg in query(prompt=user, options=opts):
+        async for msg in until_answered(query(prompt=user, options=opts),
+                                        (case.staging / "agent_out" / "decision.json").is_file):
             for block in getattr(msg, "content", []) or []:
                 text = getattr(block, "text", None)
                 if text:

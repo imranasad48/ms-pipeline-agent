@@ -35,6 +35,7 @@ from ..workspace import is_restricted, restricted_tokens
 
 TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
 FORBIDDEN_COMMAND = re.compile(r"(^|[\s;&|(`$])(docker|docker-compose|airflow|kubectl|sudo)(\s|$)")
+BY_NAME = re.compile(r"(^|[\s;&|(`$/])(pkill|killall)(\s|$)")       # they stop programs of this computer that are not the agent's
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -88,6 +89,9 @@ class Containment:
                 return "the command names a restricted file; restricted files are never read"
             if FORBIDDEN_COMMAND.search(cmd):
                 return "container and scheduler tools (docker, airflow) are not available here"
+            if BY_NAME.search(cmd):
+                return ("programs are not stopped by their name here: it would reach programs that are not yours; "
+                        "a command you left running is stopped when you are done")
             return None
         key = {"Read": "file_path", "Write": "file_path", "Edit": "file_path",
                "Glob": "path", "Grep": "path"}[tool]

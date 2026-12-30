@@ -52,6 +52,6 @@ replaced keeps serving throughout. The workspace is never snapshotted or restore
 | shell writes only in staging (and the temp folder) | sandbox `filesystem.allowWrite` | enforced by the OS sandbox |
 | shell cannot read restricted files under the data root, or the workspace's live contracts, pipelines, proposals, learned values, warehouse, history, state databases, Airflow folder, secrets, evaluation home | sandbox `filesystem.denyRead` (concrete paths) + Read deny rules | enforced for the listed paths |
 | shell cannot read anything else on the machine | — | **best-effort only**: reads are deny-listed, not allow-listed (the self-test must read the data root and the Python environment) |
-| a command naming a restricted file, docker or airflow is refused | hook, string match | best-effort (a command can be obfuscated; the sandbox carries the weight) |
+| a command naming a restricted file, docker or airflow, or stopping programs by their name (pkill, killall) is refused | hook, string match | best-effort (a command can be obfuscated; the sandbox carries the weight) |
 
 Every refusal is logged (`<job>/refusals.json`) and printed at the end of the agent's log.
