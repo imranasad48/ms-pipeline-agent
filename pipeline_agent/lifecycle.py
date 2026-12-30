@@ -297,6 +297,7 @@ class Policy:
     no_agent: tuple = DEFAULT_NO_AGENT
     hold: tuple = DEFAULT_HOLD
     triage: bool = True
+    heal_most_s: float = 240 * 60
 
     def to_agent(self, inc: dict) -> bool:
         if inc["check_id"] == LEDGER.CHECK and not _observed(inc).get("like_the_source"):
@@ -314,7 +315,8 @@ class Policy:
                    int(lim.get("heal_max_attempts", 2)),
                    float(lim.get("heal_time_limit_min", 30)) * 60, float(lim.get("verify_time_limit_min", 30)) * 60,
                    _prefix_list(ws, "no_agent_prefixes", DEFAULT_NO_AGENT),
-                   _prefix_list(ws, "hold_prefixes", DEFAULT_HOLD), bool(own.get("triage", True)))
+                   _prefix_list(ws, "hold_prefixes", DEFAULT_HOLD), bool(own.get("triage", True)),
+                   heal_most_s=float(lim.get("heal_most_min", 240)) * 60)
 
 
 def same_as_ignored(finding: dict, ignored: list) -> str:
@@ -881,10 +883,26 @@ class Lifecycle:
                 for i in mine:
                     if i["incident_id"] not in healed and i["severity"] in ("warn", "critical") and i["status"] == S.OPEN:
                         self.store.transition(i["incident_id"], S.ESCALATED, POLICY_REASON, needs_human=1)
+            if not queued and self._told_with_its_file(live):
+                continue
             if not queued and any(i["severity"] == "critical" for i in (self.store.incident(x["incident_id"]) for x in live)
                                   if i["resolution"] != S.NO_CHANGE or i["status"] != S.RESOLVED):
                 if self._alert(gid, occ, "raised", BROKE):
                     out.alerts.append((gid, occ, BROKE))
+
+    def _told_with_its_file(self, live: list) -> bool:
+        """Are these only loads that stopped at a file which a finding of its own is about, one whose message is on its
+        way or sent? One event brings one message; each load stays on Home, and its record says where it is told."""
+        about = {}
+        for i in live:
+            cause = CS.file_of_a_failed_load(self.store, i) if i["check_id"] == LOAD_FAILED else None
+            if cause is None or cause["status"] not in (S.HEAL_QUEUED, S.HEALING, S.PROPOSAL_READY) and cause["severity"] != "critical":
+                return False
+            about[i["incident_id"]] = cause
+        for iid, cause in about.items():
+            self.store.note(iid, "no message of its own was sent: the load stopped at a file that the finding "
+                                 f"{cause['incident_id']} ({cause['check_id']}, {cause['period']}) is about, and that one is told")
+        return bool(about)
 
     def _after_resolved(self, iids: list) -> None:
         """Incidents that resolved themselves: a queued heal for them is cancelled, a ready
@@ -1272,13 +1290,14 @@ class Lifecycle:
                     self.store.transition(iid, to, f"healed by hand: {verdict} ({proposal_id})",
                                           needs_human=human, proposal_id=proposal_id, backlog=0)
 
-    def heal_crashed(self, job: dict, error: str, interrupted: bool = False) -> bool:
+    def heal_crashed(self, job: dict, error: str, interrupted: bool = False, again: bool = True) -> bool:
         """The heal ended without a verdict (crash, timeout, service stopped). Retried while attempts
-        remain (True); otherwise the incidents need a human (False)."""
+        remain (True); otherwise the incidents need a human (False). ``again``: False for a repair whose time was
+        up: the same work takes the same time, and would spend another run of the agent on it."""
         with self.store.tx():
             job = self.store.job(job["job_id"])
             alike = bool(not interrupted and job.get("error") and _same_error(job["error"], error))   # it would only end the same way
-            if job["attempts"] < job["max_attempts"] and not alike:
+            if again and job["attempts"] < job["max_attempts"] and not alike:
                 for inc in self._targets(job, (S.HEALING,)):
                     self.store.transition(inc["incident_id"], S.HEAL_QUEUED,
                                           f"heal {'interrupted' if interrupted else 'crashed'}; it will be retried: {error}"[:300])
@@ -1286,7 +1305,8 @@ class Lifecycle:
                 return True
             for inc in self._targets(job, (S.HEALING, S.HEAL_QUEUED)):
                 self.store.transition(inc["incident_id"], S.HEAL_FAILED,
-                                      f"the heal crashed {_count(job['attempts'], 'time')}: {error}"[:300], needs_human=1)
+                                      (f"the heal crashed {_count(job['attempts'], 'time')}: {error}" if again else
+                                       f"the repair was stopped: {error}")[:300], needs_human=1)
             self.store.finish_job(job["job_id"], S.FAILED, {"verdict": "FAILED"}, error)
             self._group_outcome(job["payload"]["group_id"], job["payload"]["occurrence"])
             return False
@@ -1693,7 +1713,9 @@ class Lifecycle:
         by itself: they say what they want instead. A new occurrence of the incident goes to the
         agent with that instruction and ends in a normal proposal (or an escalation that says why it
         cannot be done). From then on only a person closes it. ``pressed``: the button's own words,
-        when the instruction was written by the system for that button and not typed by the person."""
+        when the instruction was written by the system for that button and not typed by the person.
+        What a person types goes to every finding the same answer was given for: they are one case with one
+        decision, and go back together."""
         inc = self._mine(incident_id)
         text = " ".join(str(instruction or "").split())
         if not text:
@@ -1706,28 +1728,39 @@ class Lifecycle:
             raise ValueError(f"{incident_id} is about a load or the warehouse, not about data: no change to a pipeline "
                              "treats it")
         out = PassSummary()
+        together = [inc]
+        if inc.get("proposal_id") and not pressed and not tables:
+            together += [i for i in self.store.incidents("source_id=? AND period=? AND proposal_id=? AND incident_id<>? AND status<>?",
+                                                         (inc["source_id"], inc["period"], inc["proposal_id"], incident_id, S.RESOLVED))
+                         if can_send_back(i, (self.owned(i) or {}).get("why"))]
         if self._offered(inc):
             self._supersede(inc.get("proposal_id"), "it was sent back with other words")
         with self.store.tx():
-            self.store.transition(incident_id, S.OPEN, self._said("treat this differently: asked by", decided, text),
-                                  occurrence=inc["occurrence"] + 1, needs_human=0, backlog=0, resolution=None,
-                                  accepted_fingerprint=None, resolved_at=None, proposal_id=None, group_id=None,
-                                  group_occurrence=None, severity="warn" if inc["severity"] == "info" else inc["severity"])
-            cur = self.store.incident(incident_id)
-            self._own(cur, "instruction", decided, instruction=text, **({"pressed": pressed} if pressed else {}),
-                      **({"tables": list(tables)} if tables else {}))
+            now = {}
+            for i in together:
+                iid = i["incident_id"]
+                self.store.transition(iid, S.OPEN, self._said("treat this differently: asked by", decided, text),
+                                      occurrence=i["occurrence"] + 1, needs_human=0, backlog=0, resolution=None,
+                                      accepted_fingerprint=None, resolved_at=None, proposal_id=None, group_id=None,
+                                      group_occurrence=None, severity="warn" if i["severity"] == "info" else i["severity"])
+                now[iid] = self.store.incident(iid)
+                self._own(now[iid], "instruction", decided, instruction=text, **({"pressed": pressed} if pressed else {}),
+                          **({"tables": list(tables)} if tables else {}))
+            cur = now[incident_id]
             gid, occ = self.store.bump_group(cur["source_id"], cur["period"])
-            self.store.update_incident(incident_id, group_id=gid, group_occurrence=occ)
+            for iid in now:
+                self.store.update_incident(iid, group_id=gid, group_occurrence=occ)
             jid = self.store.enqueue(
                 "heal", {"group_id": gid, "occurrence": occ, "pipeline_id": cur["pipeline_id"],
-                         "source_id": cur["source_id"], "period": cur["period"], "incident_ids": [incident_id],
-                         "occurrences": {incident_id: cur["occurrence"]}, "agent": True, "instruction": text},
+                         "source_id": cur["source_id"], "period": cur["period"], "incident_ids": list(now),
+                         "occurrences": {iid: i["occurrence"] for iid, i in now.items()}, "agent": True, "instruction": text},
                 dedupe_key=f"heal:{gid}:{occ}:{cur['pipeline_id']}",
                 max_attempts=self.policy.heal_max_attempts, timeout_s=self.policy.heal_timeout_s)
             if jid:
                 out.heal_jobs.append(jid)
-                self.store.transition(incident_id, S.HEAL_QUEUED, f"heal job {jid} queued with the person's instruction")
-        return {"incident": self.store.incident(incident_id), "heal_jobs": out.heal_jobs}
+                for iid in now:
+                    self.store.transition(iid, S.HEAL_QUEUED, f"heal job {jid} queued with the person's instruction")
+        return {"incident": self.store.incident(incident_id), "heal_jobs": out.heal_jobs, "together": list(now)}
 
     # ================================================================== the warehouse checks
     def apply_warehouse(self, pipeline_id: str, findings: list, sources=(), unchecked=()) -> PassSummary:

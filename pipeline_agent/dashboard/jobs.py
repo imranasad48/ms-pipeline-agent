@@ -1008,6 +1008,7 @@ class JobManager:
             self._update(job_id, installed=True, created_table=None if existed else table)
             self._log(job_id, "installed into the workspace: " + ", ".join(written))
             self._update(job_id, status="orchestrating")
+            deadline = time.monotonic() + self.cfg.time_limit_s   # the loads have the time the writing had, not what it left
             status, error, warnings = self._airflow_run(job_id, pid, table, deadline, prove_first=True)
             if status == "succeeded":                          # what it is called, for people (no data changes)
                 said = G.save_words(jd, root, table, {"decided_by": job.get("actor") or "", "decided_via": job.get("channel") or "",

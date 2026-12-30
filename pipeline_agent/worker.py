@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from .dashboard.ui.words import count as _count
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -47,6 +48,21 @@ class Interrupted(Exception):
 
 class HealCrashed(Exception):
     pass
+
+
+class HealTimedOut(HealCrashed):
+    """The repair hung, or took longer than a repair may take in all. It is not tried again by itself."""
+
+
+def _written(paths) -> list:
+    """How far each of ``paths`` is written: a repair writes each step it finishes into its timeline and its log, so
+    a file that changed since the last look is a repair that works."""
+    out = []
+    for p in paths:
+        with contextlib.suppress(OSError):
+            st = p.stat()
+            out.append((str(p), st.st_size, st.st_mtime_ns))
+    return out
 
 
 def _alive(pid) -> bool:
@@ -202,7 +218,10 @@ class Worker:
             raise
         except Exception as ex:                                       # noqa: BLE001  (a crash, not a verdict)
             self._drop_orphan_proposal(job)
-            retried = self.life.heal_crashed(job, f"{type(ex).__name__}: {ex}")
+            if isinstance(ex, HealTimedOut):
+                retried = self.life.heal_crashed(job, str(ex), again=False)
+            else:
+                retried = self.life.heal_crashed(job, f"{type(ex).__name__}: {ex}")
             self.log(f"worker: heal {job['job_id']} crashed: {ex}" + ("; queued again" if retried else "; needs a human"))
             return
         from .healing.heal import recorded_events
@@ -257,7 +276,8 @@ class Worker:
             out.flush()
             proc = subprocess.Popen(argv, cwd=str(self.ws.root), stdin=subprocess.DEVNULL, stdout=out,
                                     stderr=subprocess.STDOUT, env=env, start_new_session=True)
-            rc = self._wait(job, proc, float(job.get("timeout_s") or self.life.policy.heal_timeout_s))
+            rc = self._wait(job, proc, float(job.get("timeout_s") or self.life.policy.heal_timeout_s),
+                            signs=(log, d / "timeline.jsonl"), most_s=self.life.policy.heal_most_s)
         try:
             doc = json.loads(result.read_text())
             return doc.get("proposal_id"), doc["verdict"]
@@ -265,19 +285,30 @@ class Worker:
             tail = " | ".join(ln for ln in log.read_text(errors="replace").splitlines()[-3:] if ln.strip())
             raise HealCrashed(f"the heal process exited {rc} without a verdict: {tail[-300:]}") from None
 
-    def _wait(self, job: dict, proc: subprocess.Popen, timeout_s: float) -> int:
+    def _wait(self, job: dict, proc: subprocess.Popen, timeout_s: float, signs=(), most_s: float | None = None) -> int:
+        """Until the repair ends. It is stopped when it has shown no sign of work (``signs``: the files it writes
+        as it goes) for ``timeout_s``, or when it has run ``most_s`` in all."""
         with self._lock:
             self._children[job["job_id"]] = proc
         self.store.update_job(job["job_id"], child_pid=proc.pid)
-        deadline = time.monotonic() + timeout_s
+        began, most_s, seen = time.monotonic(), max(timeout_s, most_s or timeout_s), _written(signs)
+        sign = began                     # the clock that stands still while the computer sleeps
         try:
             while proc.poll() is None:
                 if self._stop.is_set():
                     self._kill(proc)
                     raise Interrupted()
-                if time.monotonic() > deadline:
+                now, wrote = time.monotonic(), _written(signs)
+                if wrote != seen:
+                    sign, seen = now, wrote
+                if now - sign > timeout_s:
                     self._kill(proc)
-                    raise HealCrashed(f"timed out after {timeout_s / 60:g} min; the process group was stopped")
+                    raise HealTimedOut(f"timed out: it showed no sign of work for {timeout_s / 60:g} min "
+                                       "(limits.heal_time_limit_min in the workspace's settings)")
+                if now - began > most_s:
+                    self._kill(proc)
+                    raise HealTimedOut(f"timed out: it was still working after {most_s / 60:g} min, the most a repair may "
+                                       "take (limits.heal_most_min in the workspace's settings)")
                 time.sleep(0.2)
             if self._stop.is_set() and proc.returncode != 0:
                 raise Interrupted()        # stopped with the service (stop() ends the children itself):
@@ -315,8 +346,8 @@ class Worker:
                                   owner_pid=None, error=f"waiting for Airflow: {msg}")
             self._stop.wait(15)
             return
-        deadline = time.monotonic() + float(job.get("timeout_s") or self.life.policy.verify_timeout_s)
-        res = afl.orchestrate(self.airflow, pid, run_id, deadline, log=lambda t: self.log(f"verify {proposal}: {t}"),
+        limit = lambda: time.monotonic() + float(job.get("timeout_s") or self.life.policy.verify_timeout_s)   # noqa: E731  (each table its own)
+        res = afl.orchestrate(self.airflow, pid, run_id, limit(), log=lambda t: self.log(f"verify {proposal}: {t}"),
                               cancelled=self._stop.is_set, poll_s=self.airflow_poll_s)
         if res["outcome"] == "cancelled":
             raise Interrupted()
@@ -332,7 +363,7 @@ class Worker:
         more = []                       # the change is for every table that reads the source: they load again now
         for other in p.get("also") or []:
             rid = f"{run_id}__{other}"
-            r2 = afl.orchestrate(self.airflow, other, rid, deadline, log=lambda t: self.log(f"verify {proposal}: {t}"),
+            r2 = afl.orchestrate(self.airflow, other, rid, limit(), log=lambda t: self.log(f"verify {proposal}: {t}"),
                                  cancelled=self._stop.is_set, poll_s=self.airflow_poll_s)
             if r2["outcome"] == "cancelled":
                 raise Interrupted()

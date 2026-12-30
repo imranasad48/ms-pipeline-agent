@@ -61,6 +61,9 @@ DEFAULTS: dict = {
                "smtp": {"host": None, "port": 587, "user": None, "from": None, "to": None}},
     "limits": {"generation_time_limit_min": 40, "heal_time_limit_min": 30, "verify_time_limit_min": 30,
                "heal_max_attempts": 2, "agent_jobs": 1,
+               # heal_time_limit_min is how long a repair may show no sign of work (then it hangs); one that works
+               # goes on, up to heal_most_min in all: a proof takes as long as its tables take to load
+               "heal_most_min": 240,
                # how many of one proposal's test loads may run at the same moment (each is a process of
                # its own plus dbt's): 1 runs them one after another
                "test_loads_at_once": 3},

@@ -73,8 +73,8 @@ SAID = {
                       "was seen is looked for once more. Recorded with your name.",
     ("/reject", ""): "Rejected. Nothing was changed; what was seen stays open and waits for you. Recorded with your name.",
     ("/feed/ack", ""): "Noted: marked as seen by you.",
-    ("/feed/treat", ""): "Sent back with your instruction. I am looking at it again and will come back with a change "
-                         "for you to approve, or tell you why it cannot be done.",
+    ("/feed/treat", ""): "Sent back with your instruction, together with whatever else the same answer was given for. I am "
+                         "looking at it again and will come back with a change for you to approve, or tell you why it cannot be done.",
     ("/business/close", ""): "Closed, with your name. The data was not changed.",
 }
 

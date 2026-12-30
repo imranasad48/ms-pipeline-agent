@@ -15,6 +15,7 @@ and, for one that came again, the finding whose outcome it waits for."""
 from __future__ import annotations
 
 import json
+import re
 
 from . import normal as N
 from . import state as S
@@ -92,6 +93,19 @@ def members(store, case_id: str) -> list:
         one = store.incident(case_id)
         return [one] if one else []
     return store.incidents(f"incident_id IN ({','.join('?' * len(ids))})", tuple(ids))
+
+
+def file_of_a_failed_load(store, load: dict) -> dict | None:
+    """The open finding about the file at which this load stopped: the load's own words name a file, and the finding
+    is about that file. None when no words name one, or nothing was found in it."""
+    said = str(observed(load).get("text") or "")
+    for i in store.incidents("status<>?", (S.RESOLVED,)):
+        if not takes_part(i):
+            continue
+        names = {f.split("#", 1)[0].rsplit("/", 1)[-1] for f in json.loads(i.get("affected_files_json") or "[]")}
+        if any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", said) for n in names if n):
+            return i
+    return None
 
 
 def case_of(store, incident_id: str) -> str:

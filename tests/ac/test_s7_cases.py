@@ -75,6 +75,20 @@ def test_one_note_closes_the_whole_case(toy):  # noqa: F811
     assert all(i["status"] == S.RESOLVED for i in CS.members(toy.store, case))
 
 
+def test_what_one_answer_was_given_for_goes_back_together(toy):  # noqa: F811
+    """The agent asked one question about three findings; the person's words answer all three."""
+    toy.fresh()
+    toy.detect(broken(15, *THREE))
+    got = by_check(toy, 15)
+    for i in got.values():
+        toy.store.transition(i["incident_id"], S.ESCALATED, "a person must decide", needs_human=1, proposal_id="p-1")
+    out = toy.life.treat_differently(got["nulls.spike:amount"]["incident_id"], "It stays like this from now on.", BY)
+    ids = {i["incident_id"] for i in got.values()}
+    [job] = [j for j in toy.store.jobs(kind="heal") if j["job_id"] in out["heal_jobs"]]
+    assert set(job["payload"]["incident_ids"]) == ids == set(job["payload"]["occurrences"])
+    assert {i["status"] for i in by_check(toy, 15).values()} == {S.HEAL_QUEUED}
+
+
 def test_what_the_answer_did_not_answer_is_looked_at_for_itself(toy):  # noqa: F811
     toy.fresh()
     toy.detect(broken(15, "volume.row_count"))
@@ -111,3 +125,27 @@ def test_the_record_of_a_case_survives_a_finding_that_comes_back(toy):  # noqa: 
     [i] = toy.store.incidents("source_id='toy_csv'")
     con_lines = CS.of(toy.store)
     assert json.dumps(con_lines) and CS.case_of(toy.store, i["incident_id"]) == con_lines[i["incident_id"]]["case_id"]
+
+
+def failed_load(pid, words):
+    return {"source_id": f"airflow.{pid}", "check_id": "run_health.airflow_run_failed", "family": "run_health", "severity": "critical",
+            "expected": {}, "observed": {"run_id": "r1", "text": words}, "files": [], "fingerprint": "r1"}
+
+
+def test_a_load_that_stopped_at_a_file_a_finding_is_about_sends_no_message_of_its_own(toy):  # noqa: F811
+    toy.fresh()
+    assert toy.detect(broken(15, "volume.row_count")).heal_jobs                       # its outcome will be told
+    toy.life.apply_run_health("toy", [])
+    out = toy.life.apply_run_health("toy", [failed_load("toy", f"The load failed: toy_{day(15)}.csv has no column 'amount'")])
+    [load] = toy.store.incidents("check_id='run_health.airflow_run_failed'")
+    assert load["status"] == S.ESCALATED and out.raised == [load["incident_id"]]      # on record and on Home as before
+    assert out.alerts == []
+    assert any("no message of its own" in e["reason"] for e in toy.store.events(load["incident_id"]))
+
+
+@pytest.mark.parametrize("words", ["The load failed: the storage did not answer", f"The load failed: toy_{day(14)}.csv has no column 'amount'"])
+def test_a_load_that_failed_for_anything_else_is_told(toy, words):  # noqa: F811
+    toy.fresh()
+    toy.detect(broken(15, "volume.row_count"))
+    toy.life.apply_run_health("toy", [])
+    assert len(toy.life.apply_run_health("toy", [failed_load("toy", words)]).alerts) == 1
