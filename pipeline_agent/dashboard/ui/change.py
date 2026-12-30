@@ -196,7 +196,7 @@ def _of_source(k: str, x, y) -> list | None:
     """How a source is delivered, when that changed, in sentences; None when it is something else."""
     from ... import moments as MO
     from ...contracts import periods as P
-    from ...ledger import DAYS
+    from ...ledger import DAYS, as_it_came
     day = lambda s: DAYS[s["weekday"]] + "s" if isinstance(s, dict) and isinstance(s.get("weekday"), int) else ""      # noqa: E731
     if k == "path_pattern" and x and y:
         return [f"its files are named “{P.relative(y)}”, not “{P.relative(x)}”"]
@@ -204,8 +204,7 @@ def _of_source(k: str, x, y) -> list | None:
         rest = lambda s: {a: b for a, b in s.items() if a != "weekday"}                    # noqa: E731
         return [f"its files are expected on {day(y)}" + (f", not on {day(x)}" if day(x) else ""), *differences(rest(x), rest(y), "its schedule")]
     if k == "earlier":
-        return [f"until {e['until']} it stays as it was: " + ", ".join(
-            [f"files named “{P.relative(e['path_pattern'])}”"] * bool(e.get("path_pattern")) + [f"on {day(e)}"] * bool(day(e)))
+        return [f"until {e['until']} it stays as it was: files {as_it_came(e)}"
             for e in y or [] if e not in (x or [])] or ["what is written down about its earlier files changes"]
     if k == "time_zone":
         return ["whose clock its times are is not known; they are kept as they are written" if not y or y == MO.UNKNOWN else

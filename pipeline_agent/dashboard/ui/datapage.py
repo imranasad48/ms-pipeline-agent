@@ -449,7 +449,7 @@ def delivery_section(w: M.World, spec, sid: str, back: str) -> str:
     """How the source is delivered, as the system believes it, and the form to say that it is otherwise (brief AC, stage 5)."""
     from ... import moments as MO
     from ...contracts import periods as P
-    from ...ledger import DAYS
+    from ...ledger import DAYS, as_it_came
     from .setuppage import _here_tz
     times = [c for c, t in spec.expected_schema.items() if t == "datetime"]
     named = P.relative(spec.path_pattern)
@@ -460,9 +460,7 @@ def delivery_section(w: M.World, spec, sid: str, back: str) -> str:
     for name, vals in spec.parts.items():
         rows.append((W.name(name), f"{len(vals)} known: " + ", ".join(vals[:12]) + (f" and {len(vals) - 12} more" if len(vals) > 12 else "")))
     for x in reversed(spec.earlier):
-        x = dict(x)
-        rows.append((f"Until {x['until']}", "; ".join([f"named {P.relative(x['path_pattern'])}"] * bool(x.get("path_pattern"))
-                                                      + [f"on {DAYS[x['weekday']]}s"] * (x.get("weekday") is not None)) or "it came otherwise"))
+        rows.append((f"Until {x['until']}", f"files {as_it_came(dict(x))}"))
     zone = spec.time_zone
     if times or zone:
         rows.append(("Its times are", f"the clock of {zone.replace('_', ' ')}" if zone and zone != MO.UNKNOWN else

@@ -41,6 +41,7 @@ import http.server
 import json
 from pathlib import Path
 import re
+import sys
 import urllib.parse
 
 from pipeline_agent.healing.proposals import apply_proposal, decision_record, reject_proposal
@@ -134,6 +135,13 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
         def log_message(self, fmt, *args):          # quiet: only a person's POSTs are logged
             if self.command == "POST" and not self.path.startswith("/internal/"):
                 super().log_message(fmt, *args)
+
+        def log_error(self, fmt, *args):            # what went wrong is always written, whoever asked and however: a page that
+            import traceback                        # sends a person to this log must find it there, with the place in the code
+            super().log_message(fmt, *args)
+            if sys.exc_info()[0] is not None:
+                sys.stderr.write(traceback.format_exc())
+                sys.stderr.flush()
 
         def _send(self, code: int, body: bytes, ctype="text/html; charset=utf-8", headers=()):
             self.send_response(code)

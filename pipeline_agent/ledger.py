@@ -35,6 +35,20 @@ PLACED, COMPANION, HIDDEN = "placed", "companion", "hidden"     # what a name sa
 CHECK, FAMILY, PERIOD = "files.unplaced", "files", "files"      # one finding per source, not one per period
 FILE = "files.jsonl"
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def as_it_came(entry: dict) -> str:
+    """How a source was delivered until a day (one entry of the contract's ``earlier``), in words. An entry names only
+    what was different then, so any of the three may be absent."""
+    from .contracts import periods as P
+    said = []
+    if entry.get("path_pattern"):
+        said.append(f"named “{P.relative(entry['path_pattern'])}”")
+    if entry.get("cadence"):
+        said.append(f"coming {entry['cadence']}")
+    if entry.get("weekday") is not None:
+        said.append(f"on {DAYS[int(entry['weekday'])]}s")
+    return ", ".join(said) or "otherwise"
 BY_NAME, BY_DATE, BY_DAY, BY_PART = P.BY_NAME, P.BY_DATE, P.BY_DAY, P.BY_PART     # why a file has no place
 
 
