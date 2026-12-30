@@ -383,7 +383,7 @@ class Additions:
         added, gone = d / "added.jsonl", d / "gone.jsonl"
         with TL.span("publish: table loaded", table=f"{K.READY}.{table}", rows=done["added"]):
             if done["whole"]:
-                area.file("will", table, added)
+                area.file("ready", table, added)               # nothing stays of an earlier one: it is what was built
             else:
                 area.file("part", "pa_added", added)
                 if done["gone"]:

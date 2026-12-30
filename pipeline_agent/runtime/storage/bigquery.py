@@ -284,7 +284,7 @@ class GoogleApi:
         ms = lambda d: int(d.timestamp() * 1000) if d else None            # noqa: E731
         return {"schema": [[f.name, T.BIGQUERY_ALIASES.get(f.field_type, f.field_type)] for f in t.schema],
                 "rows": int(t.num_rows or 0), "bytes": int(t.num_bytes or 0), "created_ms": ms(t.created),
-                "modified_ms": ms(t.modified), "expires_ms": ms(t.expires)}
+                "modified_ms": ms(t.modified), "expires_ms": ms(t.expires), "view": t.table_type == "VIEW"}
 
     def load(self, name: str, schema: list, rows, replace: bool, labels: dict | None = None) -> dict:
         """One load job of newline-delimited JSON: replace the table, or append to it.
@@ -345,7 +345,8 @@ class GoogleApi:
         return best or {}
 
     def rows(self, name: str):
-        """Every row as a tuple of the API's values (the row-listing API: no query is run)."""
+        """Every row as a tuple of the API's values (the row-listing API: no query is run). It lists tables
+        only, never a view."""
         for r in self.client.list_rows(self.ref.table(name), page_size=50_000):
             yield tuple(r.values())
 
@@ -797,7 +798,7 @@ class BigQueryStorage(Storage):
         if i is None:
             return None
         return {"columns": i["schema"], "rows": i["rows"], "bytes": i["bytes"], "modified": i["modified_ms"],
-                "expires": i["expires_ms"]}
+                "expires": i["expires_ms"], "view": bool(i.get("view"))}
 
     def identity(self, table: str) -> str:
         return identity_of(self.api.get_table(self._name(table)))

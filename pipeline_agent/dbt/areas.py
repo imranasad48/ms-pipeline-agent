@@ -432,6 +432,9 @@ class WarehouseArea(Area):
         st, t = self._table(kind, table)
         info = st.info(t)
         ks = [st.kind_of_type(x) for _, x in info["columns"]]
+        if info.get("view"):                                   # the rows of a view cannot be listed: written out first
+            self.run(self.table_of("part", "pa_out", f"select * from {self.name(kind, table)}"))
+            st, t = self._table("part", "pa_out")
         n = 0
         with open(path, "w") as fh:
             for rec in self.api_of(st).rows(st.prefix + t):
