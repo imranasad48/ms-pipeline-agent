@@ -118,6 +118,9 @@ gets its own result, count and sample exactly as before. If the combined query c
 does not compile against the tables, for instance), each test is then asked alone, so a check that
 could not run is reported apart from one that failed: the run says "2 of 10 check(s) failed: a, b;
 1 could not run: c (the reason)".
+A warehouse takes a query of a certain length only (BigQuery: 1 MB of text), and the checks of a very wide source can be
+longer: they are then asked in as many queries as they need, each at most half of that. What dbt is started with goes
+through a file (`dbt/start.py`), because an operating system limits an argument too (Linux: 128 KB).
 
 **Rows set aside by rule (brief T2).** A dbt pipeline's contract may have `quarantine:` rules like a
 Python one, under the same rules and bounds (`docs/contract.md`). They are evaluated by the same code

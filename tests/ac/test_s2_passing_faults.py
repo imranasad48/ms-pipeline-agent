@@ -144,3 +144,19 @@ def test_what_the_container_holds_is_compared_with_what_is_installed(tmp_path, m
     assert af.unseen("p") == ["p.yaml"]
     there["/opt/pa/workspace/contracts/p.yaml"] = sha("contracts/p.yaml")
     assert af.unseen("p") == []
+
+
+@pytest.mark.parametrize("kind,error,own", [("dbt", "OSError: [Errno 7] too long", True), ("dbt", "DbtFailed: model x: no column y", False),
+                                            ("python", "KeyError: 'customer_id'", False)])
+def test_a_program_of_the_system_that_broke_is_no_reason_to_write_a_table_again(gw, monkeypatch, kind, error, own):  # noqa: F811
+    """A dbt table holds a contract and queries, no program: a program that broke was the system's own."""
+    m = JobManager(gw.cfg, gw.af)
+    jid = m.submit(form())
+    assert m.wait(jid, 60)["status"] == "succeeded"
+    pid = m.get(jid)["pipeline_id"]
+    m._update(jid, pipeline_kind=kind)
+    gw.af.outcome = "failed"
+    monkeypatch.setattr(SE, "run_of", lambda db, p, rid: {"error": error})
+    res = m._orchestrate(jid, pid, "one_more", time.monotonic() + 30, gw.wh)
+    assert not res["ok"] and bool(m.get(jid).get("storage_fault")) == own
+    assert ("a fault of the system" in B.explain(res["error"])[0]) == (error.split(":")[0] in ("OSError", "KeyError"))

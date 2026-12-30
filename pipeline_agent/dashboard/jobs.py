@@ -1058,6 +1058,8 @@ class JobManager:
             self._update(job_id, storage_fault=True)
             return res
         if not SE.passing(why):
+            if self.get(job_id).get("pipeline_kind") == "dbt" and SE.own_fault(why):
+                self._update(job_id, storage_fault=True)    # nor would it here: a program of the system broke
             return told(res, why)
         self._log(job_id, f"the run was stopped by the storage, not by the pipeline ({why[:300]}): it is started once more as it is")
         res = {**once(f"{run_id}__again"), "run_id": f"{run_id}__again"}

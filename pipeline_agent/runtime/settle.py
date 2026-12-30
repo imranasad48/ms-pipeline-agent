@@ -182,6 +182,16 @@ def passing(error: str) -> bool:
     return text.split(":", 1)[0].strip().rsplit(".", 1)[-1] in PASSING or warehouse_fault(text)
 
 
+OWN = ("OSError", "FileNotFoundError", "PermissionError", "IsADirectoryError", "NotADirectoryError", "KeyError", "IndexError",
+       "TypeError", "AttributeError", "NameError", "UnboundLocalError", "RecursionError", "MemoryError", "UnicodeDecodeError")
+
+
+def own_fault(error: str) -> bool:
+    """Did a program of the system itself break? Only for a pipeline that holds no program of its own (dbt: a contract
+    and queries): what it wrote wrong is said by dbt or by the reader of contracts, never by one of these."""
+    return str(error or "").split(":", 1)[0].strip().rsplit(".", 1)[-1] in OWN
+
+
 def times_again(db, run_id: str, limit: int = 20) -> int:
     """How many starts-again in a row led to this run, from the record."""
     n = 0

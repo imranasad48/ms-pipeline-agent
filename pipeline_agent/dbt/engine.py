@@ -29,6 +29,7 @@ from ..contracts import kinds as K
 from ..runtime.storage import types as T
 
 HELPER = Path(__file__).resolve().parent / "duck.py"
+START = Path(__file__).resolve().parent / "start.py"
 DUCK_TYPES = {"string": "VARCHAR", "int64": "BIGINT", "float64": "DOUBLE", "bool": "BOOLEAN", "date": "DATE",
               "datetime": "TIMESTAMP", "timestamp": "TIMESTAMPTZ"}
 SECRET_ENV = "PA_DBT_TOKEN"
@@ -92,9 +93,11 @@ def run_dbt(project: Path, command: list, env: dict, variables: dict, log=print,
                      "PATH": f"{home / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"})
     full_env.pop("PYTHONPATH", None)                       # dbt's environment is its own
     full_env.update({k: str(v) for k, v in env.items()})
-    cmd = [str(home / "bin" / "dbt"), "--no-version-check", "--no-use-colors", *command,
-           "--project-dir", str(project), "--profiles-dir", str(project), "--target-path", str(target),
-           "--log-path", str(project / "logs"), "--vars", json.dumps(variables, sort_keys=True)]
+    args = project / "dbt_arguments.json"                  # in a file: their size is that of the source (start.py)
+    args.write_text(json.dumps(["--no-version-check", "--no-use-colors", *map(str, command),
+                                "--project-dir", str(project), "--profiles-dir", str(project), "--target-path", str(target),
+                                "--log-path", str(project / "logs"), "--vars", json.dumps(variables, sort_keys=True)]))
+    cmd = [str(home / "bin" / "python"), "-I", str(START), str(args)]
     from .. import timeline as TL
     with TL.span(f"dbt: {command[0]}", args=" ".join(map(str, command[1:]))[:120]) as note:
         try:

@@ -18,6 +18,9 @@ from pathlib import Path
 from . import engine as E
 
 SAMPLE = 8
+# A warehouse takes a query of a certain length only (BigQuery: 1 MB of text); the checks of a very wide source are asked in
+# as many queries as they need to stay under it. Half of it, because a name can take more bytes than letters.
+QUERY_MAX = 500_000
 # Neither command builds or replaces a table, so dbt need not list every table of the build's
 # datasets before it starts (about two seconds on BigQuery, brief T3). Compiling asks the warehouse
 # nothing, but dbt opens a connection for each test, a second each, four at a time by the profile:
@@ -43,6 +46,20 @@ def summary(dialect: str, name: str, sql: str, sample: int = SAMPLE) -> str:
 def combined(dialect: str, parts: dict) -> str:
     """Every test of ``parts`` ({name: compiled query}) in one query."""
     return "\nunion all\n".join(summary(dialect, n, q) for n, q in sorted(parts.items()))
+
+
+def together(dialect: str, parts: dict, most: int | None = None) -> list:
+    """``parts`` in groups, each short enough to be one query; one that is longer by itself is a group of its own."""
+    most = QUERY_MAX if most is None else most
+    out, size = [], 0
+    for n, q in sorted(parts.items()):
+        long = len(summary(dialect, n, q)) + 12
+        if not out or size + long > most:
+            out.append({})
+            size = 0
+        out[-1][n] = q
+        size += long
+    return out
 
 
 def compiled(project: Path, names: list) -> dict:
@@ -103,19 +120,20 @@ def run(project: Path, names: list, eng, log=print) -> tuple:
     if not parts:
         return out, [], 0
     asked, results = 0, []
-    rows, words, res = _show(project, combined(eng.dialect, parts), eng, log)
-    asked += 1
-    results += res or []
-    if rows is not None:
-        by = {str(r.get("pa_check")): r for r in rows}
-        for n in parts:
-            out[n] = _answer(by[n]) if n in by else Answer(status="error", failures=0, sample=[],
-                                                          message="the warehouse gave no answer for this test")
-        return out, results, asked
-    log(f"[validate] the tests could not run together ({words[:300]}); asking each alone")
-    for n, q in sorted(parts.items()):
-        rows, words, res = _show(project, summary(eng.dialect, n, q), eng, log)
+    for group in together(eng.dialect, parts):
+        rows, words, res = _show(project, combined(eng.dialect, group), eng, log)
         asked += 1
         results += res or []
-        out[n] = _answer(rows[0]) if rows else Answer(status="error", failures=0, sample=[], message=words)
+        if rows is not None:
+            by = {str(r.get("pa_check")): r for r in rows}
+            for n in group:
+                out[n] = _answer(by[n]) if n in by else Answer(status="error", failures=0, sample=[],
+                                                              message="the warehouse gave no answer for this test")
+            continue
+        log(f"[validate] the tests could not run together ({words[:300]}); asking each alone")
+        for n, q in sorted(group.items()):
+            rows, words, res = _show(project, summary(eng.dialect, n, q), eng, log)
+            asked += 1
+            results += res or []
+            out[n] = _answer(rows[0]) if rows else Answer(status="error", failures=0, sample=[], message=words)
     return out, results, asked

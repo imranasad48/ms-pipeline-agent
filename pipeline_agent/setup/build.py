@@ -26,6 +26,7 @@ from pathlib import Path
 
 from .. import names as N
 from .. import workspace as W
+from ..runtime.settle import OWN
 from . import decisions as D
 from . import session as S
 
@@ -43,6 +44,10 @@ WHY = (
     (r"did not pass validation", "What was written for this table did not pass the checks in the test area, so "
                                  "nothing was installed.",
      "Try again: each attempt is written afresh. If it fails again, go back and say more plainly what the table is for."),
+    (r"What it recorded: (?:\w+\.)*(?:" + "|".join(OWN) + "):",
+     "A program of this system broke while it loaded the table: a fault of the system, not of your files or of the "
+     "table. The table was not kept, and writing it again would change nothing, so I did not.",
+     "An engineer needs to read the recorded error. After an update of the system, try again."),
     (r"service was stopped", "The system was stopped while this table was being built. Nothing was installed.", "Try again."),
     (r"first run, in the test area, failed|tasks did not run",
      "Its first load, in the test area, did not succeed. Your live tables were not touched and the table was not kept.",
@@ -116,13 +121,13 @@ def explain(error: str) -> tuple[str, str]:
     """(what happened, what the person can do) for a job's error, in plain words. The error text
     itself is never part of either."""
     from .. import plain as P
-    for rx, what, can in WHY[:6]:
+    for rx, what, can in WHY[:7]:
         if re.search(rx, error, re.I):
             return what, can
     for rx, what, more in P.FAILED_BECAUSE:
         if re.search(rx, error, re.I | re.S):
             return what, more + " Then try again."
-    for rx, what, can in WHY[4:]:
+    for rx, what, can in WHY[5:]:
         if re.search(rx, error, re.I):
             return what, can
     return ("It did not finish, for a reason I cannot put in plain words. Nothing was installed.",
