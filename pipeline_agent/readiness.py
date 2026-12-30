@@ -312,7 +312,7 @@ def source_files(spec, data_root, restricted=()) -> list:
     from .contracts import periods as P
     from .workspace import is_restricted
     if spec.dated:
-        return P.list_matches(spec.path_pattern, data_root, restricted)
+        return P.files(spec, data_root, restricted)
     rel = P.relative(spec.path_pattern)
     return [(rel, None)] if (Path(data_root) / rel).is_file() and not is_restricted(rel, restricted) else []
 

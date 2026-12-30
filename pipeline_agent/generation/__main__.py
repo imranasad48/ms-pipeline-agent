@@ -26,8 +26,9 @@ def cmd_selftest(a) -> int:
     from ..contracts import shared as SH
     reused = SH.reuse(st / "contracts" / f"{cfg['pipeline_id']}.yaml", st / "context" / "contracts",
                       cfg["pipeline_id"] if cfg.get("kind") == "replace" else None)
-    for ln in reused:
-        print(f"shared sources: {ln}")
+    from .told import write as write_told
+    for ln in [f"shared sources: {x}" for x in reused] + ([] if cfg.get("convert") else write_told(st, cfg["pipeline_id"])):
+        print(ln)
     rep = validate_staged(st, cfg["pipeline_id"], st / "context" / "contracts", Path(cfg["data_root"]),
                           tuple(cfg.get("restricted") or ()), warehouse=None, run=not a.no_run,
                           python=cfg.get("python"), source_names=True, kind=cfg.get("pipeline_kind") or "python",

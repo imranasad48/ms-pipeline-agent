@@ -47,3 +47,19 @@ word.
 A text that stands for "no value" does not make a column of numbers a column of text: it is written into the contract
 (`missing_values`) when everything else in the column is a number or a date, and the text is one of the usual ways to
 write it (`nulls.missing_words` in `detection/config.yaml`) or has no letter or digit.
+
+## Moments
+
+A date or time is kept as text in the raw layer, as it was delivered. The cleaned layer reads it by the declaration
+(`pipeline_agent/moments.py`, and the same rules in SQL in `dbt/lib/macros/pa_types.sql`):
+
+* `written_as: {column: [patterns]}` says how it is written when the year does not come first, with the tokens
+  `YYYY YY MM MMM DD hh mm ss AP`, for example `DD/MM/YYYY hh:mm`. Text that begins with the year is always
+  understood beside them.
+* `time_zone` of the source says whose clock a moment without an offset is. In the cleaned layer it gets the offset
+  its zone had then, so the clock time stays readable and the instant is exact. An hour the clock goes through twice
+  is taken as the second one.
+* `time_zone: unknown` means that the owner cannot say. The clock time is kept, and no table may keep it as an
+  instant: the macro `pa_instant` refuses it with that reason.
+
+A moment without a zone is never taken for world time by itself.

@@ -355,6 +355,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                           f"Incident {iid} stays open; the decision is recorded.")
                 except (SystemExit, KeyError, ValueError) as ex:
                     return self._redirect(f"Refused: {ex}", True)
+            if self.path == "/source-says":
+                return self._source_says(form)
             if self.path in ("/incident-action", "/report-incident"):
                 return self._incident_post(form)
             if self.path == "/files/take-back":
@@ -560,6 +562,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             doc = flow.open(add="add" in q)
             if "add" in q:
                 return self._send(303, b"", headers=[("Location", "/setup")])
+            if flow.look_again():
+                doc = flow.doc()
             page = setuppage.render(doc, flow.ws, eng, UW.scrub((q.get("msg") or [""])[0]), "err" in q,
                                     has_pipelines=SF.has_pipelines(flow.ws), source=(q.get("source") or [""])[0])
             return self._send(200, page.encode())
@@ -594,12 +598,18 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         said = flow.connect_data(text)           # a path typed into the conversation
                     else:
                         flow.describe(text)
-                elif action in ("correct", "repeats", "identifier", "undo"):
+                elif action == "folders":
+                    flow.folders(f("key"), f("together") == "1")
+                elif action == "new":
+                    flow.read_new()
+                elif action in ("correct", "repeats", "identifier", "undo", "zone"):
                     to = "/setup?" + urllib.parse.urlencode({"source": f("key")}) if action != "undo" else to   # its panel stays open
                     if action == "correct":
                         flow.correct(f("key"), f("text"))
                     elif action == "repeats":
                         flow.answer_repeats(f("key"), f("answer"))
+                    elif action == "zone":
+                        flow.set_zone(f("key"), f("zone"), bool(f("everywhere")))
                     elif action == "identifier":
                         flow.keep_identifier(f("key"))
                     else:
@@ -897,6 +907,17 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return w.table_name(w.pipeline_table(str((_read_index(settings).get(proposal_id) or {})["pipeline_id"])))
             except Exception:                                          # noqa: BLE001
                 return "the table"
+
+        def _source_says(self, form: dict):
+            """What the owner says about how a source is delivered (healing/owner_says.py)."""
+            f = {k: (v or [""])[0].strip() for k, v in form.items()}
+            if service is None:
+                return self._redirect("This needs the running service (`pa up`).", True)
+            try:
+                out = service.source_says(f.get("source_id", ""), f)
+            except (ValueError, KeyError) as ex:
+                return self._redirect(f"Nothing was changed: {ex.args[0] if ex.args else ex}.", True)
+            return self._redirect(f"Written down: {out['said']}. I am trying it on all the files now; the change will be shown to you for approval.")
 
         def _incident_post(self, form: dict):
             """A person's decision about an incident, or a report of one (lifecycle.py)."""

@@ -3,7 +3,7 @@ folder and writes out/answer.json as an agent would, from what context/facts.jso
 
     python fake_setup_agent.py [--script FILE] [--break KIND] --dir STAGING
 --script FILE   JSON: {"names": {source key: name}, "plan": {...the plan answer...}, "words": {...the
-                names answer...}}
+                names answer...}, "more": {source key: {further fields of its understanding}}}
 --break none    the session ends without an answer
 --break wild    the answer claims things the data does not have (the rules must drop them)
 --break number  the reply states a figure that was never measured
@@ -38,7 +38,8 @@ def understand(task, facts, current, script):
                     "row": f"One row is one entry of {name.lower()}.",
                     "key": f["keys"][0] if f["keys"] else [], "links": f["links"],
                     "columns": {c["name"]: {"name": words(c["name"]), "meaning": f"The {words(c['name']).lower()} of the entry."}
-                                for c in f["columns"]}}
+                                for c in f["columns"]},
+                    **(script.get("more") or {}).get(key, {})}
     reply = "I read every source. Check what I understood."
     c = task.get("correction")
     if c:

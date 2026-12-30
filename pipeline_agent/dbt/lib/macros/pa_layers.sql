@@ -36,6 +36,27 @@
   {%- else -%} {{- x -}} {%- endif -%}
 {%- endmacro -%}
 
+{#- one delivered column as its declared type: without the texts that stand for "no value", in the column's own
+    unit where the contract says that this name brings another (how.units), written year first where the files
+    write a date another way (how.written), and with the offset of the source's zone (how.zone) -#}
+{%- macro pa_value(name, how, col, kind) -%}
+  {%- set x = pa_said(adapter.quote(name), how, col) -%}
+  {%- set unit = how.get('units', {}).get(name) -%}
+  {%- set written = how.get('written', {}).get(col) -%}
+  {%- if unit -%} {{ pa_in_unit(x, unit[0], unit[1], kind) }}
+  {%- elif kind in ('date', 'datetime') -%}
+    {%- set iso = pa_cast(pa_moment_text(x, written) if written else x, kind) -%}
+    {%- if kind == 'datetime' and how.get('zone') -%} {{ pa_zoned(iso, how['zone']) }} {%- else -%} {{ iso }} {%- endif -%}
+  {%- else -%} {{ pa_cast(x, kind) }}
+  {%- endif -%}
+{%- endmacro -%}
+
+{%- macro pa_value_fits(name, how, col, kind) -%}
+  {%- set x = pa_said(adapter.quote(name), how, col) -%}
+  {%- set written = how.get('written', {}).get(col) -%}
+  {{- pa_fits(pa_moment_text(x, written) if written else x, 'float64' if how.get('units', {}).get(name) else kind) -}}
+{%- endmacro -%}
+
 {%- macro pa_cleaned(source_id, schema, aliases={}, how={}) -%}
   {%- set rel = source('pa_raw', source_id) -%}
   {%- set have = [] -%}
@@ -48,8 +69,8 @@
   select
   {%- for col, kind in schema.items() %}
     {%- set srcs = pa_read_from(col, aliases, how, have) %}
-    {% if srcs | length == 1 -%} {{ pa_cast(pa_said(adapter.quote(srcs[0]), how, col), kind) }}
-    {%- elif srcs | length > 1 -%} coalesce({% for n in srcs %}{{ pa_cast(pa_said(adapter.quote(n), how, col), kind) }}{{ ", " if not loop.last }}{% endfor %})
+    {% if srcs | length == 1 -%} {{ pa_value(srcs[0], how, col, kind) }}
+    {%- elif srcs | length > 1 -%} coalesce({% for n in srcs %}{{ pa_value(n, how, col, kind) }}{{ ", " if not loop.last }}{% endfor %})
     {%- else -%} cast(null as {{ pa_type('string' if kind in ('date', 'datetime') else kind) }})
     {%- endif %} as {{ adapter.quote(col) }},
   {%- endfor %}
@@ -79,7 +100,7 @@
     {%- for n in pa_read_from(col, aliases, how, have) -%}{%- do typed.append((n, kind, col)) -%}{%- endfor -%}
   {%- endfor %}
   where ({% for n, kind, col in typed -%}
-    not {{ pa_fits(pa_said(adapter.quote(n), how, col), kind) }}{{ " or " if not loop.last }}
+    not {{ pa_value_fits(n, how, col, kind) }}{{ " or " if not loop.last }}
   {%- else -%} false {%- endfor %})
   {%- if '_unparsed' in have %} and _unparsed is null{% endif %}
 {%- endmacro -%}

@@ -265,7 +265,7 @@ def source_files(paths: Paths, spec) -> list:
         from ..workspace import is_restricted
         root = Path(paths.data_root)
         if spec.dated:
-            found = P.list_matches(spec.path_pattern, root, paths.restricted)
+            found = P.files(spec, root, paths.restricted)
         else:
             rel = P.relative(spec.path_pattern)
             found = [(rel, None)] if (root / rel).is_file() and not is_restricted(rel, paths.restricted) else []

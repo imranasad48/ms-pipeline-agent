@@ -26,6 +26,7 @@ SCHEDULES = ("a new file every hour, every day or every week (the date is read f
 ARRIVES = {"hourly": "every hour", "daily": "every day", "weekly": "every week",
            "irregular": "now and then, on no fixed schedule", "static": "it is simply there: no schedule"}
 SAMPLE_ROWS = 5
+SAID = "said_of_sources.json"
 MAX_SOURCES = 30
 _MONTH = re.compile(r"(?<!\d)(?:19|20)\d\d[-_.]?(?:0[1-9]|1[0-2])(?!\d)")
 _QUARTER = re.compile(r"(?<!\d)(?:19|20)\d\d[-_.]?[Qq][1-4](?!\d)")
@@ -85,16 +86,18 @@ def _unsupported_schedule(names: list) -> str:
     return "their names differ by a number that is not a date the system can read"
 
 
-def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> dict:
+def survey(data_root, contracts_dir, restricted=(), only: str | None = None, apart=()) -> dict:
     """{"sources": [catalog entry + words], "unreadable": [{"what", "files", "why", "paths"}], "covered": [...]}.
     A source is one the system can read and schedule; everything else under the folder is listed in
-    ``unreadable`` with the reason. ``covered``: sources a pipeline of the workspace reads already."""
+    ``unreadable`` with the reason. Folders with the same columns are one source with the folder as a column, except
+    the ones in ``apart`` (their keys), which the person wants as one source each. ``covered``: sources a pipeline of the workspace reads already."""
     from ..contracts import kinds as K
     root = Path(data_root)
     catalog = build_catalog(root, Path(contracts_dir), restricted)
     lands = {p.stem for p in Path(contracts_dir).glob("*.yaml")
              if "landing:" in p.read_text() and K.is_landing(yaml.safe_load(p.read_text()))} \
         if Path(contracts_dir).is_dir() else set()       # landed is not "a table is built from it"
+    catalog = [x for c in catalog for x in (c["members"] if c["key"] in set(apart) and c.get("members") else [c])]
     if only:
         catalog = [c for c in catalog if (c.get("file") or "") == only]
     sources, unreadable, covered = [], [], []
@@ -127,6 +130,7 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None) -> 
         entry = {"key": c["key"], "id": c["suggest"], "kind": c["kind"], "format": fmt,
                  "format_words": FORMAT_WORDS[fmt], "files": c.get("count") or 1,
                  "cadence": c.get("cadence_hint") or "static", "date_range": c.get("date_range"),
+                 **({"parts": c["parts"]} if c.get("parts") else {}),
                  "covered_by": [p for p in c.get("covered_by") or [] if p not in lands]}
         (covered if entry["covered_by"] else sources).append(entry)
     if len(sources) > MAX_SOURCES:
@@ -153,17 +157,80 @@ def _cadence(prof: dict, hint: str) -> str:
     return hint if hint in ARRIVES else "static"
 
 
+def arrives(cadence: str, weekday: str | None = None) -> str:
+    return ARRIVES[cadence] + (f", on {weekday}s" if weekday and cadence == "weekly" else "")
+
+
+def _days(span, periods: dict) -> dict:
+    """What the dates in the files' names say of the rhythm: on which weekdays they fall, and whether days are left out."""
+    return {"weekdays": periods.get("weekdays") or [], "missing": periods.get("missing_days"), "files": periods.get("distinct_periods") or 0,
+            "granularity": periods.get("granularity")}
+
+
+def rhythm_fits(told: dict, f: dict) -> str:
+    """Why a rhythm the person states cannot be right for the files that are here ("" when it can)."""
+    d, cad = f.get("days") or {}, told.get("cadence")
+    gran = d.get("granularity")
+    if gran is None:
+        return "the files carry no date, so nothing can be expected on a day"
+    if cad == "hourly" and gran != "hour":
+        return "the files' names carry no hour"
+    if cad == "daily" and gran != "day":
+        return "the files' names do not carry a day" if gran == "week" else "the files' names carry an hour"
+    if cad == "daily" and d.get("missing"):
+        return f"{d['missing']:,} days between the first and the last file have none"
+    if cad == "weekly" and gran == "hour":
+        return "the files' names carry an hour"
+    if cad == "weekly" and gran == "day" and d.get("weekdays") not in ([], [told.get("weekday")]):
+        return "the dates in the files' names fall on " + " and ".join(d["weekdays"])
+    return ""
+
+
+def as_told(f: dict, told: dict | None) -> dict:
+    """The facts of a source with the rhythm the person stated in the place of the one that was read from the files."""
+    if not told or rhythm_fits(told, f):
+        return f
+    return {**f, "cadence": told["cadence"], "arrives": arrives(told["cadence"], told.get("weekday")), "rhythm_told": True}
+
+
+def keep_said(ws, doc: dict) -> None:
+    """What the person said of each source and no file can show, for the jobs that build from it (generation/job.py):
+    {catalog key: {"time_zone", "cadence", "weekday"}} in state/setup/said_of_sources.json."""
+    import json
+    from . import session as S
+    out = {}
+    for k, s in (doc.get("sources") or {}).items():
+        u = s.get("understanding") or {}
+        said = {**({"time_zone": u["time_zone"]} if u.get("time_zone") else {}), **(u.get("arrives") or {})}
+        if said:
+            out[k] = said
+    at = S.folder(ws) / SAID
+    old = json.loads(at.read_text()) if at.is_file() else {}
+    at.write_text(json.dumps({**old, **out}, indent=1, ensure_ascii=False))
+
+
+def said_of(workspace_root) -> dict:
+    import json
+    try:
+        return json.loads((Path(workspace_root) / "state" / "setup" / SAID).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def facts(prof: dict, entry: dict) -> dict:
     """What the profile states about one source, in the shape the conversation uses. Every value
     here was measured on the files."""
     cadence = _cadence(prof, entry.get("cadence") or "static")
     arr = (prof.get("arrival") or {})
     hours = (arr.get("hours_after") or {}).get("p95")
+    days = _days(entry.get("date_range"), prof.get("periods") or {})
     weekday = max(arr.get("arrival_weekday") or {}, key=(arr.get("arrival_weekday") or {}).get, default=None)
     per = prof.get("periods") or {}
     cols = [{"name": c["name"], "type": c.get("type"), "examples": [str(x) for x in (c.get("examples") or [])[:3]],
              "null_rate": c.get("null_rate"), "min": c.get("min"), "max": c.get("max"), "distinct": c.get("distinct"),
              **({"missing_values": c["missing_values"]} if c.get("missing_values") else {}),
+             **({"written_as": c["written_as"]} if c.get("written_as") else {}),
+             **({"says_no_zone": True} if c.get("says_no_zone") else {}),
              **({"role": c["role"], "role_why": c.get("role_why")} if c.get("role") else {})}
             for c in prof.get("columns") or []]
     names = {c["name"] for c in cols}
@@ -179,7 +246,8 @@ def facts(prof: dict, entry: dict) -> dict:
         links.append({"column": r["column"], "to": r["parent"], "to_column": r["parent_column"],
                       "share": r.get("child_values_inside")})
     rows = (prof.get("rows") or {})
-    return {"cadence": cadence, "arrives": ARRIVES[cadence] + (f", on {weekday}s" if weekday and cadence == "weekly" else ""),
+    return {"cadence": cadence, "arrives": arrives(cadence, weekday), "days": days,
+            **({"parts": prof["parts"]} if prof.get("parts") else {}),
             "arrival_hours": hours if isinstance(hours, (int, float)) and 0 <= hours <= 24 * 21 else None, "first": per.get("first"), "last": per.get("last"),
             "rows_per_file": (rows.get("per_file") or {}).get("median"), "rows_total": rows.get("estimated_total"),
             "columns": cols, "keys": keys, "links": links,
@@ -205,7 +273,7 @@ def sample(data_root, source: dict, restricted=(), n: int = SAMPLE_ROWS) -> dict
         return {"columns": [], "rows": [], "file": ""}
     try:
         spec = PR._spec(source["format"], f["pattern"], {c["name"]: "string" for c in f.get("columns") or []},
-                        f.get("reader") or {})
+                        f.get("reader") or {}, f.get("parts"))
         got = PR._read(spec, Path(data_root), rel, PR._tokens())
     except Exception:                                    # noqa: BLE001  (a preview shows less; it never fails)
         return {"columns": [], "rows": [], "file": Path(rel).name}

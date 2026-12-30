@@ -221,6 +221,10 @@ def case_day(settings: Settings, det_manifest, incident: dict) -> dt.date:
     day = period_day(spec, incident["period"])
     if day is not None:
         return day
+    from . import owner_says as OW
+    from .source_change import CHECK
+    if spec is not None and (str(incident.get("check_id") or "") == CHECK or OW.of(incident)) and (mine := due_dates(spec, settings.data_root)):
+        return max(mine)                              # files without a place: the source's newest delivery that has one
     days = [d for s in det_manifest.sources for d in due_dates(s, settings.data_root)]
     return max(days) if days else dt.date.today()
 
@@ -275,14 +279,16 @@ def asked_for(incident: dict) -> bool:
         return False
 
 
-SOURCE_CHANGED = ("schema.renamed", "schema.missing_column", "schema.type_change")
+SOURCE_CHANGED = ("schema.columns_changed", "schema.renamed", "schema.missing_column", "schema.type_change", "files.unplaced")
 
 
 def may_change_shared(targets: list) -> bool:
     """May a heal of these findings change the shared declaration of a source? When a person asked for a
     treatment, and when the finding is about the declared columns themselves: they are said once, for every
-    table that reads the source, so no other change can answer it (brief X8, C2)."""
-    return any(asked_for(t) or str(t.get("check_id") or "").startswith(SOURCE_CHANGED) for t in targets)
+    table that reads the source, so no other change can answer it (brief X8, C2). The same holds for when and under
+    which names its files come (brief AC, stage 5)."""
+    from . import owner_says as OW
+    return any(asked_for(t) or OW.of(t) or str(t.get("check_id") or "").startswith(SOURCE_CHANGED) for t in targets)
 
 
 def own_files(settings: Settings, pid: str, raw: dict) -> set:
@@ -372,8 +378,21 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
     sources = {s.source_id: s for o in reversed(others)
                for s in load_manifest(settings.live_path(contract_rel(o, True)), settings.detection_config()).sources}
     sources.update({s.source_id: s for s in det_manifest.sources})          # its own reading of a source comes first
-    scope = build_scoped_root(settings, list(sources.values()), case.day, case.scoped_root,
-                              quarantine_files(inc, set(case.affected_files), {t["incident_id"] for t in targets}))
+    from . import source_change as SC
+    aside = quarantine_files(inc, set(case.affected_files), {t["incident_id"] for t in targets})
+    scope = build_scoped_root(settings, list(sources.values()), case.day, case.scoped_root, aside)
+    for day in SC.later_days(settings, case, sources.values()):      # what the other sources delivered since then
+        more = build_scoped_root(settings, list(sources.values()), day, case.scoped_root, aside)
+        scope.update({k: sorted({*scope[k], *more[k]}) for k in ("copied", "quarantined")})
+        scope["files_copied"] = len(scope["copied"])
+    for f in SC.files_of(case):                       # files without a place: no day's schedule names them
+        src = settings.data_root / f
+        _guard(src, settings.restricted_files)
+        if src.is_file() and f not in scope["copied"]:
+            (case.scoped_root / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, case.scoped_root / f)
+            scope["copied"], scope["files_copied"] = sorted([*scope["copied"], f]), scope["files_copied"] + 1
+    SC.write_facts(settings, case)
     raw_dir = case.staging / "case" / "raw_files"      # there, and empty, when no file is named (brief X8, C6)
     raw_dir.mkdir(parents=True, exist_ok=True)
     case.scoped_root.mkdir(parents=True, exist_ok=True)

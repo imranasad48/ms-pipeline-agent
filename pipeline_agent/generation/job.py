@@ -29,6 +29,7 @@ from .. import installs as INS
 from ..contracts import shared as SH
 
 from ..runtime.dag import dag_file_text
+from . import told as TOLD
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -94,6 +95,11 @@ def prepare(job_dir: Path, req: dict, workspace_root: Path, data_root: Path, res
     SH.copy_into(live, st / "contracts")
     doc = profile_sources(req["sources"], data_root, live, restricted,
                           exclude_pipeline=pid if req.get("kind") == "replace" else None)
+    from ..setup.survey import said_of
+    told = said_of(workspace_root)
+    for s in doc["sources"]:
+        if told.get(s["key"]):
+            s["the_owner_says"] = told[s["key"]]
     (st / "context" / "profile.json").write_text(json.dumps(doc, indent=1, sort_keys=True, default=str))
     (st / "context" / "profile.md").write_text(render_markdown(doc))
     (st / "context" / "job.json").write_text(json.dumps({
@@ -142,6 +148,7 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
     # a source that is declared already is referenced, never declared again (contracts/shared.py)
     reused = SH.reuse(staging_dir(job_dir) / "contracts" / f"{pid}.yaml", Path(workspace_root) / "contracts", replacing)
     prev_dir = staging_dir(job_dir) / "context" / "previous" if req.get("convert") else None
+    told = TOLD.write(staging_dir(job_dir), pid) if prev_dir is None else []
     rep = validate_staged(staging_dir(job_dir), pid, Path(workspace_root) / "contracts", data_root, restricted,
                           warehouse=warehouse, replacing=replacing, run=run, python=python, source_names=True,
                           trial=test_scope(workspace_root, job_dir, "validate"),
@@ -149,7 +156,7 @@ def validate(job_dir: Path, workspace_root: Path, data_root: Path, restricted=()
                           back=bool(req.get("back")),
                           messy_trial=test_scope(workspace_root, job_dir, "messy") if prev_dir is not None else None,
                           one_more=prev_dir is None)
-    rep.lines[:0] = [f"shared sources: {ln}" for ln in reused]
+    rep.lines[:0] = [f"shared sources: {ln}" for ln in reused] + told
     prev = req.get("previous_table")
     if replacing and prev and rep.table and rep.table != prev:
         rep.errors.append(f"a replacement keeps the destination table {prev!r} (the contract names {rep.table!r})")

@@ -53,7 +53,7 @@ def test_baseline_records_failure_and_skips_downstream(toy):
     assert b["pipeline"]["step:transform"] == "skipped"
     assert b["pipeline"]["step:validate"] == "skipped"
     assert "missing columns" in b["errors"]["step:extract"]
-    assert any("schema.renamed" in k for k in b["detection_failing"])
+    assert any("schema.columns_changed" in k for k in b["detection_failing"])
     assert (case.root / "baseline.json").exists()
 
 

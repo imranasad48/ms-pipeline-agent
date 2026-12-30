@@ -28,6 +28,7 @@ pipeline_agent/readiness.py) is never opened: the run leaves it out and records 
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 import time
@@ -38,6 +39,7 @@ import pandas as pd
 
 from ..columns import assign
 from ..contracts import periods as P
+from ..moments import with_offset
 
 SOURCE_FILE, PERIOD = "_source_file", "_period"
 NOT_READY = ("arriving", "incomplete")         # a file left out because it is not ready to be read
@@ -112,8 +114,7 @@ def period_label(per) -> str | None:
 def list_files(spec, data_root: Path, restricted=()) -> list:
     """[(rel, period label)] of every file of the source, by path (restricted names skipped)."""
     if spec.dated:
-        return [(rel, period_label(per)) for rel, per in P.list_matches(spec.path_pattern, data_root,
-                                                                        restricted)]
+        return [(rel, period_label(per)) for rel, per in P.files(spec, data_root, restricted)]
     from ..workspace import is_restricted
     rel = P.relative(spec.path_pattern)
     if is_restricted(rel, restricted):
@@ -137,6 +138,8 @@ def parse_file(spec, data_root: Path, rel: str, label, tokens, cache=None, diges
             digest = ""
     if cache is not None and digest:
         skey = PC.settings_key(spec, tokens)
+        if spec.parts:                                # the same bytes in another folder are other rows
+            skey += "|" + repr(P.place(spec, rel)[0] and P.place(spec, rel)[0].parts)
         hit = cache.get(skey, digest)
         if hit is not None:
             return FileRead(shown, label, hit["status"], hit["detail"], hit["rows"], hit["size"],
@@ -248,8 +251,9 @@ def _is_null(v, tokens) -> bool:
     return isinstance(v, str) and v.strip() in tokens
 
 
-def _convert(v, dtype: str):
-    """One non-null value -> its declared type; ValueError if it does not fit."""
+def _convert(v, dtype: str, zone=None):
+    """One non-null value -> its declared type; ValueError if it does not fit. ``zone``: whose clock a moment
+    without an offset is (moments.py)."""
     from ..detection.readers import value_conforms
     if dtype == "string":
         if isinstance(v, str):
@@ -269,7 +273,14 @@ def _convert(v, dtype: str):
     parsed = dt.datetime.fromisoformat(text)
     if dtype == "date":
         return parsed.date().isoformat()
-    return parsed.isoformat()
+    return with_offset(parsed.isoformat(), zone)
+
+
+def _as_declared(f, rename: dict, spec) -> list:
+    """The file's records with the values the declaration writes another way (a unit, a date): under the declared names."""
+    from ..detection.readers import as_declared
+    named = {c: [a] for a, c in rename.items()}
+    return as_declared(f.columns, f.records, dataclasses.replace(spec, aliases=named))[1]
 
 
 class Sources:
@@ -416,7 +427,7 @@ class Sources:
             if not f.records:
                 continue
             cols = set(f.columns)
-            rename = {}
+            rename, unit = {}, {}
             for col in schema:
                 if col in cols:
                     continue
@@ -427,10 +438,12 @@ class Sources:
                     raise SourceError(f"{source_id}: {f.rel} has no column {col!r} "
                                       f"(columns: {', '.join(map(str, f.columns))})")
                 rename[alt] = col
+                if alt in spec.units:
+                    unit[alt] = spec.units[alt]
             for c in f.columns:
                 if c not in schema and c not in rename and c not in extra:
                     extra.append(c)
-            for rec in f.records:
+            for rec in _as_declared(f, rename, spec) if unit or spec.written_as else f.records:
                 r = {rename.get(k, k): v for k, v in rec.items()}
                 if with_file:
                     r[SOURCE_FILE], r[PERIOD] = f.rel, f.period
@@ -451,7 +464,7 @@ class Sources:
                         out.append(None)
                         continue
                     try:
-                        out.append(_convert(v, dtype))
+                        out.append(_convert(v, dtype, spec.time_zone))
                     except ValueError:
                         where = rows[i].get(SOURCE_FILE) if with_file else None
                         raise SourceError(f"{source_id}: column {col!r} declared {dtype} holds "

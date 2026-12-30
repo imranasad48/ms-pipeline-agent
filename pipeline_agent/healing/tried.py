@@ -61,7 +61,7 @@ def _since(settings, case, contract) -> list:
     for s in load_manifest(contract, settings.detection_config()).sources:
         if not s.dated or s.delivery != "incremental":
             continue
-        for rel, per in P.list_matches(P.relative(s.path_pattern), settings.data_root, settings.restricted_files):
+        for rel, per in P.files(s, settings.data_root, settings.restricted_files):
             if per.day is None or case.day is None:
                 return []
             if per.day >= case.day:

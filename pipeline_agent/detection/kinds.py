@@ -186,6 +186,12 @@ def _yes(_d, _b, _rel):
     return True
 
 
+def _both_sides(f):
+    """The columns a file may lack and the ones it may bring, together: as they were seen."""
+    files = per_file(f).values()
+    return {k: sorted({c for d in files for c in d.get(k) or ()}) for k in ("gone", "new")}
+
+
 # ------------------------------------------------------------------ the interface
 @dataclass(frozen=True)
 class Kind:
@@ -198,6 +204,7 @@ class Kind:
     covers: Callable | None = None
     says: Callable | None = None        # (bound, column) -> sentence
     no_answer: str = ""
+    retired: str = ""                   # no check raises it any more, and what is raised instead; old findings are answered
     itself: bool = False                # "nothing to change" of the agent, or of the comparison without one, is an
                                         # answer too; for every other kind only a person's word is
 
@@ -256,7 +263,10 @@ KINDS: dict = dict((
     # ---- layout
     _k("schema.missing_column", "schema", "the columns the contract declares", after=CONTRACT, bound=_always, covers=_yes,
        says=lambda b, c: f"A file may come without the column {c}."),
-    _k("schema.renamed", "schema", "the columns the contract declares", after=CONTRACT, bound=_always, covers=_yes,
+    _k("schema.columns_changed", "schema", "the columns the contract declares", after=CONTRACT, bound=_both_sides,
+       covers=lambda d, b, rel: set(d.get("gone") or ()) <= set(b["gone"]) and set(d.get("new") or ()) <= set(b["new"]),
+       says=lambda b, c: f"A file may come without {_some(b['gone'], 20)}, and with {_some(b['new'], 20)}, which no table uses."),
+    _k("schema.renamed", "schema", "the columns the contract declares", after=CONTRACT, bound=_always, covers=_yes, retired="schema.columns_changed",
        says=lambda b, c: f"A file may have {c.split('->')[-1]} and not {c.split('->')[0]}."),
     _k("schema.new_column", "schema", "the columns the contract declares", after=CONTRACT, bound=_always, covers=_yes,
        says=lambda b, c: f"The column {c} is known. No table uses it."),
@@ -327,6 +337,16 @@ KINDS: dict = dict((
 
 def of(check_id: str) -> Kind | None:
     return KINDS.get(str(check_id or "").split(":", 1)[0])
+
+
+def told_anew(check_id: str, found) -> str:
+    """Why a finding of a kind no check raises any more is closed, when the same thing is told by the kind that took
+    its place; '' for any other. The new finding is open beside it: nothing is lost."""
+    k = of(check_id)
+    now = k.retired if k is not None else ""
+    if now and any(str(f).split(":", 1)[0] == now for f in found):
+        return "the same change is told anew, with what is known about every column of it; the new finding is open in its place"
+    return ""
 
 
 def answerable(check_id: str) -> bool:

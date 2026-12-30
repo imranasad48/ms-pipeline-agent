@@ -158,6 +158,10 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
                   + ", ".join(v["redefined_targets"]), ""]
         for name, p in ((v.get("proofs") or {}).get("optional") or {}).items():
             L += [f"**Optional column `{name}`**: {p['why']}.", ""]
+        for sid, p in ((v.get("proofs") or {}).get("placed") or {}).items():
+            L += [f"**The files of `{sid}`**: {p['why']}.", ""]
+        for name, p in ((v.get("proofs") or {}).get("mapped") or {}).items():
+            L += [f"**Is `{p['name']}` the column `{name}`?** {'Yes' if p['ok'] else 'Not shown'}: {p['why']}.", ""]
         tables = (v.get("proofs") or {}).get("tables") or {}
         shared = (v.get("proofs") or {}).get("shared") or {}
         if tables or shared:

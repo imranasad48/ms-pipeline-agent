@@ -18,7 +18,7 @@ from .checks.stale import check_stale
 from .checks.value_range import check_value_range
 from .checks.volume_nulls import check_volume_nulls
 from .incidents import Incident, to_incident
-from .manifest import Manifest, SourceSpec
+from .manifest import Manifest, SourceSpec, said_of_columns
 from .readers import CONTENT_FORMATS, cached_profile
 from .schedule import expected_files
 
@@ -80,6 +80,7 @@ def run_date(manifests: list[Manifest], business_date: dt.date, ctx: Context) ->
     A source shared by two manifests is checked once, then reported per pipeline.
     """
     detected_at = ctx.now.isoformat(timespec="seconds")
+    ctx.config["columns_said"] = said_of_columns(manifests)
     cache: dict = {}
     profiles: dict = {}
 

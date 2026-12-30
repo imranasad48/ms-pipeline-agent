@@ -34,25 +34,23 @@ def pairs_of(tmp_path, old_columns, new_columns, rows_before, rows_now):
                            "expected_schema": {c: "string" for c in old_columns}})
     ctx = Context(tmp_path, None, load_config())
     prof = profile_file(_slot(spec, tmp_path, "in/f_2027-03-02.csv", None, None), spec, ctx.cfg(spec)["nulls"]["null_tokens"])
-    out = {}
-    for f in check_schema(spec, [prof], ctx):
-        if f.check_id.startswith("schema.renamed:"):
-            old, new = f.check_id.split(":", 1)[1].split("->")
-            out[old] = (new, next(iter(f.observed["per_file"].values()))["paired_by"])
-    return out
+    [f] = [f for f in check_schema(spec, [prof], ctx) if f.check_id == "schema.columns_changed"]
+    return next(iter(f.observed["per_file"].values()))
 
 
-def test_renames_are_paired_by_name_before_place(tmp_path):
+def test_a_change_of_layout_is_told_with_its_facts_and_no_pairing(tmp_path):
+    """Until brief AC a rule paired the names by their spelling, their content and their place. It states now what is
+    gone and what is new; the agent says which became which."""
     rows = [[f"p{i}", f"c{i}", f"t{i}"] for i in range(6)]
     new = ["Code", "District", "Place_Name", "Land_Area", "Last_Seen"]
     got = pairs_of(tmp_path, ["Place/Name", "Land/Area", "Last Seen"], new, rows, [[i, f"d{i}", *r] for i, r in enumerate(rows)])
-    assert got == {"Place/Name": ("Place_Name", "name"), "Land/Area": ("Land_Area", "name"), "Last Seen": ("Last_Seen", "name")}
+    assert (got["gone"], got["new"]) == (["Place/Name", "Land/Area", "Last Seen"], new) and "paired_by" not in got
 
 
-def test_then_by_content_and_only_then_by_place(tmp_path):
+def test_how_much_content_two_columns_share_is_part_of_the_facts(tmp_path):
     rows = [[f"shop{i}", f"town{i}", f"{i}x"] for i in range(8)]
     got = pairs_of(tmp_path, ["branch", "locality", "zz"], ["municipality", "outlet", "qq"], rows, [[r[1], r[0], f"{r[2]}9"] for r in rows])
-    assert got == {"branch": ("outlet", "content"), "locality": ("municipality", "content"), "zz": ("qq", "position")}
+    assert {(x["gone"], x["new"], x["same"], x["of"]) for x in got["share_values"]} == {("branch", "outlet", 8, 8), ("locality", "municipality", 8, 8)}
 
 
 # ------------------------------------------------------------------ C4

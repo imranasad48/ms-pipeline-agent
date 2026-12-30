@@ -25,6 +25,17 @@ def _links(u: dict, names: dict) -> set:
     return {(ln["column"], ln["to"]) for ln in u.get("links") or []}
 
 
+def _rhythm(u: dict) -> str:
+    from .survey import arrives
+    a = u.get("arrives")
+    return arrives(a["cadence"], a.get("weekday")) if a else "as its files show it"
+
+
+def zone(u: dict) -> str:
+    z = u.get("time_zone")
+    return "not known" if not z or z == "unknown" else f"the clock of {z.replace('_', ' ')}"
+
+
 def _cut(text: str) -> str:
     return str(text or "").strip().rstrip(".") or "nothing"
 
@@ -39,6 +50,10 @@ def between(before: dict, after: dict, names: dict | None = None) -> list:
         now, was = _ident(after), _ident(before)
         if now != was:
             out.append({"what": "What identifies a row", "now": now, "was": was})
+    if (before.get("arrives") or None) != (after.get("arrives") or None):
+        out.append({"what": "When it comes", "now": _rhythm(after), "was": _rhythm(before)})
+    if (before.get("time_zone") or None) != (after.get("time_zone") or None):
+        out.append({"what": "Whose clock its times are", "now": zone(after), "was": zone(before)})
     was, now = _links(before, names), _links(after, names)
     for c, to in sorted(was - now):
         out.append({"what": "Its link", "now": "none", "was": f"{col(before, c)} to {names.get(to) or to}"})

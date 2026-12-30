@@ -18,10 +18,20 @@ Which tokens a cadence needs (checked by the contract validator):
     weekly     {GGGG} {WW}   or   {YYYY} {MM} {DD} (the file is named by its due date)
     irregular  {YYYY} {MM} {DD} [{HH}]
     static     none (period: none)
+
+A token in small letters is a PART of the path that says something about its rows: in
+``{station}/readings_{station}_{YYYY}-{MM}-{DD}.csv`` every folder is one station, and the source has a
+column ``station`` with the folder's name. A part may stand more than once (each time with the same text);
+the contract lists its known values (``parts``), so that a new one is told and never taken in unseen.
+
+HOW A SOURCE WAS DELIVERED CHANGES. The contract's ``earlier`` says how its files were named and on which
+day they came until a day; ``path_pattern`` and ``schedule`` say how it is now. Every file is judged by what
+was so on the day its own name carries (``files``, ``place``): whoever asks which files a source has asks here.
 """
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import os
 import re
 from dataclasses import dataclass
@@ -29,6 +39,9 @@ from pathlib import Path
 
 DATA_ROOT_VAR = "${DATA_ROOT}"
 TOKEN_RE = re.compile(r"\{([A-Z]+)\}")
+PART_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
+ANY_RE = re.compile(r"\{([A-Z]+|[a-z][a-z0-9_]*)\}")
+BY_NAME, BY_DATE, BY_DAY, BY_PART = "name", "date", "day", "part"      # why a file has no place in a source
 TOKENS = {"YYYY": r"\d{4}", "MM": r"\d{2}", "DD": r"\d{2}", "HH": r"\d{2}",
           "GGGG": r"\d{4}", "WW": r"\d{2}"}
 GLOB_CHARS = set("*?[]")
@@ -56,12 +69,17 @@ def tokens_of(pattern: str) -> list:
     return TOKEN_RE.findall(pattern)
 
 
+def parts_of(pattern: str) -> list:
+    """The parts of the path a pattern names, each once, in their order."""
+    return list(dict.fromkeys(PART_RE.findall(pattern)))
+
+
 def check_pattern(pattern: str, cadence: str) -> None:
     """Raise PatternError unless ``pattern`` is usable for ``cadence``."""
     rel = relative(pattern)
     if not rel:
         raise PatternError("empty path")
-    bad = sorted(GLOB_CHARS & set(TOKEN_RE.sub("", rel)))
+    bad = sorted(GLOB_CHARS & set(ANY_RE.sub("", rel)))
     if bad:
         raise PatternError(f"glob characters {''.join(bad)!r} are not allowed; name the period with "
                            "date tokens ({YYYY}, {MM}, {DD}, {HH}, {GGGG}, {WW})")
@@ -73,8 +91,9 @@ def check_pattern(pattern: str, cadence: str) -> None:
     dup = sorted({t for t in toks if toks.count(t) > 1})
     if dup:
         raise PatternError(f"token(s) used more than once: {', '.join(dup)}")
-    if "{" in TOKEN_RE.sub("", rel) or "}" in TOKEN_RE.sub("", rel):
-        raise PatternError("unbalanced braces")
+    if "{" in ANY_RE.sub("", rel) or "}" in ANY_RE.sub("", rel):
+        raise PatternError("unbalanced braces, or a token that is neither a date token (capitals) nor a part of the "
+                           "path (small letters, digits and underscores)")
     if cadence not in TOKEN_SETS:
         raise PatternError(f"unknown cadence {cadence!r}")
     if set(toks) not in TOKEN_SETS[cadence]:
@@ -85,20 +104,25 @@ def check_pattern(pattern: str, cadence: str) -> None:
 
 
 def compile_pattern(pattern: str) -> re.Pattern:
-    """Regex matching data-root-relative posix paths; named groups per token."""
+    """Regex matching data-root-relative posix paths; named groups per token (``p_<name>`` for a part)."""
     rel = relative(pattern)
-    out, pos = [], 0
-    for m in TOKEN_RE.finditer(rel):
+    out, pos, seen = [], 0, set()
+    for m in ANY_RE.finditer(rel):
         out.append(re.escape(rel[pos:m.start()]))
-        out.append(f"(?P<{m.group(1)}>{TOKENS[m.group(1)]})")
+        name = m.group(1)
+        if name in TOKENS:
+            out.append(f"(?P<{name}>{TOKENS[name]})")
+        else:
+            out.append(f"(?P=p_{name})" if name in seen else f"(?P<p_{name}>[^/]+?)")
+            seen.add(name)
         pos = m.end()
     out.append(re.escape(rel[pos:]))
     return re.compile("".join(out))
 
 
 def render(pattern: str, values: dict) -> str:
-    """Fill the tokens of a (relative) pattern."""
-    return TOKEN_RE.sub(lambda m: values[m.group(1)], relative(pattern))
+    """Fill the tokens and the parts of a (relative) pattern."""
+    return ANY_RE.sub(lambda m: values[m.group(1)], relative(pattern))
 
 
 def values_for(day: dt.date, hour: int | None = None) -> dict:
@@ -116,6 +140,7 @@ class FilePeriod:
     day: dt.date | None            # calendar day named (None for a pure ISO-week name)
     hour: int | None
     iso_week: tuple | None         # (ISO year, week) if named by week
+    parts: tuple = ()              # ((part, its text), ...) of the path
 
 
 def parse(pattern: str, rel_path: str, rx: re.Pattern | None = None) -> FilePeriod | None:
@@ -135,13 +160,13 @@ def parse(pattern: str, rel_path: str, rx: re.Pattern | None = None) -> FilePeri
             dt.date.fromisocalendar(week[0], week[1], 1)     # validates the week number
     except ValueError:
         return None
-    return FilePeriod(day, hour, week)
+    return FilePeriod(day, hour, week, tuple((k[2:], v) for k, v in g.items() if k.startswith("p_")))
 
 
 def static_prefix(pattern: str) -> str:
     """Longest leading directory of the relative pattern with no token (where to start listing)."""
     rel = relative(pattern)
-    first = TOKEN_RE.search(rel)
+    first = ANY_RE.search(rel)
     head = rel if first is None else rel[:first.start()]
     return head.rsplit("/", 1)[0] if "/" in head else ""
 
@@ -165,9 +190,83 @@ def list_matches(pattern: str, data_root: Path, restricted=()) -> list:
             per = parse(pattern, rel, rx)
             if per is not None:
                 out.append((rel, per))
-    # in the order of what the names say: with the day or the month first, the names' own order is another
-    out.sort(key=lambda x: (x[1].iso_week or (0, 0), x[1].day or dt.date.min, -1 if x[1].hour is None else x[1].hour, x[0]))
+    out.sort(key=_in_order)
     return out
+
+
+def _in_order(x) -> tuple:
+    """In the order of what the names say: with the day or the month first, the names' own order is another. A
+    name with a week number and one with a day (a source renamed) are compared by the day the week begins."""
+    rel, per = x
+    day = per.day or (dt.date.fromisocalendar(*per.iso_week, 1) if per.iso_week else dt.date.min)
+    return day, -1 if per.hour is None else per.hour, rel
+
+
+# ------------------------------------------------------------------ the files of one source
+def due(per: FilePeriod, cadence: str, weekday: int | None) -> dt.date | None:
+    """The day on which a file of this period is checked (None: never, by this schedule)."""
+    if cadence == "weekly":
+        if per.iso_week is not None:
+            return dt.date.fromisocalendar(per.iso_week[0], per.iso_week[1], (weekday or 0) + 1)
+        return per.day if per.day is not None and per.day.weekday() == weekday else None
+    return per.day
+
+
+def first_day(per: FilePeriod) -> dt.date | None:
+    return per.day or (dt.date.fromisocalendar(*per.iso_week, 1) if per.iso_week else None)
+
+
+def place(spec, rel: str, rxs: dict | None = None) -> tuple:
+    """(FilePeriod | None, why not) of a path in a source (``SourceSpec``, detection/manifest.py): ("", "") as the
+    reason when it has its place there. ``rxs``: compiled patterns, kept between calls."""
+    rxs = {} if rxs is None else rxs
+    why, seen = BY_NAME, None
+    for since, until, s in spec.eras():
+        if s.path_pattern not in rxs:
+            rxs[s.path_pattern] = compile_pattern(s.path_pattern)
+        rx = rxs[s.path_pattern]
+        if not rx.fullmatch(rel):
+            continue
+        if not spec.dated:
+            return None, ""
+        per = parse(s.path_pattern, rel, rx)
+        if per is None:
+            why = BY_DATE if why == BY_NAME else why
+            continue
+        day = first_day(per)
+        if (since is not None and day <= since) or (until is not None and day > until):
+            continue                                     # named like the files of another time of this source
+        if any(v not in (spec.parts.get(k) or ()) for k, v in per.parts):
+            why, seen = BY_PART, per
+            continue
+        if due(per, s.cadence, s.weekday) is None:
+            why, seen = BY_DAY, per
+            continue
+        return per, ""
+    return seen, why
+
+
+def files(spec, data_root: Path, restricted=(), undue: bool = False) -> list:
+    """[(relative posix path, FilePeriod)] of the files of a dated source, in the order of their periods. A file
+    named like them that has no place in the source (``place``) is none of them; ``undue``: with those that come
+    on a day the source delivers nothing."""
+    out, rxs, seen = [], {}, set()
+    for _, _, s in spec.eras():
+        for rel, _per in list_matches(s.path_pattern, data_root, restricted):
+            if rel in seen:
+                continue
+            seen.add(rel)
+            per, why = place(spec, rel, rxs)
+            if per is not None and (not why or (undue and why == BY_DAY)):
+                out.append((rel, per))
+    out.sort(key=_in_order)
+    return out
+
+
+def combinations(spec, pattern: str) -> list:
+    """[{part: text}] of every known combination of the parts of a pattern ([{}] without parts)."""
+    names = parts_of(pattern)
+    return [dict(zip(names, vals)) for vals in itertools.product(*(spec.parts.get(n) or () for n in names))]
 
 
 # ------------------------------------------------------------------ inference (catalog)

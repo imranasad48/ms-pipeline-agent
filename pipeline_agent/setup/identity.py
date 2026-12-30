@@ -134,6 +134,14 @@ def settled(source: dict) -> dict:
     return {"key": key, "repeats": u.get("repeats") or "", "together": []}
 
 
+def clock_columns(source: dict) -> list:
+    """The columns of a source that say a time of day and not whose clock it is: measured, or named by the agent
+    where a time is spread over several columns."""
+    u, f = source.get("understanding") or {}, source.get("facts") or {}
+    found = [c["name"] for c in f.get("columns") or [] if c.get("says_no_zone")]
+    return found or list(u.get("zone_columns") or [])
+
+
 def in_words(columns: list, name=lambda c: c) -> str:
     names = [name(c) for c in columns]
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1] if names else ""
@@ -170,6 +178,16 @@ def doubts(source: dict, name=lambda c: c) -> list:
     if held and not u.get("key_confirmed"):
         out.append({"kind": "quantity", "why": "identified by an amount", "text": f"{in_words(held, name)} is a measured quantity. That no two rows are alike "
                                                 f"in {in_words(key, name)} so far may be a coincidence. Does it really identify a row?"})
+    if times := clock_columns(source):
+        if not u.get("zone_confirmed"):
+            z = u.get("time_zone")
+            out.append({"kind": "zone", "why": "whose clock are its times?",
+                        "text": f"{in_words(times, name)} {'says a time' if len(times) == 1 else 'say a time'} and not whose clock it is. "
+                        + (f"I take it as the clock of {z.replace('_', ' ')}" + (f": {u['zone_why'].rstrip('.')}" if u.get("zone_why") else "") + ". Is that right?"
+                           if z else "Where does that clock stand? Until you say it, its times are kept as they are written, and none of them is "
+                                     "compared with the time somewhere else.")})
+    if u.get("rhythm_not"):
+        out.append({"kind": "rhythm", "why": "how often does it come?", "text": u["rhythm_not"]})
     for c in f.get("columns") or []:
         words = set(_words(c["name"]))
         flag = c.get("type") == "bool" or (c.get("type") == "int64" and c.get("min") in (0, 1) and c.get("max") in (0, 1)

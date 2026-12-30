@@ -171,7 +171,7 @@ one = lambda rows: (lambda i, rs: [{**r, "code": "north"} for r in rs])         
 # kind: (contract, the history changed or None, what the day shows, what goes beyond the answer; None: any other file)
 CASES = {
     "schema.missing_column:code": ({}, None, put(without("code")), None),
-    "schema.renamed:amount->amount_eur": ({}, None, put(renamed("amount", "amount_eur")), None),
+    "schema.columns_changed": ({}, None, put(renamed("amount", "amount_eur")), put(renamed("code", "shop"))),
     "schema.new_column:shop": ({}, None, put(lambda rig, i: [{**r, "shop": "a"} for r in rig.rows(i)]), None),
     "schema.type_change:amount": ({}, None, put(col("amount", "NA", 5)), put(col("amount", "broken", 5))),
     "schema.column_order": ({}, None, put(lambda rig, i: [dict(reversed(r.items())) for r in rig.rows(i)]),
@@ -315,7 +315,7 @@ def test_every_kind_that_can_be_answered_has_a_case_here():
     elsewhere = {"schema.header_row_shift", "schema.sheet_renamed",      # the same answer as column_order: the layout
                  "freshness.truncated_file", "freshness.incomplete_file", # the same bound as unreadable_file
                  "freshness.late_file", "checks.waits"}                   # below: their answers, on the finding itself
-    assert {n for n, k in KD.KINDS.items() if not k.no_answer} == here | elsewhere
+    assert {n for n, k in KD.KINDS.items() if not k.no_answer and not k.retired} == here | elsewhere
 
 
 @pytest.mark.parametrize("cid, shown, same, more", [

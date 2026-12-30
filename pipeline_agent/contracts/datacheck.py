@@ -36,7 +36,7 @@ def check_source(spec, data_root: Path, restricted=()) -> tuple[list, list]:
     root = Path(data_root)
     sid = spec.source_id
     if spec.dated:
-        matches = P.list_matches(spec.path_pattern, root, restricted)
+        matches = P.files(spec, root, restricted, undue=True)
         if not matches:
             errors.append(f"{sid}: no file under {root} matches {P.relative(spec.path_pattern)}")
             return errors, warnings

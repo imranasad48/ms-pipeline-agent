@@ -64,7 +64,7 @@ def test_each_source_to_check_says_why_in_a_few_words(s):
     s.post("/setup/correct", key=RIDES, text="ride_ref does not identify a ride.")
     page = s.get("/setup")
     whys = re.findall(r"data-why[^>]*>([^<]+)<", page)
-    assert page.count(">Check this<") == len(whys) >= 1 and "what identifies a row?" in whys
+    assert page.count(">Check this<") == len(whys) >= 1 and any(w.startswith("what identifies a row?") for w in whys)
     f = {"columns": [{"name": "active", "type": "bool", "distinct": 1, "examples": [True]}], "rows_total": 50, "keys": [], "links": []}
     ds = ID.doubts({"facts": f, "understanding": {}})
     assert [d["why"] for d in ds] == ["nothing identifies a row yet", "a flag that never changes"]

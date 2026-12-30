@@ -72,7 +72,7 @@ def test_an_ignored_column_under_another_name_goes_on_being_ignored_and_is_recor
     f = {"check_id": "schema.new_column:Rate_Share", "observed": {"columns_delivered": ["Rate_Share"]}}
     assert LC.same_as_ignored(f, ["Rate-Share"]) == "Rate-Share"
     near = {"check_id": "schema.new_column:Incident_Share", "observed": {"columns_delivered": ["Incident_Share"]}}
-    assert LC.same_as_ignored(near, ["Incidence_Share"]) == "Incidence_Share"
+    assert LC.same_as_ignored(near, ["Incidence_Share"]) == ""       # only like it: whether it is the same one is no rule's to say
     both = {"check_id": "schema.new_column:Incident_Share", "observed": {"columns_delivered": ["Incident_Share", "Incidence_Share"]}}
     assert LC.same_as_ignored(both, ["Incidence_Share"]) == ""              # both are there: it is a new column
     assert LC.same_as_ignored({**f, "check_id": "schema.new_column:Weather"}, ["Rate-Share"]) == ""

@@ -68,6 +68,7 @@ destination: {table: rentals, load_time_column: loaded_at}
 | `optional_columns` | no (runtime contracts) | `{source id: [column, ...]}`: columns of that source's `expected_schema` a file may lack ([Optional columns](#optional-columns)) |
 | `kind` | no (runtime contracts) | which kind of pipeline builds the table: `python` (the default: one Python program, [docs/runtime.md](runtime.md)) or `dbt` ([A dbt pipeline](#a-dbt-pipeline)) |
 | `models` | no (`kind: dbt`) | `{cleaned: [table, ...], ready: [table, ...]}`: the tables the pipeline keeps in the cleaned and the ready layer. Left out: one cleaned table per source, and the destination table |
+| `zones` | no | `stated`: every source of this contract whose moments carry no offset says whose clock they are (`time_zone`). A new contract has it; one from before is read as it was, and the page of the source says that its clock is not known |
 | `ignored_columns` | no (runtime contracts) | `{source id: [column, ...]}`: columns the source delivers that a person decided this pipeline does not load ([A new column](#a-new-column)) |
 
 ## Quarantine
@@ -142,7 +143,10 @@ Every reader honours it: the Python runtime's reader (as if the module passed `a
 pipeline's landing and its cleaned table (the declared column is read from whichever name the file
 has), and detection (a declared other name is not a missing, new or renamed column). It is how a
 renamed column is fixed in the declaration, which is the only fix a dbt pipeline has for it: a
-file without a declared column is refused when it is landed.
+file without a declared column is refused when it is landed. When the values under the other name are in
+another unit, the entry says how they become the column's own: `fare_eur: [{name: fare_cents, divide_by: 100}]`
+(or `multiply_by`). A pair a proposal adds is compared with what the column held before; where the content
+differs, the proposal states why, or it is not proven.
 
 A column's key in `expected_schema` is its permanent identity ([columns.md](columns.md)): a rename adds a
 name under `aliases` and never changes the key. The name the raw and cleaned layer keep a column in
@@ -193,6 +197,10 @@ ignored_columns:
 | `ranges` | no | `{column: {learn, min, max, min_exclusive, max_exclusive}}` for numeric columns. `learn: true` checks against the envelope learned from the history. Declared bounds are hard limits and are intersected with the learned envelope. A column absent here is not range-checked |
 | `missing_values` | no | `{column: [texts]}`: what stands for "no value" in a column of numbers, dates or yes/no (e.g. `NA`). The raw layer keeps the text; the cleaned layer and every check read it as empty |
 | `roles` | no | `{column: role}`: what a column is, when the values alone do not say it ([columns.md](columns.md#roles)). It counts before what was learned |
+| `parts` | when the pattern names parts | `{part: [values]}`: the known values of each [part of the path](#a-part-of-the-path-is-a-column); a file with another value has no place until a person accepts it |
+| `earlier` | no | how the source was delivered until a day ([How a source was delivered changes](#how-a-source-was-delivered-changes)) |
+| `time_zone` | when a moment is written without an offset | whose clock it is: the name of a zone (`Europe/Paris`, `UTC`), or `unknown` when the owner cannot say ([columns.md](columns.md#moments)) |
+| `written_as` | no | `{column: [patterns]}`: how the dates of a `date` or `datetime` column are written when the year does not come first ([columns.md](columns.md#moments)) |
 | `closed_sets` | no | columns whose values must come from the set learned from the history (closed value sets) |
 | `ordering` | no | `{time_column, within_period, sorted}`. `within_period`: every timestamp falls inside the file's period (or the JSON document's declared window). `sorted`: the timestamps are non-decreasing |
 | `series` | no | `{entity_column, time_column, value_columns}`: one row per entity per reading. Enables the series checks: cadence gaps (an entity silent for `gap_multiple` × its learned interval, or an always-on entity missing) and flatlines (a value column constant for `flatline_min_run` readings) |
@@ -341,6 +349,39 @@ Expected files per day D:
 - **weekly**: on the due weekday, the file of the ISO week containing D.
 - **irregular**: whichever files are named for D. No file is expected, so silence is judged by `max_silence_days`.
 - **static**: the one file, every day.
+
+### A part of the path is a column
+
+A token in small letters is a part of the path that says something about its rows:
+
+```yaml
+path_pattern: ${DATA_ROOT}/meters/{site}/{site}_{YYYY}-{MM}-{DD}.csv
+parts:
+  site: [north, harbour]
+```
+
+Every folder is one site, and the source has a column `site` with that text (declare it in `expected_schema` as
+a string). A part may stand more than once, each time with the same text. Every known value is expected at every
+period. A new one is told and is not taken in unseen: it is added to `parts` by a change a person approves.
+
+### How a source was delivered changes
+
+```yaml
+path_pattern: ${DATA_ROOT}/sales/export_{YYYY}{MM}{DD}.csv      # how it is now
+schedule: {cadence: weekly, weekday: 0, period: filename}
+earlier:                                                       # how it was, until a day (that day included)
+  - {until: "2027-03-31", path_pattern: "${DATA_ROOT}/sales/sales_{YYYY}{MM}{DD}.csv", weekday: 2}
+```
+
+An entry says only what was different then: `path_pattern`, `weekday`, `cadence`. Every file is judged by what
+was so on the day its own name carries. The columns of both times are one declaration: other names go into
+`aliases`, a column only one of them has into `optional_columns`.
+
+This changes in two ways, and both end in the same trial and the same approval. When files arrive that have no
+place, or whose columns are others, the healing agent proposes the new declaration with its reasons. And the
+owner can say it on the page of the source (Data, then the source, "How it is delivered"): the expected
+day, the name pattern, the clock. Either way every file in the folder must have a place under the new
+declaration, and nothing changes before a person approves it.
 
 ## References
 

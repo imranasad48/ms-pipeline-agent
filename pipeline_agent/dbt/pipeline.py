@@ -167,7 +167,7 @@ class DbtPipeline(Additions, Pipeline):
                 got = self._land(s, asked, run_id, loc, stores[K.RAW], log)
                 note.update(files=len(got["files"]), rows=got["rows"], plan=got["plan"]["kind"])
             files[sid], landed[sid] = got["files"], got
-            other = {c: [n] if isinstance(n, str) else list(n) for c, n in (s.get("aliases") or {}).items()}
+            other = COL.other_delivered(s)
             # the columns of the files this landing read, and of those another table's load landed that
             # this table was not loaded from yet: who landed a file says nothing about who can read it
             landed_by_others = columns_of(stores[K.RAW], sid)

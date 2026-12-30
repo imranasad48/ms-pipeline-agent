@@ -88,6 +88,15 @@ For EVERY source in context/facts.json write, under "sources" keyed by the sourc
              "links" in facts.json as {"column", "to", "to_column"} (leave out the ones that are a
              coincidence of values)
   "columns"  for every column of the source: {"name": 1 to 4 words, "meaning": one short sentence}
+  "arrives"  ONLY when the person's words say how often this source comes, or on which day:
+             {"cadence": "hourly"|"daily"|"weekly"|"irregular", "weekday": "Monday" to "Sunday" or
+             null}. Leave it out when they do not say it: the files are measured
+  "time_zone" ONLY for a source whose rows say a time of day without saying whose clock it is
+             (facts.json lists such columns under "says_no_zone"; a time may also be spread over
+             several columns, a day beside an hour): {"zone": the zone's name in the tz database
+             ("Europe/Paris", "UTC") when the person's words or the data show where that clock
+             stands, else null, "why": one short sentence saying what shows it, "columns": the
+             columns that say the time}. The person is asked about it; never assume world time
 Also "reply": one or two plain sentences to the person saying what you looked at and anything they
 should check. If context/task.json has a "correction", the person corrected what is in
 context/current.json: change exactly what they asked (for the source named, or for all if none is
@@ -101,7 +110,8 @@ ones that contradict it. When it is "rejected", put []. Do not argue about the i
 change, why the data does not allow it.
 
 out/answer.json: {"reply": "...", "sources": {"<key>": {"name": ..., "meaning": ..., "row": ...,
-"key": [...], "links": [...], "columns": {"<column>": {"name": ..., "meaning": ...}}}}}
+"key": [...], "links": [...], "columns": {"<column>": {"name": ..., "meaning": ...}},
+"arrives": {...}, "time_zone": {...}}}}
 """
 
 PLAN = """TASK: plan
@@ -400,6 +410,10 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
                     dropped.append(f"{key}: the link {ln!r} is not one the data shows")
             u["links"] = links
         have = {c["name"] for c in f.get("columns") or []}
+        if isinstance(a.get("arrives"), dict):
+            _rhythm(key, a["arrives"], f, u, dropped)
+        if isinstance(a.get("time_zone"), dict):
+            _clock(key, a["time_zone"], have, u, dropped, bool(correction))
         cols = dict(u.get("columns") or {})
         for c, v in (a.get("columns") or {}).items() if isinstance(a.get("columns"), dict) else []:
             if c not in have:
@@ -420,6 +434,49 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
             dropped.append(f"{key}: its name was also the name of {seen[n]}; the id was added to tell them apart")
         seen[u["name"].lower()] = key
     return out, dropped
+
+
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def _rhythm(key: str, a: dict, f: dict, u: dict, dropped: list) -> None:
+    """The rhythm the person stated, kept when the files that are here do not contradict it; else the person is told."""
+    from .survey import arrives, rhythm_fits
+    cad, day = str(a.get("cadence") or ""), str(a.get("weekday") or "").strip().capitalize() or None
+    if cad not in ("hourly", "daily", "weekly", "irregular") or (day is not None and day not in DAYS):
+        dropped.append(f"{key}: {a!r} is not a rhythm a source can have")
+        return
+    told = {"cadence": cad, "weekday": day if cad == "weekly" else None}
+    if cad == "weekly" and day is None:                  # "every week": the day is the one the files show
+        seen = (f.get("days") or {}).get("weekdays") or []
+        told["weekday"] = seen[0] if len(seen) == 1 else None
+        if told["weekday"] is None and (f.get("days") or {}).get("granularity") == "day":
+            u["rhythm_not"] = f"You said it comes every week. I need the day: the dates in its files' names fall on {' and '.join(seen) or 'no day'}."
+            return
+    if why := rhythm_fits(told, f):
+        dropped.append(f"{key}: the stated rhythm does not fit the files: {why}")
+        u["rhythm_not"] = f"You said it comes {arrives(cad, told['weekday'])}, but {why}. I go by the files until you say more."
+        u.pop("arrives", None)
+        return
+    u.pop("rhythm_not", None)
+    u["arrives"] = told
+
+
+def _clock(key: str, a: dict, have: set, u: dict, dropped: list, corrected: bool) -> None:
+    """Whose clock the times are, as the agent reads it from the person's words or the data: a proposal, until the
+    person says it. What the person chose is changed only by their own correction."""
+    from .. import moments as MO
+    zone = a.get("zone")
+    if zone and zone != MO.UNKNOWN and not MO.known(zone):
+        dropped.append(f"{key}: {zone!r} is no time zone")
+        zone = None
+    if u.get("zone_confirmed") and not corrected:
+        return
+    u["zone_columns"] = [str(c) for c in a.get("columns") or [] if str(c) in have]
+    if zone:
+        if corrected and zone != u.get("time_zone"):
+            u.pop("zone_confirmed", None)
+        u["time_zone"], u["zone_why"] = str(zone), _one_line(a.get("why"), N.LINE_MAX)
 
 
 def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:

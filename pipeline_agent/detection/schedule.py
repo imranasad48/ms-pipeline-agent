@@ -56,7 +56,7 @@ def listing(spec: SourceSpec, data_root: Path, cache: dict | None = None) -> lis
     key = ("listing", spec.fingerprint, str(data_root))
     if cache is not None and key in cache:
         return cache[key]
-    out = P.list_matches(spec.path_pattern, data_root)
+    out = P.files(spec, data_root)
     if cache is not None:
         cache[key] = out
     return out
@@ -65,23 +65,26 @@ def listing(spec: SourceSpec, data_root: Path, cache: dict | None = None) -> lis
 def expected_files(spec: SourceSpec, business_date: dt.date, data_root: Path,
                    cfg: dict | None = None, cache: dict | None = None) -> list[ExpectedFile]:
     """The concrete files due on a date (see the module doc)."""
+    whole, spec = spec, spec.at(business_date)          # as it was delivered on that day
     pat = relative_pattern(spec)
+    each = P.combinations(spec, pat)                    # one file for every known part of the path
     midnight = dt.datetime.combine(business_date, dt.time.min)
     if spec.cadence == "static":
-        return [_slot(spec, data_root, pat, None, None)]
+        return [_slot(spec, data_root, P.render(pat, parts), None, None) for parts in each]
     if spec.cadence == "daily":
-        return [_slot(spec, data_root, P.render(pat, P.values_for(business_date)),
-                      midnight, midnight + _DAY)]
+        return [_slot(spec, data_root, P.render(pat, {**P.values_for(business_date), **parts}),
+                      midnight, midnight + _DAY) for parts in each]
     if spec.cadence == "hourly":
-        return [_slot(spec, data_root, P.render(pat, P.values_for(business_date, h)),
-                      midnight + h * _HOUR, midnight + (h + 1) * _HOUR) for h in range(24)]
+        return [_slot(spec, data_root, P.render(pat, {**P.values_for(business_date, h), **parts}),
+                      midnight + h * _HOUR, midnight + (h + 1) * _HOUR) for h in range(24) for parts in each]
     if spec.cadence == "weekly":
         if business_date.weekday() != spec.weekday:
             return []
         start = _week_start(business_date)
-        return [_slot(spec, data_root, P.render(pat, P.values_for(business_date)),
-                      start, start + _WEEK, due_midnight=midnight)]
+        return [_slot(spec, data_root, P.render(pat, {**P.values_for(business_date), **parts}),
+                      start, start + _WEEK, due_midnight=midnight) for parts in each]
     if spec.cadence == "irregular":
+        spec = whole
         out = []
         for rel, per in listing(spec, data_root, cache):
             if per.day != business_date:
@@ -94,11 +97,8 @@ def expected_files(spec: SourceSpec, business_date: dt.date, data_root: Path,
 
 def due_date(spec: SourceSpec, per: P.FilePeriod) -> dt.date | None:
     """The business date on which a file with this period is checked (None if never)."""
-    if spec.cadence == "weekly":
-        if per.iso_week is not None:
-            return dt.date.fromisocalendar(per.iso_week[0], per.iso_week[1], spec.weekday + 1)
-        return per.day if per.day is not None and per.day.weekday() == spec.weekday else None
-    return per.day
+    s = spec.at(P.first_day(per))
+    return P.due(per, s.cadence, s.weekday)
 
 
 def due_dates(spec: SourceSpec, data_root: Path, cache: dict | None = None) -> list:
@@ -145,6 +145,17 @@ def period_step(spec: SourceSpec) -> dt.timedelta:
     return _WEEK if spec.cadence == "weekly" else _DAY
 
 
+def due_before(spec: SourceSpec, day: dt.date) -> dt.date:
+    """The day a delivery was due before the one of ``day``: one period earlier, by the schedule of that time (a
+    source whose weekday changed has one step that is not a week)."""
+    back = day - period_step(spec.at(day))
+    if not spec.earlier or spec.at(back) == spec.at(day):
+        return back
+    then = spec.at(back)
+    return next((d for n in range(1, 8) if (d := day - n * _DAY) and spec.at(d) == then
+                 and (then.cadence != "weekly" or d.weekday() == then.weekday)), back)
+
+
 def preceding_files(spec: SourceSpec, business_date: dt.date, data_root: Path,
                     cfg: dict | None = None, cache: dict | None = None) -> list:
     """For each file expected on ``business_date``: (file, the file one period before it).
@@ -155,8 +166,18 @@ def preceding_files(spec: SourceSpec, business_date: dt.date, data_root: Path,
     today = expected_files(spec, business_date, data_root, cache=cache)
     if not spec.dated or not today:
         return []
-    if spec.cadence == "irregular":
-        files = [rel for rel, _ in listing(spec, data_root, cache)]
+    if spec.at(business_date).cadence == "irregular":
+        every = listing(spec, data_root, cache)
+        if spec.parts:                                 # the file before it of the same part of the path
+            of = {rel: per.parts for rel, per in every}
+            out = []
+            for f in today:
+                rel = f.rel.split("#", 1)[0]
+                mine = [r for r, _ in every if of[r] == of.get(rel)]
+                if rel in mine and mine.index(rel):
+                    out.append((f, _slot(spec, data_root, mine[mine.index(rel) - 1], None, None)))
+            return out
+        files = [rel for rel, _ in every]
         pairs = []
         for f in today:
             rel = f.rel.split("#", 1)[0]
@@ -165,10 +186,10 @@ def preceding_files(spec: SourceSpec, business_date: dt.date, data_root: Path,
                 prev_rel = files[i - 1]
                 pairs.append((f, _slot(spec, data_root, prev_rel, None, None)))
         return pairs
-    before = expected_files(spec, business_date - period_step(spec), data_root, cache=cache)
-    combined = before + today
-    return [(f, combined[len(before) + i - 1]) for i, f in enumerate(today)
-            if len(before) + i - 1 >= 0]
+    before = expected_files(spec, due_before(spec, business_date), data_root, cache=cache)
+    combined, step = before + today, max(1, len(P.combinations(spec, spec.at(business_date).path_pattern)))
+    return [(f, combined[len(before) + i - step]) for i, f in enumerate(today)
+            if len(before) + i - step >= 0]
 
 
 def history_slots(spec: SourceSpec, business_date: dt.date, periods: int, data_root: Path,
@@ -177,9 +198,8 @@ def history_slots(spec: SourceSpec, business_date: dt.date, periods: int, data_r
     if spec.cadence == "irregular":
         files = [rel for rel, per in listing(spec, data_root, cache) if per.day and per.day <= business_date]
         return [_slot(spec, data_root, rel, None, None) for rel in files[-(periods + 1):]]
-    step = period_step(spec)
     days = (periods // 24 + 2) if spec.cadence == "hourly" else periods + 1
-    slots = []
-    for k in range(days, -1, -1):
-        slots += expected_files(spec, business_date - k * step, data_root, cache=cache)
-    return slots
+    on = [business_date]
+    for _ in range(days):
+        on.append(due_before(spec, on[-1]))
+    return [f for day in reversed(on) for f in expected_files(spec, day, data_root, cache=cache)]

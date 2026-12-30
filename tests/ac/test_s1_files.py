@@ -9,6 +9,7 @@ import pytest
 from pipeline_agent.detection import watch
 from tests.dashboard.test_ui import get, post, system, visible     # noqa: F401  (fixture)
 from tests.detection.test_x8_limits import Src, life               # noqa: F401  (fixture)
+from tests.lifecycle.test_bikeshare_outcomes import _decide
 
 
 class One:
@@ -101,12 +102,12 @@ def test_a_file_without_a_place_is_never_history_to_catch_up_with(tmp_path, life
     s = Src(tmp_path)
     s.spec = compile_source({**s.raw, "id": "counts"})            # a source of the little workspace
     s.put(0, 5)
-    (tmp_path / "lost.csv").write_text("a\n")
+    (tmp_path / "lost.note").write_text("a\n")
     out = look(s, s.day(0))
     lc = life[0]
     lc.apply_pass(out)
     [inc] = lc.store.incidents("check_id=?", ("files.unplaced",))
-    assert not inc["backlog"] and inc["needs_human"] and inc["status"] == "escalated"
+    assert not inc["backlog"] and (inc["needs_human"] or inc["status"] == "heal_queued")     # told, or looked into, at once
 
 
 # ------------------------------------------------------------------ in the running system, on its pages
@@ -122,7 +123,9 @@ def test_home_is_never_healthy_while_a_file_belongs_nowhere_and_a_page_leads_out
     home = visible(get(s, "/")[1])                                # before any check has looked: said already
     assert "Your data is healthy" not in home and "All" not in home.split("up to date")[0][-12:]
     assert "trips_extra_copy.csv" in home
+    s.agent = lambda settings, case: _decide(case, "ESCALATE", "a copy of an earlier file, under a name of its own")
     s.detect()
+    s.work()                                                      # the agent looks first whether the source changed (stage 5)
     home = get(s, "/")[1]
     assert "Your data is healthy" not in visible(home) and "I cannot place" in visible(home)
     assert 'value="set_files_aside"' in home and "/setup?add=1" in home

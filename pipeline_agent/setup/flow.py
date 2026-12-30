@@ -200,14 +200,103 @@ class Setup:
     # ------------------------------------------------------------------ step 1: connect
     def _survey(self) -> dict:
         ws = self.ws
-        found = SV.survey(ws.data_root, ws.contracts, ws.restricted_files, only=(self.doc().get("data") or {}).get("only"))
+        data = self.doc().get("data") or {}
+        sig = SV.signature(ws.data_root, ws.restricted_files)
+        found = SV.survey(ws.data_root, ws.contracts, ws.restricted_files, only=data.get("only"), apart=data.get("apart") or ())
         with self.session.change() as doc:
             old = doc.get("sources") or {}
             doc["sources"] = {s["key"]: {**s, **{k: v for k, v in (old.get(s["key"]) or {}).items()
                                                  if k in ("facts", "understanding", "sample", "changed")}} for s in found["sources"]}
             doc["unreadable"], doc["covered"] = found["unreadable"], [c["key"] for c in found["covered"]]
-            doc["data"] = {**(doc.get("data") or {}), "path": str(ws.data_root), "surveyed_at": S.now()}
+            doc["data"] = {**(doc.get("data") or {}), "path": str(ws.data_root), "surveyed_at": S.now(), "sig": sig}
         return found
+
+    def look_again(self) -> bool:
+        """The folder is looked at again when what it holds has changed since (called whenever the page is opened, until
+        something is built). What was understood stays; a source that is new is shown as the files describe it, to be
+        put into words when the person asks for it. Returns whether something had changed."""
+        doc = self.doc()
+        if not doc.get("sources") and not (doc.get("data") or {}).get("sig") or doc["step"] >= S.BUILD or self.busy() \
+                or (doc.get("build") or {}).get("status") == "running":
+            return False
+        if (doc.get("data") or {}).get("sig") in (None, SV.signature(self.ws.data_root, self.ws.restricted_files)):
+            return False
+        before = {k: s.get("files") or 0 for k, s in (doc.get("sources") or {}).items()}
+        self._survey()
+        now = self.doc()
+        after = {k: s.get("files") or 0 for k, s in now["sources"].items()}
+        new, gone = [k for k in after if k not in before], [k for k in before if k not in after]
+        more = [k for k in after if k in before and after[k] != before[k]]
+
+        def named(d, k):
+            s = (d.get("sources") or {}).get(k) or {}
+            return (s.get("understanding") or {}).get("name") or str(s.get("id") or k).replace("_", " ")
+        said = ([f"new here: {', '.join(named(now, k) for k in new)}"] if new else []) + \
+               ([f"not here any more: {', '.join(named(doc, k) for k in gone)}"] if gone else []) + \
+               [f"{named(now, k)} has {after[k]:,} files now (it had {before[k]:,})" for k in more[:6]] + \
+               ([f"and {len(more) - 6} more sources have another number of files"] if len(more) > 6 else [])
+        self.session.say("system", "The folder has changed since I looked, so I looked again: " + ("; ".join(said) or "some files were written anew") + ".")
+        self.note("Connect", "Looked at the folder again because it had changed", "; ".join(said))
+        if doc.get("understood_at") and now["sources"]:
+            if new or gone:
+                with self.session.change() as d:
+                    d["confirmed"].pop("explain", None)
+                    self._replan(d)
+                    d["step"] = min(d["step"], S.EXPLAIN)
+            self._work("look", self._measure_again)
+        return True
+
+    def _measure_again(self) -> str:
+        """The facts of every source, measured anew; a source nobody put into words yet is shown by what it is called."""
+        self._facts()
+        with self.session.change() as d:
+            for s in d["sources"].values():
+                if not s.get("understanding"):
+                    s["understanding"] = {**A.default_understanding(s), "new": True}
+        return ""
+
+    def read_new(self) -> None:
+        """Put the sources that came later into words (one agent session, asked for with a button)."""
+        self._need_free()
+        self._work("understand", self._understand)
+
+    def folders(self, key: str, together: bool) -> None:
+        """Whether folders with the same columns are one source or one source each."""
+        self._need_free()
+        doc = self.doc()
+        if doc["step"] >= S.BUILD:
+            raise Refused("The tables are built from these sources already.")
+        data = doc.get("data") or {}
+        apart = [k for k in data.get("apart") or [] if k != key] + ([] if together else [key])
+        if not together and not (doc["sources"].get(key) or {}).get("parts"):
+            raise Refused("There is no such source.")
+        self.note("Connect", "Folders with the same layout: " + ("one source, with the folder as a column" if together else "one source each"), key)
+        with self.session.change() as d:
+            d["data"]["apart"] = apart
+            d.get("confirmed", {}).pop("explain", None)
+            self._replan(d)
+            d["step"] = min(d["step"], S.EXPLAIN)
+        self._survey()
+        if doc.get("understood_at"):
+            self._work("look", self._measure_again)
+        self.session.say("system", "These folders are one source now, and the folder is one of its columns." if together else
+                         "Each of these folders is a source of its own now.")
+
+    def set_zone(self, key: str, zone: str, everywhere: bool = False) -> None:
+        """Whose clock the times of a source are, said by the person ("unknown" when they cannot say it either)."""
+        from .. import moments as MO
+        if zone != MO.UNKNOWN and not MO.known(zone):
+            raise Refused("Choose a time zone from the list, or say that you do not know it.")
+        doc = self.doc()
+        keys = [key] + ([k for k, s in doc["sources"].items() if k != key and s.get("understanding") and ID.clock_columns(s)
+                         and not s["understanding"].get("zone_confirmed")] if everywhere else [])
+
+        def fn(u):
+            u.update(time_zone=zone, zone_confirmed=True)
+            u.pop("zone_why", None)
+        for k in keys:
+            self._settle(k, "You said that nobody knows whose clock the times are" if zone == MO.UNKNOWN else
+                         f"You said the times are the clock of {zone.replace('_', ' ')}", fn)
 
     def connect_data(self, text: str) -> str:
         """The folder (or database file) the data is in. Returns what to tell the person."""
@@ -329,6 +418,7 @@ class Setup:
         text = render_markdown(prof)
         with self.session.change() as d:
             for k, f in facts.items():
+                f = SV.as_told(f, (d["sources"][k].get("understanding") or {}).get("arrives"))
                 d["sources"][k]["facts"] = f
                 d["sources"][k]["sample"] = SV.sample(self.ws.data_root, {**d["sources"][k], "facts": f},
                                                       self.ws.restricted_files)
@@ -341,6 +431,8 @@ class Setup:
         facts = {k: {"id": s["id"], "format": s["format_words"], "arrives": s["facts"]["arrives"],
                      "files": s["files"], "rows_per_file": s["facts"]["rows_per_file"],
                      "columns": [{k2: c[k2] for k2 in ("name", "type", "examples")} for c in s["facts"]["columns"]],
+                     **({"says_no_zone": z} if (z := [c["name"] for c in s["facts"]["columns"] if c.get("says_no_zone")]) else {}),
+                     **({"one_folder_for_each": s["facts"]["parts"]} if s["facts"].get("parts") else {}),
                      "keys": s["facts"]["keys"], "links": [{k2: ln[k2] for k2 in ("column", "to", "to_column")}
                                                            for ln in s["facts"]["links"]]}
                  for k, s in doc["sources"].items() if s.get("facts")}
@@ -363,6 +455,8 @@ class Setup:
         srcs = {k: s for k, s in self.doc()["sources"].items()}
         about = (correction or {}).get("source")
         checked, dropped = A.check_understanding(res["answer"] or {}, srcs, previous, correction)
+        for u in checked.values() if res["ok"] and not correction else ():
+            u.pop("new", None)
         measured = []
         if correction and res["ok"]:
             measured = self._identifiers(correction, res["answer"] or {}, srcs, previous, checked)
@@ -379,6 +473,7 @@ class Setup:
         with self.session.change() as d:
             for k, u in checked.items():
                 d["sources"][k]["understanding"] = u
+                d["sources"][k]["facts"] = SV.as_told(d["sources"][k].get("facts") or {}, u.get("arrives"))
                 if changed.get(k):
                     self._mark(d, k, previous[k], changed[k])
             d["understood_at"] = S.now()
@@ -585,8 +680,13 @@ class Setup:
         doc = self.doc()
         if not doc.get("understood_at"):
             raise Refused("Describe your business first, so that I can read the data back to you.")
+        if self.look_again():
+            raise Refused("The folder has changed since I looked. I am looking again; please check what I found, and then continue.")
+        doc = self.doc()
+        self._take_clocks(doc)
+        doc = self.doc()
         self.note("Explain", "Confirmed what was understood",
-                  {k: {x: s["understanding"].get(x) for x in ("name", "row", "key")} for k, s in doc["sources"].items()},
+                  {k: {x: s["understanding"].get(x) for x in ("name", "row", "key", "time_zone") if x != "time_zone" or s["understanding"].get(x)} for k, s in doc["sources"].items()},
                   "confirmation")
         with self.session.change() as d:
             d["confirmed"]["explain"] = S.now()
@@ -596,6 +696,24 @@ class Setup:
                 d["decisions"] = D.defaults()
         if not (doc.get("plan") or {}).get("tables"):
             self._work("plan", self._plan)
+
+    def _take_clocks(self, doc: dict) -> None:
+        """"Continue" confirms what is shown: a proposed zone is taken; where none is known, that is what is kept, and said."""
+        from .. import moments as MO
+        taken, open_ = [], []
+        with self.session.change() as d:
+            for s in d["sources"].values():
+                u = s.get("understanding") or {}
+                if not ID.clock_columns(s) or u.get("zone_confirmed"):
+                    continue
+                (taken if u.get("time_zone") not in (None, MO.UNKNOWN) else open_).append(f"{u['name']}" + (f" ({u['time_zone']})" if u.get("time_zone") else ""))
+                u.update(time_zone=u.get("time_zone") or MO.UNKNOWN, zone_confirmed=True)
+        if taken:
+            self.note("Explain", "Whose clock the times are, as shown", "; ".join(taken), "confirmation")
+        if open_:
+            self.note("Explain", "Whose clock the times are: not known", "; ".join(open_), "confirmation")
+            self.session.say("system", f"Nobody has said whose clock the times of {', '.join(open_)} are. They are kept as they are written. You "
+                                       "can say it later on the source's page.")
 
     def _plan(self, request: dict | None = None) -> str:
         """The proposal. ``request`` ({"text", "source"}): what the person asked of this one."""
@@ -757,6 +875,7 @@ class Setup:
         self.note("Build", "Confirmed: build these tables with these decisions",
                   {"tables": [t["name"] for t in kept]}, "confirmation")
         self._leave_out(doc)
+        SV.keep_said(self.ws, doc)
         with self.session.change() as d:
             d["confirmed"]["build"] = S.now()
             d["step"] = S.BUILD

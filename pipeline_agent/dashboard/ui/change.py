@@ -88,6 +88,10 @@ def purpose(inc: dict, contain: bool, pending: bool, table: str) -> str:
     k, col = P.kind_of(inc.get("check_id") or ""), P.column_of(inc.get("check_id") or "")
     if k == "pipeline.own_clock":
         return f"{table} counts from this workspace's day instead of the warehouse's own date."
+    if k == "schema.columns_changed":
+        return f"{table} reads the files in their new layout, and the earlier ones as before."
+    if k == "files.unplaced":
+        return "The files that belong to no source get their place, and are loaded."
     if k == "schema.renamed" and "->" in col:
         old, new = col.split("->", 1)
         return f"{table} reads the column now delivered as “{new}” as the column it knows as “{old}”."
@@ -188,6 +192,33 @@ def _of_column(path: str, col: str, x, y) -> str:
     return ""
 
 
+def _of_source(k: str, x, y) -> list | None:
+    """How a source is delivered, when that changed, in sentences; None when it is something else."""
+    from ... import moments as MO
+    from ...contracts import periods as P
+    from ...ledger import DAYS
+    day = lambda s: DAYS[s["weekday"]] + "s" if isinstance(s, dict) and isinstance(s.get("weekday"), int) else ""      # noqa: E731
+    if k == "path_pattern" and x and y:
+        return [f"its files are named “{P.relative(y)}”, not “{P.relative(x)}”"]
+    if k == "schedule" and isinstance(x, dict) and isinstance(y, dict) and x.get("weekday") != y.get("weekday") and day(y):
+        rest = lambda s: {a: b for a, b in s.items() if a != "weekday"}                    # noqa: E731
+        return [f"its files are expected on {day(y)}" + (f", not on {day(x)}" if day(x) else ""), *differences(rest(x), rest(y), "its schedule")]
+    if k == "earlier":
+        return [f"until {e['until']} it stays as it was: " + ", ".join(
+            [f"files named “{P.relative(e['path_pattern'])}”"] * bool(e.get("path_pattern")) + [f"on {day(e)}"] * bool(day(e)))
+            for e in y or [] if e not in (x or [])] or ["what is written down about its earlier files changes"]
+    if k == "time_zone":
+        return ["whose clock its times are is not known; they are kept as they are written" if not y or y == MO.UNKNOWN else
+                f"its times are the clock of {y.replace('_', ' ')}"]
+    if k == "written_as":
+        return [f"the dates of “{c}” are written {' or '.join(v)}" for c, v in (y or {}).items() if v != (x or {}).get(c)] or \
+            ["how its dates are written is no longer stated"]
+    if k == "parts":
+        return [f"“{v}” is a known {W.name(p).lower()}" for p, vs in (y or {}).items() for v in vs if v not in ((x or {}).get(p) or [])] + \
+            [f"“{v}” is no longer a known {W.name(p).lower()}" for p, vs in (x or {}).items() for v in vs if v not in ((y or {}).get(p) or [])]
+    return None
+
+
 def differences(before: dict | None, after: dict | None, path: str = "") -> list:
     """What differs between two definitions, as short sentences."""
     out = []
@@ -196,8 +227,17 @@ def differences(before: dict | None, after: dict | None, path: str = "") -> list
         x, y = b.get(k), a.get(k)
         if x == y:
             continue
+        if not path and (of := _of_source(k, x, y)) is not None:
+            out += of
+            continue
         if k == "aliases" and isinstance(y, dict):          # {name it is known by: [other names it may arrive under]}
             for col, others in y.items():
+                units = [o for o in (others if isinstance(others, list) else []) if isinstance(o, dict)
+                         and o not in ((x or {}).get(col) or [] if isinstance(x, dict) else [])]
+                for o in units:
+                    by = f"multiplied by {o['multiply_by']:g}" if o.get("multiply_by") else f"divided by {o['divide_by']:g}" if o.get("divide_by") else "as it is"
+                    out.append(f"“{o.get('name')}” is read as “{col}”, its values {by}")
+                others = [o for o in others if not isinstance(o, dict)] if isinstance(others, list) else others
                 new = [o for o in (others if isinstance(others, list) else [others])
                        if o not in ((x or {}).get(col) or [] if isinstance(x, dict) else [])]
                 if new:
@@ -311,6 +351,13 @@ def check_words(key: str, source_name, descriptions: dict) -> str:
             "what several tables expect of a source they share stays as it is"
     if kind == "table":
         return "another table that reads the source loads with the change and passes its checks"
+    if kind == "placed":
+        return f"every file of {source_name(rest)} has its place, and none loses it"
+    if kind == "mapped":
+        sid, _, col = rest.partition(".")
+        return f"what is read as “{W.name(col)}” of {source_name(sid)} holds what that column held"
+    if kind == "owner":
+        return f"what you said about {source_name(rest)} is written down exactly"
     if kind == "stated":
         return "the change does to the table what it was said to do, and nothing else"
     if kind == "contract":
@@ -359,7 +406,8 @@ def refused(v: dict, source_name, descriptions: dict, tables: dict | None = None
             out.append(f"For the table {say(pid)}, which reads the same source: {why}.")
     for name, label, prefix in (("column", "The new column", "load_column:"), ("identifier", "What identifies a record", "identifier"),
                                 ("declared_key", "What identifies a row", "declared_key"),
-                                ("optional", "A column that may be absent", "optional:")):
+                                ("optional", "A column that may be absent", "optional:"),
+                                ("placed", "The files of the source", "placed:"), ("mapped", "Which column is which", "mapped:")):
         told |= {k for k in bad if k.startswith(prefix)} if proofs.get(name) else set()
         for _, p in (proofs.get(name) or {}).items():
             if isinstance(p, dict) and not p.get("ok"):
@@ -461,6 +509,10 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
         out.append(f"The table was loaded without {W.count(len(ad.get('held') or []), 'file')}, which were then added to it, as they are in use. "
                    f"As the pipeline is, that fails: {_names(ad.get('before'), tables)}. "
                    + ("With the fix it passes." if ad.get("ok") else f"With the fix it still fails: {_names(ad.get('why'), tables)}."))
+    for sid, p in (proofs.get("placed") or {}).items():
+        out.append(f"The files of {source_name(sid)}: {W.scrub(p.get('why'))}.")
+    for p in (proofs.get("mapped") or {}).values():
+        out.append(f"{str(p.get('why') or '').rstrip('. ')}.")
     for cid, p in (proofs.get("shown") or {}).items():
         out.append(f"What was reported was turned into a check: “{(p.get('says') or W.name(cid)).rstrip('. ')}”. On all the files "
                    f"{W.scrub(p.get('why'))}. The check stays, so the problem cannot come back unseen.")

@@ -347,6 +347,23 @@ class Service:
         self.log(f"incident {iid}: reported by a person via {channel} ({pipeline_id}, {source_id}, {period})")
         return {"incident_id": iid, "status": self.store.incident(iid)["status"]}
 
+    def source_says(self, source_id: str, form: dict, channel: str = "dashboard") -> dict:
+        """The owner says how a source is delivered (its day, the names of its files, its clock): the change is written,
+        tried and shown for approval like any other (healing/owner_says.py)."""
+        from . import ledger
+        from .healing import owner_says as OW
+        from .healing.proposals import decision_record
+        from .lifecycle import source_pipelines
+        decided = decision_record(channel, self.settings.actor)
+        pids = source_pipelines(self.ws.contracts).get(source_id) or []
+        if not pids:
+            raise KeyError("no table reads this source")
+        asked = OW.chosen(self.ws.contracts, source_id, form, decided.get("decided_by") or "the owner", self.clock().now().date())
+        iid = self.life.report(pids[0], source_id, ledger.PERIOD, asked["said"], files=OW.files_for(self.settings, asked), decided=decided,
+                               marks={"source_change": asked})
+        self.log(f"incident {iid}: {asked['by']} said via {channel} about {source_id}: {asked['said']}")
+        return {"incident_id": iid, "said": asked["said"], "status": self.store.incident(iid)["status"]}
+
     def _run_again(self, pipeline_id: str) -> str | None:
         """One load now, because a person asked for it (never while its loads are held, or it is being generated)."""
         from .runtime import holds as H

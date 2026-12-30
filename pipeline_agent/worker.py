@@ -308,6 +308,7 @@ class Worker:
         p = job["payload"]
         pid, proposal = p["pipeline_id"], p.get("proposal_id")
         run_id = f"verify__{proposal}__{job['attempts']}"
+        self._holds_again([pid, *(p.get("also") or [])], set(ids))
         ok, msg = self.airflow.is_available() if self.airflow is not None else (False, "no Airflow adapter")
         if not ok:
             self.store.update_job(job["job_id"], status=S.QUEUED, attempts=max(0, job["attempts"] - 1),
@@ -372,6 +373,19 @@ class Worker:
                                      if seen else "")
                                   + (f"; {proven}" if proven else "") + "".join(f"; {m}" for m in more),
                                   stays=still_repeated(self._validation(proposal)))
+
+    def _holds_again(self, pids: list, verifying: set) -> None:
+        """What holds the loads of these tables is looked at again under the contract as it is now: an approved
+        change of when or how a source delivers can be the very answer to it, and its load must not wait for it."""
+        held = {(h["source_id"], h["period"]) for pid in pids for h in self.life.held().get(pid, []) if h["incident_id"] not in verifying}
+        if not held:
+            return
+        result = self.detect_fn(held)
+        if result.get("errors"):
+            self.log("holds: not looked at again: " + "; ".join(result["errors"][:2]))
+            return
+        self.life.apply_pass(result)
+        self.life.no_longer_expected(held - {tuple(k.split("|", 1)) for k in result.get("unit_keys") or []})
 
     def _validation(self, proposal: str | None) -> dict:
         """What the approved proposal's own test said ({} when it cannot be read)."""

@@ -91,8 +91,8 @@ def effective(kind: str, treatment: str, pol: L.Policy) -> str:
     """What a treatment really does for this kind, in plain words, where it differs from its label:
     "work out a fix" for a kind the agent never gets is checked and then given to a person."""
     if treatment == T.PROPOSE and not to_agent(kind, pol):
-        return ("checked by fixed rules; no fix is written for this kind (a late, missing or repeated file is not "
-                "mended by changing the pipeline), so it is given to you to decide")
+        return ("checked by fixed rules; no fix is written for this kind (a file that is late, missing or "
+                "delivered twice is not mended by changing the pipeline), so it is given to you to decide")
     return T.LABEL.get(treatment, treatment)
 
 

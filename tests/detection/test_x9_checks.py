@@ -122,6 +122,6 @@ def test_an_approved_layout_is_expected_from_its_delivery_on(tmp_path):
     assert "schema.column_order" not in found(tmp_path, spec, HEAD, [[*r[:3], early] for r in rows], day=early, accepted=said)
 
 
-def test_every_number_of_the_pairing_of_names_can_be_changed_per_source():
+def test_every_number_of_the_comparison_of_two_layouts_can_be_changed_per_source():
     cfg = load_config(workspace=False)
-    assert {"rename_min_values", "rename_min_shared", "rename_clear_by", "rename_look_back"} <= set(cfg["schema"])
+    assert {"rename_min_values", "rename_look_back", "shares_named"} <= set(cfg["schema"])

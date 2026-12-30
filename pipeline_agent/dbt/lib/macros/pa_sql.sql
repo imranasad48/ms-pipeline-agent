@@ -2,10 +2,29 @@
     these instead of an engine's own function, so the same model builds the same table in every
     warehouse the system builds in. Arguments are SQL text: a column or an expression. -#}
 
-{#- the instant of ISO date-time text (any offset; none means UTC); null when it cannot be read -#}
-{%- macro pa_instant(x) -%}
-  {%- if target.type == 'bigquery' -%} safe_cast({{ x }} as timestamp)
-  {%- else -%} try_cast({{ x }} as timestamptz)
+{#- the instant of ISO date-time text; null when it cannot be read. Text with an offset says its instant. Text
+    without one is a wall clock: `source` names the source whose zone it is in (the contract's time_zone). Where
+    no zone is known the build stops and says so: a wall clock is never kept as if it were world time.
+    (Only a contract from before zones could be stated is read as it always was: no offset means UTC.) -#}
+{%- macro pa_instant(x, source=none) -%}
+  {%- set zone = var('pa_zones', {}).get(source) if source else none -%}
+  {%- set strict = [] -%}
+  {%- for pid in var('pa_zones_stated', []) -%}
+    {%- if model is defined and (model.name == pid or model.name.startswith(pid ~ '__') or ('/' ~ pid ~ '/') in (model.path or '')) -%}{%- do strict.append(pid) -%}{%- endif -%}
+  {%- endfor -%}
+  {%- set at = pa_zoned("(" ~ x ~ ")", zone) if zone and zone != 'unknown' else x -%}
+  {%- set cast_to = "safe_cast(" ~ at ~ " as timestamp)" if target.type == 'bigquery' else "try_cast(" ~ at ~ " as timestamptz)" -%}
+  {%- if strict and not (zone and zone != 'unknown') -%}
+    case when {{ x }} is null or {{ pa_matches("cast(" ~ x ~ " as " ~ pa_type('string') ~ ")", '(Z|[+-][0-9]{2}(:?[0-9]{2})?)$') }} and length(cast({{ x }} as {{ pa_type('string') }})) > 10 then {{ cast_to }}
+         else {{ pa_no_zone(x) }} end
+  {%- else -%} {{ cast_to }}
+  {%- endif -%}
+{%- endmacro -%}
+
+{%- macro pa_no_zone(x) -%}
+  {%- set said = "a moment without a time zone was to be kept as an instant, and the contract does not say whose clock it is (time_zone): " -%}
+  {%- if target.type == 'bigquery' -%} cast(error(concat({{ pa_quote(said) }}, cast({{ x }} as string))) as timestamp)
+  {%- else -%} cast(error({{ pa_quote(said) }} || cast({{ x }} as varchar)) as timestamptz)
   {%- endif -%}
 {%- endmacro -%}
 
@@ -28,9 +47,26 @@
 {%- endmacro -%}
 
 {%- macro pa_seconds_between(earlier, later) -%}
-  {%- if target.type == 'bigquery' -%} ((unix_micros({{ pa_instant(later) }}) - unix_micros({{ pa_instant(earlier) }})) / 1000000)
-  {%- else -%} ((epoch_us({{ pa_instant(later) }}) - epoch_us({{ pa_instant(earlier) }})) / 1000000)
+  {%- if target.type == 'bigquery' -%} ((unix_micros(safe_cast({{ later }} as timestamp)) - unix_micros(safe_cast({{ earlier }} as timestamp))) / 1000000)
+  {%- else -%} ((epoch_us(try_cast({{ later }} as timestamptz)) - epoch_us(try_cast({{ earlier }} as timestamptz))) / 1000000)
   {%- endif -%}
+{%- endmacro -%}
+
+{#- the moment a number counts from 1970 (world time), as ISO date-time text with its offset: on the clock of ``source``
+    where its contract names one, else in world time. Null when the number is no moment before the year 10000 -#}
+{%- macro pa_from_unix(x, unit='seconds', source=none) -%}
+  {%- set times = {'seconds': 1000000, 'milliseconds': 1000, 'microseconds': 1}[unit] -%}
+  {%- set us = "cast(round(cast(" ~ x ~ " as " ~ pa_type('float64') ~ ") * " ~ times ~ ") as " ~ pa_type('int64') ~ ")" -%}
+  {%- set told = var('pa_zones', {}).get(source) if source else none -%}
+  {%- set zone = told if told and told != 'unknown' else 'UTC' -%}
+  case when abs(cast({{ x }} as {{ pa_type('float64') }}) * {{ times }}) < 2.5e17 then
+  {%- if target.type == 'bigquery' %} format_timestamp('%Y-%m-%dT%H:%M:%E3S%Ez', timestamp_micros({{ us }}), '{{ zone }}')
+  {%- elif zone == 'UTC' %} strftime(make_timestamp({{ us }}), '%Y-%m-%dT%H:%M:%S.%g+00:00')
+  {%- else -%}
+    {%- set here = "timezone('" ~ zone ~ "', make_timestamptz(" ~ us ~ "))" -%}
+    {%- set mins = "cast((epoch_us(" ~ here ~ ") - " ~ us ~ ") / 60000000 as integer)" %} strftime({{ here }}, '%Y-%m-%dT%H:%M:%S.%g') || case when {{ mins }} < 0 then '-' else '+' end
+      || lpad(cast(abs({{ mins }}) // 60 as varchar), 2, '0') || ':' || lpad(cast(abs({{ mins }}) % 60 as varchar), 2, '0')
+  {%- endif %} end
 {%- endmacro -%}
 
 {%- macro pa_regex_replace(x, pattern, replacement) -%}

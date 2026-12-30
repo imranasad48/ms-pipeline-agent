@@ -13,6 +13,7 @@ import zipfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from ..contracts import periods as P
 from .manifest import SourceSpec
 from .schedule import ExpectedFile
 
@@ -380,6 +381,48 @@ def by_declared_names(columns: list, records: list, aliases) -> tuple[list, list
             [{names.get(k, k): v for k, v in r.items()} for r in records])
 
 
+def _in_unit(v, times: tuple):
+    """A value in the column's own unit: the number it says, times and divided by the two numbers of the contract.
+    What is no number stays as it is (it then does not fit its column, which is told)."""
+    if v is None or isinstance(v, bool):
+        return v
+    text = v.strip() if isinstance(v, str) else v
+    try:
+        x = float(text) * times[0] / times[1]
+    except (TypeError, ValueError):
+        return v
+    if not math.isfinite(x):
+        return v
+    said = str(int(x)) if x.is_integer() and abs(x) < 1e15 else repr(x)
+    return said if isinstance(v, str) else int(x) if x.is_integer() else x
+
+
+def as_declared(columns: list, records: list, spec) -> tuple[list, list]:
+    """A file's columns and records as the contract declares the source: under the declared names (``aliases``),
+    in the column's own unit where a file gives another, and with every moment written year first
+    (``written_as``, moments.py). What does not fit stays as delivered, and is then found not to fit."""
+    from ..moments import read as moment
+    came = {c: d for d, c in other_names_in(columns, spec.aliases).items()}
+    cols, recs = by_declared_names(columns, records, spec.aliases)
+    how = {}
+    for c in cols:
+        times, patterns = spec.units.get(came.get(c)), spec.written_as.get(c)
+        whole = spec.expected_schema.get(c) == "int64"
+        if times:
+            def one(v, times=times, whole=whole):
+                x = _in_unit(v, times)
+                if whole and isinstance(x, (str, float)) and x is not v and "." in str(x):       # to the nearest whole number
+                    n = float(x)
+                    x = type(x)(str(int(math.floor(abs(n) + 0.5)) * (-1 if n < 0 else 1)))
+                return x
+            how[c] = one
+        elif patterns:
+            how[c] = lambda v, ps=patterns: (moment(v, ps) or v) if isinstance(v, str) else v
+    if not how:
+        return cols, recs
+    return cols, [{k: how[k](v) if k in how else v for k, v in r.items()} for r in recs]
+
+
 def as_delivered(p: FileProfile) -> tuple[list, list]:
     """The profile's columns and records under the names the file itself writes: what the raw layer keeps."""
     back = {c: d for c, d in zip(p.columns, p.delivered) if c != d}
@@ -454,11 +497,21 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens, as_delivered
     p.window = (lo, hi) if lo and hi else None
     if p.status != "ok":
         return p
+    if spec.parts:                                 # what the path says about its rows is a column of them
+        per, _ = P.place(spec, slot.rel.split("#", 1)[0])
+        said = {k: v for k, v in (per.parts if per else ()) if k not in cols}
+        cols, recs = [*cols, *said], [{**r, **said} for r in recs] if said else recs
     p.delivered = list(cols)
-    cols, recs = by_declared_names(cols, recs, spec.aliases)
+    if as_delivered:                               # for the raw layer: nothing but the names is touched
+        cols, recs = by_declared_names(cols, recs, spec.aliases)
+    else:
+        cols, recs = as_declared(cols, recs, spec)
     p.content_hash = hashlib.sha1(
         json.dumps(recs, sort_keys=True, default=str).encode()).hexdigest() if recs else ""
     kept, recs = recs, without_markers(recs, spec.missing_values)
+    if as_delivered and (spec.units or spec.written_as):         # judged as declared, kept as delivered
+        recs = without_markers(as_declared(p.delivered, [dict(zip(p.delivered, (r.get(c) for c in cols))) for r in recs], spec)[1],
+                               spec.missing_values)
     p.columns, p.records, p.row_count = cols, kept if as_delivered else recs, len(recs)
     strict, cells = spec.format in NATIVE_FORMATS, spec.format == "xlsx"
     for col in cols:

@@ -7,13 +7,15 @@ and raises ContractError listing every problem; nothing is defaulted silently.
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
 
+from ..columns import other_delivered, units
 from ..contracts import kinds as K
 from ..contracts import schema as CS
 
@@ -78,6 +80,16 @@ class SourceSpec:
     missing_values: dict = field(default_factory=dict, hash=False)
     # what each column is, where the contract says it (contract `roles`; otherwise learned: roles.py)
     roles: dict = field(default_factory=dict, hash=False)
+    # how the source was delivered until a day, oldest first (contract `earlier`): ({until, path_pattern, weekday, cadence}, ...)
+    earlier: tuple = field(default=(), hash=False)
+    # the known values of the parts of the path that become columns (contract `parts`): {part: (values)}
+    parts: dict = field(default_factory=dict, hash=False)
+    # whose clock a moment written without a zone is (contract `time_zone`; UNKNOWN: the owner does not know), and how
+    # dates that are not written year first are written (contract `written_as`): {column: (patterns)} (moments.py)
+    time_zone: str | None = None
+    written_as: dict = field(default_factory=dict, hash=False)
+    # an other name whose values are in another unit (contract `aliases`): {other name: (times, divided by)}
+    units: dict = field(default_factory=dict, hash=False)
 
     @property
     def table(self) -> str | None:
@@ -95,11 +107,33 @@ class SourceSpec:
     def dated(self) -> bool:
         return self.cadence != "static"
 
+    def eras(self) -> list:
+        """[(after this day | None, until this day | None, the source as it was then)], the present first."""
+        out, since = [], None
+        for x in self.earlier:
+            until = dt.date.fromisoformat(str(x["until"]))
+            out.append((since, until, self._then(x)))
+            since = until
+        out.append((since, None, self if not self.earlier else self._then({})))
+        return out[::-1]
+
+    def _then(self, x: dict) -> "SourceSpec":
+        cadence = x.get("cadence", self.cadence)
+        return replace(self, path_pattern=x.get("path_pattern", self.path_pattern), cadence=cadence, earlier=(),
+                       weekday=x.get("weekday", self.weekday) if cadence == "weekly" else None)
+
+    def at(self, day) -> "SourceSpec":
+        """The source as it was delivered on a day: its pattern, cadence and weekday of that time."""
+        if not self.earlier or day is None:
+            return self
+        return next(s for since, until, s in self.eras()
+                    if (since is None or day > since) and (until is None or day <= until))
+
     @property
     def fingerprint(self) -> str:
         """Identity of the *checks* (the same source in two contracts -> the same value)."""
         blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k not in ("observed", "ready")
-                           and (v or k not in ("missing_values", "roles"))},      # said only where a contract says it
+                           and (v or k not in ("missing_values", "roles", "earlier", "parts", "time_zone", "written_as", "units"))},      # said only where a contract says it
                           sort_keys=True, default=_plain)
         return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
@@ -140,6 +174,19 @@ def accepts(optional: dict, source_id: str, check_id: str, ignored: dict | None 
             or (kind == "schema.new_column" and col in ((ignored or {}).get(source_id) or ())))
 
 
+def said_of_columns(manifests) -> dict:
+    """{source id: {"optional", "ignored"}}: the columns EVERY pipeline that reads the source may do without, and
+    the delivered ones every one of them knows and does not load."""
+    out: dict = {}
+    for m in manifests:
+        for s in m.sources:
+            mine = {k: set((getattr(m, k, None) or {}).get(s.source_id) or ()) for k in ("optional", "ignored")}
+            have = out.setdefault(s.source_id, mine)
+            for k in mine:
+                have[k] = have[k] & mine[k]
+    return {sid: {k: sorted(v) for k, v in d.items()} for sid, d in out.items()}
+
+
 def compile_source(s: dict) -> SourceSpec:
     sch = s["schedule"]
     return SourceSpec(
@@ -164,9 +211,14 @@ def compile_source(s: dict) -> SourceSpec:
         series=dict(s["series"]) if s.get("series") else None,
         observed=dict(s.get("observed") or {}),
         ready=dict(s.get("ready") or {}),
-        aliases={str(k): [v] if isinstance(v, str) else list(v) for k, v in (s.get("aliases") or {}).items()},
+        aliases=other_delivered(s),
         missing_values={str(k): tuple(str(x).strip() for x in v) for k, v in (s.get("missing_values") or {}).items()},
         roles={str(k): str(v) for k, v in (s.get("roles") or {}).items()},
+        earlier=tuple(sorted((dict(x) for x in s.get("earlier") or []), key=lambda x: str(x["until"]))),
+        parts={str(k): tuple(str(x) for x in v) for k, v in (s.get("parts") or {}).items()},
+        time_zone=s.get("time_zone"),
+        written_as={str(k): tuple(v) for k, v in (s.get("written_as") or {}).items()},
+        units=units(s),
     )
 
 

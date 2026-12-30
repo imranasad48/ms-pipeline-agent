@@ -18,6 +18,8 @@ from .proposals import (manifest_policy, render_proposal, unified_diff, update_i
                         changed_files)
 from .settings import Settings
 from . import claims as CL
+from . import owner_says as OW
+from . import source_change as SC
 from . import tried as TR
 from . import triage as T
 from ..runtime import quarantine as Q
@@ -84,15 +86,14 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
                           "why": "it fails with the proposed declaration: "
                                  + "; ".join(f"{k}: {v}" for k, v in list((built["after"].get("errors") or {}).items())[:2])}
             continue
-        if not ok_before or own_changed:
+        if not ok_before or own_changed or SC.about(case):         # files nothing read before make every table another one
             out[other] = {"sources": reads, "table": table,
                           **_shared_without(settings, case, other, table, ignore, built["after"], run_pipeline,
                                            claims.get(other), other in wanted)}
             continue
-        out[other] = {"sources": reads, "table": table,
-                      **CL.against(trial(settings, case.work, f"shared_{other}_before"),
-                                   trial(settings, case.work, f"shared_{other}_after"), table, ignore,
-                                   claims.get(other), other in wanted)}
+        dbs = [trial(settings, case.work, f"shared_{other}_{t}") for t in ("before", "after")]
+        claim = OW.moments_only(*dbs, table, ignore) if (a := OW.asked(case)) and "time_zone" in a["set"] else claims.get(other)
+        out[other] = {"sources": reads, "table": table, **CL.against(*dbs, table, ignore, claim, other in wanted)}
     return out
 
 
@@ -421,8 +422,13 @@ def per_delivery(settings: Settings, case: Case, cmp_: dict) -> dict:
 def never(validation: dict) -> str:
     """Why no approval can lift what is wrong with this change ("" when a person may take it on themselves): a rule
     applying it would refuse, or an event of the real world that would be set aside."""
+    if (validation.get("proofs") or {}).get("contract"):
+        return "the changed contract is not a valid one: " + validation["proofs"]["contract"]["why"]
     if validation.get("model_rules"):
         return "it breaks a rule every pipeline follows: " + "; ".join(map(str, validation["model_rules"][:2]))
+    a = (validation.get("proofs") or {}).get("added") or {}
+    if (validation.get("proofs") or {}).get("placed") and a and not a.get("ok"):
+        return f"with the new files added to the table in use it does not load: {a.get('why')}"
     c = (validation.get("proofs") or {}).get("containment") or {}
     return str(c.get("why") or "") if c.get("never") else ""
 
@@ -637,6 +643,29 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         now = TR.after_state(settings, case, baseline, before, after)
         if now is not None:
             proofs["added"] = {"ok": not now["why"], "why": now["why"], "held": now["held"], "before": baseline["added"]["why"]}
+    broken = SC.contract_errors(settings, case) if case.runtime else ""
+    if broken:                               # nothing that reads the contract can be asked: that is the answer
+        proofs["contract"] = {"ok": False, "why": broken}
+        before[SC.CONTRACT], after[SC.CONTRACT] = PASS, FAIL
+    if decision == FIX and case.runtime and settings.data_root is not None and not broken:
+        if SC.about(case) or OW.asked(case):
+            proofs["placed"] = SC.placed_proof(settings, case)
+            for sid, p in proofs["placed"].items():
+                before[SC.PLACED + sid], after[SC.PLACED + sid] = FAIL, PASS if p["ok"] else FAIL
+        if a := OW.asked(case):                  # the owner's word is what makes it right: the contract has to say it, and no file may lose its place
+            holds = OW.declaration((case.staging / mrel).parent, a["source"])[1] == OW.changed(OW.declaration((case.originals / mrel).parent, a["source"])[1], a)
+            before[OW.KEY + a["source"]], after[OW.KEY + a["source"]] = FAIL, PASS if holds else FAIL
+        if not isinstance(case, _OneOf):
+            got = SC.mapping_proof(settings, case, SC.reasons(case))
+            if got:
+                proofs["mapped"] = got
+            for name, p in got.items():
+                before[SC.MAPPED + name], after[SC.MAPPED + name] = PASS, PASS if p["ok"] else FAIL
+            if SC.about(case) and res["results"].get("step:load") == PASS:      # as in use: added to the table that is there
+                now = TR.added_load(settings, case, case.staging, "added_after", SC.files_of(case))
+                proofs["added"] = {"ok": not now["why"], "why": now["why"], "held": now["held"], "before": "they were read by no table"}
+                for k, v in now["results"].items():
+                    before[TR.ADDED + k], after[TR.ADDED + k] = PASS, v
     if case.runtime and T.added_optional(case) and res["results"].get("step:load") == PASS:
         proofs["optional"] = T.optional_proof(settings, case, ahead.run)
         for name, p in proofs["optional"].items():
@@ -693,8 +722,9 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         for name, p in got.items():
             before[f"{COLUMN_KEY}:{name}"], after[f"{COLUMN_KEY}:{name}"] = FAIL, PASS if p["ok"] else FAIL
     if decision == FIX and case.runtime and res["results"].get("step:load") == PASS and not isinstance(case, _OneOf) \
-            and (said or CL.chosen(case)):
-        p = proofs["stated"] = first_as_stated(settings, case, claims.get(case.pipeline_id), ahead.run)
+            and (said or CL.chosen(case) or SC.about(case) or OW.asked(case)):
+        p = proofs["stated"] = SC.without_them(settings, case, ahead.run) if SC.about(case) and not claims.get(case.pipeline_id) else \
+            first_as_stated(settings, case, claims.get(case.pipeline_id), ahead.run)
         before[STATED_KEY], after[STATED_KEY] = PASS, PASS if p["ok"] else FAIL
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
@@ -740,7 +770,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         d["regressions"] = sorted(d["regressions"] + [MODEL_RULES_KEY])
         d["model_rules"] = model_rules
     out = {**d, "rows": table_rows(before, after, d["target_keys"], baseline.get("scope_artifacts", []), non_evidence),
-           "excused": excused, "needs_whole": bool(excused) or clock or bool(proofs.get("identifier")) or bool(proofs.get("shared")),
+           "excused": excused, "needs_whole": bool(excused) or clock or bool(proofs.get("identifier")) or bool(proofs.get("shared")) or bool(proofs.get("placed")) or bool(OW.asked(case)),
            "before": before, "after": after, "redefined": red, "non_evidence": sorted(non_evidence),
            "proofs": proofs, "surfaced": surfaced,
            "checks_after": [{k: c.get(k) for k in ("check_id", "check_type", "passed", "rows_checked", "failing_rows",
@@ -816,13 +846,15 @@ def first_as_stated(settings: Settings, case: Case, claim: dict | None, run) -> 
     if T.table_rows(scope("baseline"), table, ignore) is None:
         T._before_and_after(settings, case, run, table, ignore)
         tags = ("column_before", "column_after")
+    if (a := OW.asked(case)) and "time_zone" in a["set"]:
+        claim = OW.moments_only(scope(tags[0]), scope(tags[1]), table, ignore)
     got = CL.against(scope(tags[0]), scope(tags[1]), table, ignore, claim, any_new=case.pipeline_id in CL.chosen(case))
     if got["ok"] or "lost" not in got or got["lost"] or got["gone"] or got["missing"] or got["unsaid"]:
         return got
     return {**got, "ok": True, "why": f"its table {table} differs as stated, and {got['new']} row(s) are new"}
 
 
-UNREADABLE_COLUMNS = ("schema.renamed", "schema.missing_column")
+UNREADABLE_COLUMNS = ("schema.columns_changed", "schema.renamed", "schema.missing_column")
 
 
 def surfaced_findings(before: dict, after: dict) -> list:
@@ -995,7 +1027,7 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
     if leave_out:
         from .leave_out import stage_named
         agent, agent_fn = True, (lambda s, c: stage_named(s, c, leave_out))
-    if policy_quarantine:
+    if policy_quarantine and not leave_out:
         from .policy_rule import stage_rules
         agent, agent_fn = True, (lambda s, c: stage_rules(s, c, policy_quarantine))
     from .. import timeline as TL
@@ -1003,6 +1035,8 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         case = assemble_case(settings, incident_id, pipeline_id=pipeline_id)
         case.told = told or {}
     incident_id = case.incident["incident_id"]
+    if OW.asked(case):                          # the owner says how a source is delivered: no agent is needed to write it
+        agent, agent_fn = True, (lambda s, c: OW.stage(s, c, OW.asked(c)))
     if on_case:
         on_case(case)
     print(f"[1/5] case assembled: {case.proposal_id}  ({case.pipeline_id}, "

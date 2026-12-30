@@ -10,10 +10,8 @@ freshness:
 
 schema:
   type_bad_rate_tolerance: 0.0   # share of non-null values allowed to fail the declared type
-  rename_min_name_similarity: 0.6   # two names this alike may be one column under two spellings
   rename_min_values: 5           # fewer different values than this are shared by unrelated columns by chance
-  rename_min_shared: 0.5         # the new column holds at least half of what the old one held: more like it than not
-  rename_clear_by: 0.2           # of two candidates neither is taken unless one is clearly the better match
+  shares_named: 40               # pairs of a gone and a new column listed with the values they share: what a person can read through
   rename_look_back: 3            # earlier files opened to find one that still has the old column
 
 volume:
@@ -112,7 +110,17 @@ loading:
 
 files:                           # the books on files (ledger.py); every count is of all of them, whatever is written out
   named_in_finding: 20           # files without a place written out one by one in a finding: what a person reads in one go
+  named_to_agent: 60             # files of a source named to the agent, the newest: two months of a daily one
   shown_on_page: 10              # files of each state listed on the page of a source, the newest first
+
+mapping:                         # a delivered name newly read as a declared column: is it the same content? (healing/source_change.py)
+  files: 3                       # the newest files of each side that are compared: one alone can be odd
+  same_values: 0.5               # half of the new values were in the column before: no other column of a source does that by chance
+  written_alike: 0.8             # four of five are written in a way the column's were (digits and letters by their kind)
+  few_values: 20                 # up to here the column is a list of values, and a new spelling of them needs its reason
+  steps_on: 2                    # a number that moves from file to file may lie this many of its largest steps further on:
+                                 #   a series goes on, and a delivery may have been missed in between
+  better_by: 0.2                 # another new column sharing this much more of the values is the likelier one
 
 roles:                           # what a column is, from its values (roles.py)
   unique_share: 0.9              # nine of ten values differ within a file: they name records, they do not repeat
@@ -127,7 +135,8 @@ running:                         # when a chart may not add a number up (dashboa
 
 severity:
   schema.missing_column: {key: critical, other: warn}
-  schema.renamed:        {key: critical, other: warn}
+  schema.renamed:        {key: critical, other: warn}      # not raised any more (columns_changed states the facts); kept for old records
+  schema.columns_changed: {key: critical, other: warn}
   schema.type_change:    {key: critical, other: warn}
   schema.new_column:     info
   schema.column_order:   info

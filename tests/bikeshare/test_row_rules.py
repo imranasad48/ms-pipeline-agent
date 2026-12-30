@@ -34,7 +34,7 @@ RULES = [
     (B.seed_stale, "stale.identical_to_previous", None),
     (B.seed_gap, "series.cadence_gap", None),
     (B.seed_volume, "volume.row_count", None),
-    (B.seed_rename, "schema.renamed:fare_eur->fare", None),
+    (B.seed_rename, "schema.columns_changed", None),
 ]
 
 

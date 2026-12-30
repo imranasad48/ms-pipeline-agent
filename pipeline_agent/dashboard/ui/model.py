@@ -473,7 +473,8 @@ class World:
         for other in sorted(self.open, key=lambda o: str(o.get("pipeline_id") or "") != mine):
             if other.get("incident_id") == inc.get("incident_id") or str(other.get("source_id") or "") != src:
                 continue
-            if P.kind_of(str(other.get("check_id") or "")) not in ("schema.renamed", "schema.missing_column"):
+            kind = P.kind_of(str(other.get("check_id") or ""))
+            if kind not in ("schema.columns_changed", "schema.renamed", "schema.missing_column"):
                 continue                              # only these say that a column is not there under its name
             named = P.column_of(str(other.get("check_id") or ""))
             expected = {}
@@ -482,6 +483,8 @@ class World:
             except ValueError:
                 pass
             cols = {named.split("->", 1)[0], str((expected.get("column_contract") or {}).get("column") or "")}
+            if kind == "schema.columns_changed":
+                cols |= {c for x in (P._obs(other).get("per_file") or {}).values() for c in x.get("gone") or []}
             if col in cols:
                 return other
         return None

@@ -35,7 +35,7 @@ PLACED, COMPANION, HIDDEN = "placed", "companion", "hidden"     # what a name sa
 CHECK, FAMILY, PERIOD = "files.unplaced", "files", "files"      # one finding per source, not one per period
 FILE = "files.jsonl"
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-BY_NAME, BY_DATE, BY_DAY = "name", "date", "day"                # why a file has no place
+BY_NAME, BY_DATE, BY_DAY, BY_PART = P.BY_NAME, P.BY_DATE, P.BY_DAY, P.BY_PART     # why a file has no place
 
 
 def shape(rel: str) -> str:
@@ -113,6 +113,7 @@ class Place:
     size: int = 0
     mtime_ns: int = 0
     day: str = ""                                # the day its name carries, when it carries one
+    parts: tuple = ()                            # the parts of its path a source's pattern names
 
     @property
     def evidence(self) -> str:
@@ -138,11 +139,11 @@ def _companions(spec, rel: str) -> list:
 
 def nearest(specs: dict, rel: str) -> str:
     """The source whose files are named most alike ("" without sources). A likeness of names, no more."""
-    from .contracts.periods import TOKEN_RE, relative
+    from .contracts.periods import ANY_RE, relative
     want = shape(rel)
 
     def like(sid):
-        other = shape(TOKEN_RE.sub("0", relative(specs[sid].path_pattern)))
+        other = shape(ANY_RE.sub("0", relative(specs[sid].path_pattern)))
         same = Path(want).parent == Path(other).parent
         return (same, SequenceMatcher(None, want, other, autojunk=False).ratio())
     return max(sorted(specs), key=like, default="")
@@ -152,8 +153,7 @@ def places(specs: dict, data_root, restricted=(), root=None, coming=()) -> list:
     """Where every file under the data root belongs, by its name alone (``Place``), in the order of the names.
     ``root``: the workspace (what its owner set aside). ``coming``: the path patterns of sources that are being
     connected now (setup): their files wait for that."""
-    from .detection.schedule import due_date
-    rx = {sid: P.compile_pattern(s.path_pattern) for sid, s in specs.items()}
+    rxs: dict = {}
     soon = [P.compile_pattern(p) for p in coming]
     said = aside(root)
     base, out, near, beside = Path(data_root), [], {}, {}
@@ -165,14 +165,11 @@ def places(specs: dict, data_root, restricted=(), root=None, coming=()) -> list:
         p = Place(rel, UNPLACED, why=BY_NAME, size=st.st_size, mtime_ns=st.st_mtime_ns)
         out.append(p)
         for sid, spec in specs.items():
-            if not rx[sid].fullmatch(rel):
-                continue
-            per = P.parse(spec.path_pattern, rel, rx[sid]) if spec.dated else None
-            if spec.dated and per is None:
-                p.why, p.near = BY_DATE, sid
-                continue
-            if spec.dated and due_date(spec, per) is None:
-                p.why, p.near, p.day = BY_DAY, sid, per.day.isoformat() if per.day else ""
+            per, why = P.place(spec, rel, rxs)
+            if why:
+                if why != BY_NAME:
+                    p.why, p.near, p.day = why, sid, per.day.isoformat() if per and per.day else ""
+                    p.parts = per.parts if per else ()
                 continue
             p.kind, p.why, p.near = PLACED, "", ""
             p.sources.append(sid)
@@ -201,7 +198,11 @@ def reason(p: Place, spec=None) -> str:
     if p.why == BY_DAY and p.day and spec is not None and getattr(spec, "weekday", None) is not None:
         d = dt.date.fromisoformat(p.day)
         return (f"“{name}” is dated {DAYS[d.weekday()]}, {d.day} {d:%B %Y}, and the files of this source are expected "
-                f"on {DAYS[spec.weekday]}s")
+                f"on {DAYS[spec.at(d).weekday]}s")
+    if p.why == BY_PART and spec is not None:
+        new = [(k, v) for k, v in p.parts if v not in (spec.parts.get(k) or ())]
+        said = " and ".join(f"“{v}” in the place of the {k.replace('_', ' ')}" for k, v in new)
+        return f"“{p.rel}” is named like the files of this source, with {said}: that is none of the known ones"
     if p.why == BY_DATE:
         return f"“{name}” is named like the files of this source, but what stands in the place of the date is no date"
     from .profiling.profile import FORMAT_BY_EXT
@@ -211,6 +212,14 @@ def reason(p: Place, spec=None) -> str:
         return (f"“{name}” is no file this system can read ({ext or 'it has no extension'}): that is a limit of the "
                 "system, not of your data")
     return f"“{name}” is not named like the files of any source"
+
+
+def could_be(p: Place, spec) -> bool:
+    """May the source itself have changed how it delivers? Then it is a question of why, and the agent is asked: the
+    name fits and the day or a part of the path does not, or it is a file of the source's own format (by its ending).
+    Anything else is not something a change of this source could take in."""
+    return p.why in (BY_DATE, BY_DAY, BY_PART) or \
+        Path(p.rel).suffix.lower() == Path(P.ANY_RE.sub("0", P.relative(spec.path_pattern))).suffix.lower()
 
 
 def finding(sid: str, spec, files: list, cfg: dict) -> dict:
@@ -224,7 +233,7 @@ def finding(sid: str, spec, files: list, cfg: dict) -> dict:
     if getattr(spec, "weekday", None) is not None and spec.cadence == "weekly":
         exp["weekday"] = DAYS[spec.weekday]
     return {"check_id": CHECK, "family": FAMILY, "severity": resolve_severity(cfg, CHECK), "expected": exp,
-            "observed": {"files": len(files), "why": why,
+            "observed": {"files": len(files), "why": why, "like_the_source": any(could_be(p, spec) for p in files),
                          "per_file": {p.rel: {"text": reason(p, spec), "why": p.why, **({"day": p.day} if p.day else {})}
                                       for p in files[:cfg["files"]["named_in_finding"]]}},
             "files": [p.rel for p in files]}

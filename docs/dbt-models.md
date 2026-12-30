@@ -65,7 +65,8 @@ Use the macro, never the engine's own function:
 |---|---|
 | a type name in a cast | `cast(x as {{ pa_type('string') }})`; kinds: `string`, `int64`, `float64`, `bool`, `date`, `timestamp` |
 | a cast that gives null instead of failing | `{{ pa_try('x', pa_type('int64')) }}` |
-| the instant of an ISO date-time text (any offset; none means UTC), comparable, null when it cannot be read | `{{ pa_instant('x') }}` |
+| the instant of an ISO date-time text, comparable, null when it cannot be read. The second argument is the source the text comes from: a time without an offset is then read by that source's clock (`time_zone` in its contract). Where that clock is `unknown`, the build stops with that reason: keep the time as the text it is (it stays readable, sorts, and `pa_date` gives its day), and say in notes.json that it cannot be compared with the time elsewhere | `{{ pa_instant('x', '<source id>') }}` |
+| a moment delivered as a number counted from 1970 (`'seconds'`, `'milliseconds'` or `'microseconds'`), as ISO date-time text with its offset, on the clock of its source where the contract names one; its day is `pa_date` of that. Never work out a calendar date by arithmetic | `{{ pa_from_unix('x', 'milliseconds', '<source id>') }}` |
 | the calendar date of an ISO date or date-time text | `{{ pa_date('x') }}` |
 | the workspace's day ("today"), as ISO date text. Never `current_date` or another clock of the engine: the workspace may replay a history or live in another time zone | `{{ pa_today() }}`; in another macro: `{{ pa_days_between(pa_today(), 'expiry_date') }}` |
 | whole days from one ISO date text to another | `{{ pa_days_between('earlier', 'later') }}` |

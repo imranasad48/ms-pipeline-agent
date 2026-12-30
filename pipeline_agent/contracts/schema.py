@@ -24,7 +24,7 @@ ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 TOP_KEYS = {"contract_version", "pipeline_id", "brief", "created", "version", "sources",
             "references", "steps", "validation_checks", "destination", "build", "change_log",
-            "orchestration", "quarantine", "optional_columns", "ignored_columns", "kind", "models", "landing"}
+            "orchestration", "quarantine", "optional_columns", "ignored_columns", "kind", "models", "landing", "zones"}
 KINDS = ("python", "dbt")                      # contracts/kinds.py
 MODEL_LAYERS = ("cleaned", "ready")
 QUARANTINE_RULES = ("out_of_range", "null", "orphan", "frozen_run", "unparseable", "padded", "repeated", "named")
@@ -34,7 +34,10 @@ TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
                "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed", "ready",
-               "optional_columns", "aliases", "stored_names", "missing_values", "roles"}
+               "optional_columns", "aliases", "stored_names", "missing_values", "roles", "earlier", "parts",
+               "time_zone", "written_as"}
+ALIAS_KEYS = {"name", "divide_by", "multiply_by"}
+EARLIER_KEYS = {"until", "path_pattern", "weekday", "cadence"}
 READY_KEYS = {"settle_seconds", "signal", "marker", "checksum", "change"}
 READY_SIGNALS = ("marker", "checksum", "record_count")
 CHANGE_KEYS = {"kind", "column"}
@@ -189,6 +192,77 @@ def _reader(e: _Errors, where: str, rd, fmt: str) -> None:
                 e.at(w, "must be a 1-based row number")
 
 
+def _alias(e: _Errors, where: str, n, dtype):
+    """The name of one entry of ``aliases``: a name, or a name whose values are in another unit."""
+    if not isinstance(n, dict):
+        return n
+    if not e.keys(where, n, ALIAS_KEYS, {"name"}):
+        return None
+    by = [k for k in ("divide_by", "multiply_by") if k in n]
+    for k in by:
+        if not _is_num(n[k]) or n[k] <= 0:
+            e.at(f"{where}.{k}", "must be a number above 0")
+    if by and dtype not in NUMERIC:
+        e.at(where, "only a column of numbers has a unit")
+    if len(by) == 2:
+        e.at(where, "give divide_by or multiply_by, not both")
+    return n["name"] if isinstance(n.get("name"), str) else None
+
+
+def _delivered_earlier(e: _Errors, where: str, s: dict, pat, schema: dict) -> None:
+    """``parts`` (what the path says about its rows) and ``earlier`` (how the source was delivered until a day)."""
+    sch = s.get("schedule") if isinstance(s.get("schedule"), dict) else {}
+    earlier, parts = s.get("earlier"), s.get("parts")
+    patterns = [pat] if isinstance(pat, str) else []
+    if earlier is not None:
+        if not isinstance(earlier, list) or not earlier:
+            e.at(f"{where}.earlier", "must be a non-empty list of {until, path_pattern, weekday, cadence}")
+        elif sch.get("cadence") == "static":
+            e.at(f"{where}.earlier", "a static source has no earlier deliveries")
+        else:
+            days = []
+            for i, x in enumerate(earlier):
+                w = f"{where}.earlier[{i}]"
+                if not e.keys(w, x, EARLIER_KEYS, {"until"}):
+                    continue
+                if not DATE_RE.match(str(x["until"])):
+                    e.at(f"{w}.until", "must be the last day it was so, as YYYY-MM-DD")
+                days.append(str(x["until"]))
+                if len(x) == 1:
+                    e.at(w, "says nothing that was different until then")
+                p = x.get("path_pattern", pat)
+                if not isinstance(p, str) or not p.startswith(P.DATA_ROOT_VAR + "/"):
+                    e.at(f"{w}.path_pattern", "must be a string starting with ${DATA_ROOT}/")
+                    continue
+                patterns.append(p)
+                then = {**{k: v for k, v in sch.items() if k != "weekday" or x.get("cadence", "weekly") == "weekly"},
+                        **{k: x[k] for k in ("cadence", "weekday") if k in x}}
+                if then.get("cadence") == "static":
+                    e.at(f"{w}.cadence", "a source that is delivered one after another was never static")
+                    continue
+                _schedule(e, f"{w}.schedule", {k: v for k, v in then.items() if k != "max_silence_days"}, s.get("format"), p)
+            if len(set(days)) != len(days):
+                e.at(f"{where}.earlier", "two entries end on the same day")
+    named = {n for p in patterns for n in P.parts_of(p)}
+    if parts is None and named:
+        e.at(f"{where}.parts", f"must list the known values of {', '.join(sorted(named))}, which the path pattern names")
+    elif parts is not None:
+        if not isinstance(parts, dict) or not parts:
+            e.at(f"{where}.parts", "must be a mapping {part of the path: [its known values]}")
+            return
+        for k, v in parts.items():
+            if k not in named:
+                e.at(f"{where}.parts.{k}", "is named by no path pattern of the source")
+            if schema.get(k) != "string":
+                e.at(f"{where}.parts.{k}", "must be a string column of expected_schema: every row gets the text its path has there")
+            if not isinstance(v, list) or not v or not all(isinstance(x, str) and x and "/" not in x for x in v) or len(set(v)) != len(v):
+                e.at(f"{where}.parts.{k}", "must be a non-empty list of different texts")
+        for k in sorted(named - set(parts)):
+            e.at(f"{where}.parts", f"has no values for {k!r}, which the path pattern names")
+        if sch.get("cadence") == "static":
+            e.at(f"{where}.parts", "only for a source whose files name a date")
+
+
 def _source(e: _Errors, where: str, s) -> None:
     if not e.keys(where, s, SOURCE_KEYS, SOURCE_REQUIRED):
         return
@@ -220,9 +294,10 @@ def _source(e: _Errors, where: str, s) -> None:
         else:
             seen: dict = {}
             for c, names in al.items():
-                names = [names] if isinstance(names, str) else names
+                names = [names] if isinstance(names, (str, dict)) else names
                 if c not in schema:
                     e.at(f"{where}.aliases.{c}", "is not a column of the source's expected_schema")
+                names = [_alias(e, f"{where}.aliases.{c}", n, schema.get(c)) for n in names] if isinstance(names, list) else names
                 if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
                     e.at(f"{where}.aliases.{c}", "must be a non-empty list of column names")
                     continue
@@ -268,6 +343,36 @@ def _source(e: _Errors, where: str, s) -> None:
                     e.at(f"{where}.roles.{c}", "is not a column of the source's expected_schema")
                 if r not in ROLES:
                     e.at(f"{where}.roles.{c}", f"must be one of {', '.join(ROLES)}, not {r!r}")
+    ways = s.get("written_as")               # how dates that are not written year first are written (moments.py)
+    if ways is not None:
+        from ..moments import PatternError as BadMoment, check, for_sql
+        if not isinstance(ways, dict) or not ways:
+            e.at(f"{where}.written_as", "must be a mapping {column: [how its dates are written, ...]}")
+        else:
+            for c, ps in ways.items():
+                if c not in schema:
+                    e.at(f"{where}.written_as.{c}", "is not a column of the source's expected_schema")
+                    continue
+                if not isinstance(ps, list) or not ps or not all(isinstance(p, str) for p in ps):
+                    e.at(f"{where}.written_as.{c}", "must be a non-empty list, e.g. [\"DD/MM/YYYY hh:mm\"]")
+                    continue
+                shapes = set()
+                for p in ps:
+                    try:
+                        check(p, schema[c])
+                    except BadMoment as x:
+                        e.at(f"{where}.written_as.{c}", f"{p!r} {x}")
+                        continue
+                    if for_sql(p)["shape"] in shapes:
+                        e.at(f"{where}.written_as.{c}", f"{p!r} looks like another entry: which one a date is written in "
+                                                        "could not be told")
+                    shapes.add(for_sql(p)["shape"])
+    zone = s.get("time_zone")                # whose clock a moment without an offset is
+    if zone is not None:
+        from ..moments import UNKNOWN, known
+        if zone != UNKNOWN and not known(zone):
+            e.at(f"{where}.time_zone", f"must be the name of a time zone (Europe/Paris, UTC) or {UNKNOWN}, not {zone!r}")
+    _delivered_earlier(e, where, s, pat, schema)
     opt = s.get("optional_columns")          # columns a file of this source may lack, for every reader
     if opt is not None:
         if not isinstance(opt, list) or not opt or not all(isinstance(c, str) for c in opt):
@@ -529,6 +634,8 @@ def _kind(e: _Errors, raw: dict, runtime: bool) -> None:
             e.at("kind", "only for runtime contracts (with `orchestration`)")
         if kind not in KINDS:
             e.at("kind", f"must be one of {', '.join(KINDS)} (python is the default)")
+    if "zones" in raw and raw["zones"] != "stated":
+        e.at("zones", "must be `stated` (every source of this contract says whose clock its times are), or left out")
     if "landing" in raw and (kind != "dbt" or raw["landing"] is not True):
         e.at("landing", "must be true, and only for a dbt pipeline: the pipeline only lands and watches its sources")
     if kind == "dbt":

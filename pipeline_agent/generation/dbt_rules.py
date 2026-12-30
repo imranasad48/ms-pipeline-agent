@@ -23,7 +23,7 @@ ENGINE_ONLY = {            # what one engine has and the other does not, and wha
     r"\btry_cast\s*\(": "try_cast: write {{ pa_try('x', 'kind') }}",
     r"\bregexp_[a-z_]+\s*\(": "regexp functions: write {{ pa_matches(...) }} or {{ pa_regex_replace(...) }}",
     r"\b(strftime|strptime|format_date|format_timestamp|parse_date|parse_timestamp|to_char)\s*\(":
-        "date formatting functions: dates in cleaned are ISO text; use {{ pa_date(...) }} or {{ pa_instant(...) }}",
+        "date formatting functions: dates in cleaned are ISO text; use {{ pa_date(...) }} or {{ pa_instant('x', '<source id>') }}",
     r"\b(date_trunc|datetime_trunc|timestamp_trunc|datediff|date_diff|timestamp_diff|date_add|date_sub|dateadd)\s*\(":
         "date arithmetic functions: write {{ pa_days_between(...) }} or {{ pa_seconds_between(...) }}",
     r"\b(string_agg|listagg|group_concat|array_agg)\s*\(": "write {{ pa_string_agg(...) }}",

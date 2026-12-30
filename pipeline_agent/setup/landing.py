@@ -28,6 +28,7 @@ from ..contracts import kinds as K
 from ..contracts import periods as P
 from ..contracts import shared as SH
 from ..profiling import profile as PR
+from .. import moments as MO
 from . import session as S
 
 PIPELINE = "other_sources"
@@ -68,9 +69,9 @@ def unused(doc: dict, ids: dict) -> list:
 def _files(root: Path, pattern: str, restricted) -> list:
     from ..workspace import is_restricted
     rel = P.relative(pattern)
-    if not P.tokens_of(rel):
+    if not P.tokens_of(rel) and not P.parts_of(rel):
         return [rel]
-    rx = P.compile_pattern(pattern)
+    rx = P.compile_pattern(pattern)                       # parts too: every folder of the source
     found = [p.relative_to(root).as_posix() for p in sorted(root.rglob("*")) if p.is_file()]
     return [r for r in found if rx.fullmatch(r) and not is_restricted(r, restricted)]
 
@@ -80,7 +81,7 @@ def types(data_root, source: dict, restricted=()) -> dict:
     every file looked at, so that a type is one the whole history fits."""
     f, root, tokens = source["facts"], Path(data_root), PR._tokens()
     names = [c["name"] for c in f["columns"]]
-    spec = PR._spec(source["format"], f["pattern"], {c: "string" for c in names}, f.get("reader") or {})
+    spec = PR._spec(source["format"], f["pattern"], {c: "string" for c in names}, f.get("reader") or {}, f.get("parts"))
     values: dict = {c: {} for c in names}
     lacking, read, unread = set(), 0, 0
     for rel in _files(root, f["pattern"], restricted):
@@ -98,14 +99,19 @@ def types(data_root, source: dict, restricted=()) -> dict:
                 if not PR._null(v, tokens):
                     values[c].setdefault((type(v).__name__, str(v)), v)
     native = source["format"] != "csv"
-    kinds, missing = {}, {}
+    kinds, missing, written, no_zone = {}, {}, {}, []
     for c, v in values.items():
         every = list(v.values())
-        kinds[c] = PR.infer_type(every, native)[0]
+        kinds[c], _, _, how = PR.kind_of(every, native)
         if kinds[c] == "string" and (marks := PR.missing_marks(every, native)):
             missing[c] = marks
-            kinds[c] = PR.infer_type([x for x in every if not (isinstance(x, str) and x.strip() in marks)], native)[0]
-    return {"columns": kinds, "missing": missing,
+            every = [x for x in every if not (isinstance(x, str) and x.strip() in marks)]
+            kinds[c], _, _, how = PR.kind_of(every, native)
+        if how:
+            written[c] = [how]
+        if MO.without_zone(every, kinds[c]):
+            no_zone.append(c)
+    return {"columns": kinds, "missing": missing, "written": written, "no_zone": no_zone,
             "optional": sorted(lacking), "read": read, "unread": unread}
 
 
@@ -131,7 +137,12 @@ def declaration(source: dict, measured: dict) -> dict:
     out = {"id": source["id"], "format": source["format"], "path_pattern": f["pattern"]}
     if f.get("reader"):
         out["reader"] = dict(f["reader"])
+    if f.get("parts"):
+        out["parts"] = {k: list(v) for k, v in f["parts"].items()}
     out["schedule"] = schedule(f)
+    zone = (source.get("understanding") or {}).get("time_zone")
+    if zone or measured.get("no_zone"):                  # whose clock its moments are: as the person said, or not known
+        out["time_zone"] = zone or MO.UNKNOWN
     out["expected_schema"] = {own(c): t for c, t in measured["columns"].items()}
     if "snapshot" in str(f.get("delivery") or ""):
         out["delivery"], out["max_unchanged_periods"] = "snapshot", "learned"
@@ -142,6 +153,8 @@ def declaration(source: dict, measured: dict) -> dict:
         out["critical_columns"] = [own(c) for c in key]
     if measured.get("missing"):
         out["missing_values"] = {own(c): v for c, v in measured["missing"].items()}
+    if measured.get("written"):
+        out["written_as"] = {own(c): v for c, v in measured["written"].items()}
     if measured["optional"]:
         out["optional_columns"] = [own(c) for c in measured["optional"]]
     return out
@@ -149,7 +162,7 @@ def declaration(source: dict, measured: dict) -> dict:
 
 # ------------------------------------------------------------------ the pipeline's files
 def contract(pid: str, decls: list, start_date: str) -> dict:
-    return {"contract_version": 2, "pipeline_id": pid, "kind": "dbt", "landing": True, "version": 1,
+    return {"contract_version": 2, "pipeline_id": pid, "kind": "dbt", "landing": True, "version": 1, "zones": "stated",
             "brief": MEANING + " They are loaded and watched like every other source.",
             "sources": decls,
             "orchestration": {"schedule": "@daily", "start_date": start_date, "retries": 1, "retry_delay_minutes": 5},

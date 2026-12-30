@@ -445,6 +445,54 @@ def notes_section(notes: dict, hid: str = "") -> str:
                      "</div></div>", open_=True, hid=hid)
 
 
+def delivery_section(w: M.World, spec, sid: str, back: str) -> str:
+    """How the source is delivered, as the system believes it, and the form to say that it is otherwise (brief AC, stage 5)."""
+    from ... import moments as MO
+    from ...contracts import periods as P
+    from ...ledger import DAYS
+    from .setuppage import _here_tz
+    times = [c for c, t in spec.expected_schema.items() if t == "datetime"]
+    named = P.relative(spec.path_pattern)
+    weekly = spec.cadence == "weekly" and spec.weekday is not None
+    rows = [("Its files are named", K.Raw(f'<span class="mono">{e(named)}</span>'))]
+    if spec.dated:
+        rows.append(("It comes", W.cadence(spec.cadence) + (f", on {DAYS[spec.weekday]}s" if weekly else "")))
+    for name, vals in spec.parts.items():
+        rows.append((W.name(name), f"{len(vals)} known: " + ", ".join(vals[:12]) + (f" and {len(vals) - 12} more" if len(vals) > 12 else "")))
+    for x in reversed(spec.earlier):
+        x = dict(x)
+        rows.append((f"Until {x['until']}", "; ".join([f"named {P.relative(x['path_pattern'])}"] * bool(x.get("path_pattern"))
+                                                      + [f"on {DAYS[x['weekday']]}s"] * (x.get("weekday") is not None)) or "it came otherwise"))
+    zone = spec.time_zone
+    if times or zone:
+        rows.append(("Its times are", f"the clock of {zone.replace('_', ' ')}" if zone and zone != MO.UNKNOWN else
+                     "kept as they are written: nobody has said whose clock they are, so they are not compared with the time somewhere else"
+                     if zone else "read as they are written. Where one carries no zone, nobody has said whose clock it is"))
+    day = (w.clock_now.date() if hasattr(w.clock_now, "date") else w.clock_now)
+    fields = ""
+    if weekly:
+        fields += ('<label>The day it comes on <select class="in" name="weekday">'
+                   + "".join(f'<option value="{i}"{" selected" if i == spec.weekday else ""}>{d}</option>' for i, d in enumerate(DAYS)) + "</select></label>")
+    fields += f'<label>How its files are named <input class="in mono" name="pattern" value="{e(named)}" required></label>'
+    if spec.dated:
+        fields += ('<p class="sm-note">{YYYY} stands for the year, {MM} for the month, {DD} for the day, {HH} for the hour, {GGGG} and {WW} for the '
+                   "year and number of a week.</p>"
+                   f'<label>The day or the names hold from this day on (empty: they always did) <input class="in" type="date" name="since" value="{e(str(day))}"></label>')
+    zones = [z for z in dict.fromkeys([zone, _here_tz(), "UTC"]) if z and z != MO.UNKNOWN]
+    fields += ('<label>Whose clock its times are <select class="in" name="zone">'
+               + (f'<option value="" selected>{"Not said" if not zone else "I do not know it"}</option>' if not zone or zone == MO.UNKNOWN else "")
+               + "".join(f'<option value="{e(z)}"{" selected" if z == zone else ""}>{e(z.replace("_", " "))}</option>'
+                         for z in [*zones, *(z for z in MO.zones() if z not in zones)])
+               + ('' if zone == MO.UNKNOWN else f'<option value="{MO.UNKNOWN}">I do not know it</option>') + "</select></label>")
+    form = ('<details class="ask" id="says"><summary class="btn">This is not right any more</summary><div class="askbox">'
+            "<p>Say how it is. The change is tried on all the files first, and shown to you with what it does to every table that reads this source. "
+            "Nothing changes before you approve it.</p>"
+            f'<form method="post" action="/source-says">{K.hidden({"source_id": sid, "back": back})}{fields}'
+            '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Try this change</button></div></form></div></details>')
+    return K.section("How it is delivered", f'<div style="border-top:1px solid var(--line)"><div class="bd">{K.kv(rows)}<div class="acts" '
+                     f'style="margin-top:12px">{form}</div></div></div>', open_=True, hid="delivery")
+
+
 def report_form(w: M.World, pid: str, sids: list, back: str, open_: bool = False) -> str:
     """"Report a problem" (brief AC, stage 1): what a person sees and no check does. The day is the delivery's."""
     day = (w.clock_now.date() if hasattr(w.clock_now, "date") else w.clock_now)
@@ -700,6 +748,7 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
                               what=lambda c, t: what_it_is(w, spec, c, t))
     recent = changes_section(w, changes(w, sid=sid), f"/activity?source={quote(sid)}", base)
     files = files_section(w, sid, base)
+    how = delivery_section(w, spec, sid, base) if spec is not None else ""
     engineer = ""
     if eng:
         engineer = K.section("For engineers", '<div style="border-top:1px solid var(--line)"><div class="bd">' + K.kv([
@@ -709,5 +758,5 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
             + f'<p style="margin-top:10px"><a href="/health/ingestion?source={quote(sid)}">Arrival of every file</a></p></div></div>')
     said = " ".join(x for x in (w.names.meaning("source", sid), w.names.row("source", sid)) if x)
     body = K.head(s["name"], said or "What comes in, exactly as it is delivered.",
-                  K.btn("See its activity", f"/activity?source={quote(sid)}")) + tiles + overview + files + columns + recent + engineer
+                  K.btn("See its activity", f"/activity?source={quote(sid)}")) + tiles + overview + how + files + columns + recent + engineer
     return K.shell(s["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data?tab=sources")])

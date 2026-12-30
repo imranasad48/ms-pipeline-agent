@@ -378,6 +378,6 @@ def test_the_sweep_runs_on_the_workspaces_own_cases_when_no_evaluation_is_about_
     assert own.own and rec["checks"] == ["freshness.missing_file"], rec
     assert rec["pass"] and rec["why_failed"] == [], rec
     assert rec["restore"]["verified"] and rec["restore"]["clean"] and demo.snapshot(s.ws) == before
-    monkeypatch.setitem(own.cases["timing_missing_file"], "sees", ["schema.renamed"])      # another check than promised
+    monkeypatch.setitem(own.cases["timing_missing_file"], "sees", ["schema.columns_changed"])      # another check than promised
     rec = own.run_case("timing_missing_file", 2)
-    assert not rec["pass"] and "expected a finding of schema.renamed" in rec["why_failed"][0]
+    assert not rec["pass"] and "expected a finding of schema.columns_changed" in rec["why_failed"][0]

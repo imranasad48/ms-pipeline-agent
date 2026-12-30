@@ -21,14 +21,16 @@ def test_renamed_column_non_key_is_warn(world):
     header = [("qty" if c == "quantity" else c) for c in CSV_COLS]
     world.write_csv(header=header)
     inc = world.incidents()
-    assert {i.check_id for i in inc} == {"schema.renamed:quantity->qty"}
+    assert {i.check_id for i in inc} == {"schema.columns_changed"}
+    said = next(iter(json.loads(inc[0].observed_json)["per_file"].values()))
+    assert (said["gone"], said["new"]) == (["quantity"], ["qty"])          # the facts; which became which is not a rule's to say
     assert inc[0].severity == "warn"
 
 
 def test_renamed_key_column_is_critical(world):
     world.write_csv(header=[("orderId" if c == "order_id" else c) for c in CSV_COLS])
     inc = world.incidents()
-    assert {i.check_id for i in inc} == {"schema.renamed:order_id->orderId"}
+    assert {i.check_id for i in inc} == {"schema.columns_changed"}
     assert inc[0].severity == "critical"
 
 
@@ -75,8 +77,9 @@ def test_date_format_drift_in_string_column_is_type_change(world):
 def test_json_missing_and_renamed_keys(world):
     events = [{"event_id": "E1", "tracking_id": "T1", "state": "in_transit"}]
     world.write_json(5, events=events)       # status -> state, weight_kg dropped
-    assert world.check_ids() == {"schema.renamed:status->state",
-                                 "schema.missing_column:weight_kg"}
+    assert world.check_ids() == {"schema.columns_changed"}
+    said = next(iter(json.loads(world.incidents()[0].observed_json)["per_file"].values()))
+    assert (sorted(said["gone"]), said["new"]) == (["status", "weight_kg"], ["state"])      # one change of layout is one finding
 
 
 def test_sqlite_column_drop(world):

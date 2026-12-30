@@ -23,7 +23,7 @@ def newest(contract, data_root, cfg: dict, restricted=()) -> list:
         if not s.dated or s.delivery != "incremental":
             continue
         by: dict = {}
-        for rel, per in P.list_matches(P.relative(s.path_pattern), data_root, restricted):
+        for rel, per in P.files(s, data_root, restricted):
             by.setdefault((per.day, per.iso_week, per.hour), []).append(rel)
         if len(by) >= 2:
             out += [r for r in list(by.values())[-1] if r not in out]

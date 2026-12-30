@@ -74,12 +74,13 @@ def plan(sources: list, data_root: Path, restricted=()) -> dict:
     name the files of the last ``WINDOW_DAYS`` days the pipeline's sources hold (its latest file
     when it has none in them), for any other source its file."""
     from ..contracts import periods as P
+    from ..detection.manifest import compile_source
     from ..workspace import is_restricted
     found, last = {}, None
     for s in sources:
         pattern = s["path_pattern"]
         if P.tokens_of(pattern):
-            got = [(rel, _day(per)) for rel, per in P.list_matches(pattern, data_root, restricted)]
+            got = [(rel, _day(per)) for rel, per in P.files(compile_source({"schedule": {"cadence": "irregular", "period": "filename"}, **s}), data_root, restricted)]
             got = [(rel, d) for rel, d in got if d is not None]
             found[s["id"]] = got
             if got:

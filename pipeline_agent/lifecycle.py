@@ -76,6 +76,7 @@ from pathlib import Path
 import yaml
 
 from .contracts import shared as SH
+from .detection import kinds as K
 
 from . import ledger as LEDGER
 from . import state as S
@@ -97,8 +98,9 @@ EVENT_VERDICT = "BUSINESS_EVENT"            # healing/verdict.py: every flagged 
 POLICY_REASON = "policy: this check is not healed automatically"
 # Checks that never go to the agent: they are about the schedule (a file that is absent, late or a
 # re-send), not about content a patch or a quarantine rule could handle. A check that could not run says
-# nothing of the data: a person decides what it should look at.
-DEFAULT_NO_AGENT = ("freshness.", "stale.", "checks.", "files.")
+# nothing of the data: a person decides what it should look at. Files without a place go to the agent when
+# their source may have changed how it delivers (ledger.could_be): the contract is what would change then.
+DEFAULT_NO_AGENT = ("freshness.", "stale.", "checks.")
 # Checks that hold the loads of the pipelines reading the source while their incident is open: a
 # source period that is missing, incomplete or stale (the circuit breaker).
 DEFAULT_HOLD = ("freshness.missing_file", "freshness.incomplete_file", "freshness.empty_file",
@@ -295,6 +297,8 @@ class Policy:
     triage: bool = True
 
     def to_agent(self, inc: dict) -> bool:
+        if inc["check_id"] == LEDGER.CHECK and not _observed(inc).get("like_the_source"):
+            return False                      # no change of a source could take these files in: a person says what they are
         return is_eligible(inc, self.prefixes) and not inc["check_id"].startswith(tuple(self.no_agent))
 
     def holds(self, check_id: str) -> bool:
@@ -313,9 +317,9 @@ class Policy:
 
 def same_as_ignored(finding: dict, ignored: list) -> str:
     """The ignored column a new one is, under another name, or '': the names are the same but for capitals and
-    separators (a sign that carries meaning tells them apart: columns.py), or they are nearly the same and the file no longer has the ignored one (brief X8, C2)."""
+    separators (a sign that carries meaning tells them apart: columns.py), and the file no longer has the ignored
+    one. Names that are only alike are two columns until somebody says otherwise (brief AC, stage 5)."""
     import re
-    from difflib import SequenceMatcher
 
     from .columns import NAMELESS, spelled
     kind, _, col = str(finding.get("check_id") or "").partition(":")
@@ -324,8 +328,7 @@ def same_as_ignored(finding: dict, ignored: list) -> str:
     fold = lambda x: re.sub(r"[^a-z0-9]", "", spelled(x).lower())     # noqa: E731
     there = set((finding.get("observed") or {}).get("columns_delivered") or [])
     for c in dict.fromkeys(ignored):
-        if c not in there and fold(c) and (fold(c) == fold(col) or
-                                           (there and SequenceMatcher(None, fold(c), fold(col)).ratio() >= 0.85)):
+        if c not in there and fold(c) and fold(c) == fold(col):
             return c
     return ""
 
@@ -470,6 +473,19 @@ class Lifecycle:
             self._after_resolved(out.resolved)
         self.publish_holds()
         return out
+
+    def no_longer_expected(self, units) -> list:
+        """The findings of source periods the contract does not name any more (its schedule was changed) are over."""
+        gone = []
+        with self.store.tx() as con:
+            for src, period in sorted(units):
+                for inc in self.store.incidents("source_id=? AND period=? AND status<>? AND check_family<>?", (src, period, S.RESOLVED, PERSON_FAMILY)):
+                    self._resolve_gone(inc, "the condition is gone: the period is no longer expected")
+                    gone.append(inc["incident_id"])
+                con.execute("DELETE FROM units WHERE source_id=? AND period=?", (src, period))
+            self._after_resolved(gone)
+        self.publish_holds()
+        return gone
 
     @staticmethod
     def _keep_notes(con, src: str, period: str, notes: list, told: bool) -> None:
@@ -738,7 +754,8 @@ class Lifecycle:
             if cid not in found and cur["status"] != S.RESOLVED:
                 # also when it was a person's to decide: with the condition gone nothing is left to
                 # decide, and it must not wait forever; the feed says so (never quietly)
-                self._resolve_gone(cur, "the condition is gone" + (f": {because[cid]}" if (because or {}).get(cid) else {
+                anew = K.told_anew(cid, found)
+                self._resolve_gone(cur, anew or "the condition is gone" + (f": {because[cid]}" if (because or {}).get(cid) else {
                     "data": ": the data changed and the check passes now",
                     "clock": ": the file arrived", "verify": " after the applied fix",
                     "config": ": the contract, thresholds or learned values changed"}.get(cause, "")))
@@ -1303,7 +1320,7 @@ class Lifecycle:
         with self.store.tx():
             targets = self._targets(job, (S.VERIFYING, S.APPLIED))
             for inc in targets:
-                if ok and by_person(inc):
+                if ok and by_person(inc) and not (json.loads(inc["observed_json"] or "{}") or {}).get("source_change"):
                     self.store.transition(inc["incident_id"], S.OPEN, f"fix verified: {detail}; reported by a person: "
                                           "only a person closes it", needs_human=1)
                 elif ok and job["payload"].get("pending"):

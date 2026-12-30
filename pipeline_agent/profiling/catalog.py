@@ -81,13 +81,13 @@ def manifest_patterns(manifests_dir: Path) -> list[tuple[str, str]]:
         for s in m.get("sources") or []:
             if not isinstance(s, dict):
                 continue
-            pat = str(s.get("path_pattern") or "")
-            pat = re.sub(r"^\$\{?DATA_ROOT\}?/?", "", pat)
             table = (s.get("reader") or {}).get("table") if isinstance(s.get("reader"), dict) else None
-            if pat and table and "#" not in pat:
-                pat = f"{pat}#{table}"
-            if pat:
-                out.append((m.get("pipeline_id", p.stem), pat))
+            for pat in SH.patterns(s):
+                pat = re.sub(r"^\$\{?DATA_ROOT\}?/?", "", pat)
+                if pat and table and "#" not in pat:
+                    pat = f"{pat}#{table}"
+                if pat:
+                    out.append((m.get("pipeline_id", p.stem), pat))
     return out
 
 
@@ -147,6 +147,7 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
         g["count"] = len(g["files"])
         g["date_range"] = (d[0], d[-1]) if d else None
         out.append(g)
+    out = _joined(out, root, [pat for _, pat in manifest_patterns(manifests_dir)])
     out += tables
     pats = [(pid, pat, _matcher(pat)) for pid, pat in manifest_patterns(manifests_dir)]
     for s in out:
@@ -154,8 +155,86 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
                                   if pat == s["key"] or any(match(f) for f in s["files"])
                                   or ("#" in pat and match(s["key"]))})
         s["suggest"] = suggest_id(s)
+        for m in s.get("members") or []:
+            m["covered_by"], m["suggest"] = s["covered_by"], suggest_id(m)
     out.sort(key=lambda s: (bool(s["covered_by"]), s["key"]))
     return out
+
+
+# ------------------------------------------------------------------ folders with the same layout are one source
+PART_NAMES = ("folder", "folder_name", "in_folder")
+
+
+def _header(path: Path) -> tuple | None:
+    """The columns of a text file as its first line names them (None: this cannot be told from one line)."""
+    import csv
+    import json
+    try:
+        with open(path, "rb") as f:
+            first = f.readline(200_000).decode("utf-8-sig", "replace").rstrip("\r\n")
+    except OSError:
+        return None
+    ext = path.suffix.lower()
+    if ext in (".jsonl", ".ndjson"):
+        try:
+            rec = json.loads(first)
+        except ValueError:
+            return None
+        return tuple(sorted(rec)) if isinstance(rec, dict) else None
+    if ext not in (".csv", ".tsv", ".txt") or not first.strip():
+        return None
+    sep = max(",;\t|", key=first.count)
+    names = tuple(next(csv.reader([first], delimiter=sep)))
+    return names if len(names) > 1 and not any(re.fullmatch(r"[+-]?[\d.,:/ -]+", n.strip()) for n in names if n.strip()) else None
+
+
+def _as_part(pattern: str, i: int, part: str) -> tuple[str, str] | None:
+    """(the pattern with the text of its i-th folder as ``{part}``, wherever the file's name repeats it too; the text)."""
+    segs = P.relative(pattern).split("/")
+    text = segs[i]
+    if P.ANY_RE.search(text):
+        return None
+    again = re.compile(r"(?<![A-Za-z0-9])" + re.escape(text) + r"(?![A-Za-z0-9])")
+    segs = [f"{{{part}}}" if j == i else again.sub(f"{{{part}}}", s) if j > i else s for j, s in enumerate(segs)]
+    return "${DATA_ROOT}/" + "/".join(segs), text
+
+
+def _joined(groups: list, root: Path, declared: list) -> list:
+    """The file groups, with those that differ only by one folder and have the same columns as ONE source whose
+    ``parts`` lists the folders (its ``members`` are the groups by themselves). A group a contract declares by itself stays."""
+    alone = {P.relative(p) for p in declared if not P.parts_of(p)}
+    families: dict = {}
+    for g in groups:
+        rel = P.relative(g["path_pattern"])
+        if not P.tokens_of(rel) or rel in alone:
+            continue
+        for i in range(rel.count("/")):
+            if made := _as_part(g["path_pattern"], i, PART_NAMES[0]):
+                families.setdefault(made[0], []).append((made[1], g))
+    out, used = [], set()
+    for pattern, found in sorted(families.items(), key=lambda x: (-len(x[1]), x[0])):
+        by_layout: dict = {}
+        for text, g in found:
+            if g["key"] not in used and (head := _header(root / sorted(g["files"])[-1])):
+                by_layout.setdefault(head, []).append((text, g))
+        for head, mine in by_layout.items():
+            if len(mine) < 2:
+                continue
+            part = next((n for n in PART_NAMES if n not in {h.strip().lower() for h in head}), None)
+            if part is None:
+                continue
+            pat = pattern.replace("{" + PART_NAMES[0] + "}", "{" + part + "}")
+            used |= {g["key"] for _, g in mine}
+            days = [g["date_range"] for _, g in mine if g["date_range"]]
+            hints = {g["cadence_hint"] for _, g in mine}
+            key = P.TOKEN_RE.sub("*", P.relative(pat))
+            key = re.sub(r"\*(?:[-_.T]?\*)+", "*", key)
+            out.append({"key": key, "kind": "files", "folder": key.split("{", 1)[0].rstrip("/"), "name": key.rsplit("/", 1)[-1],
+                        "path_pattern": pat, "cadence_hint": hints.pop() if len(hints) == 1 else "daily",
+                        "files": sorted(f for _, g in mine for f in g["files"]), "count": sum(g["count"] for _, g in mine),
+                        "date_range": (min(d[0] for d in days), max(d[1] for d in days)) if days else None,
+                        "parts": {part: sorted(t for t, _ in mine)}, "members": [g for _, g in sorted(mine, key=lambda x: x[0])]})
+    return [g for g in groups if g["key"] not in used] + out
 
 
 def _weekly(dates: list) -> bool:
@@ -199,7 +278,7 @@ def _matcher(pat: str):
 
 def suggest_id(s: dict) -> str:
     base = s["name"] if s["kind"] == "table" else re.sub(r"\.[^.]*$", "", s["name"])
-    base = re.sub(r"[^a-z0-9]+", "_", base.lower().replace("*", "")).strip("_")
+    base = re.sub(r"[^a-z0-9]+", "_", P.PART_RE.sub("", base).lower().replace("*", "")).strip("_")
     if s["kind"] == "table" and s["folder"]:
         base = f"{re.sub(r'[^a-z0-9]+', '_', s['folder'].lower()).strip('_')}_{base}"
     if not base or not base[0].isalpha():

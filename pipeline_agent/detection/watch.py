@@ -41,7 +41,7 @@ from . import kinds as KD
 from . import notable as NOTABLE
 from .engine import check_source, profile_source
 from .readers import CONTENT_FORMATS
-from .manifest import sources_by_id
+from .manifest import said_of_columns, sources_by_id
 from .schedule import due_date, expected_files
 
 UNDATED = "-"
@@ -90,7 +90,7 @@ def scan(specs: dict, data_root: Path, restricted=()) -> tuple[dict, dict]:
     listing: dict = {}
     for sid, spec in specs.items():
         if spec.dated:
-            found = P.list_matches(spec.path_pattern, data_root, restricted)
+            found = P.files(spec, data_root, restricted)
         else:
             rel = P.relative(spec.path_pattern)
             found = [(rel, None)] if (Path(data_root) / rel).is_file() and not is_restricted(rel, restricted) else []
@@ -110,9 +110,10 @@ def config_hash(cfg: dict, spec) -> str:
     """Everything but the data that a source's results depend on."""
     from .config import source_config
     own = source_config(cfg, spec.source_id)
-    plain = {k: v for k, v in own.items() if k not in ("learned", "per_source", "_per_source_cache", "run_health", "accepted", "fine")}
+    plain = {k: v for k, v in own.items() if k not in ("learned", "per_source", "_per_source_cache", "run_health", "accepted", "fine", "columns_said")}
     learned = ((cfg.get("learned") or {}).get(spec.source_id) or {}).get("values") or {}
-    return _sha([spec.fingerprint, plain, learned])
+    said = (cfg.get("columns_said") or {}).get(spec.source_id) or {}
+    return _sha([spec.fingerprint, plain, learned, *([said] if any(said.values()) else [])])
 
 
 class _Prefix:
@@ -332,6 +333,7 @@ def run_pass(manifests, ctx: Context, ledger: dict | None, as_of: dt.datetime, r
     owner may have set files aside; ``coming``: the path patterns of sources being connected now (ledger.py)."""
     ctx.as_of, ctx.replay = as_of, replay
     specs = sources_by_id(manifests)
+    ctx.config["columns_said"] = said_of_columns(manifests)
     files, listing = scan(specs, ctx.data_root, restricted)
     if gate is not None:
         from .. import readiness as R

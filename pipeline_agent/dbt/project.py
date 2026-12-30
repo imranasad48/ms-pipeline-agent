@@ -265,6 +265,26 @@ def _dump(doc) -> str:
 
 
 from .. import columns as COL  # noqa: E402
+from .. import moments as MO  # noqa: E402
+
+
+def zone_vars(contracts: dict, sources: dict) -> dict:
+    """What ``pa_instant`` must know: whose clock each source's moments are, and which pipelines' contracts
+    state it for every source that needs one (for those no wall clock may be kept as an instant)."""
+    zones = {sid: s["time_zone"] for sid, s in sorted(sources.items()) if s.get("time_zone")}
+    stated = [pid for pid, raw in sorted(contracts.items()) if raw.get("zones") == "stated"
+              or any(s.get("time_zone") for s in raw.get("sources") or [])]
+    return {**({"pa_zones": zones} if zones else {}), **({"pa_zones_stated": stated} if stated else {})}
+
+
+def how_read(s: dict, names: dict, known: dict | None) -> dict:
+    """What the cleaned table of a source is told beyond names and types (macro ``pa_cleaned``: ``how``)."""
+    how = {k: v for k, v in COL.reading(s, known).items() if v}
+    said = {"missing": {names[c]: [str(x).strip() for x in v] for c, v in (s.get("missing_values") or {}).items() if c in names},
+            "written": {names[c]: [MO.for_sql(p) for p in ps] for c, ps in (s.get("written_as") or {}).items() if c in names},
+            "units": {r: list(u) for d, u in COL.units(s).items() for r in {(known or {}).get(d) or COL.plain(d)}},
+            "zone": s.get("time_zone") if s.get("time_zone") != MO.UNKNOWN else None}
+    return {**how, **{k: v for k, v in said.items() if v}}
 
 
 def assemble(project: Path, contracts: dict, folders: dict, known: dict | None = None) -> dict:
@@ -295,6 +315,8 @@ def assemble(project: Path, contracts: dict, folders: dict, known: dict | None =
     for pid, raw in sorted(contracts.items()):
         for s in raw.get("sources") or []:
             sources.setdefault(str(s["id"]), s)
+    if told := zone_vars(contracts, sources):
+        (project / "dbt_project.yml").write_text(PROJECT_YML + "vars: " + json.dumps(told, sort_keys=True) + "\n")
     checks: dict = {}
     src_doc = {"version": 2, "sources": [{"name": RAW_SOURCE, "schema": "{{ var('pa_raw_schema', 'raw') }}",
                                           "tables": []}]}
@@ -305,9 +327,7 @@ def assemble(project: Path, contracts: dict, folders: dict, known: dict | None =
         schema = {names[c]: str(t) for c, t in (s.get("expected_schema") or {}).items()}
         aliases = {names[c]: more for c, ns in COL.other_delivered(s).items() if c in names
                    for more in [[r for r in dict.fromkeys(COL.plain(n) for n in ns) if r.lower() != names[c].lower()]] if more}
-        how = {k: v for k, v in COL.reading(s, (known or {}).get(sid)).items() if v}
-        if missing := {names[c]: [str(x).strip() for x in v] for c, v in (s.get("missing_values") or {}).items() if c in names}:
-            how["missing"] = missing                       # what stands for "no value" in a column of numbers or dates
+        how = how_read(s, names, (known or {}).get(sid))
         more = "".join(f", {json.dumps(x)}" for x in ([aliases, how] if how else [aliases] if aliases else []))
         raw_test, cl_test = test_name(f"raw__{sid}", RAW_TEST), test_name(f"cleaned__{sid}", CLEANED_TEST)
         src_doc["sources"][0]["tables"].append({

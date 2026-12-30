@@ -55,6 +55,9 @@ CASE FILES (all under ./case/)
   follows from the rows before it and from the other values of its own row is TRUE however far outside its
   usual range it lies. A value the earlier rows explain is never CONTAIN or
   CONTAIN_PENDING: it is a real event (ESCALATE), or NO_CHANGE when the pipeline loads it rightly.
+- source_files.json (when a finding is `files.unplaced`): how the source is declared (its pattern, its days), the
+  files that have a place, each one that has none with the reason, and which declared columns the newest of
+  those lack and which they bring. These are facts about names and content; what they MEAN is yours to say.
 - business_events.json (when present): flagged rows a business rule of this workspace already reports as
   something that happened. They may not be set aside: validation refuses it.
 - other_tables.json (when present): other pipelines read the same source. Their files are staged too, and
@@ -141,6 +144,21 @@ WORKFLOW
    pipeline as it is and loads all the files: there it must FAIL; with your change it must pass. It stays in
    the contract. If no check can say it, make the fix without one and say so in `warnings`: the person then
    sees it as tried and not proven.
+   An incident whose check is `files.unplaced`: files lie in the data folder that the contract gives no place, so
+   no table holds their rows (and the pipeline as it is passes, because it does not read them). Decide what is true:
+   - the source is now delivered differently (on another day, under another name, in another folder, a new value in
+     a part of the path): FIX its declaration. What was so until then goes into `earlier`, with the last day of the
+     old way as `until`; `path_pattern` and `schedule` say how it is now. A single file that came out of turn may
+     be an exception and not a new rhythm: say in the diagnosis what speaks for either, and in `decisions` what
+     the owner should confirm. Never widen a pattern or a cadence so that anything would fit.
+   - the files are no delivery of this source (another source, a copy, a note): ESCALATE, and say for each kind of
+     file what it is and what the owner can do: set it aside, or connect it as a source of its own.
+   When the new files also have another layout, the same fix maps their columns. Validation requires that every one
+   of the files has a place, that no other file loses its own, that the schedule you state leaves no more days
+   without a file, and that the new files can be added to the table in use.
+   A finding `schema.columns_changed` says which declared columns a file lacks and which new ones it brings, and how
+   many values a pair has in common. It does not say which became which: that is for you to find out, from the names,
+   the values and what one row stands for. Look at every column, also at those whose names stayed.
    An incident whose `observed_json.instruction` is set was first handled by the system
    without a person (closed as nothing to change, or only recorded) and a person then asked
    for another treatment: `instruction.text` is what they want. Do exactly that if it can be
@@ -183,7 +201,11 @@ WORKFLOW
      new files are no alteration), and
      `"warnings": ["<sentence>"]`: whatever the person who approves must know and no check can show them
      (figures of the new files that mean something else than before, a table this leaves wrong or
-     incomplete, an assumption you made). They are shown to that person word for word; [] when there is none.
+     incomplete, an assumption you made). When you read a delivered column under a declared name (`aliases`), its
+     content is compared with what that column held: where it differs for a good reason (a value spelled anew, another
+     unit), say why: `"mapping": {{"<declared column>": "<one sentence>"}}`. A pair that differs and has no stated
+     reason is not proven.
+     About `warnings` again: They are shown to that person word for word; [] when there is none.
      Whatever you decide (also NO_CHANGE and ESCALATE): `"decisions": ["<question or choice>"]`, what only the
      owner of the data can decide, one plain sentence each, shown to them word for word; [] when there is none.
 6. Final line of your reply: `DECISION: FIX`, `DECISION: CONTAIN`, `DECISION: CONTAIN_PENDING`,
@@ -273,9 +295,10 @@ def shared_rule(case: Case) -> str:
     from .case import may_change_shared
     if may_change_shared(case.targets or [case.incident]) and \
             (case.staging / "contracts" / "shared" / "sources.yaml").exists():
-        return ("What was found is about the source's own columns, or a person asked for this treatment, so\n"
+        return ("What was found is about the source itself (its columns, its files, its days), or a person asked for this treatment, so\n"
                 "   contracts/shared/sources.yaml is staged and you MAY change the shared declaration when the\n"
-                "   treatment needs it, and only what it needs. A renamed column: `aliases` there. A new column to\n"
+                "   treatment needs it, and only what it needs. A renamed column: `aliases` there (with `divide_by` or\n"
+                "   `multiply_by` when its unit is another one). Another day, name or folder: `earlier`. A new column to\n"
                 "   load: declare it in the shared declaration's expected_schema AND its own `optional_columns`\n"
                 "   list, since the files from before it appeared lack it for every reader.\n"
                 "   When a file changed its form, establish what ONE ROW of it stands for before and after, and\n"

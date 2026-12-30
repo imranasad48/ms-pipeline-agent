@@ -146,6 +146,12 @@ def files_key(s: dict) -> str | None:
     return json.dumps([os.path.normpath(s["path_pattern"]), inner], sort_keys=True, default=str)
 
 
+def patterns(s: dict) -> list:
+    """Every path pattern a source is or was delivered under, the present one first."""
+    return list(dict.fromkeys([str(s.get("path_pattern") or ""), *(str(x["path_pattern"]) for x in s.get("earlier") or []
+                                                                    if isinstance(x, dict) and x.get("path_pattern"))]))
+
+
 def unread(contracts_dir) -> list:
     """The ids of the shared declarations no contract of the folder refers to."""
     read = set()
@@ -256,6 +262,33 @@ def write_declarations(contracts_dir, decls: dict, texts: dict | None = None) ->
         raise SharedError([f"{DIR}/{FILE}: could not be written faithfully"])
     os.replace(tmp, p)
     return p
+
+
+def redeclare(path: Path, sid: str, decl: dict) -> None:
+    """The declaration in its file, written over the one that is there; every comment outside it stays."""
+    text = path.read_text()
+    want = yaml.safe_load(text)
+    want["sources"] = [decl if isinstance(s, dict) and s.get("id") == sid else s for s in want["sources"]]
+    block = declaration_text(text, sid)
+    if block is not None:
+        new = yaml.safe_dump([decl], sort_keys=False, allow_unicode=True, width=110, default_flow_style=None)
+        lines, at = text.split("\n"), None
+        first = block.split("\n", 1)[0]
+        for i, ln in enumerate(lines):
+            if ln.strip() == first.strip():
+                at = i
+                break
+        if at is not None:
+            indent = lines[at][:len(lines[at]) - len(lines[at].lstrip())]
+            out = "\n".join(lines[:at] + [indent + x if x else x for x in new.rstrip("\n").split("\n")] + lines[at + len(block.rstrip("\n").split("\n")):])
+            try:
+                if yaml.safe_load(out) == want:
+                    path.write_text(out)
+                    return
+            except yaml.YAMLError:
+                pass
+    path.write_text("".join(ln + "\n" for ln in text.split("\n") if ln.startswith("#"))
+                    + yaml.safe_dump(want, sort_keys=False, allow_unicode=True, width=110))
 
 
 def with_references(text: str, ids) -> str:

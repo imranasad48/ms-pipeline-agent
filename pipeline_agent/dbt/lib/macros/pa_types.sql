@@ -85,6 +85,60 @@
   {%- endif -%}
 {%- endmacro -%}
 
+{#- one piece of a text: what the only group of a regular expression holds -#}
+{%- macro pa_piece(x, pattern) -%}
+  {%- if target.type == 'bigquery' -%} regexp_extract({{ x }}, r'{{ pattern }}')
+  {%- else -%} nullif(regexp_extract({{ x }}, '{{ pattern }}', 1), '')
+  {%- endif -%}
+{%- endmacro -%}
+
+{#- a moment written another way than year first, as ISO text (moments.py: `for_sql` gives each way its shape and
+    the pieces it is made of); text in none of the ways stays as it is -#}
+{%- macro pa_moment_text(x, ways) -%}
+  {%- set s = pa_strip(x) -%}
+  case
+  {%- for w in ways %}
+    {%- set take = w['take'] %}
+    when {{ pa_matches(s, w['shape']) }} then
+      {% if 'Y' in take %}{{ pa_piece(s, take['Y']) }}
+      {%- else %}case when {{ pa_piece(s, take['y']) }} < '70' then '20' else '19' end || {{ pa_piece(s, take['y']) }}{% endif %}
+      || '-' ||
+      {% if 'M' in take %}lpad({{ pa_piece(s, take['M']) }}, 2, '0')
+      {%- else %}case lower({{ pa_piece(s, take['N']) }}) {% for m in ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'] %}when '{{ m }}' then '{{ '%02d' % loop.index }}' {% endfor %}end{% endif %}
+      || '-' || lpad({{ pa_piece(s, take['D']) }}, 2, '0')
+      {%- if 'h' in take %}
+      || 'T' || {% if 'a' in take -%}
+        lpad(cast(mod(cast({{ pa_piece(s, take['h']) }} as {{ pa_type('int64') }}), 12) + case when lower({{ pa_piece(s, take['a']) }}) = 'pm' then 12 else 0 end as {{ pa_type('string') }}), 2, '0')
+      {%- else -%} lpad({{ pa_piece(s, take['h']) }}, 2, '0') {%- endif %}
+      || ':' || {% if 'm' in take %}{{ pa_piece(s, take['m']) }}{% else %}'00'{% endif %} || ':' || {% if 's' in take %}{{ pa_piece(s, take['s']) }}{% else %}'00'{% endif %}
+      {%- endif %}
+  {%- endfor %}
+    else {{ x }}
+  end
+{%- endmacro -%}
+
+{#- ISO text of a moment with the offset its zone had then, where it has none of its own. An hour the clock goes
+    through twice is the second one (moments.py: `with_offset` gives the same) -#}
+{%- macro pa_zoned(iso, zone) -%}
+  {%- if target.type == 'bigquery' -%}
+    {%- set local = "cast(replace(" ~ iso ~ ", 'T', ' ') as datetime)" -%}
+    {%- set mins = "least(timestamp_diff(timestamp(" ~ local ~ ", 'UTC'), timestamp(" ~ local ~ ", '" ~ zone ~ "'), minute), datetime_diff(datetime(timestamp_add(timestamp(" ~ local ~ ", '" ~ zone ~ "'), interval 1 hour), '" ~ zone ~ "'), datetime(timestamp_add(timestamp(" ~ local ~ ", '" ~ zone ~ "'), interval 1 hour)), minute))" -%}
+    case when {{ iso }} is null or {{ pa_matches(iso, '(Z|[+-][0-9]{2}:[0-9]{2})$') }} then {{ iso }}
+         else (select {{ iso }} || if(m < 0, '-', '+') || lpad(cast(div(abs(m), 60) as string), 2, '0') || ':' || lpad(cast(mod(abs(m), 60) as string), 2, '0')
+               from (select {{ mins }} as m)) end
+  {%- else -%}
+    {%- set mins = "cast(round((epoch(try_cast(" ~ iso ~ " as timestamp)) - epoch(timezone('" ~ zone ~ "', try_cast(" ~ iso ~ " as timestamp)))) / 60) as integer)" -%}
+    case when {{ iso }} is null or {{ pa_matches(iso, '(Z|[+-][0-9]{2}:[0-9]{2})$') }} then {{ iso }}
+         else {{ iso }} || case when {{ mins }} < 0 then '-' else '+' end || lpad(cast(abs({{ mins }}) // 60 as varchar), 2, '0') || ':' || lpad(cast(abs({{ mins }}) % 60 as varchar), 2, '0') end
+  {%- endif -%}
+{%- endmacro -%}
+
+{#- a delivered number in the column's own unit; a column of whole numbers takes the nearest one -#}
+{%- macro pa_in_unit(x, times, over, kind) -%}
+  {%- set n = pa_cast(x, 'float64') ~ " * " ~ times ~ " / " ~ over -%}
+  {%- if kind == 'int64' -%} cast(round({{ n }}) as {{ pa_type('int64') }}) {%- else -%} {{ n }} {%- endif -%}
+{%- endmacro -%}
+
 {#- delivered text as its declared type; null when it is empty OR does not fit (pa_fits tells the two apart) -#}
 {%- macro pa_cast(x, kind) -%}
   {%- set s = pa_strip(x) -%}

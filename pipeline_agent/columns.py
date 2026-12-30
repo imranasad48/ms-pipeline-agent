@@ -86,7 +86,19 @@ def assign(delivered, known: dict) -> dict:
 # ------------------------------------------------------------------ what a declaration says
 def other_delivered(source: dict) -> dict:
     """{declared column: [the other names files give it]}"""
-    return {c: [n] if isinstance(n, str) else list(n) for c, n in (source.get("aliases") or {}).items()}
+    return {str(c): [str(n["name"]) if isinstance(n, dict) else n for n in ([ns] if isinstance(ns, (str, dict)) else ns)]
+            for c, ns in (source.get("aliases") or {}).items()}
+
+
+def units(source: dict) -> dict:
+    """{other delivered name: (times, divided by)} of the names whose values are in another unit than the column's own,
+    where an entry of ``aliases`` says so: {name: ..., divide_by: 1000}."""
+    out = {}
+    for ns in (source.get("aliases") or {}).values():
+        for n in [ns] if isinstance(ns, dict) else ns if isinstance(ns, list) else []:
+            if isinstance(n, dict) and (n.get("multiply_by") or n.get("divide_by")):
+                out[str(n["name"])] = (float(n.get("multiply_by") or 1), float(n.get("divide_by") or 1))
+    return out
 
 
 def stored(source: dict) -> dict:

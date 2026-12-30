@@ -28,6 +28,22 @@ The person can go back, leave and return: everything is in `<workspace>/state/se
 Every answer and confirmation is appended to `<workspace>/setup/record.jsonl` (who, through what,
 when) and shown under Governance.
 
+## Folders, files that come later, and the clock (brief AC, stage 5)
+
+* **Folders with one layout are one source.** Dated text files (csv, tsv, txt, jsonl) that differ only in one folder of
+  their path and begin with the same header line are offered as one source; the folder becomes a column (`parts` in the
+  contract). "Keep them apart" undoes it. Workbooks and undated files stay apart: one line does not tell their layout.
+* **The folder is looked at again** whenever the page is opened. What came or went is said; new sources are put into
+  words only when "Read them" is pressed (no agent runs by itself).
+* **How often a source comes** is measured from the dates of its files; what the owner says instead is kept, shown on the
+  card and written into the contract.
+* **Whose clock it is.** Where a time is written without a zone, the page asks. "I do not know it" is an answer: the
+  contract says `unknown`, the times stay as written and are not compared with the time elsewhere.
+
+What the owner said is written into a new contract by the platform (`generation/told.py`), not asked of an agent.
+Afterwards it is changed on the source's page ("How it is delivered"): the change is tried on all files and approved like
+any other ([contract.md](contract.md)).
+
 ## Rules decide, AI explains
 
 The setup agent is a contained Claude Agent SDK session on the subscription sign-in (as generation

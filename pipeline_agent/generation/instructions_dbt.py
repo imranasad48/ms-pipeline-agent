@@ -53,6 +53,10 @@ snapshot` sends a record again in its newest state; there the latest is kept. Fo
 a count or a sum of delivered rows declare a `reconcile` check: the platform compares its total with
 the cleaned table at every load. The self-test also loads the files with rows repeated: a table that
 counts or sums and comes out the same has lost them.
+A moment as text: an ISO date-time with an offset is an instant. One without an offset is read by the
+clock of its source: {{ pa_instant('x', '<source id>') }}. When nobody knows that clock (`time_zone:
+unknown`), keep the text as it is, never compare it with another source's times, and say so in a
+warning. Never name a zone in a model.
 "Today" is the workspace's day, {{ pa_today() }}; never current_date or another clock of the engine.
 A table column that has the name of a source field holds that field's values as delivered. A value
 you compute gets a name of its own.

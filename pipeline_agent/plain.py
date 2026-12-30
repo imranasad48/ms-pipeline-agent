@@ -24,6 +24,7 @@ KINDS = {
     "stale.unchanged_periods": ("Data stopped changing", "Several periods in a row hold exactly the same data."),
     "schema.new_column": ("A new column appeared", "The file has a column the pipeline does not know: {col}."),
     "schema.missing_column": ("A column is missing", "A column the pipeline expects is missing from the file: {col}."),
+    "schema.columns_changed": ("The columns of a file changed", "The file does not have {gone} the pipeline expects, and has {new} it does not know."),
     "schema.renamed": ("A column was renamed", "A column appears under another name: {col}."),
     "schema.type_change": ("A column changed its type", "The values of {col} are no longer of the expected type."),
     "schema.column_order": ("Columns are in another order", "The file's columns are in a different order than before."),
@@ -164,6 +165,8 @@ def seen(inc: dict, names=None) -> str:
     if k == "run_health.change_unconfirmed" and obs.get("text"):
         return str(obs["text"])
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
+    if k == "schema.columns_changed":
+        return columns_changed(obs, lambda c: column_label(inc, c, names))
     if k == "schema.renamed" and "->" in col:                     # "<old>-><new>": both real names (X4, 4.4)
         col = column_label(inc, col, names)
     elif k.startswith("referential.") and "->" in col and names:   # "<column>-><source>.<its column>": said as words
@@ -191,6 +194,27 @@ def seen(inc: dict, names=None) -> str:
     n = next((obs[x] for x in ("failing_rows", "rows_affected", "count", "affected_rows", "n_bad", "bad_rows")
               if isinstance(obs.get(x), int)), None)
     return text + ((" 1 row is affected." if n == 1 else f" {n:,} rows are affected.") if n else "")
+
+
+def columns_changed(obs: dict, label=str, most: int = 6) -> str:
+    """The names that went and the names that came, and which pairs hold the same values: no word on what became
+    what, because that is not known by looking."""
+    gone, new, share = [], [], {}
+    for x in (obs.get("per_file") or {}).values():
+        gone += [c for c in x.get("gone") or [] if c not in gone]
+        new += [c for c in x.get("new") or [] if c not in new]
+        for p in x.get("share_values") or []:
+            share.setdefault((p["gone"], p["new"]), p)
+
+    def some(cols, what):
+        said = ", ".join(map(what, cols[:most])) + (f" and {len(cols) - most:,} more" if len(cols) > most else "")
+        return ("the column " if len(cols) == 1 else f"{len(cols):,} columns ") + (said if len(cols) == 1 else f"({said})")
+    text = f"The file does not have {some(gone, label)} it used to have, and it has {some(new, str)} it never had."
+    top = list(share.values())[:3]
+    if top:
+        text += " " + " ".join(f"{p['new']} holds {p['same']:,} of the {p['of']:,} different values {p['gone']} held." if p["same"] < p["of"]
+                               else f"{p['new']} holds the values {p['gone']} held." for p in top)
+    return text + " What became of each column is not known by this: it has to be decided."
 
 
 def unplaced(obs: dict) -> str:

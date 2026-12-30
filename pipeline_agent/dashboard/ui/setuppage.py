@@ -118,6 +118,8 @@ def understood_line(src: dict, sources: dict) -> str:
         parts.append("What identifies a row is not settled yet.")
     elif f:
         parts.append("Nothing identifies a row: each row counts as its own.")
+    if ID.clock_columns(src) and u.get("time_zone"):
+        parts.append(f"Its times are {CH.zone(u)}." if u["time_zone"] != "unknown" else "Whose clock its times are is not known.")
     for ln in u.get("links") or []:
         to = sources.get(ln["to"]) or {}
         parts.append(f"{col_name(src, ln['column'])} links it to {(to.get('understanding') or {}).get('name') or ln['to']}.")
@@ -142,7 +144,7 @@ def _conversation(doc: dict, busy: bool) -> str:
     if busy:
         task = (doc.get("work") or {}).get("task")
         out += ('<div class="bub wait">' + ("I am reading your files and putting what I see into words. "
-                                             if task == "understand" else "I am working out which tables to build. ")
+                                             if task == "understand" else "I am looking at your folder again. " if task == "look" else "I am working out which tables to build. ")
                 + "This takes a minute or two; the page shows it when I am done.</div>")
     hint = ("Say more, or correct something" if doc.get("understood_at") else
             "What does your business do, where does each of these come from, and what do you want to know from them?")
@@ -154,7 +156,19 @@ def _conversation(doc: dict, busy: bool) -> str:
             f'<div class="log" id="setup-log" tabindex="0" aria-label="Conversation">{out}</div>{send}</section>')
 
 
+def _folders(s: dict, busy: bool) -> str:
+    """Folders with the same columns that are taken as one source: which ones, and the way to keep them apart."""
+    parts = s.get("parts") or {}
+    if not parts:
+        return ""
+    names = [v for vs in parts.values() for v in vs]
+    return (f'<div class="sm-note" data-folders>These {len(names)} folders have the same columns, so I take them as one source, and the '
+            f'folder is one of its columns: {e(", ".join(names[:20]))}{f" and {len(names) - 20} more" if len(names) > 20 else ""}. '
+            + ("" if busy else _post("folders", "Keep them apart", {"key": s["key"], "together": "0"}, "btn ghost sm")) + "</div>")
+
+
 def _data_card(doc: dict, ws, eng: bool, busy: bool, fixed: bool) -> str:
+    later = int(doc.get("step") or 1) >= S.BUILD
     data, sources = doc.get("data") or {}, doc.get("sources") or {}
     boxes = ""
     if data.get("path"):
@@ -169,7 +183,10 @@ def _data_card(doc: dict, ws, eng: bool, busy: bool, fixed: bool) -> str:
         listing = '<ul class="plain">' + "".join(
             f'<li><b>{e((s.get("understanding") or {}).get("name") or s["id"].replace("_", " "))}</b>: '
             f'{W.count(s["files"], "file")}, {e(s["format_words"])}, {e((s.get("facts") or {}).get("arrives") or SV.ARRIVES.get(s["cadence"], s["cadence"]))}'
-            + (f' <code class="mono">{e(s["key"])}</code>' if eng else "") + "</li>" for s in sources.values()) + "</ul>"
+            + (f' <code class="mono">{e(s["key"])}</code>' if eng else "") + _folders(s, busy or later) + "</li>" for s in sources.values()) + "</ul>"
+        if data.get("apart") and not busy and not later:
+            listing += '<p class="sm-note">Folders you keep apart: ' + "".join(
+                f'{e(k)} {_post("folders", "Take them as one source", {"key": k, "together": "1"}, "btn ghost sm")}' for k in data["apart"]) + "</p>"
     bad = ""
     if doc.get("unreadable"):
         bad = ('<div class="cap">What I cannot read yet</div><ul class="plain">' + "".join(
@@ -274,9 +291,28 @@ def _doubts(key: str, s: dict, busy: bool) -> str:
             buttons = _post("identifier", "Yes, it identifies a row", {"key": key})
         elif d["kind"] == "none":
             buttons = _post("identifier", "Nothing does: count every row", {"key": key})
+        elif d["kind"] == "zone" and not busy:
+            rows = zone_form("/setup/zone", {"key": key}, u.get("time_zone") or "", everywhere=True)
         out += (f'<div class="says"><span class="warn">{e(d["text"])}</span></div>{rows}'
                 + (f'<div class="line">{buttons}</div>' if buttons and not busy else ""))
     return out
+
+
+def zone_form(action: str, hidden: dict, now: str, everywhere: bool = False, label: str = "The clock its times are written by") -> str:
+    """The question whose clock a source's times are: every zone there is, or "nobody knows"."""
+    from ... import moments as MO
+    here = _here_tz()
+    first = [z for z in dict.fromkeys([now, here, "UTC"]) if z and z != MO.UNKNOWN]
+    opts = "".join(f'<option value="{e(z)}"{" selected" if z == now else ""}>{e(z.replace("_", " "))}'
+                   f'{" (this computer)" if z == here else " (world time)" if z == "UTC" else ""}</option>' for z in first)
+    opts += "".join(f'<option value="{e(z)}">{e(z.replace("_", " "))}</option>' for z in MO.zones() if z not in first)
+    return (f'<form method="post" action="{e(action)}" class="fields">'
+            + "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in hidden.items())
+            + f'<label>{e(label)}<select name="zone" required>'
+            + ("" if now and now != MO.UNKNOWN else '<option value="" selected disabled>Choose a zone</option>')
+            + opts + f'<option value="{MO.UNKNOWN}"{" selected" if now == MO.UNKNOWN else ""}>I do not know it</option></select></label>'
+            + ('<label class="check"><input type="checkbox" name="everywhere" value="1"> The same for every other source I am asked about</label>' if everywhere else "")
+            + '<button class="btn small" type="submit">Save</button></form>')
 
 
 def _what_it_is(u: dict) -> str:
@@ -298,7 +334,7 @@ def _identified(s: dict) -> str:
 
 def _why(doubts: list) -> str:
     """Why a source is to be checked, in a few words; the panel says it whole."""
-    return doubts[0]["why"] + (f", and {len(doubts) - 1} more" if len(doubts) > 1 else "")
+    return doubts[0]["why"] + (f" (and {len(doubts) - 1} more)" if len(doubts) > 1 else "")
 
 
 def _understood_card(doc: dict, eng: bool, busy: bool, open_: str = "") -> str:
@@ -326,6 +362,11 @@ def _understood_card(doc: dict, eng: bool, busy: bool, open_: str = "") -> str:
         f'<p>setup agent session: <code>{e(str(last.get("dir") or ""))}</code> ({e(str(last.get("seconds") or ""))} s'
         f'{", " + e(str(last.get("error"))) if last.get("error") else ""})</p>'
         + ("<p>Dropped by the rules:</p><ul>" + "".join(f"<li>{e(x)}</li>" for x in dropped) + "</ul>" if dropped else ""), eng)
+    fresh = [s for _, s, _ in known if (s["understanding"] or {}).get("new")]
+    if fresh:
+        engineer = ('<div class="note acc">' + e(f"{W.count(len(fresh), 'source')} came into the folder after I read it: "
+                    + ", ".join(s["understanding"]["name"] for s in fresh)) + ". I know the columns, and have not put them into words yet. "
+                    + ("" if busy else _post("new", "Read them", {})) + "</div>") + engineer
     lead = ((f"{W.count(n, 'source')} to check first. " if n else "") + "Open a source to see its columns and rows, and to fix "
             "what is wrong about it.")
     return K.card("What I understood", f'<p class="bd muted" style="padding-bottom:0">{e(lead)}</p>'

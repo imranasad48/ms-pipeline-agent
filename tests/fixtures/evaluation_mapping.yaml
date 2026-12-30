@@ -57,7 +57,7 @@ types:
   # ---------------- SCHEMA DRIFT ----------------
   schema_rename_column:
     needs_records: true
-    checks: ["schema.renamed:*", "schema.missing_column:*"]   # low name-similarity => reported as missing
+    checks: ["schema.columns_changed*", "schema.renamed:*", "schema.missing_column:*"]
     collateral: ["schema.new_column:*"]
   schema_drop_column:
     needs_records: true

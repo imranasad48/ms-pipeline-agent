@@ -529,7 +529,7 @@ def business_event(doc, rng, ctx):
 
 # type -> (what it is, the checks that should see it, the fault; or "missing" / "late" / "stale": about the file)
 TYPES = {
-    "schema_rename_column": ("a column has another name", ("schema.renamed", "schema.missing_column"), rename_column),
+    "schema_rename_column": ("a column has another name", ("schema.columns_changed", "schema.renamed", "schema.missing_column"), rename_column),
     "schema_drop_column": ("a column is gone", ("schema.missing_column",), drop_column),
     "schema_new_column": ("a column that was never there", ("schema.new_column",), new_column),
     "schema_reorder_columns": ("the columns come in another order", ("schema.column_order",), reorder_columns),

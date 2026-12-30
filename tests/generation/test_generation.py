@@ -92,7 +92,9 @@ def test_bikeshare_runtime_pipeline_through_the_generation_job(bs):
     assert all(c["passed"] for c in job["checks"])
     assert job["validation_run"]["rows_written"] > 0
     assert (bs.ws / "pipelines" / "trips_dag.py").read_text() == dag_file_text("trips")
-    assert (bs.ws / "contracts" / "trips.yaml").read_bytes() == (FIX / "trips.yaml").read_bytes()
+    written, given = (yaml.safe_load(p.read_text()) for p in (bs.ws / "contracts" / "trips.yaml", FIX / "trips.yaml"))
+    zones = {s["id"]: s.pop("time_zone", None) for s in written["sources"]}        # nobody has said it: the contract says so (brief AC, stage 5)
+    assert written == given and zones["rides"] == "unknown"
     rows = _q(bs.wh, "SELECT COUNT(*) FROM trips")[0][0]
     assert rows == job["rows_loaded"] == job["validation_run"]["rows_written"]
     assert _q(bs.wh, "SELECT status, checks_total, checks_failed FROM _pa_runs WHERE pipeline_id='trips'") == [

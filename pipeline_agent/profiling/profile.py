@@ -46,6 +46,7 @@ import yaml
 
 from ..contracts import shared as SH
 
+from .. import moments as MO
 from ..contracts import periods as P
 from ..workspace import is_restricted
 from .catalog import _matcher, build_catalog, manifest_patterns
@@ -110,11 +111,12 @@ def _num(x):
     return round(x, 3) if isinstance(x, float) else x
 
 
-def _spec(fmt: str, pattern: str, schema: dict, reader: dict):
+def _spec(fmt: str, pattern: str, schema: dict, reader: dict, parts: dict | None = None):
     from ..detection.manifest import SourceSpec
     dated = bool(P.tokens_of(P.relative(pattern)))
     return SourceSpec(source_id="probe", format=fmt, path_pattern=pattern,
-                      expected_schema=dict(schema), reader=dict(reader),
+                      expected_schema={**schema, **{p: "string" for p in parts or {}}}, reader=dict(reader),
+                      parts={k: tuple(v) for k, v in (parts or {}).items()},
                       cadence="irregular" if dated else "static", period="filename" if dated else "none")
 
 
@@ -198,6 +200,21 @@ def infer_type(values: list, native: bool) -> tuple[str, float, str | None]:
     elif counts[best]:
         note = f"{counts[best]}/{n} values fit {best}; the rest do not"
     return "string", 1.0, note
+
+
+def kind_of(values: list, native: bool) -> tuple[str, float, str | None, str | None]:
+    """``infer_type``, and for a column of text that is a date written another way than year first: its type and how it
+    is written. Where no value says which number is the day, it stays text and the note says so."""
+    typ, share, note = infer_type(values, native)
+    if typ != "string" or not values or not all(isinstance(v, str) for v in values):
+        return typ, share, note, None
+    got = MO.written(values)
+    if not got:
+        return typ, share, note, None
+    if got["either"]:
+        return typ, share, (f"dates written {got['pattern']} or {got['either'][0]}: no value says which number is the day, so it is "
+                            "text until a person says it"), None
+    return "datetime" if got["clock"] else "date", 1.0, None, got["pattern"]
 
 
 # ------------------------------------------------------------------ reader options
@@ -467,6 +484,10 @@ def profile_entry(entry: dict, data_root: Path, restricted=(), max_files: int = 
                     "names": ("one undated file" if len(rels) == 1 and not pers else
                               "names differ only by the period, written as " + P.relative(pattern)
                               if pers else f"{len(rels)} files with no date in their names")}
+    if entry.get("parts"):                               # one folder per value: the folder's name is a column
+        out["parts"] = {k: list(v) for k, v in entry["parts"].items()}
+        out["files"]["names"] += "; the folders have the same columns and differ by " + ", ".join(
+            f"{{{k}}} ({len(v)} values)" for k, v in entry["parts"].items())
     if pers:
         out["periods"] = _periods(rels, pers)
         out["arrival"] = _arrival(root, rels, pers, out["periods"])
@@ -498,7 +519,7 @@ def profile_entry(entry: dict, data_root: Path, restricted=(), max_files: int = 
                 if c not in names:
                     names.append(c)
         schema = {c: "string" for c in names}
-    probe = _spec(fmt, pattern if fmt != "sqlite" else "${DATA_ROOT}/" + entry["file"], schema, reader)
+    probe = _spec(fmt, pattern if fmt != "sqlite" else "${DATA_ROOT}/" + entry["file"], schema, reader, entry.get("parts"))
     files, statuses = [], {}
     for rel in sample:
         p = _read(probe, root, rel, tokens)
@@ -569,6 +590,7 @@ def _periods(rels: list, pers: dict) -> dict:
         span = (days[-1] - days[0]).days + 1
         gaps = [(b - a).days for a, b in zip(days, days[1:])]
         wd = {d.weekday() for d in days}
+        out["weekdays"] = [['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][w] for w in sorted(wd)]
         out["calendar_days_spanned"] = span
         out["missing_days"] = span - len(days)
         out["gap_days"] = {"min": min(gaps), "median": _num(statistics.median(gaps)), "max": max(gaps)} if gaps else None
@@ -659,13 +681,13 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
                 seen.add(k)
             if len(nn) != len(fv):
                 per_date_unique = False
-        typ, share, note = infer_type(vals, native)
+        typ, share, note, how = kind_of(vals, native)
         marks = missing_marks(vals, native) if typ == "string" else []
         if marks:                                      # numbers or dates, with a text that stands for "no value"
             kept = [v for v in vals if not (isinstance(v, str) and v.strip() in marks)]
             nulls += len(vals) - len(kept)
             vals = kept
-            typ, share, note = infer_type(vals, native)
+            typ, share, note, how = kind_of(vals, native)
         distinct = len({json.dumps(v, default=str) for v in vals})
         rec = {"name": c, "type": typ, "null_rate": round(nulls / total, 4) if total else None,
                "non_null": len(vals), "distinct": distinct}
@@ -679,6 +701,10 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             rec["missing_values"] = marks
             by_file = [[v for v in xs if not (isinstance(v, str) and v.strip() in marks)] for xs in by_file]
         rec["role"], rec["role_why"] = RO.decide(typ, by_file, cfg)
+        if how:
+            rec["written_as"] = [how]
+        if MO.without_zone(vals, typ):
+            rec["says_no_zone"] = True
         rec["examples"] = [v[:40] if isinstance(v, str) else v for v in ex]
         if nu_values and typ in ("string", "int64") and nu_distinct / nu_values >= NEAR_UNIQUE_SHARE:
             rec["near_unique_within_file"] = f"{round(100 * nu_distinct / nu_values, 1)}% of values are distinct"
@@ -690,12 +716,13 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             nums = [float(v) for v in vals]
             rec["min"], rec["max"] = _num(min(nums)), _num(max(nums))
         if typ in ("date", "datetime") and vals:
-            s = sorted(str(v) for v in vals)
+            iso = (lambda v: MO.read(v, (how,)) or str(v)) if how else str
+            s = sorted(iso(v) for v in vals)
             rec["min"], rec["max"] = s[0][:25], s[-1][:25]
             for rel, p in ok:
                 if c not in p.columns:
                     continue
-                tv = [str(r.get(c)) for r in p.records if not _null(r.get(c), tokens)]
+                tv = [iso(r.get(c)) for r in p.records if not _null(r.get(c), tokens)]
                 if not tv:
                     continue
                 files_with += 1
@@ -927,7 +954,7 @@ def resolve(selectors: list, data_root: Path, contracts_dir: Path | None, restri
     """Catalog entries for selectors (catalog keys, or source ids declared in a contract)."""
     catalog = build_catalog(Path(data_root), Path(contracts_dir) if contracts_dir else Path("/nonexistent"),
                             restricted)
-    by_key = {c["key"]: c for c in catalog}
+    by_key = {**{m["key"]: m for c in catalog for m in c.get("members") or []}, **{c["key"]: c for c in catalog}}
     ids = {}
     for raw in _contracts(contracts_dir):
         for s in raw.get("sources") or []:
@@ -974,7 +1001,7 @@ def profile_sources(selectors: list, data_root: Path, contracts_dir: Path | None
         if prof.get("format") not in (None, "other") and "reader" in prof:
             schema = {c["name"]: "string" for c in prof.get("columns") or []}
             pat = (prof["files"]["path_pattern"].split("  (")[0])
-            specs[e["key"]] = _spec(prof["format"], pat, schema, prof["reader"]["suggested_options"])
+            specs[e["key"]] = _spec(prof["format"], pat, schema, prof["reader"]["suggested_options"], e.get("parts"))
     _references(profiles, specs, contracts, Path(data_root), tokens, restricted, exclude_pipeline)
     return {"profile_version": 1, "sources": profiles}
 

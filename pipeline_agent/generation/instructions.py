@@ -44,7 +44,9 @@ WHAT IS YOURS TO DECIDE (the judgement the platform cannot make)
   - per source: the id, expected_schema (the types of the SOURCE values, from the profile's
     observed types: a column with leading-zero digits or mixed values is `string`), missing_values (copy
     what the profile states for a column: the texts that stand for "no value" in it; the column keeps
-    the type of its other values), roles (only where the profile's `role` of a column is wrong for
+    the type of its other values), written_as (copy it too: how the column's dates are written),
+    parts (copy it: the folders a `{...}` part of the path stands for; that part is a string column
+    of the source), roles (only where the profile's `role` of a column is wrong for
     what the column means, e.g. a number that is a code: `roles: {<column>: identifier}`; one of
     identifier, running number, moment in time, measurement, category, free text), unique keys,
     critical columns, ranges, closed sets, ordering, series, null tolerances, delivery
@@ -63,6 +65,10 @@ The SOURCE PROFILE below was measured from the files. Use it:
   - schedule: cadence from the periods (`suggests`); available_after_hours from the arrival hours
     (at least the observed maximum, so no file of the history counts as late); weekly sources need
     `weekday` (the arrival weekday);
+  - whose clock the times are: a column with `says_no_zone` holds a time of day and not the zone it
+    is in. `the_owner_says` holds what the owner answered; the platform writes it into the
+    declaration (`time_zone`, or `unknown`). Never take such a time for world time by yourself. When
+    the TASK itself names the zone, declare `time_zone: <zone name>`;
   - unique keys: candidate_keys, unique within each date's data (all files of one date together,
     as the duplicates check reads them; a column unique only per file is not a key); critical_columns: the keys,
     reference columns and the columns the TASK cannot do without;
