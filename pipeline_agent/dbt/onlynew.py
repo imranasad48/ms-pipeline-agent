@@ -228,7 +228,8 @@ def measures(columns: list, area) -> tuple:
         if k in ("int64", "float64"):
             out.append((f"s{i}", f"coalesce(sum(cast({x} as {area.number})), 0)"))
         elif k == "string":
-            out.append((f"s{i}", f"coalesce(sum(length({x})), 0)"))
+            # as text: a contract's text can be a moment in the engine, and that has no length
+            out.append((f"s{i}", f"coalesce(sum(length(cast({x} as {text}))), 0)"))
     return period, out
 
 
