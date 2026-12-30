@@ -611,11 +611,17 @@ class World:
             rel_said, rel_at = self.related_sentence(inc)
             if rel_said:                                   # a failed load caused by an open finding: said once
                 text += " " + rel_said
-            elif kind == "stuck":                          # what the agent found is never kept from the person (X6)
-                text += " " + P.not_settled(inc, *self.agent_said(inc))
+            short, found = text, ""
+            if kind == "stuck" and not rel_said:           # what the agent found is never kept from the person (X6)
+                found, why = self.agent_said(inc)
+                text += " " + P.not_settled(inc, found, why)
+            elif kind == "reported" and P.CONFIRMED in str(inc.get("reason") or ""):
+                title = f"What you reported in {self.where(inc)} was repaired: is it right now?"
+                text += (" The change you approved was installed, the table was loaded again, and every check passes. Look at the "
+                         "table, then close this.")
             out.append({"key": "incident:" + iid, "kind": kind, "title": title, "text": text, "related": rel_at,
                         "table": self.pipeline_table(str(inc.get("pipeline_id") or "")),
-                        "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"),
+                        "at": seen_at(inc), "pipeline_id": inc.get("pipeline_id"), "found": found, "short": short,
                         "source_id": inc.get("source_id") or "", "incident": inc,
                         "proposal": tried.get(inc.get("proposal_id")) if str(inc.get("status")) == "escalated" else None,
                         "choices": choices or (self.ways_out(inc) if kind == "stuck" else []), "hold": hold[1] if hold else None,
@@ -744,6 +750,11 @@ class World:
                                 "tried on the others too, and those it answers close with it.")
                 if isinstance(key, tuple) and key[0] == "case":
                     card["case"] = key[1]
+                found = {n.get("found") or "" for n in parts}            # one explanation of them all is said once
+                if len(found) == 1 and (one := found.pop()):
+                    card["text"] += f" What the system found: {one}"
+                    for n in parts:
+                        n["text"] = n.get("short") or n["text"]
             out.append(card)
         return out
 
@@ -782,6 +793,11 @@ class World:
             return {**base, "kind": "sent_back_ended", "choices": choices,
                     "title": f"What you asked for in {self.where(inc)} could not be offered as a change",
                     "text": f"{asked} {why} Nothing was changed. {rest}"}
+        if status == "open" and P.CONFIRMED in str(inc.get("reason") or ""):     # only the person closes it
+            return {**base, "kind": "sent_back_ended", "choices": choices,
+                    "title": f"The change you asked for in {self.where(inc)} is in place: is it right now?",
+                    "text": f"{asked} The change you approved was installed, the table was loaded again, and every check passes. "
+                            "Look at the table, then close this, or send it back with different words."}
         if status == "open" and int(inc.get("needs_human") or 0):        # the change it led to was rejected: nothing runs
             return {**base, "kind": "sent_back_ended", "choices": choices,
                     "title": f"You rejected the change for {self.where(inc)}: say what should happen instead",

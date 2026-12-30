@@ -127,6 +127,15 @@ def ignore(settings: Settings, lifecycle, incident_id: str, decided: dict, also=
     rep = validate_staged(st, pid, live.parent, settings.data_root, settings.restricted_files,
                           warehouse=settings.warehouse_db, replacing=pid, python=settings.python,
                           trial=trial(settings, rec / "work", "load") if settings.workspace_root else None)
+    if not rep.ok:                                    # what stops the table without this line too speaks not against it
+        (st / "contracts" / f"{pid}.yaml").write_text(live.read_text())
+        as_it_is = validate_staged(st, pid, live.parent, settings.data_root, settings.restricted_files,
+                                   warehouse=settings.warehouse_db, replacing=pid, python=settings.python,
+                                   trial=trial(settings, rec / "work", "as_it_is") if settings.workspace_root else None)
+        (st / "contracts" / f"{pid}.yaml").write_text(with_ignored(live.read_text(), sid, cols, line))
+        if rep.errors and set(rep.errors) <= set(as_it_is.errors):
+            rep.warnings.append("the table does not load without this change either: " + "; ".join(rep.errors[:3]))
+            rep.errors = []
     (rec / "validation.txt").write_text(rep.text())
     clean_trials(settings, rec.name)                  # the try is over: what it proved is in validation.txt
     doc = {**said, "incident_ids": list(every), **decided, "ok": rep.ok, "errors": rep.errors[:10]}

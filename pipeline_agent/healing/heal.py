@@ -573,7 +573,7 @@ def contract_only(settings: Settings, case: Case) -> bool:
 
 
 def run_validation(settings: Settings, case: Case, baseline: dict, decision: str = "FIX",
-                   basis: dict | None = None, claims: dict | None = None) -> dict:
+                   basis: dict | None = None, claims: dict | None = None, full=None) -> dict:
     """Step 4: same checks on the staged (patched) copy; decide the verdict.
 
     The targets are the checks failing at baseline; when nothing was failing, the incident's own
@@ -592,13 +592,13 @@ def run_validation(settings: Settings, case: Case, baseline: dict, decision: str
             ahead.start(settings, case.originals, case.pipeline_id, case.steps, case.scoped_root, case.work,
                         "without_rows", rewrite=contain_plan["plan"])
     try:
-        return _validation(settings, case, baseline, decision, basis, ahead, claims)
+        return _validation(settings, case, baseline, decision, basis, ahead, claims, full)
     finally:
         ahead.drop()                     # nothing of this proposal is still loading when its verdict is used
 
 
 def _validation(settings: Settings, case: Case, baseline: dict, decision: str, basis: dict | None,
-                ahead: Ahead, claims: dict | None) -> dict:
+                ahead: Ahead, claims: dict | None, full=None) -> dict:
     said, claims = claims is not None, claims or {}
     res = ahead.run(settings, case.staging, case.pipeline_id, case.steps,
                     case.scoped_root, case.work, "patched")
@@ -736,7 +736,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     if decision == FIX and case.runtime and res["results"].get("step:load") == PASS and not isinstance(case, _OneOf) \
             and (said or CL.chosen(case) or SC.about(case) or OW.asked(case)):
         p = proofs["stated"] = SC.without_them(settings, case, ahead.run) if SC.about(case) and not claims.get(case.pipeline_id) else \
-            first_as_stated(settings, case, claims.get(case.pipeline_id), ahead.run)
+            first_as_stated(settings, case, claims.get(case.pipeline_id), ahead.run, full)
         before[STATED_KEY], after[STATED_KEY] = PASS, PASS if p["ok"] else FAIL
     pol = manifest_policy(case.root, case.pipeline_id, mrel)
     pol_status = pol.pop("policy:manifest_versioned")
@@ -851,7 +851,26 @@ def other_table(settings: Settings, case: Case, other: str, decision: str, basis
 STATED_KEY = "stated:first_table"
 
 
-def first_as_stated(settings: Settings, case: Case, claim: dict | None, run) -> dict:
+def beside_the_one_in_use(full, table: str, claim: dict | None, any_new: bool = False) -> dict:
+    """A table that cannot be built as it is: that is what the change is to end, and no objection to it. The load of
+    all the files is held against the table in use instead: every row it has stays as it is, but for what is stated."""
+    rep = full.result() if full is not None else None
+    cmp_ = (rep.compare or {}) if rep is not None and rep.ok else {}
+    if "removed" not in cmp_:
+        return {"ok": True, "why": f"the table {table} cannot be built as it is, so there is nothing to hold the change against"}
+    claim = {**CL.EMPTY, **(claim or {})}
+    low = {str(c).lower() for c in claim["columns_added"]}
+    unsaid = [] if any_new else [c for c in cmp_.get("columns_added") or [] if str(c).lower() not in low]
+    bad = ([f"it has the column(s) {', '.join(unsaid)}, which the fix did not say it adds"] if unsaid else []) \
+        + ([f"it loses the column(s) {', '.join(cmp_['columns_removed'])}"] if cmp_.get("columns_removed") else []) \
+        + ([f"{cmp_['removed']} row(s) of it would be gone"] if cmp_["removed"] and not claim.get("rows_gone") else []) \
+        + ([f"{cmp_['changed']} row(s) of it would hold other values"]
+           if cmp_.get("changed") and not claim["columns_changed"] and not claim.get("rows_gone") else [])
+    return {"ok": not bad, "why": f"the table {table} cannot be built as it is. Held against the one in use: "
+            + ("; ".join(bad) if bad else f"{cmp_.get('added') or 0} row(s) more, and every row it has stays")}
+
+
+def first_as_stated(settings: Settings, case: Case, claim: dict | None, run, full=None) -> dict:
     """The table the finding was raised for, against what the fix states of it: it has the columns it is said to
     gain, loses none, and every row it had is still there with the same values, but for the columns said to
     change. Rows more are what a fix may bring, and are shown to the person."""
@@ -861,6 +880,8 @@ def first_as_stated(settings: Settings, case: Case, claim: dict | None, run) -> 
     if T.table_rows(scope("baseline"), table, ignore) is None:
         T._before_and_after(settings, case, run, table, ignore)
         tags = ("column_before", "column_after")
+    if T.table_rows(scope(tags[0]), table, ignore) is None and T.table_rows(scope(tags[1]), table, ignore) is not None:
+        return beside_the_one_in_use(full, table, claim, case.pipeline_id in CL.chosen(case))
     if (a := OW.asked(case)) and "time_zone" in a["set"]:
         claim = OW.moments_only(scope(tags[0]), scope(tags[1]), table, ignore)
     got = CL.against(scope(tags[0]), scope(tags[1]), table, ignore, claim, any_new=case.pipeline_id in CL.chosen(case))
@@ -1217,7 +1238,7 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         try:
             with TL.span("heal: validation", decision=decision["decision"]):
                 validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"),
-                                            CL.stated(decision, rows=reported_by_person(case)))
+                                            CL.stated(decision, rows=reported_by_person(case)), full)
             if validation["verdict"] == READY and validation.get("needs_whole"):
                 with TL.span("heal: the whole data"):
                     whole_proof(settings, case, validation, full)

@@ -1399,7 +1399,8 @@ class Lifecycle:
             targets = self._targets(job, (S.VERIFYING, S.APPLIED))
             for inc in targets:
                 if ok and by_person(inc) and not (json.loads(inc["observed_json"] or "{}") or {}).get("source_change"):
-                    self.store.transition(inc["incident_id"], S.OPEN, f"fix verified: {detail}; reported by a person: "
+                    from . import plain as P
+                    self.store.transition(inc["incident_id"], S.OPEN, f"{P.CONFIRMED}{detail}; reported by a person: "
                                           "only a person closes it", needs_human=1)
                 elif ok and job["payload"].get("pending"):
                     self.store.transition(inc["incident_id"], S.CONTAINED, f"{PENDING_REASON} (verified: {detail})"[:400],

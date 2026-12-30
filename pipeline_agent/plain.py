@@ -650,6 +650,7 @@ def not_settled(inc: dict, found: str = "", tried: str = "") -> str:
                                 CAN_DO) if x)
 
 
+CONFIRMED = "fix verified: "         # how the record says that an approved change is in place and holds (lifecycle.py)
 CAN_DO = ("You can send it back with your own words, close it with a note, or correct it at the source: when a "
           "corrected file arrives it closes by itself.")
 

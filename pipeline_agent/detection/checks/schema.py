@@ -162,7 +162,7 @@ def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) ->
                     {"header_row": p.header_row}, {"header_row": layout["header_row"]})
         obs = p.columns                     # under their declared names (readers.by_declared_names)
         missing = [c for c in exp if c not in obs]
-        new = [c for c in obs if c not in spec.expected_schema]
+        new = [c for c in obs if c not in spec.expected_schema and not column_learned(ctx.cfg(spec), spec, "beside", c)[0]]
         lack, know, answered = said_of_columns(ctx, spec)
         gone, came = [c for c in missing if c not in lack], [c for c in new if c not in know]
         both = bool(gone and came)

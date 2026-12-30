@@ -64,6 +64,7 @@ from .schedule import due_dates, expected_files
 METHODS = {
     "roles": "from each column's type and values, file by file (roles.py)",
     "nested": "columns whose values are nested (a group or a list) in every row of almost every file",
+    "beside": "delivered columns the contract does not name, there from the first file on and in almost every file",
     "row_count": "robust extremes of per-period row counts (median/MAD fence on signed log1p)",
     "value_ranges": "robust extremes of per-period minima and maxima (median/MAD fence on signed log1p)",
     "null_rates": "median of per-period null rates",
@@ -168,6 +169,13 @@ def learn_source(spec, ctx, dates=None, exclude=(), refers=()) -> dict:
     nested = {c: {"periods": len(h)} for c, h in sorted(held.items()) if sum(h) >= lcfg["always_on_share"] * len(h)}
     if nested:
         vals["nested"] = {"columns": nested, "periods": len(periods), "method": METHODS["nested"]}
+
+    # ---- delivered columns the contract does not name although they were there from the first file on
+    files = [set(p.columns) for _, p in periods if p.columns]
+    beside = {c: {"periods": len(files)} for c in sorted(files[0] - set(spec.expected_schema), key=str)
+              if sum(c in f for f in files) >= lcfg["always_on_share"] * len(files)} if files else {}
+    if beside:
+        vals["beside"] = {"columns": beside, "periods": len(periods), "method": METHODS["beside"]}
 
     # ---- row counts
     counts = [p.row_count for _, p in periods]

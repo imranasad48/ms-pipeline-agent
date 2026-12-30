@@ -284,11 +284,11 @@ SOURCE_CHANGED = ("schema.columns_changed", "schema.renamed", "schema.missing_co
 
 def may_change_shared(targets: list) -> bool:
     """May a heal of these findings change the shared declaration of a source? When a person asked for a
-    treatment, and when the finding is about the declared columns themselves: they are said once, for every
+    treatment or reported the problem, and when the finding is about the declared columns themselves: they are said once, for every
     table that reads the source, so no other change can answer it (brief X8, C2). The same holds for when and under
     which names its files come (brief AC, stage 5)."""
     from . import owner_says as OW
-    return any(asked_for(t) or OW.of(t) or str(t.get("check_id") or "").startswith(SOURCE_CHANGED) for t in targets)
+    return any(asked_for(t) or OW.of(t) or str(t.get("check_id") or "") == "person.report" or str(t.get("check_id") or "").startswith(SOURCE_CHANGED) for t in targets)
 
 
 def own_files(settings: Settings, pid: str, raw: dict) -> set:
