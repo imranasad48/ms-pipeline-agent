@@ -81,6 +81,27 @@ def test_chance_and_an_ordinary_up_and_down_are_not_told(seed):
     assert LA.changes(files, CFG) == {}
 
 
+def drawn(rnd, weights, n):
+    from collections import Counter
+    return dict(Counter(rnd.choices("abcdef", weights, k=n)))
+
+
+@pytest.mark.parametrize("rows", [90, 150, 400])
+def test_chance_is_counted_once_so_a_lasting_change_is_told_in_files_of_few_rows_too(rows):
+    """Three rows in ten move to another value and stay there. The files before it were moved by chance as well: asked
+    for on top of theirs, no file of few rows ever stands out, and once taken for usual it hides the ones after it."""
+    usual, later = (50, 20, 12, 8, 6, 4), (20, 20, 42, 8, 6, 4)
+    told = early = twice = 0
+    for seed in range(40):
+        rnd = random.Random(seed)
+        files = [(f"a{i:02d}", drawn(rnd, usual, rows)) for i in range(20)] + [(f"b{i:02d}", drawn(rnd, later, rows)) for i in range(12)]
+        got = list(LA.changes(files, CFG))
+        told += any(f in ("b00", "b01") for f in got)
+        early += any(f.startswith("a") for f in got)
+        twice += len([f for f in got if f.startswith("b")]) > 1
+    assert told >= 38 and early == 0 and twice <= 2, (told, early, twice)       # one change is told once, but for chance
+
+
 def test_a_changed_mix_is_a_finding_in_words(tmp_path):
     rig = Rig(tmp_path)
     many = lambda i, rows: [{**r, "no": f"{r['no']}-{k}"} for k in range(4) for r in rows]          # noqa: E731

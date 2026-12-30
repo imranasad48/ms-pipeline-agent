@@ -190,10 +190,11 @@ def usual_mix(per: list) -> dict:
 
 def _allowed(cfg: dict, per: list, usual: dict, rows: int) -> float:
     """How far a file of so many rows may lie from the usual mix: as far as the files before it, with room, never
-    less than what is worth telling, and what chance alone does to few rows on top."""
+    less than what is worth telling, nor than chance alone does to so few rows. The greatest of the three, not their
+    sum: the files before it were moved by chance too, and a file taken for usual widens the limit for the next."""
     m = cfg["mix"]
     chance = sum((v * (1 - v) / rows) ** 0.5 for v in usual.values()) / 2
-    return max(m["least_change"], m["beyond"] * max(apart(x, usual) for x in per)) + m["z"] * chance
+    return max(m["least_change"], m["beyond"] * max(apart(x, usual) for x in per), m["z"] * chance)
 
 
 def changes(files: list, cfg: dict) -> dict:
