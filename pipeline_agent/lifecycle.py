@@ -1586,6 +1586,17 @@ class Lifecycle:
             raise ValueError(f"{incident_id} is {inc['status']}: a decision about it is already being carried out")
         return inc, col
 
+    def new_columns_of(self, case_id: str) -> list:
+        """The new-column findings of a case that wait for a person, one list of ids for each pipeline and source."""
+        out: dict = {}
+        for i in CS.members(self.store, case_id):
+            try:
+                self.new_column(i["incident_id"])
+            except (KeyError, ValueError):
+                continue
+            out.setdefault((i["pipeline_id"], i["source_id"]), []).append(i["incident_id"])
+        return list(out.values())
+
     def column_tables(self, inc: dict) -> list:
         """The pipelines whose tables could take a new column: all that read its source and do not leave this
         column out already."""

@@ -52,6 +52,10 @@ def render(w: M.World, case_id: str, eng: bool, flash: str = "", flash_error: bo
     can = closable(w, open_)
     if can:
         acts += close_case(case_id, len(can), f"/case/{quote(case_id)}")
+    cols = [P.column_of(i["check_id"]) for i in open_ if str(i["check_id"]).startswith("schema.new_column:")]
+    if len(cols) > 1:
+        from .home import ignore_columns
+        acts += ignore_columns(case_id, cols, f"/case/{quote(case_id)}")
     own = len(open_) - len(can)
     said = ("Nothing is left to do here." if not open_ else
             ("A change is offered for it. When it is approved and has held, what it answers closes with it. " if reviews else "")

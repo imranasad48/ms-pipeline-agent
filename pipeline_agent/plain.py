@@ -286,10 +286,15 @@ def columns_changed(obs: dict, label=str, most: int = 6) -> str:
         said = ", ".join(map(what, cols[:most])) + (f" and {len(cols) - most:,} more" if len(cols) > most else "")
         return ("the column " if len(cols) == 1 else f"{len(cols):,} columns ") + (said if len(cols) == 1 else f"({said})")
     text = f"The file does not have {some(gone, label)} it used to have, and it has {some(new, str)} it never had."
-    top = list(share.values())[:3]
-    if top:
+    # values that several columns hold (prices near one another, a flag, a small count) tell nothing about any one of them
+    alone = [p for (g, n), p in share.items() if sum(g == x for x, _ in share) == 1 and sum(n == x for _, x in share) == 1]
+    if alone:
         text += " " + " ".join(f"{p['new']} holds {p['same']:,} of the {p['of']:,} different values {p['gone']} held." if p["same"] < p["of"]
-                               else f"{p['new']} holds the values {p['gone']} held." for p in top)
+                               else f"{p['new']} holds the values {p['gone']} held." for p in alone[:3])
+        text += f" {len(alone) - 3:,} more pairs hold the same values." if len(alone) > 3 else ""
+    if many := len({n for _, n in share} - {p["new"] for p in alone}):
+        text += (f" {many:,} of the new columns hold" if many > 1 else " One of the new columns holds") + (
+            " values that several columns hold, so the values do not show which is which.")
     return text + " What became of each column is not known by this: it has to be decided."
 
 

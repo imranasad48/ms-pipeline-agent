@@ -1362,7 +1362,7 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
 
 
 INCIDENT_ACTIONS = ("fine", "load_again", "set_files_aside", "heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
-                    "meant_table", "leave_out", "reopen", "close_case")
+                    "meant_table", "leave_out", "reopen", "close_case", "ignore_columns")
 
 
 def _rows_said(rows: list) -> str:
@@ -1475,6 +1475,14 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
                 f"in the contract of {doc['pipeline_id']} via {channel}")
             return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"],
                     "column": doc["column"], "pipeline_id": doc["pipeline_id"], "resolution": "resolved_by_person"}
+        if action == "ignore_columns":                         # every new column of a case, by one decision
+            if busy:
+                from .dashboard.jobs import GENERATING_REFUSAL
+                raise SystemExit(GENERATING_REFUSAL + " Nothing was changed.")
+            from .healing.column import ignore_case
+            doc = ignore_case(settings, life, incident_id, decided)
+            log(f"case {incident_id}: {len(doc['columns'])} new column(s) recorded as known and ignored via {channel}")
+            return {"incident_id": incident_id, "status": "resolved", "resolution": "resolved_by_person", **doc}
         if action == "rebuild_table":
             out = life.rebuild_table(incident_id, decided)
             run_id = start_rebuild(settings.workspace_root, out["pipeline_id"], decided, trigger=rebuild)

@@ -283,14 +283,42 @@ def card_row(c: dict, back: str) -> str:
     return (f'<div class="need group" data-card="{e(c["key"])}"><span class="bar"></span><div class="grow">'
             f'<div class="ttl" style="font-weight:600">{e(c["title"])}</div>'
             f'<div class="muted" style="font-size:13.5px">{e(c["text"])}</div>' + case_actions(c, back)
-            + "".join(need_row(n, back) for n in c["parts"]) + "</div></div>")
+            + parts_of(c, back) + "</div></div>")
+
+
+COLUMNS_SHOWN = 3          # new columns of one file listed one under the other; more of them are folded
+
+
+def new_columns(parts: list) -> list:
+    """The parts of a case that ask about a new column."""
+    return [n for n in parts if ("ignore_column", "column") in [*(n.get("also") or []), *(n.get("choices") or [])]]
+
+
+def parts_of(c: dict, back: str) -> str:
+    """The parts of a card, one under the other. Many new columns are one line that opens."""
+    cols = new_columns(c["parts"])
+    if len(cols) <= COLUMNS_SHOWN:
+        return "".join(need_row(n, back) for n in c["parts"])
+    names = [P.column_of(n["incident"].get("check_id") or "") for n in cols]
+    return ("".join(need_row(n, back) for n in c["parts"] if n not in cols)
+            + f'<details class="need group"><summary>{len(cols)} new columns: decide about each one for itself</summary>'
+            f'<p class="muted">{e(", ".join(names))}</p>' + "".join(need_row(n, back) for n in cols) + "</details>")
+
+
+def ignore_columns(case_id: str, names: list, back: str) -> str:
+    return K.ask(f"Ignore all {len(names)} new columns", K.Raw(f"<b>{e(', '.join(names))}</b> are written down as known and are not "
+                 "loaded. Your tables stay as they are, and you are not asked about them again. A column you want can be loaded "
+                 "first, below. Recorded with your name."), "/incident-action", {"incident_id": case_id, "action": "ignore_columns"}, back,
+                 f"Yes, ignore all {len(names)}")
 
 
 def case_actions(c: dict, back: str) -> str:
     """What answers a whole case at once: one note that closes everything in it that a note can close."""
     if not c.get("case"):
         return ""
+    names = [P.column_of(n["incident"].get("check_id") or "") for n in new_columns(c["parts"])]
     return (f'<div class="acts"><a class="btn sm" href="/case/{quote(c["case"])}">See the whole case</a>'
+            + (ignore_columns(c["case"], names, back) if len(names) > 1 else "")
             + close_case(c["case"], len(c["parts"]), back) + "</div>")
 
 

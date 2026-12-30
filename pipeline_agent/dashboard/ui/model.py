@@ -814,6 +814,10 @@ class World:
             return ("The system looked at it again and recommends changing nothing"
                     + (f": “{said}”" if said else "") + ".")
         if str(dec.get("decision") or "").upper().startswith("ESCALATE"):
+            from . import change as C
+            if C.decide(dec, {}):
+                return ("What the right change is depends on your answer to what only you can decide. Send it back with your "
+                        "answer, and a change is made from it.")
             return "The system decided this is not something a change to the pipeline can fix."
         if not proposal_id or v is None:
             return "The system could not finish its work on it (it stopped before it had a change to try)."
