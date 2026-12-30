@@ -227,6 +227,7 @@ def _records(settings, spec, rels: list, tokens) -> list:
 def mapping_proof(settings, case, reasons: dict | None = None) -> dict:
     """{"source.column": {"ok", "why", "name", "reason"}} for every delivered name the proposal newly reads as a
     declared column. ``reasons``: what the agent stated for the pairs whose content differs (decision.json)."""
+    from .. import roles as RO
     old, new = specs_under(settings, case, case.originals), specs_under(settings, case, case.staging)
     pairs = new_names(old, new)
     if not pairs or settings.data_root is None:
@@ -265,7 +266,11 @@ def mapping_proof(settings, case, reasons: dict | None = None) -> dict:
         if others:
             share, n = max(others)
             ok, said = False, f"“{n}” has {share:.0%} of its values in common with the column, and “{name}” {same:.0%}"
+        # a column of a few words that is written with other words from now on: approving the change is approving them
+        words = {str(v).strip() for v in values} - {str(v).strip() for p in earlier for v in filled(p, col)}
+        few = not ok and bool(reason) and 0 < len(words) <= cfg["mapping"]["few_values"] and dtype not in RO.NUMBERS
         out[key] = {"ok": ok or (fits and bool(reason)), "name": name, "alike": ok, **({"reason": reason} if reason and not ok else {}),
+                    **({"source": sid, "column": col, "words": sorted(words)} if few else {}),
                     "why": f"“{name}” is read as “{col}”: {said}" + (f". The stated reason: {reason}" if reason and not ok else "")}
     return out
 

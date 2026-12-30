@@ -1265,6 +1265,7 @@ class Lifecycle:
         seen = list({(i["source_id"], i["period"]): {**i, "check_id": normal.LAYOUT} for i in incs
                      if i["check_id"].startswith("schema.")}.values())
         seen += [i for i in incs if fixed and kinds.expected_after(i["check_id"]) and normal.subject(i["check_id"]) != normal.LAYOUT]
+        seen += self._new_words(incs, proposal_id) if fixed else []
         for inc in seen:
             if not taken_back:
                 self._normal(inc, normal.CHANGE, f"the change that reads this file was approved ({proposal_id})")
@@ -1272,6 +1273,22 @@ class Lifecycle:
             k = normal.key(inc["source_id"], inc["check_id"], inc["period"])
             if proposal_id and proposal_id in str((normal.active(self.root).get(k) or {}).get("how")):
                 normal.undo(self.root, k, f"the system: {taken_back}"[:200])
+
+    def _new_words(self, incs: list, proposal_id: str) -> list:
+        """A renamed column whose few values are written with other words from now on, as the approved change states it:
+        those words are values of the column for every check of its values."""
+        folder = getattr(self.settings, "proposals_dir", None)
+        try:
+            mapped = json.loads((Path(folder) / proposal_id / "validation.json").read_text())["proofs"]["mapped"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+        out = []
+        for p in mapped.values():
+            inc = next((i for i in incs if i["source_id"] == p.get("source")), None)
+            if inc is not None and p.get("ok") and p.get("words"):
+                out.append({**inc, "check_id": f"referential.unknown_value:{p['column']}",
+                            "observed_json": S._dump({"row_rule": {"rule": "orphan", "column": p["column"], "values": p["words"]}})})
+        return out
 
     def not_normal(self, key: str, by: str) -> dict:
         """A person takes one back: the limit is as before, and the finding it closed may be raised again by

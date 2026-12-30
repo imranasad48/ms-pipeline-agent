@@ -73,15 +73,44 @@ def write_out(con, sql, path) -> dict:
     return {"columns": cols, "rows": n}
 
 
+def _fixed_macros(con, fixed: set) -> set:
+    """The macros that always give the same answer for the same values. The engine marks no macro: one is as steady
+    as the functions its definition is made of. One without an argument tells of the session, not of values."""
+    parts: dict = {}
+    for name, params, text in con.execute("select lower(function_name), parameters, macro_definition from duckdb_functions() "
+                                          "where function_type='macro'").fetchall():
+        try:
+            tree = json.loads(con.execute("select json_serialize_sql(?)", [f"select {text}"]).fetchone()[0])
+        except Exception:                                    # noqa: BLE001  (one that cannot be read is not known)
+            tree = {"error": True}
+        used, todo = set(), [tree]
+        while todo:
+            x = todo.pop()
+            if isinstance(x, list):
+                todo += x
+            elif isinstance(x, dict):
+                todo += x.values()
+                if x.get("class") == "FUNCTION":
+                    used.add(str(x.get("function_name")).lower())
+                elif x.get("class") in ("SUBQUERY", "WINDOW"):
+                    used.add("")                             # it reads more than its arguments
+        parts.setdefault(name, []).append({""} if tree.get("error") or not params else used)
+    out: set = set()
+    while more := {n for n, all_ in parts.items() if n not in out and all(u <= fixed | out for u in all_)}:
+        out |= more
+    return out
+
+
 def parsed(con, queries) -> dict:
     """The structure of each query as the engine's own parser reads it, and which functions always give the
     same answer for the same values."""
     ask = lambda how: {str(r[0]).lower() for r in con.execute(                                    # noqa: E731
         f"select distinct function_name from duckdb_functions() where {how}").fetchall()}
     never = ask("function_type='scalar' and stability='VOLATILE'")
+    fixed = ask("function_type='scalar' and stability='CONSISTENT'") - never
     return {"queries": {k: json.loads(con.execute("select json_serialize_sql(?)", [q]).fetchone()[0])
                         for k, q in queries.items()},
-            "fixed": sorted(ask("function_type='scalar' and stability='CONSISTENT'") - never),
+            "fixed": sorted(fixed | (_fixed_macros(con, fixed) - never)),
             "aggregates": sorted(ask("function_type='aggregate'"))}
 
 
