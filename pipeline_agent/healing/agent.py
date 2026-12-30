@@ -199,7 +199,9 @@ WORKFLOW
      (plus `"basis": {{"column": ...}}` for a FIX that changes values), and always for a FIX:
      `"tables": {{"<pipeline id>": {{"columns_added": ["<table column>"], "columns_changed": ["<table column>"]}}}}`
      for every table whose columns or EARLIER values the change alters ({{}} when it alters none: rows of the
-     new files are no alteration), and
+     new files are no alteration). Only when a person reported that a table groups or counts its rows wrongly, and
+     the right table therefore has other rows: also `"rows_gone": "<why rows it has now go>"` and `"rows_new": "<why
+     rows come>"` for each such table, as far as they apply. The rows are counted and shown with your reason. And
      `"warnings": ["<sentence>"]`: whatever the person who approves must know and no check can show them
      (figures of the new files that mean something else than before, a table this leaves wrong or
      incomplete, an assumption you made). When you read a delivered column under a declared name (`aliases`), its

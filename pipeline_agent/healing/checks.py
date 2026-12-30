@@ -33,8 +33,14 @@ def is_runtime_root(pipeline_root: Path, pid: str) -> bool:
 
 
 def scope_of(work: Path, tag: str) -> str:
-    """The test-area scope of the test load ``tag`` of the proposal working in ``work``."""
-    return f"{Path(work).parent.name}__{tag}"
+    """The test-area scope of the test load ``tag`` of the proposal working in ``work``. A part of that folder (``work/
+    table_x``: another table that reads the source) has scopes of its own: loads that run side by side never share
+    one, and every scope of a proposal begins with the proposal's name, so it is removed with it."""
+    w = Path(work)
+    return f"{w.parent.parent.name}__{w.name}__{tag}" if w.name != "work" and w.parent.name == "work" else f"{w.parent.name}__{tag}"
+
+
+UNNAMED = "work__"          # the scopes of other tables before they had the proposal's name: nothing writes them any more
 
 
 def trial(settings: Settings, work: Path, tag: str, own_files: bool = False):
@@ -60,7 +66,7 @@ def clean_trials(settings: Settings, proposal_id: str) -> list:
     ws = W.load(root)
     from .. import timeline as TL
     with TL.span("test area: the proposal's scopes removed"):
-        mine = [s for s in SW.scopes(ws) if s.startswith(f"{SW.scope_name(proposal_id)}__")]
+        mine = [s for s in SW.scopes(ws) if s.startswith((f"{SW.scope_name(proposal_id)}__", UNNAMED))]
         for s in mine:
             try:
                 SW.clean(ws, s)

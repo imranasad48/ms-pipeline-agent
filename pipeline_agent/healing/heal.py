@@ -97,10 +97,13 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
             return {"ok": False, "sources": reads,
                     "why": "it fails with the proposed declaration: "
                            + "; ".join(f"{k}: {v}" for k, v in list((built["after"].get("errors") or {}).items())[:2])}
-        if not ok_before or own_changed or SC.about(case):         # files nothing read before make every table another one
+        if case.affected_files and (not ok_before or own_changed or SC.about(case)):   # files nothing read before make every table another one
             return {"sources": reads, "table": table,
                     **_shared_without(settings, case, other, table, ignore, built["after"], run_pipeline,
                                       claims.get(other), other in wanted)}
+        if not ok_before:                                          # no file is what it is about: nothing to leave out
+            return {"ok": False, "sources": reads, "why": "it does not load as it is either, so there is nothing to compare it with: "
+                    + "; ".join(f"{k}: {v}" for k, v in list((built["before"].get("errors") or {}).items())[:2])}
         dbs = [trial(settings, case.work, f"shared_{other}_{t}") for t in ("before", "after")]
         claim = OW.moments_only(*dbs, table, ignore) if (a := OW.asked(case)) and "time_zone" in a["set"] else claims.get(other)
         return {"sources": reads, "table": table, **CL.against(*dbs, table, ignore, claim, other in wanted)}
@@ -1214,7 +1217,7 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         try:
             with TL.span("heal: validation", decision=decision["decision"]):
                 validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"),
-                                            CL.stated(decision))
+                                            CL.stated(decision, rows=reported_by_person(case)))
             if validation["verdict"] == READY and validation.get("needs_whole"):
                 with TL.span("heal: the whole data"):
                     whole_proof(settings, case, validation, full)
