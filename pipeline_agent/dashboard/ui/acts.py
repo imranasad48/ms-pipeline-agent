@@ -38,7 +38,9 @@ def _leave_out(w, inc: dict, back: str) -> str:
         f'<label class="tick"><input type="checkbox" name="row" value="{n}"> Row {n:,}: '
         f'{e(", ".join(f"{k} {v}" for k, v in r.items() if v is not None and str(v) != "")[:220])}</label>' for n, r in got["rows"])
     extra = (f'<label>File <select class="in" name="file">{files}</select></label>'
-             + (f"<p>The rows this is about (the first row of the file is row 1):</p>{ticks}" if ticks else "")
+             + "<p>" + (f"The file has {got['of']:,} row{'' if got['of'] == 1 else 's'}. " if got["of"] is not None else "")
+             + "Row 1 is its first record. A line of column names is not counted, so a spreadsheet shows each row one number "
+             "higher.</p>" + (f"<p>The rows this is about:</p>{ticks}" if ticks else "")
              + (f"<p>and {got['more']:,} more.</p>" if got["more"] else "")
              + '<label>Rows by number <input class="in" name="rows" placeholder="for example 3, 7-9"></label>')
     return K.ask("Leave out rows", "Choose the rows of this file that should not be in your tables. The change is prepared and tried on "

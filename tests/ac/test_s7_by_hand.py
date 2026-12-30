@@ -70,3 +70,16 @@ def test_the_words_of_a_table_are_kept_whatever_signs_a_column_has(contracts, tm
     kept = N.load(contracts).doc()
     assert "not saved" not in said and kept["tables"]["order_totals"]["columns"]["total"]["name"] == "Total"
     assert kept["sources"]["orders"]["columns"][odd]["name"] == "The odd one"
+
+
+@pytest.mark.parametrize("rows", [[], [(7, {"no": "a7"})]])
+def test_a_person_who_names_rows_is_told_how_they_are_counted(monkeypatch, tmp_path, rows):
+    """Also when no row is offered to tick: a spreadsheet counts the line of names, this page does not."""
+    from types import SimpleNamespace as NS
+
+    from pipeline_agent.dashboard.ui import acts
+    from pipeline_agent.healing import leave_out as LO
+    monkeypatch.setattr(LO, "offer", lambda *a: {"file": "in/r.csv", "files": ["in/r.csv"], "of": 129, "rows": rows, "more": 0})
+    w = NS(paths=NS(manifests=tmp_path, data_root=tmp_path, restricted=()))
+    said = visible(acts._leave_out(w, {"incident_id": "inc_1"}, "/"))
+    assert "129 rows" in said and "Row 1 is its first record" in said and "one number higher" in said
