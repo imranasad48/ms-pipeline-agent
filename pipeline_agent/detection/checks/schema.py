@@ -6,8 +6,9 @@ from collections import defaultdict
 from ..config import resolve_severity
 from ..incidents import Finding
 from ..manifest import SourceSpec
-from ..readers import FileProfile, value_conforms
+from ..readers import SHAPES_KEPT, FileProfile, say_shape, value_conforms
 from .context import Context
+from ..status import column_learned
 from .not_run import needs
 
 
@@ -120,6 +121,17 @@ def _row_rule(check_id: str, kind: str) -> dict | None:
     return None
 
 
+def _not_nested(p: FileProfile, col: str, b: dict) -> dict:
+    """What does not fit a column that has always held nested values: whatever is not nested."""
+    others = [v for r in p.records if (v := r.get(col)) not in (None, "") and not isinstance(v, (dict, list))]
+    shapes, texts = set(), set()
+    for v in others:
+        say_shape(shapes, texts, v)
+    return {"bad": b["non_null"] - b.get("nested", 0), "non_null": b["non_null"], "shapes": sorted(shapes),
+            "texts": sorted(texts) if len(texts) <= SHAPES_KEPT else None,
+            "examples": list(dict.fromkeys(repr(v)[:40] for v in others[:50]))[:3]}
+
+
 def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) -> list[Finding]:
     """Compare each readable file's header/types to the manifest's expected_schema."""
     cfg = ctx.cfg(spec)
@@ -179,6 +191,8 @@ def check_schema(spec: SourceSpec, profiles: list[FileProfile], ctx: Context) ->
             if b["non_null"] == 0:
                 continue
             ctx.stats.evaluate("schema.type_change")
+            if spec.expected_schema[c] == "string" and column_learned(ctx.cfg(spec), spec, "nested", c)[0]:
+                b = _not_nested(p, c, b)
             if b["bad"] / b["non_null"] > tol:
                 fmt = spec.formats.get(c)
                 hit(f"schema.type_change:{c}", "schema.type_change", c in spec.key_columns,

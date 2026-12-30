@@ -434,7 +434,7 @@ def as_delivered(p: FileProfile) -> tuple[list, list]:
 SHAPES_KEPT = 50             # ways of writing kept of the values that do not fit a column's type; beyond it: any text
 
 
-def _say_shape(shapes: set, texts: set, v) -> None:
+def say_shape(shapes: set, texts: set, v) -> None:
     """What a value that does not fit its column's type is instead; a text as it is written, with every run of
     digits as one 9, so that "1,163.0" and "2,040.5" are one way of writing."""
     if isinstance(v, bool):
@@ -521,21 +521,22 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens, as_delivered
         if dtype is None:
             continue
         rx = re.compile(spec.formats[col]) if col in spec.formats else None
-        bad, examples, non_null, shapes, texts = 0, [], 0, set(), set()
+        bad, examples, non_null, shapes, texts, nested = 0, [], 0, set(), set(), 0
         for v in vals:
             if _is_null(v, tokens):
                 continue
             non_null += 1
+            nested += isinstance(v, (dict, list))
             if cells and dtype == "string" and isinstance(v, (int, float)) and not isinstance(v, bool):
                 v = str(int(v)) if float(v).is_integer() else repr(v)     # a number typed into a text column's cell
             ok = value_conforms(v, dtype, strict) and (rx is None or not isinstance(v, str)
                                                or rx.match(v.strip()) is not None)
             if not ok:
                 bad += 1
-                _say_shape(shapes, texts, v)
+                say_shape(shapes, texts, v)
                 if len(examples) < 3 and repr(v)[:40] not in examples:
                     examples.append(repr(v)[:40])
-        p.bad_values[col] = {"bad": bad, "non_null": non_null, "examples": examples, "shapes": sorted(shapes),
+        p.bad_values[col] = {"bad": bad, "non_null": non_null, "examples": examples, "shapes": sorted(shapes), "nested": nested,
                              "texts": sorted(texts) if len(texts) <= SHAPES_KEPT else None}
     return p
 

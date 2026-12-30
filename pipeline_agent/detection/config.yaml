@@ -69,6 +69,7 @@ run_health:
 learning:
   min_periods:
     row_count: 7
+    nested: 7
     null_rates: 7
     value_ranges: 7
     closed_sets: 7
@@ -82,7 +83,8 @@ learning:
                                  #   the last third of the history (otherwise it is still growing)
   vocabulary_max_values: 200     # a text column has a vocabulary when at most this many values recur
   vocabulary_min_coverage: 0.95  #   and they make up >= 95% of what the column held
-  always_on_share: 0.9           # entity reports the whole period on >= 90% of periods -> always on
+  always_on_share: 0.9           # entity reports the whole period on >= 90% of periods -> always on; a column is
+                                 #   one of nested values when they are all it held in >= 90% of the files
 
 # Limits that follow the data (detection/limits.py): row counts, value ranges, shares of empty values and
 # of repeated rows are judged against the accepted deliveries before each one, not against one learning.

@@ -137,7 +137,8 @@ Every source column a table needs must be in the profile. Use the confirmed keys
 "alerts": real-world problems worth telling the person about, at most {max_alerts}, ONLY of these
 kinds, each on ONE of the tables you propose and using only that table's column ids:
   kind "limit"       {{"column": id, "direction": "above"|"below", "limit": {{"value": number}} or
-                      {{"column": id}}}}  a value beyond a limit
+                      {{"column": id}}}}  a value beyond a limit: "above" is greater than it and "below" less
+                      than it, the limit itself is not told, and "why" and "message" say it like that
   kind "later_than"  {{"time": id, "reference": {{"column": id}}, "allowance": "0"|"30m"|"6h"|"2d"}}
                       one time later than another
   kind "past_date"   {{"column": id, "relative_to": "clock"}} with optional "when" conditions

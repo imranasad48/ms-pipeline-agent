@@ -63,6 +63,7 @@ from .schedule import due_dates, expected_files
 
 METHODS = {
     "roles": "from each column's type and values, file by file (roles.py)",
+    "nested": "columns whose values are nested (a group or a list) in every row of almost every file",
     "row_count": "robust extremes of per-period row counts (median/MAD fence on signed log1p)",
     "value_ranges": "robust extremes of per-period minima and maxima (median/MAD fence on signed log1p)",
     "null_rates": "median of per-period null rates",
@@ -157,6 +158,16 @@ def learn_source(spec, ctx, dates=None, exclude=(), refers=()) -> dict:
     # ---- what each column is (roles.py)
     vals["roles"] = {"columns": ROLES.learned(spec, [p for _, p in periods if p.row_count], ctx.config, refers),
                      "periods": len(periods), "method": METHODS["roles"]}
+
+    # ---- columns that hold nested values: the contract calls them text, as the raw layer keeps them
+    held: dict = defaultdict(list)
+    for _, p in periods:
+        for col, b in p.bad_values.items():
+            if b["non_null"] and spec.expected_schema.get(col) == "string":
+                held[col].append(b.get("nested", 0) == b["non_null"])
+    nested = {c: {"periods": len(h)} for c, h in sorted(held.items()) if sum(h) >= lcfg["always_on_share"] * len(h)}
+    if nested:
+        vals["nested"] = {"columns": nested, "periods": len(periods), "method": METHODS["nested"]}
 
     # ---- row counts
     counts = [p.row_count for _, p in periods]
