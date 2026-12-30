@@ -233,7 +233,10 @@ def run(card: dict, service=None, jobs=None, root=None, warehouse=None, actor: s
     if kind == "add_business_rule":
         from .. import business as B
         from .. import clock as CK
-        out = B.add_rule(root, a["rule"], warehouse, CK.load(root).now(), decided)
+        out = B.add_or_ask(root, a["rule"], warehouse, CK.load(root).now(), decided)
+        if out["asked"]:
+            return (f"Not switched on yet: in the data now it would raise {_count(out['groups'], 'alert')}. On Rules, under Business "
+                    "rules, you switch it on or leave it out.")
         if service is not None:
             service.business_tick(force=True)
         return f"Rule added; in the data now it matches {_count(out['rows'], 'row')} in {_count(out['groups'], 'alert')}."

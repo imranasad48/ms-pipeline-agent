@@ -687,8 +687,11 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             root = root_of(paths)
             try:
                 if self.path == "/business/rule":
-                    exists = any(r["id"] == f("id") for r in B.load(root)["rules"])
-                    out = B.add_rule(root, rule_from_form(f), paths.warehouse, CK.load(root).now(), decided, replace=exists)
+                    out = B.add_or_ask(root, rule_from_form(f), paths.warehouse, CK.load(root).now(), decided)
+                    if out["asked"]:
+                        return self._redirect(
+                            f"“{out['rule']['name']}” is not switched on yet: in the data loaded now it would raise "
+                            f"{_count(out['groups'], 'alert')}. Below you switch it on or leave it out.", to="/business")
                     if service is not None:
                         service.business_tick(force=True)
                     return self._redirect(
@@ -702,7 +705,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     if self.path == "/business/leave":
                         B.leave(root, f("id"), decided)
                         return self._redirect(f"“{was['rule']['name']}” is left out. Logged with your name.", to="/business")
-                    out = B.add_rule(root, was["rule"], paths.warehouse, CK.load(root).now(), decided)
+                    out = B.add_rule(root, was["rule"], paths.warehouse, CK.load(root).now(), decided,
+                                     replace=any(r["id"] == f("id") for r in B.load(root)["rules"]))
                     if service is not None:
                         service.business_tick(force=True)
                     return self._redirect(f"“{was['rule']['name']}” is switched on: {_count(out['groups'], 'alert')} already in the "

@@ -45,7 +45,6 @@ DIR, FILE, LOG = "shared", "names.yaml", "names.log.jsonl"
 NAME_MAX, LINE_MAX = 60, 240
 ENTRY_KEYS = {"name", "meaning", "row", "columns"}
 COLUMN_KEYS = {"name", "meaning"}
-ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_ .\-]*$")
 HEADER = ("# Friendly names and meanings of this workspace's sources, tables and columns (pipeline_agent/names.py).\n"
           "# Words only: nothing that loads, checks or detects reads this file. Change it with `pa names`.\n")
 
@@ -283,8 +282,8 @@ def validate(doc, contracts_dir=None, known: dict | None = None) -> list:
                     e.append(f"{cw}: unknown field {k!r} (allowed: {', '.join(sorted(COLUMN_KEYS))})")
                 if allowed is not None and str(col) not in allowed:
                     e.append(f"{cw}: the {what} has no column with this id")
-                elif not ID_RE.match(str(col)):
-                    e.append(f"{cw}: is not a column id")
+                elif not str(col).strip():         # any name a delivery can give a column is one, whatever its signs
+                    e.append(f"{cw}: a column without an id")
                 _text(e, f"{cw}.name", c.get("name"), NAME_MAX)
                 _text(e, f"{cw}.meaning", c.get("meaning"), LINE_MAX)
     return e

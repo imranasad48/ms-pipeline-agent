@@ -615,9 +615,22 @@ def add_rule(workspace_root, rule: dict, warehouse, as_of: dt.datetime, decided:
     return {**checked, "version": new["version"], "changed": old is not None}
 
 
+def add_or_ask(workspace_root, rule: dict, warehouse, as_of: dt.datetime, decided: dict) -> dict:
+    """A rule a person writes down, new or changed: switched on, or, when it would raise more alerts on the data that is
+    there than a person looks through (config.yaml alert_rules.ask_beyond), kept with its number until they say yes.
+    `asked` says which. A rule that is on stays as it was until then."""
+    from .setup.howmany import limits
+    doc = load(workspace_root)
+    exists = any(r["id"] == rule.get("id") for r in doc["rules"])
+    checked = validate(rule, warehouse, as_of)
+    if checked["groups"] > limits()["ask_beyond"] and checked["rule"] not in doc["rules"]:
+        return {**checked, "asked": True, "version": offer(workspace_root, rule, checked, decided)["version"]}
+    return {**add_rule(workspace_root, rule, warehouse, as_of, decided, replace=exists), "asked": False}
+
+
 def offer(workspace_root, rule: dict, checked: dict, decided: dict) -> dict:
-    """A rule a person ticked before anyone could say how many alerts it raises, and that raises many: kept beside
-    the rules with its number, not evaluated, until a person takes it or leaves it."""
+    """A rule a person ticked or wrote before anyone could say how many alerts it raises, and that raises many: kept
+    beside the rules with its number, not evaluated, until a person takes it or leaves it."""
     doc = load(workspace_root)
     r = check_shape(rule)
     doc["offered"] = [o for o in doc["offered"] if o["rule"]["id"] != r["id"]] + [
