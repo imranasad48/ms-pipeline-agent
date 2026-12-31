@@ -328,7 +328,7 @@ class Service:
         """The delivery of a source that a calendar day belongs to, as its checks name it (a person picks a day)."""
         from .detection.manifest import load_manifests
         from .detection.watch import period_key
-        spec = next((s for m in load_manifests(self.ws.contracts, {}) for s in (*m.sources, *m.references) if s.source_id == source_id), None)
+        spec = next((s for m in load_manifests(self.ws.contracts, {}) for s in m.sources if s.source_id == source_id), None)
         try:
             return period_key(spec, dt.date.fromisoformat(day)) if spec is not None else day
         except ValueError:

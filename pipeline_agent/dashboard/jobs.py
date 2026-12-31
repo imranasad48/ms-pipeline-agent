@@ -67,11 +67,6 @@ TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PROMPT_MAX = 4000                    # what a person types into the page's box
 WRITTEN_MAX = 60000                  # what the system writes itself (setup): it grows with the table's columns and is never cut
 MAX_SOURCES = 10
-# ids that would shadow an importable module once dags/ is on sys.path (Airflow does that)
-RESERVED = set(getattr(sys, "stdlib_module_names", ())) | {
-    "airflow", "pandas", "numpy", "yaml", "pytest", "dags", "agent", "detection", "healing",
-    "orchestrator", "alerts", "dashboard", "evaluation", "pipeline", "tests", "test", "smoke_test",
-    "pipeline_agent", "pipelines", "system", "detection_watch"}
 
 
 def _default_limit() -> float:
@@ -222,14 +217,26 @@ def existing_pipeline_ids(cfg: GenConfig) -> set:
 
 
 def id_problem(cfg: GenConfig, pid: str) -> str:
-    if not ID_RE.match(pid):
-        return ("Pipeline id must be 2-48 characters: lowercase letters, digits and underscores, "
-                "starting with a letter.")
-    if pid in RESERVED:
-        return f"Pipeline id “{pid}” would shadow a Python module; choose another."
-    if pid in existing_pipeline_ids(cfg):
+    """Why a pipeline cannot have this id ("" = it can), with one that can (ids.py is the rule)."""
+    from .. import ids
+    taken = existing_pipeline_ids(cfg)
+    if ids.FORM.match(pid) and pid in taken:
         return f"A pipeline “{pid}” already exists in contracts/ or pipelines/; it will not be overwritten."
-    return ""
+    why = ids.why_not(pid, source_ids(cfg), taken)
+    if not why:
+        return ""
+    if not ids.FORM.match(pid):
+        return f"Pipeline id {why}."
+    return f"Pipeline id “{pid}” {why}; choose another, for example “{ids.usable(pid, source_ids(cfg), taken)}”."
+
+
+def source_ids(cfg: GenConfig) -> set:
+    """The ids of the sources the contracts declare."""
+    from ..lifecycle import source_pipelines
+    try:
+        return set(source_pipelines(cfg.manifests))
+    except Exception:                                 # noqa: BLE001  (contracts that cannot be read are told elsewhere)
+        return set()
 
 
 def latest_prompt(history: Path, pid: str) -> str:

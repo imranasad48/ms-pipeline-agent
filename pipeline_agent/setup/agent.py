@@ -481,13 +481,17 @@ def _clock(key: str, a: dict, have: set, u: dict, dropped: list, corrected: bool
         u["time_zone"], u["zone_why"] = str(zone), _one_line(a.get("why"), N.LINE_MAX)
 
 
-def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
+def check_plan(answer: dict, sources: dict, taken_ids=(), source_ids=()) -> tuple[dict, list]:
     """(the plan that holds: {"tables", "alerts", "questions", "not_as_asked"}, what was dropped and why).
     "not_as_asked": what the person is told on the page: the wishes the agent says it did not meet, and the tables
-    and alerts of its proposal that the rules did not let through, each with the reason."""
+    and alerts of its proposal that the rules did not let through, each with the reason. An id that cannot be used
+    everywhere a table's id is used is replaced by one that can (ids.py), before the person sees the proposal.
+    ``source_ids``: sources of the workspace beside these."""
     from .. import business as B
-    from ..dashboard.jobs import MAX_SOURCES as JOB_SOURCES, RESERVED
-    tables, dropped, ids = [], [], set(taken_ids)
+    from .. import ids as IDS
+    from ..dashboard.jobs import MAX_SOURCES as JOB_SOURCES
+    tables, dropped, ids, called = [], [], set(taken_ids), {}
+    of_sources = {*sources, *source_ids}
     names = set()
     told = [{k: _one_line(x.get(k), N.LINE_MAX) for k in ("asked", "why", "instead")}
             for x in (answer.get("not_as_asked") if isinstance(answer.get("not_as_asked"), list) else [])
@@ -499,13 +503,13 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
         if not isinstance(t, dict):
             continue
         tid = str(t.get("id") or "").strip().lower()
-        if not ID_RE.match(tid) or len(tid) > 40 or tid in RESERVED:
-            dropped.append(f"table {t.get('id')!r}: not a usable table id")
-            continue
-        if tid in ids:
+        if tid in ids and (tid in taken_ids or tid in called):
             dropped.append(f"table {tid}: a table with this id exists already")
             refused(t, "A table of this name exists already.")
             continue
+        said, tid = tid, IDS.usable(tid, of_sources, ids, str(t.get("name") or ""))
+        if tid != said:
+            dropped.append(f"table {said!r}: its id is {tid} (“{said}” {IDS.why_not(said, of_sources, ids)})")
         srcs = [s for s in (t.get("sources") or []) if s in sources] if isinstance(t.get("sources"), list) else []
         if not srcs or len(srcs) != len(t.get("sources") or []):
             dropped.append(f"table {tid}: it names a source that was not connected")
@@ -546,6 +550,7 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
             name = _one_line(f"{name} ({tid})", N.NAME_MAX)
         names.add(name.lower())
         ids.add(tid)
+        called[said] = tid
         tables.append({"id": tid, "name": name, "meaning": _one_line(t.get("meaning"), N.LINE_MAX),
                        "row": _one_line(t.get("row"), N.LINE_MAX), "sources": srcs, "columns": cols,
                        "how": _one_line(t.get("how"), 900), "kept": True})
@@ -560,6 +565,7 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
             continue
         rule = {k: a[k] for k in B.RULE_KEYS if k in a and a[k] not in (None, "", [])}
         rule.setdefault("treatment", "record")
+        rule["table"] = called.get(str(rule.get("table") or "").strip().lower(), rule.get("table"))
         try:
             shaped = B.check_shape(rule)
         except B.RuleError as ex:
@@ -580,7 +586,7 @@ def check_plan(answer: dict, sources: dict, taken_ids=()) -> tuple[dict, list]:
     questions = []
     for q in (answer.get("questions") if isinstance(answer.get("questions"), list) else []):
         said = _one_line(q.get("question"), 200) if isinstance(q, dict) else ""
-        t = by_id.get(str((q or {}).get("table") or "")) if isinstance(q, dict) else None
+        t = by_id.get(called.get(str(q.get("table") or "").strip().lower(), "")) if isinstance(q, dict) else None
         cols = [str(c) for c in q.get("columns") or []] if t is not None and isinstance(q.get("columns"), list) else []
         if not said.endswith("?") or t is None or not cols or not set(cols) <= {c["id"] for c in t["columns"]}:
             dropped.append(f"question {said!r}: it is not about a proposed table and columns it has")

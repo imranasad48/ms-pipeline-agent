@@ -497,12 +497,16 @@ def report_form(w: M.World, pid: str, sids: list, back: str, open_: bool = False
     src = (K.hidden({"source_id": sids[0]}) if len(sids) == 1 else
            '<label>Where it comes from <select class="in" name="source_id">'
            + "".join(f'<option value="{e(s)}">{e(w.source_name(s))}</option>' for s in sids) + "</select></label>")
-    return (f'<details class="ask" id="report"{" open" if open_ else ""}><summary class="btn">Report a problem</summary><div class="askbox">'
+    from ... import typed
+    before = typed.left(w.root, "/report-incident", pipeline_id=pid) or {}          # a report that did not get through
+    words, day = (before.get("words") or {}).get("text") or "", (before.get("about") or {}).get("day") or day
+    return (f'<details class="ask" id="report"{" open" if open_ or words else ""}><summary class="btn">Report a problem</summary><div class="askbox">'
             "<p>Say what looks wrong to you, also when every check passed. I look into it and come back with a change for you to "
             "approve, or tell you what I found. Only you close it.</p>"
             f'<form method="post" action="/report-incident">{K.hidden({"pipeline_id": pid, "back": back})}{src}'
             f'<label>A day on which it shows <input class="in" type="date" name="day" value="{e(str(day))}" required></label>'
-            '<textarea class="ta" name="text" rows="3" required placeholder="What is wrong, and what would be right"></textarea>'
+            + ('<p class="muted">What you wrote before was kept, and has not been reported yet:</p>' if words else "") +
+            f'<textarea class="ta" name="text" rows="3" required placeholder="What is wrong, and what would be right">{e(words)}</textarea>'
             '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Report it</button></div></form></div></details>')
 
 

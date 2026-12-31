@@ -717,7 +717,7 @@ class Setup:
 
     def _plan(self, request: dict | None = None) -> str:
         """The proposal. ``request`` ({"text", "source"}): what the person asked of this one."""
-        from ..dashboard.jobs import GenConfig, existing_pipeline_ids
+        from ..dashboard.jobs import GenConfig, existing_pipeline_ids, source_ids
         doc = self.doc()
         before = doc["plan"] if (doc.get("plan") or {}).get("tables") else doc.get("previous") or {}
         text = (S.folder(self.ws) / "profile.md").read_text()
@@ -740,7 +740,7 @@ class Setup:
             taken |= set(st.tables()) if st.exists() else set()
         except Exception:                                 # noqa: BLE001
             pass
-        plan, dropped = A.check_plan(res["answer"] or {}, doc["sources"], taken)
+        plan, dropped = A.check_plan(res["answer"] or {}, doc["sources"], taken, source_ids(GenConfig.from_workspace(self.ws)))
         if not plan["tables"] and before.get("tables"):    # nothing usable came back: the last proposal stands
             with self.session.change() as d:
                 d["plan"] = {**(doc.get("plan") or {}), **before, "samples": self._samples(doc), "planned_at": S.now(),

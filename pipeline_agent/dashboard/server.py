@@ -48,6 +48,7 @@ from pipeline_agent.healing.proposals import apply_proposal, decision_record, re
 from pipeline_agent.healing.settings import Settings
 
 from .airflow import StatusCache
+from .. import typed
 from . import flash as FL
 from .data import Paths
 from .genpages import poll_json, render_job, render_jobs, render_new
@@ -70,6 +71,8 @@ _JOB = re.compile(r"^/jobs/([^/]+)(/poll|/cancel|/approve|/decline|/again)?$")
 _ORCH = re.compile(r"^/pipeline/([a-z][a-z0-9_]{1,47})/(orchestrate|replace|remove)$")
 
 
+# the commands a person types words into, as the service hears them
+BY_A_PERSON = ("/internal/incidents/", "/internal/proposals/", "/internal/feed/", "/internal/set-aside")
 # what a person reads when a button failed in a way nobody foresaw; the error itself is in the service's log
 NOT_DONE = ("That did not work, because of an error on the system's side. What it was is written in the service's log. "
             "Please try once more.")
@@ -172,9 +175,13 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
         _form: dict = {}
 
         def _redirect(self, msg: str, err: bool = False, to: str = "/"):
+            words, self._typed = getattr(self, "_typed", ""), ""
+            typed.ended(paths.root, words, msg if err else "")   # how the form that carried a person's words ended
             if self._back:      # a button of an everyday page: back to that page, told in plain words
                 from .ui import serve as UI
                 to, msg = self._back, UI.said(urllib.parse.urlparse(self.path).path, self._form, msg, err)
+            if err and words:
+                msg += " What you typed is kept."
             self._send(303, b"", headers=[("Location", to), ("Set-Cookie", FL.put(msg, err))])
 
         def _generating(self) -> dict | None:
@@ -228,7 +235,11 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
                 except ValueError:
                     return self._send(400, b'{"error": "not JSON"}', "application/json")
-            code, doc = service.api.handle(method, urllib.parse.urlparse(self.path).path, body)
+            path = urllib.parse.urlparse(self.path).path
+            words = typed.keep(paths.root, path, body, service.settings.actor or "", "cli") if (
+                isinstance(body, dict) and path.startswith(BY_A_PERSON)) else ""
+            code, doc = service.api.handle(method, path, body)
+            typed.ended(paths.root, words, "" if code == 200 else str(doc.get("refused") or doc.get("error") or code))
             self._send(code, json.dumps(doc, default=str).encode(), "application/json")
 
         def do_GET(self):
@@ -314,6 +325,14 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
             self._send(code, page.encode())
 
         def do_POST(self):
+            self._typed, why = "", "it was cut off"
+            try:
+                self._post()
+                why = ""
+            finally:                                           # a form that ends without leading to another page
+                typed.ended(paths.root, self._typed, why)
+
+        def _post(self):
             if self.path.startswith("/internal/"):
                 return self._internal("POST")
             from .ui import kit as _K
@@ -331,6 +350,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                                          keep_blank_values=True)
             from .ui import frame as UF, serve as UI
             self._form, self._back = form, UI.back_of(form)
+            self._typed = typed.keep(paths.root, self.path, form, (service.settings.actor if service is not None else
+                                     getattr(settings, "actor", "")) or "")       # before anything else is done with it
             from . import health_data as _HD
             _HD.clear_cache()                                  # the page shown next says what is true after this
             if self.path == "/engineer-view":                  # remembered by this browser, in a cookie

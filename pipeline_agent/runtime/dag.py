@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib
+import importlib.util
 
 from .context import PHASES
 
@@ -32,12 +33,33 @@ def pipeline_object(pipeline_id: str):
     # a task runs in a process forked from a long-lived one, which remembers what each folder held
     # when it last looked: a pipeline installed (or installed again) since then would not be found
     importlib.invalidate_caches()
-    mod = importlib.import_module(f"{pipeline_id}.pipeline")
+    mod = _module(pipeline_id)
     found = [v for v in vars(mod).values() if isinstance(v, Pipeline) and v.id == pipeline_id]
     if len(found) != 1:
         raise RuntimeError(f"{pipeline_id}/pipeline.py must define exactly one Pipeline({pipeline_id!r}); "
                            f"found {len(found)}")
     return found[0]
+
+
+def _module(pipeline_id: str):
+    """``<pipeline_id>/pipeline.py`` of the pipelines folder. An installed library of the same name is found first by
+    Python (the scheduler puts its folder last): then the file itself is loaded, whatever the name means elsewhere."""
+    import sys
+    from pathlib import Path
+    file = next((f for p in sys.path if (f := Path(p or ".") / pipeline_id / "pipeline.py").is_file()
+                 and "site-packages" not in f.parts), None)
+    if file is not None:
+        try:
+            spec = importlib.util.find_spec(pipeline_id)
+            mine = spec is not None and any(Path(x).resolve() == file.parent.resolve() for x in spec.submodule_search_locations or ())
+        except (ImportError, ValueError, AttributeError):
+            mine = False
+        if not mine:
+            spec = importlib.util.spec_from_file_location(f"pa_pipeline_{pipeline_id}", file)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return importlib.import_module(f"{pipeline_id}.pipeline")
 
 
 def run_task(pipeline_id: str, phase: str, **context):
