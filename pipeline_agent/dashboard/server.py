@@ -402,6 +402,19 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 except (SystemExit, KeyError, ValueError) as ex:
                     return self._redirect(f"Refused: {ex}", True)
                 return self._redirect("Taken back: the next check looks at these files again.")
+            if self.path == "/tables/leave-out":              # a table that could not be built and is no longer wanted
+                from .. import ledger
+                from .business import root_of
+                tid, root = (form.get("table") or [""])[0].strip(), root_of(paths)
+                gone = next((t for t in ledger.missing(root, paths.manifests) if t["table"] == tid and t["state"] == ledger.MISSING), None)
+                if gone is None:
+                    return self._redirect("That table does not wait for an answer any more.", True)
+                flow = self._setup()
+                if flow is not None and tid in ((flow.doc().get("build") or {}).get("tables") or {}):
+                    flow.leave_table(tid)
+                else:
+                    ledger.table_says(root, ledger.LEFT_OUT, tid, by=settings.actor)
+                return self._redirect(f"“{gone['name']}” is left out. Recorded with your name.")
             if self.path in ("/feed/ack", "/feed/treat"):
                 return self._feed_post(form)
             if self.path in ("/policy/set", "/policy/unset", "/policy/rows", "/policy/save", "/policy/normal-undo", "/policy/worth"):
@@ -683,6 +696,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                             flow.confirm_build()
                 elif action == "retry":
                     flow.retry(f("id"))
+                elif action == "leave":
+                    flow.leave_table(f("id"))
                 else:
                     return self._send(404, b"not found", "text/plain")
             except SetupRefused as ex:
@@ -720,7 +735,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         f"in {_count(out['groups'], 'alert')}; those are listed as already in the data. Logged with your name.",
                         to="/business")
                 if self.path in ("/business/take", "/business/leave"):
-                    was = next((o for o in B.load(root)["offered"] if o["rule"]["id"] == f("id")), None)
+                    now = B.load(root)
+                    was = next((o for o in now["offered"] + (now["waiting"] if self.path == "/business/leave" else []) if o["rule"]["id"] == f("id")), None)
                     if was is None:
                         return self._redirect("That rule no longer waits for an answer.", True, to="/business")
                     if self.path == "/business/leave":

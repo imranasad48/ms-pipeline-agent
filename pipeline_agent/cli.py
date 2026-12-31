@@ -3,7 +3,7 @@
     pa init PATH [--data-root DIR] [--name N] [--timezone TZ] [--user U] [--restricted GLOB ...]
     pa up [--detach] [--port N]      the one command: start Airflow, then the service (dashboard, internal
                                      API, worker, alerting, Airflow poller). Nothing else is started by hand.
-    pa down                          stop the service and Airflow (docker compose stop; nothing removed)
+    pa down                          stop the service and Airflow (docker compose down; the data stays)
     pa status                        each part, the job queue, the clock, the DAGs
     pa clock show | set TIME | advance DURATION | live     the time schedule checks judge against
     pa pipelines list

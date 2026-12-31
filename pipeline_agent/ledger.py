@@ -15,6 +15,9 @@ Which source a file BELONGS to is a rule only where the contract says it: its na
 and its day is one of the source's. ``near`` is no such claim: it names the source whose files are named most
 alike, so that the finding has a page and a table to stand beside.
 
+The books on TABLES (brief AC2, stage 1): every table a person confirmed is built, being built, or not built with its
+reason, until it is built, left out or removed by a person (``policy/tables.jsonl``, ``tables`` below).
+
 Restricted names are dropped before anything else looks at them: never opened, never counted, never named.
 """
 from __future__ import annotations
@@ -292,3 +295,69 @@ def coming(ws) -> list:
     if ((doc.get("build") or {}).get("status")) != "running":
         return []
     return [p for s in (doc.get("sources") or {}).values() if (p := str((s.get("facts") or {}).get("pattern") or ""))]
+
+
+# ------------------------------------------------------------------ the tables a person asked for
+TABLES = "tables.jsonl"
+CONFIRMED, BUILT, FAILED, LEFT_OUT, GONE = "confirmed", "built", "failed", "left out", "removed"
+MAKING, MISSING = "being built", "not built"
+
+
+def table_says(root, op: str, table: str, **more) -> None:
+    """One line in the books on tables: a person confirmed it, it is built, its build failed (``why``), a person left it
+    out or removed it."""
+    p = Path(root) / "policy" / TABLES
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a") as fh:
+        fh.write(json.dumps({"op": op, "table": table, "at": dt.datetime.now().isoformat(timespec="seconds"),
+                             **{k: v for k, v in more.items() if v}}, ensure_ascii=False, default=str) + "\n")
+
+
+def _confirmed(root) -> dict:
+    """{table: what the books say of it now}; a workspace that confirmed its tables before there were books on them is
+    read from its setup conversation."""
+    out: dict = {}
+    try:
+        b = json.loads((Path(root) / "state" / "setup" / "session.json").read_text()).get("build") or {}
+        for tid, t in (b.get("tables") or {}).items():
+            out[tid] = {"table": tid, "name": t.get("name") or tid, "why": t.get("said") or "" if t.get("status") == "failed" else "",
+                        "at": t.get("finished_at") or b.get("started_at") or "", "op": CONFIRMED, "setup": True}
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        lines = (Path(root) / "policy" / TABLES).read_text().splitlines()
+    except OSError:
+        lines = []
+    for ln in lines:
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue                                     # a line cut off while it was written
+        if r.get("op") in (LEFT_OUT, GONE):
+            out.pop(r.get("table"), None)
+        elif r.get("table"):
+            out[r["table"]] = {**out.get(r["table"], {}), "why": "", **r}
+    return out
+
+
+def in_work(root) -> set:
+    """The tables the setup's build has still to do, or is doing."""
+    try:
+        b = json.loads((Path(root) / "state" / "setup" / "session.json").read_text()).get("build") or {}
+    except (OSError, ValueError, AttributeError):
+        return set()
+    return {k for k, t in (b.get("tables") or {}).items() if t.get("status") in ("waiting", "running")} if b.get("status") == "running" else set()
+
+
+def missing(root, contracts, making=()) -> list:
+    """The tables a person confirmed that are not there: [{"table", "name", "state", "why", "at"}]. That a table is there
+    is asked of the contracts, not of what was written down; ``making``: the ones a job works on now."""
+    busy = set(making) | in_work(root)
+    out = []
+    for tid, r in _confirmed(root).items():
+        if (Path(contracts) / f"{tid}.yaml").is_file():
+            continue
+        out.append({"table": tid, "name": r.get("name") or tid, "at": r.get("at") or "", "job": r.get("job") or "", "setup": bool(r.get("setup")),
+                    "state": MAKING if tid in busy else MISSING,
+                    "why": "" if tid in busy else r.get("why") or "Its build did not finish."})
+    return sorted(out, key=lambda x: (x["state"] == MAKING, x["name"]))

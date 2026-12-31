@@ -24,7 +24,7 @@ pa workspaces remove <name>  # a stopped workspace: its menu entry, Docker conta
                              # it leaves (BigQuery datasets, Keychain entries) and how to remove them
 pa pipelines enable --all    # unpause + first run of every pipeline, with row counts
 pa status                    # each part, the job queue, the last detection pass, every DAG, the clock
-pa down                      # stops the service and Airflow (docker compose stop; nothing is removed)
+pa down                      # stops the service and Airflow (docker compose down: no container and no network is left; the data stays)
 ```
 
 ## How it runs

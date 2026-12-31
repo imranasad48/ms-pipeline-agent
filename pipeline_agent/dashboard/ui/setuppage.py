@@ -710,8 +710,8 @@ def _screen_build(doc: dict, eng: bool) -> str:
              f'<div class="says">{e(start.get("said") or "")} {e(start.get("can") or "")}</div></div></div>')
     for tid, t in (b.get("tables") or {}).items():
         failed = t["status"] == "failed"
-        retry = _post("retry", "Try again", {"id": tid}) if failed and not running else ""
-        later = " The button for it comes here as soon as the other tables are done." if failed and running else ""
+        retry = (_post("retry", "Try again", {"id": tid}) + _post("leave", "Leave it out", {"id": tid})) if failed else ""
+        later = " If you try it again now, it takes its turn after the other tables." if failed and running else ""
         engineer = U.for_engineers(
             (f'<p>job <a href="/jobs/{e(str(t["job_id"]))}"><code>{e(str(t["job_id"]))}</code></a></p>' if t.get("job_id") else "")
             + (f'<p>recorded error: <code>{e(str(t.get("error")))}</code></p>' if t.get("error") else "")
@@ -724,6 +724,10 @@ def _screen_build(doc: dict, eng: bool) -> str:
                   f'<span class="{tone[t["status"]]}">{word[t["status"]]}</span></div>'
                   f'<div class="says">{e(t.get("said") or "")} {e((t.get("can_said") or "") + later) if failed else ""}</div>'
                   f'{told}{engineer}</div><div class="acts">{retry}</div></div>')
+    n = sum(1 for t in (b.get("tables") or {}).values() if t["status"] == "failed")
+    if n > 1:
+        items += (f'<div class="item"><div class="text"><div class="says">{n} tables were not built.</div></div>'
+                  f'<div class="acts">{_post("retry", f"Try all {n} again", {"id": ""})}</div></div>')
     land = b.get("landing") or {}
     if land.get("said"):
         items += (f'<div class="item"><div class="text"><div class="title">Sources no table uses '

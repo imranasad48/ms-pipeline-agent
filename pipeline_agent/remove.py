@@ -40,16 +40,18 @@ def _docker(args: list, timeout: float = 120) -> tuple[int, str]:
 
 
 def docker_parts(project: str) -> dict:
-    """{"containers": [(name, state)], "volumes": [names], "error": why Docker could not be asked}."""
+    """{"containers": [(name, state)], "volumes": [names], "networks": [names], "error": why Docker could not be asked}."""
     code, out = _docker(["ps", "-a", "--filter", f"label=com.docker.compose.project={project}",
                          "--format", "{{.Names}}\t{{.State}}"])
     if code != 0:
-        return {"containers": [], "volumes": [], "error": out.strip()[:300] or f"docker exited {code}"}
+        return {"containers": [], "volumes": [], "networks": [], "error": out.strip()[:300] or f"docker exited {code}"}
     containers = [tuple((ln.split("\t") + [""])[:2]) for ln in out.splitlines() if ln.strip()]
     code, out = _docker(["volume", "ls", "--filter", f"label=com.docker.compose.project={project}",
                          "--format", "{{.Name}}"])
     volumes = [ln.strip() for ln in out.splitlines() if ln.strip()] if code == 0 else []
-    return {"containers": containers, "volumes": volumes, "error": "" if code == 0 else out.strip()[:300]}
+    net, said = _docker(["network", "ls", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Name}}"])
+    networks = [ln.strip() for ln in said.splitlines() if ln.strip()] if net == 0 else []
+    return {"containers": containers, "volumes": volumes, "networks": networks, "error": "" if code == 0 else out.strip()[:300]}
 
 
 def find(name: str) -> dict:
@@ -93,7 +95,7 @@ def plan(name: str, delete_files: bool = False, protected_ok: bool = False, runn
         why = str(ex)
     if ws is None:
         return {"name": entry.get("name") or root.name, "called": WD.name(entry.get("name") or root.name), "root": str(root), "missing": why, "project": "",
-                "containers": [], "volumes": [], "files": [], "left": [], "data_root": ""}
+                "containers": [], "volumes": [], "networks": [], "files": [], "left": [], "data_root": ""}
     if ws.name in PROTECTED and not protected_ok:
         raise RemoveRefused(f"{ws.name} is the real workspace and is never removed by this command "
                             f"(a second flag, {PROTECTED_FLAG}, would be needed)")
@@ -136,7 +138,7 @@ def plan(name: str, delete_files: bool = False, protected_ok: bool = False, runn
     if not delete_files:
         left.append(("Files", f"the folder {root} and the data root {data_root}", "pa workspaces remove … --delete-files"))
     return {"name": ws.name, "called": WD.name(ws.name), "root": str(root), "project": project, "containers": [n for n, _ in parts["containers"]],
-            "volumes": parts["volumes"], "docker_error": parts["error"], "files": files, "left": left,
+            "volumes": parts["volumes"], "networks": parts.get("networks") or [], "docker_error": parts["error"], "files": files, "left": left,
             "data_root": str(data_root), "missing": ""}
 
 
@@ -204,6 +206,7 @@ def describe(p: dict) -> str:
         lines.append(f"  - the Docker containers of Compose project {p['project']}: "
                      + (", ".join(p["containers"]) or "none exist"))
         lines.append(f"  - the Docker volumes of that project: " + (", ".join(p["volumes"]) or "none exist"))
+        lines.append(f"  - the Docker network of that project: " + (", ".join(p.get("networks") or []) or "none exists"))
         if p.get("docker_error"):
             lines.append(f"    (Docker could not be asked: {p['docker_error']}; nothing of Docker is removed)")
     for f in p["files"]:
@@ -220,7 +223,7 @@ def describe(p: dict) -> str:
 
 
 def carry_out(p: dict, log=print) -> dict:
-    """Remove what the plan names, in this order: Docker (containers, then volumes), the files,
+    """Remove what the plan names, in this order: Docker (containers, volumes, the network), the files,
     the menu entry. Returns what was removed and what could not be."""
     from . import workspaces as WL
     done, failed = [], []
@@ -230,6 +233,9 @@ def carry_out(p: dict, log=print) -> dict:
     if p["volumes"]:
         code, out = _docker(["volume", "rm", *p["volumes"]])
         (done if code == 0 else failed).append(("volumes", ", ".join(p["volumes"]), out.strip()[:200]))
+    if p.get("networks"):
+        code, out = _docker(["network", "rm", *p["networks"]])
+        (done if code == 0 else failed).append(("network", ", ".join(p["networks"]), out.strip()[:200]))
     for f in p["files"]:
         try:
             shutil.rmtree(f)

@@ -12,7 +12,9 @@ THE STATUS LINE OF HOME (`status_line`)
     "Your data is healthy" only when NOTHING needs you and EVERY ready-to-use table is fresh: its
     last load succeeded, nothing holds its loads, and no file one of its sources owed is missing or
     incomplete right now. When something waits for a decision the line says so first ("1 thing
-    needs you"); otherwise a table that is not fresh makes it "Your data needs attention".
+    needs you"); otherwise a table that is not fresh makes it "Your data needs attention". A table a
+    person confirmed that is not there (ledger.py) is said by its name, and until it is built, or left
+    out by a person, the line is never healthy.
     When the system itself has stopped looking (`not_watching`: no check for new files for three
     of its intervals, the scheduler cannot be reached, or a part of the service has stalled), the
     line says that and is not healthy: what the pages show is then what was true when it last looked.
@@ -334,6 +336,7 @@ class World:
                 n["related"] = self.related_sentence(n["incident"])[1]
         self.sources = self._sources()
         self.tables = self._tables()
+        self.missing = self._missing()                     # confirmed by a person and not there (ledger.py)
         self.cleaned = self._cleaned()
         self.health = self._health()
         self.status = self.status_line()
@@ -1019,6 +1022,23 @@ class World:
         job = active_job_on_disk(_jobs_dir(self.paths))
         return {str(job["pipeline_id"])} if job and job.get("pipeline_id") else set()
 
+    def _missing(self) -> list:
+        """The tables a person confirmed that are not there: being built, or not built with the reason (ledger.missing)."""
+        from ... import ledger as LG
+        root = getattr(self.paths, "root", None)
+        have = {t["pipeline_id"] for t in self.tables}
+        return [t for t in _safe(lambda: LG.missing(root, self.paths.manifests, self._being_built()), []) if t["table"] not in have] if root else []
+
+    def missing_said(self) -> str:
+        """The tables that are not there, for the headline ("" when every confirmed table is)."""
+        from ... import ledger as LG
+        out = []
+        for state, one, many in ((LG.MISSING, "is not built", "are not built"), (LG.MAKING, "is being built", "are being built")):
+            names = [t["name"] for t in self.missing if t["state"] == state]
+            if names:
+                out.append(", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "") + f" {one if len(names) == 1 else many}")
+        return ". ".join(out) + "." if out else ""
+
     def not_up_to_date(self) -> list:
         """THE one definition of "up to date" (brief X3, 1.1): a ready-to-use table is up to date when
         its state is fresh. Home's headline, the Storage vital, the Storage page and the assistant
@@ -1162,9 +1182,10 @@ class World:
         meds = sorted(x["median_after_ready"] for x in self.ing.get("loads") or [] if x.get("median_after_ready") is not None)
         typical = meds[len(meds) // 2] if meds else None
         not_fresh = self.not_up_to_date()
-        storage = {"state": W.LOOK if not_fresh else W.GOOD, "loaded": len(loaded), "tables": len(self.tables),
+        absent = [t for t in self.missing if t["state"] == "not built"]
+        storage = {"state": W.LOOK if not_fresh or absent else W.GOOD, "missing": self.missing, "loaded": len(loaded), "tables": len(self.tables),
                    "up_to_date": sum(1 for t in self.tables if t["state"] == W.FRESH),
-                   "held": held, "typical_s": typical, "why": [f"{t['name']} is {t['state']}" for t in not_fresh],
+                   "held": held, "typical_s": typical, "why": [f"{t['name']} is {t['state']}" for t in [*not_fresh, *absent]],
                    "rows": [{"name": t["name"], "table": t["table"], "loaded_at": t["loaded_at"], "state": t["state"],
                              "fraction": self._recency(t["loaded_at"], now), "value": W.ago(t["loaded_at"], now)}
                             for t in self.tables]}
@@ -1368,6 +1389,9 @@ class World:
             fresh += (f" {W.count(len(lost), 'file')} in your data folder {'belongs' if len(lost) == 1 else 'belong'} to no "
                       "source I know: " + ", ".join(f.rsplit("/", 1)[-1] for f in lost[:3])
                       + (f" and {len(lost) - 3} more" if len(lost) > 3 else "") + ".")
+        absent = [t for t in self.missing if t["state"] == "not built"]
+        fresh = f"{fresh} {self.missing_said()}".strip()   # never "healthy" while a confirmed table is not there (brief AC2, stage 1)
+        coming = [t["name"] for t in self.missing if t not in absent]
         making = [t["name"] for t in tables if t["state"] == W.BUILDING]
         if making:
             fresh += f" {', '.join(making)} {'is' if len(making) == 1 else 'are'} being built."
@@ -1388,8 +1412,9 @@ class World:
                     "text": stopped + " What is shown below is what was true when it last looked."
                             + ("" if n == 0 else f" {needs_you(n)}.")}
         if not tables:
-            return {"healthy": False, "tone": "warn" if n else "ok", "title": "No tables yet",
-                    "text": "This workspace has no ready-to-use table yet." + (f" {needs_you(n)}." if n else ""), "bad": []}
+            return {"healthy": False, "tone": "warn" if n or absent else "ok", "title": "No tables yet",
+                    "text": " ".join(x for x in ("This workspace has no ready-to-use table yet.", self.missing_said(),
+                                                 f"{needs_you(n)}." if n else "") if x), "bad": []}
         if n:
             return {"healthy": False, "tone": "warn", "title": needs_you(n), "text": fresh.strip(), "bad": bad}
         if bad:
@@ -1397,12 +1422,17 @@ class World:
             return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "bad": bad,
                     "text": fresh.strip() + (f" The system is working on {W.count(busy, 'finding')}; nothing is needed "
                                              "from you yet." if busy else "")}
-        if lost and making:                            # a build is under way: nobody is asked for anything yet, nor told "healthy"
+        if absent:
+            k = len(absent)
+            return {"healthy": False, "tone": "warn", "title": f"{W.count(k, 'table')} you asked for {'is' if k == 1 else 'are'} not built",
+                    "bad": bad, "text": fresh.strip()}
+        making += coming
+        if making:                                     # a build is under way: nobody is asked for anything yet, nor told "healthy"
             return {"healthy": False, "tone": "warn", "title": f"{', '.join(making)} {'is' if len(making) == 1 else 'are'} being built",
                     "bad": bad, "text": fresh.strip()}
         if lost:
             return {"healthy": False, "tone": "warn", "title": "Your data needs attention", "bad": bad, "text": fresh.strip()}
-        if making or loading or waiting:
+        if loading or waiting:
             return {"healthy": True, "tone": "ok", "title": "Your data is healthy", "text": fresh.strip(), "bad": []}
         all_ = "The one table is" if len(tables) == 1 else f"All {len(tables)} tables are"
         # brief X4, 4.7: Home lists what is low priority (a dashboard draft) and what the system is working

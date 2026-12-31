@@ -347,6 +347,17 @@ def working_row(x: dict) -> str:
             f'<a class="btn sm ghost" href="/evidence/{quote(iid)}">See the evidence</a></div></div>')
 
 
+def missing_row(t: dict, back: str) -> str:
+    """A table a person asked for that could not be built: why, and the two ways on."""
+    where = "/setup" if not t["job"] or t.get("setup") else f"/jobs/{quote(t['job'])}"
+    return (f'<div class="need" data-missing="{e(t["table"])}"><span class="bar"></span><div class="grow">'
+            f'<div class="ttl" style="font-weight:600">{e(t["name"])}: not built</div>'
+            f'<div class="muted" style="font-size:13.5px">{e(W.scrub(t["why"]))} It stays on this list until it is built or you leave it out.</div></div>'
+            f'<div class="acts"><a class="btn sm" href="{e(where)}">See why, or try again</a>'
+            + K.ask("Leave it out", f"“{t['name']}” is not built, and nothing waits for it any more. You can ask for it again whenever you like. "
+                    "Recorded with your name.", "/tables/leave-out", {"table": t["table"]}, back, "Yes, leave it out") + "</div></div>")
+
+
 def data_card(w: M.World) -> str:
     src, tab = w.sources, w.tables
     on_time = sum(1 for s in src if s["state"] in (W.ON_TIME, W.AVAILABLE, W.ARRIVING))
@@ -356,8 +367,10 @@ def data_card(w: M.World) -> str:
     making = sum(1 for t in tab if t["state"] == W.BUILDING)
     loading = sum(1 for t in tab if t["state"] == W.LOADING)
     behind = len(tab) - fresh - making - loading
-    t_words = "all up to date" if fresh == len(tab) else ", ".join(
-        [f"{fresh} up to date"] + ([f"{behind} not"] if behind else []) + ([f"{making} being built"] if making else [])
+    absent = sum(1 for t in w.missing if t["state"] == "not built")
+    making += len(w.missing) - absent
+    t_words = "all up to date" if fresh == len(tab) and not w.missing else ", ".join(
+        [f"{fresh} up to date"] + ([f"{behind} not"] if behind else []) + ([f"{absent} not built"] if absent else []) + ([f"{making} being built"] if making else [])
         + ([f"{loading} loading new files"] if loading else []))
     big = ("<div class=\"bd\"><div class=\"flow\" style=\"gap:18px\">"
            f'<div><div class="num big">{len(src)}</div><div class="muted">source{"s" if len(src) != 1 else ""} · {e(s_words)}</div></div>'
@@ -365,7 +378,8 @@ def data_card(w: M.World) -> str:
            f'<div><div class="num big">{len(tab)}</div><div class="muted">table{"s" if len(tab) != 1 else ""} · {e(t_words)}</div></div>'
            "</div></div>")
     need = [t for t in tab if t["state"] not in (W.FRESH, W.BUILDING, W.LOADING) or w.needs_for(pid=t["pipeline_id"])]
-    rows = []
+    rows = [f'<div class="row"><div class="grow"><div class="ttl">{e(t["name"])}</div><div class="sub">{e(W.scrub(t["why"]))}</div></div>'
+            f'<div class="end">{K.status(t["state"].capitalize(), "warn" if t["state"] == "not built" else "accent")}</div></div>' for t in w.missing[:TABLE_ROWS]]
     for t in need[:TABLE_ROWS]:
         waits = bool(w.needs_for(pid=t["pipeline_id"]))
         state = "Waiting for you" if waits else t["state"].capitalize()
@@ -423,7 +437,8 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, ru
     drafting = DP.drafting_row(w)              # ... and one being drafted is said (setup's first one included)
     from . import businesspage as BP
     rules = BP.offered_row(w.root)             # alert rules held back for their number: setup said "I ask you"
-    if needs or w.working or low or drafting or rules:
+    absent = [t for t in w.missing if t["state"] == "not built"]
+    if needs or w.working or low or drafting or rules or absent:
         shown = needs[:K.PAGE_ROWS]
         working = w.working[:max(0, K.PAGE_ROWS - len(shown))]
         rest = (f'<div class="ft"><a href="/activity?show=needs">See all {len(needs)} under Activity</a></div>'
@@ -433,7 +448,8 @@ def render(w: M.World, eng: bool, flash: str = "", flash_error: bool = False, ru
         chips = (K.chip(f"{len(needs)} waiting", "warn", dot=True) if needs else "") + (
             K.chip(f"{len(w.working)} being worked on", "", dot=True) if w.working else "") + (
             K.chip(f"{len(low) + bool(rules)} low priority", "", dot=True) if low or rules else "")
-        need_card = K.card("Needs you", "".join(card_row(c, back) for c in shown)
+        chips = (K.chip(f"{len(absent)} not built", "warn", dot=True) if absent else "") + chips
+        need_card = K.card("Needs you", "".join(missing_row(t, back) for t in absent) + "".join(card_row(c, back) for c in shown)
                            + "".join(working_row(x) for x in working) + drafting + "".join(DP.low_row(d) for d in low[:3]) + rules + rest,
                            right=chips, hid="needs")
     rule = ""

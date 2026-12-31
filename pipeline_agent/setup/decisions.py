@@ -419,7 +419,11 @@ def apply(ws, d: dict, decided: dict, source_ids: dict, sources: dict, alerts: l
         if not d["alerts"].get(rule["id"]):
             continue
         if rule["table"] not in tables_built:
-            done("alerts", f"“{rule['name']}” is not switched on: its table was not built.", False)
+            try:
+                B.wait_for_table(ws.root, rule, decided, seen=a.get("would") is not None)
+                done("alerts", f"“{rule['name']}” is kept: it is switched on by itself as soon as its table is built.", False)
+            except (B.RuleError, ValueError, OSError) as ex:
+                done("alerts", f"“{rule['name']}” is not switched on: its table was not built ({ex}).", False)
             continue
         if rule["id"] in have:
             continue

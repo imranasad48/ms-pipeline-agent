@@ -103,7 +103,7 @@ def load(workspace_root) -> dict:
     """{version, rules: [rule, ...]} as written (an absent file: no rules)."""
     p = folder(workspace_root) / FILE
     if not p.exists():
-        return {"version": 0, "rules": [], "offered": []}
+        return {"version": 0, "rules": [], "offered": [], "waiting": []}
     try:
         doc = yaml.safe_load(p.read_text()) or {}
     except (OSError, yaml.YAMLError) as ex:
@@ -111,7 +111,8 @@ def load(workspace_root) -> dict:
     if not isinstance(doc, dict) or not isinstance(doc.get("rules", []), list):
         raise RuleError(f"{p} must hold `rules:` as a list")
     return {"version": int(doc.get("version") or 0), "rules": [check_shape(r) for r in doc.get("rules") or []],
-            "offered": [{**o, "rule": check_shape(o["rule"])} for o in doc.get("offered") or [] if isinstance(o, dict) and o.get("rule")]}
+            "offered": [{**o, "rule": check_shape(o["rule"])} for o in doc.get("offered") or [] if isinstance(o, dict) and o.get("rule")],
+            "waiting": [{**o, "rule": check_shape(o["rule"])} for o in doc.get("waiting") or [] if isinstance(o, dict) and o.get("rule")]}
 
 
 def history(workspace_root) -> list:
@@ -129,7 +130,8 @@ def _save(workspace_root, doc: dict, decided: dict, what: str) -> dict:
     d = folder(workspace_root)
     d.mkdir(parents=True, exist_ok=True)
     new = {"version": int(doc.get("version") or 0) + 1, "rules": doc["rules"],
-           **({"offered": doc["offered"]} if doc.get("offered") else {})}
+           **({"offered": doc["offered"]} if doc.get("offered") else {}),
+           **({"waiting": doc["waiting"]} if doc.get("waiting") else {})}
     head = ("# Business rules of this workspace: what the business wants to hear about in correctly loaded data.\n"
             "# Set by a person (the Business page of the dashboard, or `pa business`); every change is logged in\n"
             "# rules.log.jsonl. Not part of any generated contract.\n")
@@ -609,6 +611,7 @@ def add_rule(workspace_root, rule: dict, warehouse, as_of: dt.datetime, decided:
         raise RuleError(f"rule {r['id']} already says exactly this")
     doc["rules"] = [x for x in doc["rules"] if x["id"] != r["id"]] + [r]
     doc["offered"] = [o for o in doc.get("offered") or [] if o["rule"]["id"] != r["id"]]
+    doc["waiting"] = [o for o in doc.get("waiting") or [] if o["rule"]["id"] != r["id"]]
     new = _save(workspace_root, doc, decided,
                 f"{'changed' if old else 'added'} rule {r['id']} (“{r['name']}”): alert when {describe(r)}; "
                 f"{TREATMENT_LABEL[r['treatment']]}")
@@ -633,15 +636,59 @@ def offer(workspace_root, rule: dict, checked: dict, decided: dict) -> dict:
     beside the rules with its number, not evaluated, until a person takes it or leaves it."""
     doc = load(workspace_root)
     r = check_shape(rule)
+    doc["waiting"] = [o for o in doc["waiting"] if o["rule"]["id"] != r["id"]]
     doc["offered"] = [o for o in doc["offered"] if o["rule"]["id"] != r["id"]] + [
         {"rule": r, "alerts": checked["groups"], "rows": checked["rows"], "at": decided.get("decided_at") or _now()}]
     return _save(workspace_root, doc, decided, f"rule {r['id']} (“{r['name']}”) is not switched on yet: it would raise "
                  f"{checked['groups']:,} alerts on the data that is loaded")
 
 
+def wait_for_table(workspace_root, rule: dict, decided: dict, seen: bool = False) -> None:
+    """A rule a person accepted for a table that is not there (its build failed): kept, and switched on when the table
+    comes (``its_table_came``). ``seen``: its number of alerts was on the page when it was accepted."""
+    doc, r = load(workspace_root), check_shape(rule)
+    if any(o["rule"] == r for o in doc["waiting"]) or any(x["id"] == r["id"] for x in doc["rules"]):
+        return
+    doc["waiting"] = [o for o in doc["waiting"] if o["rule"]["id"] != r["id"]] + [
+        {"rule": r, "seen": bool(seen), "by": decided.get("decided_by", "unknown"), "via": decided.get("decided_via", "unknown"),
+         "at": decided.get("decided_at") or _now()}]
+    _save(workspace_root, doc, decided, f"rule {r['id']} (“{r['name']}”) was accepted and waits for its table {r['table']}, which is not built")
+
+
+def its_table_came(workspace_root, table: str, warehouse, as_of: dt.datetime | None = None) -> list:
+    """The rules that waited for ``table`` are switched on now that it is loaded, as the person decided; one that would
+    raise more alerts than anybody was told of is asked about first. [{"rule", "ok", "said"}]."""
+    from . import clock
+    from .setup.howmany import limits
+    out = []
+    for o in load(workspace_root)["waiting"]:
+        r = o["rule"]
+        if r["table"] != table:
+            continue
+        decided = {"decided_by": o.get("by"), "decided_via": o.get("via"), "decided_at": o.get("at")}
+        now = as_of or clock.load(workspace_root).now()
+        try:
+            got = validate(r, warehouse, now)
+            if got["groups"] > limits()["ask_beyond"] and not o.get("seen"):
+                offer(workspace_root, r, got, decided)
+                out.append({"rule": r, "ok": False, "said": f"“{r['name']}” is not switched on yet: it would raise {got['groups']:,} alerts. On "
+                            "Rules, under Business alerts, you switch it on or leave it out."})
+                continue
+            add_rule(workspace_root, r, warehouse, now, decided)
+            out.append({"rule": r, "ok": True, "said": f"“{r['name']}” is switched on, as it was decided before its table was there."})
+        except (RuleError, ValueError, OSError) as ex:
+            out.append({"rule": r, "ok": False, "said": f"“{r['name']}” still waits: {ex}"})
+    return out
+
+
 def leave(workspace_root, rule_id: str, decided: dict) -> dict:
-    """An offered rule a person does not want."""
+    """An offered rule, or one that waits for its table, that a person does not want."""
     doc = load(workspace_root)
+    for o in doc["waiting"]:
+        if o["rule"]["id"] == rule_id:
+            doc["waiting"] = [x for x in doc["waiting"] if x is not o]
+            _save(workspace_root, doc, decided, f"left out rule {rule_id} (“{o['rule']['name']}”), which waited for its table")
+            return o["rule"]
     old = next((o for o in doc["offered"] if o["rule"]["id"] == rule_id), None)
     if old is None:
         raise RuleError(f"no rule {rule_id!r} waits for an answer")

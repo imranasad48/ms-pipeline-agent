@@ -357,6 +357,8 @@ def last_words(ws, service: str) -> str:
 
 def _tail(p) -> str:
     lines = [ln for ln in (p.stderr or p.stdout or "").splitlines() if ln.strip()]
+    if full := no_room("\n".join(lines)):
+        return full
     return lines[-1].strip()[:300] if lines else f"docker compose exited {p.returncode}"
 
 
@@ -453,7 +455,7 @@ def prepare(ws, log=print) -> str:
             to_enable(ws).write_text(json.dumps(again))
         p = run(ws, "run", "--rm", "airflow-init", timeout=900)
         if p.returncode != 0:
-            log("airflow: init failed:\n" + "\n".join((p.stderr or p.stdout).splitlines()[-15:]))
+            log(no_room(p.stderr or p.stdout) or "airflow: init failed:\n" + "\n".join((p.stderr or p.stdout).splitlines()[-15:]))
             return "the scheduler's database could not be set up: " + _tail(p)
         initialised_marker(ws).write_text(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n")
     return ""
@@ -486,15 +488,44 @@ def up(ws, log=print) -> bool:
     return True
 
 
+NO_ROOM = r"address pools have been fully subnetted|non-overlapping IPv4 address pool"
+
+
+def no_room(text: str) -> str:
+    """Docker's "no address is left for another network", in words, with who holds one and what to do ("" when the text says
+    something else)."""
+    if not re.search(NO_ROOM, str(text), re.I):
+        return ""
+    idle = idle_networks()
+    return ("Docker has no room for one more network. Each workspace that was started keeps one until it is put down"
+            + (f", and {_count(len(idle), 'workspace')} that {'does' if len(idle) == 1 else 'do'} not run still "
+               f"{'holds' if len(idle) == 1 else 'hold'} one: {', '.join(idle[:8])}{' and more' if len(idle) > 8 else ''}" if idle else "")
+            + ". Run `pa down` for one or more you do not use (their data stays), then try again.")
+
+
+def idle_networks() -> list:
+    """The workspaces (by name) that hold a network in Docker and run nothing."""
+    def ask(*a) -> set:
+        try:
+            p = subprocess.run(["docker", *a, "--filter", "label=com.docker.compose.project", "--format",
+                                '{{.Label "com.docker.compose.project"}}'], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return set()
+        return {x.strip()[3:] for x in p.stdout.splitlines() if x.strip().startswith("pa-")} if p.returncode == 0 else set()
+    return sorted(ask("network", "ls") - ask("ps"))
+
+
 def stop(ws, log=print) -> bool:
+    """Stop the stack and take its containers and its network out of Docker; what they hold is in volumes, and stays
+    (brief AC2, stage 1: Docker has room for about thirty networks, and every stopped workspace kept one)."""
     if not compose_file(ws).exists():
         log("airflow: no compose file in this workspace (never started)")
         return True
     if not docker_ready():
         log("airflow: docker is not running; nothing to stop")
         return True
-    p = run(ws, "stop", timeout=300)
-    log("airflow: stopped" if p.returncode == 0 else "airflow: stop failed: " + (p.stderr or "").strip()[-400:])
+    p = run(ws, "down", "--remove-orphans", timeout=300)
+    log("airflow: stopped; its containers and its network are out of Docker, its data stays" if p.returncode == 0 else "airflow: stop failed: " + (p.stderr or "").strip()[-400:])
     return p.returncode == 0
 
 

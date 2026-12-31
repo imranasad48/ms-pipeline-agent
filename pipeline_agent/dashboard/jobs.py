@@ -645,6 +645,9 @@ class JobManager:
                    "reused": req.get("reuse"), "first_try": str((form.get("first_try") or [""])[0])[:2000],
                    **self._airflow_fields(job_id)}
             self._decided(job)
+            if kind == "generate":
+                from .. import ledger
+                ledger.table_says(self.cfg.repo_root, ledger.CONFIRMED, req["pipeline_id"], by=job["actor"], how=job["channel"], job=job_id)
             return self._start(job, self._run)
 
     def _decided(self, job: dict) -> None:
@@ -1240,12 +1243,34 @@ class JobManager:
         try:
             if job.get("kind", "generate") in ("generate", "replace", "remove"):
                 append_history(self.cfg.history, job)
+            self._table_booked(job)
         finally:
             with self._lock:
                 self._cancel.discard(job_id)
                 self._stopping.discard(job_id)
                 if self._active == job_id:
                     self._active = None
+
+    def _table_booked(self, job: dict) -> None:
+        """How a job ended, in the books on tables; and the alerts a person accepted for a table that is there now."""
+        from .. import business as B
+        from .. import ledger
+        root, pid, ok = self.cfg.repo_root, job.get("pipeline_id"), job.get("status") == "succeeded"
+        kind = job.get("kind", "generate")
+        if kind == "remove" and ok:
+            ledger.table_says(root, ledger.GONE, pid, by=job.get("actor"))
+        if kind != "generate":
+            return
+        from ..setup.build import explain, reason
+        error = str(job.get("error") or "")
+        ledger.table_says(root, ledger.BUILT if ok else ledger.FAILED, pid, job=job.get("job_id"),
+                          why="" if ok else " ".join(x for x in (explain(error)[0], f"What was recorded: {reason(error)}" if reason(error) else "") if x))
+        if ok and job.get("channel") != "setup":             # the setup sets its own decisions when its tables are done
+            try:
+                for said in B.its_table_came(root, str(job.get("destination_table") or pid), self.cfg.warehouse):
+                    self._log(job["job_id"], said["said"])
+            except Exception as ex:                          # noqa: BLE001  (the alert keeps waiting, and is listed as that)
+                self._log(job["job_id"], f"the alerts that wait for this table could not be looked at: {type(ex).__name__}: {ex}")
 
     def _undo(self, job_id: str) -> None:
         """After a failed job: the DAG back to how it was, a table this job created dropped, the

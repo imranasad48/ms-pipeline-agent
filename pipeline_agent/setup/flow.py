@@ -876,6 +876,9 @@ class Setup:
             raise Refused("Building needs the running system (`pa up`).")
         self.note("Build", "Confirmed: build these tables with these decisions",
                   {"tables": [t["name"] for t in kept]}, "confirmation")
+        from .. import ledger
+        for t in kept:
+            ledger.table_says(self.ws.root, ledger.CONFIRMED, t["id"], name=t["name"], how="setup", by=self.decided().get("decided_by"))
         self._leave_out(doc)
         SV.keep_said(self.ws, doc)
         with self.session.change() as d:
@@ -905,19 +908,41 @@ class Setup:
         self.threads.append(t)
         t.start()
 
-    def retry(self, table_id: str) -> None:
-        """Try a table that failed once more (a new attempt of the same request)."""
-        from . import build as B
-        self._need_free()
+    def retry(self, table_id: str = "") -> None:
+        """Try a table that failed once more, or every one that failed (""). While others are being built it takes its
+        turn after them."""
+        if self.busy():
+            raise Refused("I am still reading. This takes a minute or two; the page shows when I am done.")
         with self.session.change() as doc:
-            t = (doc.get("build") or {}).get("tables", {}).get(table_id)
+            b = doc.get("build") or {}
+            again = [k for k, t in (b.get("tables") or {}).items() if t["status"] == "failed" and table_id in ("", k)]
+            if not again:
+                raise Refused("That table is not waiting to be tried again." if table_id else "No table waits to be tried again.")
+            for k in again:
+                t = b["tables"][k]
+                t.update(status="waiting", before=t.get("error") or t.get("before") or "", error="", said="Waiting to be tried again.", can=[])
+            going = b.get("status") == "running"            # the build that runs takes them up when it comes to them
+            b.update(status="running", finished_at=None)
+        self.note("Build", f"Asked to try {'the table ' + table_id if table_id else 'every table that failed'} again", "" if table_id else again)
+        if not going:
+            self._build()
+
+    def leave_table(self, table_id: str) -> None:
+        """A table that could not be built and is no longer wanted: said by a person, and then nothing waits for it."""
+        with self.session.change() as doc:
+            t = ((doc.get("build") or {}).get("tables") or {}).get(table_id)
             if t is None or t["status"] != "failed":
-                raise Refused("That table is not waiting to be tried again.")
-            t.update(status="waiting", before=t.get("error") or t.get("before") or "", error="", said="Waiting to be tried again.", can=[])
-            doc["build"]["status"] = "running"
-            doc["build"]["finished_at"] = None
-        self.note("Build", f"Asked to try the table {table_id} again", "")
-        self._build()
+                raise Refused("Only a table that could not be built can be left out here.")
+            left = doc["build"]["tables"].pop(table_id)
+            rest = doc["build"]["tables"].values()
+            if doc["build"].get("status") == "partial" and all(x["status"] == "done" for x in rest):
+                doc["build"]["status"] = "done"
+            for p in (doc.get("plan") or {}).get("tables") or []:
+                if p["id"] == table_id:
+                    p["kept"] = False
+        from .. import ledger
+        ledger.table_says(self.ws.root, ledger.LEFT_OUT, table_id, by=self.decided().get("decided_by"))
+        self.note("Build", f"Left out the table {left.get('name') or table_id}, which could not be built", "")
 
     def resume(self) -> bool:
         """After a restart of the service: a build that was running goes on with the tables that

@@ -72,6 +72,11 @@ def offered_part(doc: dict, live: bool) -> str:
                f'{K.post_button("/business/leave", "Leave it out", {"id": r["id"]}, BASE, sm=True)}</div>' if live else "")
         rows.append(K.row(r["name"], f"Not switched on yet. Alert when {B.describe(r)}: on the data loaded when it was proposed that is "
                           f"{o['alerts']:,} alerts ({o['rows']:,} rows).", end))
+    for o in doc.get("waiting") or []:
+        r = o["rule"]
+        end = f'<div class="bt nowrap">{K.post_button("/business/leave", "Leave it out", {"id": r["id"]}, BASE, sm=True)}</div>' if live else ""
+        rows.append(K.row(r["name"], f"Accepted, and waiting for its table, which is not built. Alert when {B.describe(r)}. It is switched on by "
+                          "itself as soon as the table is there.", end))
     return f'<div data-offered>{K.rows(rows, "", "")}</div>' if rows else ""
 
 

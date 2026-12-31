@@ -281,8 +281,9 @@ def ensure_airflow(ws, log=lambda *_: None) -> str:
     after = compose.render(ws)
     if before == after and compose.healthy(ws):
         return ""
-    if not compose.up(ws, log=log):
-        return "The scheduler did not start. Is Docker running on this computer?"
+    said = []
+    if not compose.up(ws, log=lambda *a: (said.extend(str(x) for x in a), log(*a))):
+        return compose.no_room(" ".join(said)) or "The scheduler did not start. Is Docker running on this computer?"
     end = time.monotonic() + 180
     while time.monotonic() < end:                         # the detection DAG must be scheduled
         try:
@@ -429,7 +430,7 @@ def run(setup) -> None:
         why = (setup.start_airflow or ensure_airflow)(ws)
         if why:
             _set(setup, lambda b: (b["start"].update(status="failed", said=why,
-                                                     can="Start Docker, then use “Try again”."),
+                                                     can="" if "pa down" in why else "Start Docker, then use “Try again”."),
                                    b.update(status="failed", finished_at=S.now())))
             for tid in setup.doc()["build"]["tables"]:
                 _set(setup, lambda b, tid=tid: b["tables"][tid].update(status="failed", said="Not started: " + why,
@@ -518,9 +519,14 @@ def run(setup) -> None:
                 S.record(ws.root, "Build", "Set" if a["ok"] else "Could not set", a["said"], setup.decided(), "applied")
             _set(setup, lambda b: (b.update(applied=applied),
                                    b["finish"].update(status="done", said="Your decisions are set.")))
-        failed = [k for k, t in setup.doc()["build"]["tables"].items() if t["status"] == "failed"]
-        status = "done" if built and not failed else "partial" if built else "failed"
-        _set(setup, lambda b: b.update(status=status, finished_at=S.now()))
+        with setup.session.change() as d:                 # one asked for again in the meantime is taken up, not left behind
+            tabs = d["build"]["tables"]
+            more = any(t["status"] == "waiting" for t in tabs.values())
+            failed = [k for k, t in tabs.items() if t["status"] == "failed"]
+            if not more:
+                d["build"].update(status="done" if built and not failed else "partial" if built else "failed", finished_at=S.now())
+        if more:
+            return run(setup)
         n = len(built)
         for text in doubtful(setup, sorted(built)):       # before anything is drawn from it
             setup.session.say("system", "Look at this before you use the numbers. " + text)
