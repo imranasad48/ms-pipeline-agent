@@ -251,8 +251,16 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
                          "second confirmation naming exactly these (dashboard: tick each one; CLI: "
                          f"--confirm-redefined {','.join(need)}). Nothing was applied.")
     meta = json.loads((root / "case.json").read_text())
+    moved = []
+    if meta.get("runtime") and not force_drift:         # another change was approved since: this one goes on top of it
+        from . import forward as FW
+        try:
+            moved = FW.bring(settings, root)
+        except FW.Clash as ex:
+            raise _again(settings, proposal_id, f"both change {ex}", lifecycle, channel, decided) from None
+        meta = json.loads((root / "case.json").read_text())
     changed = changed_files(settings, root)
-    if not changed:
+    if not changed and not moved:
         raise SystemExit("nothing to apply: staged files equal live files")
     for r in changed:   # refuse if live moved on since the case was assembled
         if fingerprint(settings.live_path(r)) != meta["original_sha256"][r] and not force_drift:
@@ -267,8 +275,14 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
         def tried(pid):
             with slot(settings):
                 validate_runtime_proposal(settings, root, pid)
-        for_each(settings, pids, tried)
-        for pid in pids:
+        try:
+            for_each(settings, pids if changed else [], tried)
+        except SystemExit as ex:
+            if not moved:
+                raise
+            raise _again(settings, proposal_id, "together they do not pass the checks: " + " ".join(str(ex).split())[:600],
+                         lifecycle, channel, decided) from None
+        for pid in pids if changed else []:
             install_runtime_proposal(settings, root, pid, checked=True)
         install_shared(settings, root, changed)
     else:
@@ -281,6 +295,15 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
                           fixed=str(entry.get("decision") or "FIX") == "FIX",
                           also=affected_pipelines(settings, meta, changed))
     return changed
+
+
+def _again(settings: Settings, proposal_id: str, why: str, lifecycle, channel: str, decided: dict | None) -> SystemExit:
+    """An approved change that cannot be put on top of the one approved before it: it is worked out again by itself."""
+    said = ("The table was changed after this change was worked out: another change was approved in between, and the two do not fit "
+            f"together as they are ({why}). Nothing was applied. ")
+    if lifecycle is not None and lifecycle.worked_out_again(proposal_id, why, decided or decision_record(channel, settings.actor)):
+        return SystemExit(said + "It is being worked out again now, on the table as it is; you will be shown the new one.")
+    return SystemExit(said + "Send the finding back, and it is worked out on the table as it is now.")
 
 
 def changed_pipelines(pid: str, changed: list) -> list:

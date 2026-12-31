@@ -133,6 +133,10 @@ def by_person(inc: dict) -> bool:
     return (inc.get("check_family") or "") == PERSON_FAMILY
 
 
+AGAIN = ("(The change worked out for this before was approved, and could not be put in place because another change of the same "
+         "table was approved first: work it out on the files as they are now.)")
+
+
 def can_send_back(inc: dict, why: str | None) -> bool:
     """May a person send this incident back with their own words? What the system ended or only recorded by
     itself, what waits because the policy asks, what the system could not finish (a fix that could not be
@@ -1359,6 +1363,24 @@ class Lifecycle:
                     self.store.update_incident(inc["incident_id"], needs_human=1)
                 out.append(inc["incident_id"])
         return out
+
+    def worked_out_again(self, proposal_id: str, why: str, decided: dict | None = None) -> list:
+        """A person approved a change that no longer fits the table, because another one was approved in between: the
+        same is asked of the agent once more, for the table as it is now, in the words it was asked in before. Returns
+        the heal jobs ([]: no finding waits for this change)."""
+        incs = [i for i in self.store.incidents("proposal_id=? AND status<>?", (proposal_id, S.RESOLVED)) if self._offered(i)]
+        if not incs:
+            return []
+        own = next((o for i in incs if (o := self.owned(i)) and o.get("instruction")), {})
+        self._supersede(proposal_id, f"another change was approved before it, and the two do not fit together: {why}"[:400])
+        with self.store.tx():
+            for i in incs:
+                self.store.transition(i["incident_id"], S.OPEN, "approved, but the table had been changed in between; it is worked "
+                                      "out again", needs_human=1)
+        text = own.get("instruction") or "Handle what was found as the change did that a person approved."
+        out = self.treat_differently(incs[0]["incident_id"], text if AGAIN in text else f"{text} {AGAIN}", decided,
+                                     pressed=own.get("pressed") or "Approve", tables=own.get("tables"))
+        return out["heal_jobs"]
 
     def applied(self, proposal_id: str, pipeline_id: str, pending: bool = False, also=(),
                 installed: bool = False, fixed: bool = True) -> str | None:
