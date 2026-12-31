@@ -93,3 +93,35 @@
   {%- else -%} case when json_valid({{ x }}) then json_extract_string({{ x }}, {{ pa_quote('$.' ~ path) }}) end
   {%- endif -%}
 {%- endmacro -%}
+
+{#- the entries of a list kept in one text (a|b|c, "a; b", ["a", "b"]), as an array: the pieces between ``separator``
+    without the white space around them; of a text in brackets also without brackets and quotes. A piece with nothing
+    in it is no entry. ``x`` is a column of the row (SQL text) -#}
+{%- macro pa_entries_of(x, separator) -%}
+  {%- set text = "cast(" ~ x ~ " as " ~ pa_type('string') ~ ")" -%}
+  {%- set around = "[\\[\\]{}\"' ]" -%}
+  {%- set bare = pa_strip("p") -%}
+  {%- set inner = pa_strip(pa_regex_replace("p", "^" ~ around ~ "+|" ~ around ~ "+$", "")) -%}
+  {%- set one = "case when " ~ pa_matches(text, "^ *[\\[{].*[]}] *$") ~ " then " ~ inner ~ " else " ~ bare ~ " end" -%}
+  {%- if target.type == 'bigquery' -%}
+    array(select e from (select {{ one }} as e, o from unnest(split({{ text }}, {{ pa_quote(separator) }})) as p with offset as o) where e <> '' order by o)
+  {%- else -%}
+    list_filter(list_transform(string_split({{ text }}, {{ pa_quote(separator) }}), lambda p: {{ one }}), lambda e: e <> '')
+  {%- endif -%}
+{%- endmacro -%}
+
+{#- the rows of ``relation`` once per entry of the list in its column ``list``, with the entry in a column ``entry``. A row
+    whose list has no entry stays, once, with an empty ``entry``: no row is lost here -#}
+{%- macro pa_entries(relation, list, separator) -%}
+  {%- set found = pa_entries_of("pa_l." ~ adapter.quote(list), separator) -%}
+  {%- if target.type == 'bigquery' -%}
+    (select pa_l.*, entry from {{ relation }} as pa_l left join unnest({{ found }}) as entry)
+  {%- else -%}
+    (select pa_l.*, unnest(case when coalesce(len({{ found }}), 0) = 0 then [cast(null as varchar)] else {{ found }} end) as entry from {{ relation }} as pa_l)
+  {%- endif -%}
+{%- endmacro -%}
+
+{#- how many rows ``pa_entries`` makes of a row: never less than one -#}
+{%- macro pa_entry_count(x, separator) -%}
+  greatest(1, coalesce({{ "array_length" if target.type == 'bigquery' else "len" }}({{ pa_entries_of(x, separator) }}), 0))
+{%- endmacro -%}

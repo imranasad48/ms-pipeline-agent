@@ -619,7 +619,10 @@ def _repeats_kept(rep: Report, staging: Path, pid: str, raw: dict, data_root: Pa
     if not adds_up(folder):
         rep.lines.append("repeated rows: the table counts and adds up nothing, so a repeat changes nothing in it")
         return
-    snapshots = {str(s["id"]) for s in raw.get("sources") or [] if s.get("delivery") == "snapshot"}
+    # a source that only says how often a row of another one counts (a check's ``times``) is looked up by its key: its rows
+    # delivered twice would say nothing about the rows that are counted
+    snapshots = {str(s["id"]) for s in raw.get("sources") or [] if s.get("delivery") == "snapshot"} | {
+        str(c["params"]["times"]["of"]) for c in raw.get("validation_checks") or [] if ((c.get("params") or {}).get("times") or {}).get("of")}
     if not [c for c in raw.get("validation_checks") or [] if c.get("type") == "reconcile"] and \
             {str(s["id"]) for s in raw.get("sources") or []} - snapshots:
         rep.errors.append("repeated rows: the table counts or adds up delivered rows and no `reconcile` check says what its "

@@ -230,7 +230,8 @@ def problems(raw: dict, folder: Path) -> list:
     for c in raw.get("validation_checks") or []:
         p = c.get("params") or {}
         for sid in filter(None, [p.get("equals_rows_of"), (p.get("equals_distinct_of") or {}).get("source"),
-                                 p.get("source") if c.get("type") in ("foreign_key", "reconcile") else None]):
+                                 p.get("source") if c.get("type") in ("foreign_key", "reconcile") else None,
+                                 (p.get("times") or {}).get("of")]):
             if sid not in sources:
                 out.append(f"check {c.get('id')!r} reads the source {sid!r}, which this contract does not declare")
     return out
@@ -255,6 +256,8 @@ def _check_test(pid: str, check: dict, aside=(), sources: dict | None = None) ->
         p["named"] = str(p["source"])
         if p.get("where"):                                # dbt keeps the word "where" for itself: it would filter the finished table
             p["only"] = p.pop("where")
+        if (p.get("times") or {}).get("of"):
+            p["times"] = {**p["times"], "of": cleaned_name(p["times"]["of"])}
     if typ in ("foreign_key", "reconcile"):
         p["source"] = cleaned_name(p["source"])
     body = {"name": test_name(pid, check["id"])}

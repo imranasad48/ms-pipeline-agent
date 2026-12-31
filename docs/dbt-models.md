@@ -78,6 +78,7 @@ Use the macro, never the engine's own function:
 | whole-number division (towards zero) | `{{ pa_div('a', 'b') }}` |
 | values of a group joined into one text, in an order | `{{ pa_string_agg('x', "', '", 'order_col') }}` |
 | a text literal with quotes or backslashes in it | `{{ pa_quote("it's") }}` |
+| the rows of a relation once per entry of a list kept in one text (`a\|b\|c`, `a; b`, `["a", "b"]`), the entry in a column `entry`; a row without an entry stays once, with a null `entry` | `from {{ pa_entries(ref('cleaned_films'), 'genres', '\|') }} f` |
 | a field of a JSON text, as text (null when it is not there) | `{{ pa_json_text('x', 'a.b') }}` |
 
 Macro arguments are SQL text: a column is `'x'`, an expression `'t.amount * 2'`.
@@ -124,6 +125,21 @@ A `reconcile` check says what a column is the total of, for one delivered row:
 The platform adds `equals` up over the source's cleaned table and compares it with the total of the
 column at every load. `equals` and `where` use the columns of that source only and no function over
 several rows. Declare one for every column that is a count or a sum of delivered rows.
+
+A table that counts a delivered row once per entry of a list (a sale once per tag of its product) declares that
+with `times`; the platform counts the entries itself, in the data. The list is in a column of the rows, or of
+another source found by its key:
+
+```yaml
+  - id: sales_once_per_tag
+    type: reconcile
+    description: "every sale counts once for each tag of its product"
+    params:
+      {column: sales, source: sales, equals: "1", times: {list: tags, separator: ";", of: products, on: {product_no: product_no}}}
+```
+
+A row whose list has no entry, or whose key the other source does not have, counts once: keep it in the table
+under a value of its own (`coalesce(entry, 'none')`, a `left join`). Write such a model with `pa_entries`.
 
 A `custom` check is `pipelines/<id>/tests/<check id>.sql`: a `select` from `{{ ref('<table>') }}`
 (and, when needed, cleaned tables) that returns the rows that break the rule. The platform also

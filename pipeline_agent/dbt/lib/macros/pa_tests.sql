@@ -68,16 +68,33 @@ where r.n <> k.n
 {#- the total of a column against the delivered rows it is the total of, worked out from the cleaned table
     here and not by the model: rows a model leaves out, repeats included, show as a difference. A column of
     rounded amounts may differ by what rounding each row gives (never more than 0.02 times the root of the
-    number of rows); a column of whole numbers must agree exactly -#}
-{% test pa_reconcile(model, column, source, equals, only=none, named=none) %}
+    number of rows); a column of whole numbers must agree exactly.
+    ``times``: a delivered row counts once per entry of a list, in the row itself or, with ``of`` and ``on``, in the row of
+    another source that has its key. The entries are counted here from the delivered lists; a row without an entry, or
+    without a row there, counts once. A key that stands for lists of different lengths there cannot be counted -#}
+{% test pa_reconcile(model, column, source, equals, only=none, named=none, times=none) %}
 {%- set gone = pa_lacks(model, [column]) -%}
 {%- if gone %}{{ pa_problem('column(s) ' ~ (gone | join(', ')) ~ ' not in the table') }}
 {%- else %}
 {%- set f = pa_type('float64') %}
 with t as (select coalesce(sum(cast({{ adapter.quote(column) }} as {{ f }})), 0) as v, count(*) as n,
     max(abs(cast({{ adapter.quote(column) }} as {{ f }}) - round(cast({{ adapter.quote(column) }} as {{ f }}), 0))) as part from {{ model }}),
-s as (select coalesce(sum(cast(({{ equals }}) as {{ f }})), 0) as v from {{ ref(source) }}{% if named %} as {{ adapter.quote(named) }}{% endif %}{% if only %} where {{ only }}{% endif %})
-select {{ pa_quote('the total of ' ~ column ~ ' is not the total of the delivered rows') }} as problem, t.v as found, s.v as expected
+{%- set me = adapter.quote(named or 'pa_rows') %}
+{%- if times and times.get('of') %}
+pa_lists as (select {% for c in times['on'].values() %}{{ adapter.quote(c) }} as pa_k{{ loop.index }}, {% endfor %}min(pa_n) as pa_times, max(pa_n) as pa_most
+  from (select o.*, {{ pa_entry_count('o.' ~ adapter.quote(times['list']), times['separator']) }} as pa_n from {{ ref(times['of']) }} o) x
+  group by {% for c in times['on'] %}{{ loop.index }}{{ ", " if not loop.last }}{% endfor %}),
+{%- endif %}
+s as (select coalesce(sum(cast(({{ equals }}) as {{ f }}){% if times %} * {{ "coalesce(pa_lists.pa_times, 1)" if times.get('of') else pa_entry_count(me ~ '.' ~ adapter.quote(times['list']), times['separator']) }}{% endif %}), 0) as v
+  from {{ ref(source) }} as {{ me }}
+  {%- if times and times.get('of') %} left join pa_lists on {% for c in times['on'] %}{{ me }}.{{ adapter.quote(c) }} = pa_lists.pa_k{{ loop.index }}{{ " and " if not loop.last }}{% endfor %}{% endif %}
+  {%- if only %} where {{ only }}{% endif %})
+{%- if times and times.get('of') %}
+select {{ pa_quote('one key of ' ~ times['of'] ~ ' has lists of different lengths in ' ~ times['list'] ~ ', so how often a row counts is not known; such keys') }} as problem, u.n as found, 0 as expected
+from (select cast(count(*) as {{ f }}) as n from pa_lists where pa_times <> pa_most) u where u.n > 0
+union all
+{%- endif %}
+select {{ pa_quote('the total of ' ~ column ~ (' is not that of the rows once per entry of ' ~ times['list'] if times else ' is not the total of the delivered rows')) }} as problem, t.v as found, s.v as expected
 from t cross join s
 where abs(t.v - s.v) > case when t.part > 0.000000001 then 0.02 * sqrt(t.n) else 0 end + 0.000000001 * abs(s.v) + 0.000001
 {%- endif %}

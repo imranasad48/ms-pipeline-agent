@@ -18,7 +18,11 @@ the run built, evaluated before the table is swapped in. docs/runtime.md documen
                                                           column of a source of this contract
     reconcile        column, source, equals, where        (dbt) the total of the column is the total of the
                                                           expression ``equals`` over the rows of the source's
-                                                          cleaned table (those ``where`` selects), repeats included
+                                                          cleaned table (those ``where`` selects), repeats included;
+                 times: {list, separator, of, on}         ... each row counted once per entry of the list in its column
+                                                          ``list`` (a|b|c), or in the row of the source ``of`` whose
+                                                          columns ``on`` gives have the same values ({mine: theirs}).
+                                                          The platform counts the entries itself, in the data
     custom           any params                           implemented by the pipeline with
                                                           @pipeline.check("<id>")
 """
@@ -40,7 +44,7 @@ CHECK_TYPES: dict = {
     "format": {"params": {"column": STR, "kind": STR, "pattern": STR}, "required": {"column", "kind"}},
     "foreign_key": {"params": {"column": STR, "source": STR, "source_column": STR},
                     "required": {"column", "source", "source_column"}},
-    "reconcile": {"params": {"column": STR, "source": STR, "equals": STR, "where": STR},
+    "reconcile": {"params": {"column": STR, "source": STR, "equals": STR, "where": STR, "times": MAP},
                   "required": {"column", "source", "equals"}},
     "custom": {"params": None, "required": set()},
 }
@@ -64,6 +68,18 @@ def _ok(kind: str, v) -> bool:
     if kind == MAP:
         return isinstance(v, dict)
     return True
+
+
+def _times(where: str, t) -> list:
+    if t is None or not isinstance(t, dict):
+        return []
+    out = [f"{where}: unknown key {k!r} (allowed: list, separator, of, on)" for k in sorted(set(t) - {"list", "separator", "of", "on"})]
+    out += [f"{where}: needs {k!r}, a non-empty string" for k in ("list", "separator") if not _ok(STR, t.get(k))]
+    if ("of" in t) != ("on" in t):
+        out.append(f"{where}: 'of' (the source that holds the list) and 'on' ({{column of the rows: column there}}) go together")
+    if "on" in t and not (isinstance(t["on"], dict) and t["on"] and all(_ok(STR, k) and _ok(STR, v) for k, v in t["on"].items())):
+        out.append(f"{where}.on: must be {{column of the rows: column of the source that holds the list}}")
+    return out
 
 
 def validate_check(where: str, check: dict, source_ids: set) -> list:
@@ -105,7 +121,10 @@ def validate_check(where: str, check: dict, source_ids: set) -> list:
             hit = NOT_OF_ONE_ROW.search(str(params.get(k) or ""))
             if hit:
                 errors.append(f"{where}.params.{k}: is worked out for one delivered row, so it cannot hold {hit.group(0)!r}")
+        errors += _times(f"{where}.params.times", params.get("times"))
     named = []
+    if typ == "reconcile" and isinstance(params.get("times"), dict):
+        named.append(params["times"].get("of"))
     if typ in ("foreign_key", "reconcile"):
         named.append(params.get("source"))
     if typ == "row_count":

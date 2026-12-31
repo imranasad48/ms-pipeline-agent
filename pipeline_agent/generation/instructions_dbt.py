@@ -51,7 +51,9 @@ one): a repeat may be a real second sale, and only the person says it is a mista
 sets the copies aside, counted, before your models read them). Only a source declared `delivery:
 snapshot` sends a record again in its newest state; there the latest is kept. For every column that is
 a count or a sum of delivered rows declare a `reconcile` check: the platform compares its total with
-the cleaned table at every load. The self-test also loads the files with rows repeated: a table that
+the cleaned table at every load. A table that counts a delivered row once per entry of a list (`a|b|c` in
+one column, also of another source) reads the list with pa_entries and says so in the check's `times`
+(DBT MODELS, Checks). The self-test also loads the files with rows repeated: a table that
 counts or sums and comes out the same has lost them.
 A moment as text: an ISO date-time with an offset is an instant. One without an offset is read by the
 clock of its source: {{ pa_instant('x', '<source id>') }}. When nobody knows that clock (`time_zone:
