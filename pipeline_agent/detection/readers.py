@@ -5,6 +5,7 @@ import csv
 import datetime as dt
 import hashlib
 import io
+import itertools
 import json
 import math
 import re
@@ -159,6 +160,12 @@ def header_names(names) -> list:
     return out
 
 
+# The library stops at a cell of 131,072 characters. The file is in memory by then, so the limit protects nothing, and a
+# long text a person wrote would keep every row of its file, and every later file, out of the tables (brief AC2, stage 1).
+csv.field_size_limit(2**31 - 1)
+LAST_LINE = "pa: the end of the file"               # read after the file's own lines, to see that no quote was left open
+
+
 def _read_csv(raw: bytes, spec: SourceSpec, path: Path | None = None) -> tuple[list, list, str, str]:
     """Return (columns, records, status, detail) for CSV bytes, per the contract's reader options
     (delimiter, quotechar, encoding, header; without a header the columns are expected_schema's,
@@ -169,8 +176,14 @@ def _read_csv(raw: bytes, spec: SourceSpec, path: Path | None = None) -> tuple[l
         text = raw.decode(enc)
     except UnicodeDecodeError as e:
         return [], [], "unreadable", f"not {enc}: {e}"
-    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=rd.get("delimiter", ","),
-                           quotechar=rd.get("quotechar", '"')))
+    try:
+        rows = list(csv.reader(itertools.chain(io.StringIO(text, newline=""), [LAST_LINE + "\n"]),
+                               delimiter=rd.get("delimiter", ","), quotechar=rd.get("quotechar", '"')))
+    except csv.Error as e:                         # a finding about this file, never a check or a load that breaks
+        return [], [], "unreadable", f"it cannot be read as rows and cells: {e}"
+    if rows.pop() != [LAST_LINE]:                  # the line added last was read as part of a cell
+        return (rows or [[]])[0], [], "unreadable" if raw.endswith(b"\n") else "truncated", (
+            f"a quote opened in row {max(len(rows), 1)} is never closed: everything after it would be read as one value")
     if rd.get("header", True):
         if not rows:
             return [], [], "empty", "no header"
