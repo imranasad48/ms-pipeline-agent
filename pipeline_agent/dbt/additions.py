@@ -221,12 +221,15 @@ class Additions:
         """The figures the table works out, looked at where they are (dbt/derived.py). Never a reason for a load to
         fail: what could not be looked at is said in the log and the finding of the load before stays."""
         from . import derived as DV
+        from . import figures as FG
         ltc = raw["destination"].get("load_time_column")
         try:
             with TL.span("figures: looked at"):
-                got = DV.worked_out(sql, raw, self._without_time(columns, ltc), self._parser(loc, run_id)[0], self._label)
+                parse = self._parser(loc, run_id)[0]
+                got = DV.worked_out(sql, raw, self._without_time(columns, ltc), parse, self._label)
+                kinds = FG.made(sql, raw, self._without_time(columns, ltc), parse, self._label)
                 found = DV.ask(got, table, self._without_time(columns, ltc), rows_of, place, self._results(loc), big, self._label)
-            M.storage(loc.warehouse).execute([DV.record(self.id, run_id, {"columns": found}, M.utc_now())], ddl=DV.DDL)
+            M.storage(loc.warehouse).execute([DV.record(self.id, run_id, {"columns": found, "made": kinds}, M.utc_now())], ddl=DV.DDL)
             off = [c for c, d in found.items() if d.get("beyond")]
             log(f"[transform] {len(found)} figure(s) the table works out were looked at"
                 + (f"; far outside the others: {', '.join(off)}" if off else ""))

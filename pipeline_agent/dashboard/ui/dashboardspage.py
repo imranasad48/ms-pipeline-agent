@@ -24,7 +24,7 @@ from . import words as W
 
 KIND_WORDS = {"number": "A single number", "line": "A line over time", "bars": "Bars", "table": "A table"}
 MEASURE_WORDS = {"count": "how many rows", "count_distinct": "how many different values", "sum": "the total",
-                 "avg": "the average", "min": "the smallest", "max": "the largest", "share": "the share of rows"}
+                 "avg": "the average", "median": "the middle value", "min": "the smallest", "max": "the largest", "share": "the share of rows"}
 
 
 def _who(x: str) -> str:
@@ -341,6 +341,13 @@ def _chart_card(w: M.World, doc: dict, ch: dict, names: dict, eng: bool, catalog
             + (f'<p class="faint" style="font-size:13px">Values: {e(", ".join(f"{n} = {v!r}" for n, v in ck.get("params") or []))}</p>'
                if ck.get("params") else "")
             + eng_rows + "</details>")
+    wrong = ((AG.state(w.root).get(doc.get("id")) or {}).get(ch.get("id")) if doc.get("status") == "live" else None)
+    if wrong:
+        return (f'<section class="card chartdef" data-chart="{e(ch.get("id") or "")}" data-not-right><div class="hd"><h2>{e(ch.get("title") or "")}</h2>'
+                f'<span class="sp"></span>{K.chip("Not shown", "warn")}</div><div class="bd vstack" style="gap:10px"><p>{e(ch.get("sentence") or "")}</p>'
+                + K.note(f"Not shown since {K.when(wrong.get('since'), w.now)}: its figures are not right with the data of now. {wrong.get('why') or ''}", "warn")
+                + f'<p><a class="btn" href="/dashboards/ask?change={quote(str(doc.get("id")))}&q={quote("Draw “" + str(ch.get("title") or "") + "” so that it is right")}">'
+                f'Ask for a change</a></p>{fold}</div></section>')
     tag = K.chip(f"Passed {n_ok} of {len(CK.CHECKS)}", "ok" if n_ok == len(CK.CHECKS) else "warn")
     return (f'<section class="card chartdef" data-chart="{e(ch.get("id") or "")}"><div class="hd"><h2>{e(ch.get("title") or "")}</h2>'
             f'<span class="sp"></span>{K.chip(KIND_WORDS.get(ch.get("kind"), ""))}{tag}</div><div class="bd vstack" style="gap:10px">'

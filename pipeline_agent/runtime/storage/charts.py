@@ -30,11 +30,11 @@ import datetime as dt
 import re
 from dataclasses import dataclass, field, replace
 
-MEASURES = ("count", "count_distinct", "sum", "avg", "min", "max", "share")
-NUMERIC_MEASURES = ("sum", "avg")
+MEASURES = ("count", "count_distinct", "sum", "avg", "median", "min", "max", "share")
+NUMERIC_MEASURES = ("sum", "avg", "median")
 OPS = {"=": "=", "!=": "<>", ">": ">", ">=": ">=", "<": "<", "<=": "<=", "is empty": "IS NULL", "is not empty": "IS NOT NULL"}
 GRAINS = ("day", "week", "month")
-VERSION = 2                                        # raised when a definition's numbers can come out differently (kept rows are read again)
+VERSION = 3                                        # raised when a definition's numbers can come out differently (kept rows are read again)
 ROW_LIMIT = 500                                    # a chart never has more rows than this
 TOP_LIMIT = 50
 
@@ -92,6 +92,22 @@ def pa_day(value, zone: str) -> str | None:
     except ValueError:
         return None
     return (t.astimezone(ZoneInfo(zone)) if t.tzinfo else t).date().isoformat()
+
+
+class pa_median:
+    """The middle value of a group, worked out from its rows: what the local file's charts call (brief AC2, stage 2). Of an even
+    number of rows, halfway between the two in the middle, as BigQuery's PERCENTILE_CONT(x, 0.5) gives it."""
+
+    def __init__(self):
+        self.values: list = []
+
+    def step(self, value) -> None:
+        if isinstance(value, (int, float)):
+            self.values.append(value)
+
+    def finalize(self):
+        import statistics
+        return statistics.median(self.values) if self.values else None
 
 
 @dataclass
@@ -304,8 +320,14 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
             if i2["kind"] != "number":
                 raise ChartError(f"{c2!r} is not a number column, so nothing can be multiplied by it")
             expr = f"{expr} * {engine.col(a2, c2)}"
+        if m.get("with"):                          # what the number is one of: the number and these together are one thing
+            if kind != "count_distinct":
+                raise ChartError("only a count of different things names what they are counted together with")
+            text = "STRING" if engine.dialect == "bigquery" else "TEXT"
+            also = [_resolve(w, chart, catalog) for w in m["with"]]
+            expr = " || '|' || ".join(f"CAST({x} AS {text})" for x in [*(engine.col(a, k) for a, _, k, _ in also), expr])
         mcol = expr
-        value = {"count_distinct": f"COUNT(DISTINCT {expr})", "sum": f"SUM({expr})", "avg": f"AVG({expr})",
+        value = {"median": f"pa_median({expr})", "count_distinct": f"COUNT(DISTINCT {expr})", "sum": f"SUM({expr})", "avg": f"AVG({expr})",
                  "min": f"MIN({expr})", "max": f"MAX({expr})"}[kind]
         n = f"COUNT({expr})"
 
@@ -332,6 +354,12 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
 
     out_cols = (["group", "value"] if label else ["value"])
+    at_once = frm, where, value, n                  # what the figure over all rows is asked of
+    if kind == "median" and engine.dialect == "bigquery":       # there a middle value is worked out beside the rows
+        inner = lambda by: (f"(SELECT {by or 'NULL'} AS g, {mcol} AS x, PERCENTILE_CONT({mcol}, 0.5) OVER ("                 # noqa: E731
+                            f"{'PARTITION BY ' + by if by else ''}) AS m FROM {frm}{where}) AS q")
+        at_once = inner(""), "", "ANY_VALUE(q.m)", "COUNT(q.x)"
+        frm, where, value, n, label, mcol = inner(label), "", "ANY_VALUE(q.m)", "COUNT(q.x)", "q.g" if label else None, "q.x"
     if label:
         top = g.get("top")
         if g.get("by") == "time":
@@ -349,7 +377,7 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
     else:
         sql = f"SELECT {value} AS value FROM {frm}{where}"
         grouped_all = ""
-    total = f"SELECT {value} AS value, {n} AS n FROM {frm}{where}"
+    total = f"SELECT {at_once[2]} AS value, {at_once[3]} AS n FROM {at_once[0]}{at_once[1]}"
     nonempty = f"COUNT({mcol})" if mcol else "COUNT(*)"
     base_sql = (f"SELECT (SELECT COUNT(*) FROM {engine.table(base)}) AS table_rows, {nonempty} AS filled "
                 f"FROM {frm}{where}")

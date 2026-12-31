@@ -9,7 +9,7 @@ A column's kind:
   text     anything else (a category, a count of distinct values)
 
 ``build(w, live)`` -> {"tables": {table: {"name", "rows", "brief", "columns": {column: {"name", "kind",
-"type"}}}}, "links": [{"from", "column", "to", "to_column", "why"}]}.
+"type", "made", "of", "within"}}}}, "links": [{"from", "column", "to", "to_column", "why"}]}.
 """
 from __future__ import annotations
 
@@ -87,6 +87,25 @@ def _limits(w) -> dict:
     return dict(DC.load_config(workspace=ws if ws is not None else False).get("running") or {})
 
 
+def _made(w, pid: str, columns: dict, keys: list) -> None:
+    """What kind of figure each column is (dbt/figures.py, kept with the last load), and what a number names a row
+    together with (again.py). Nothing for a table no dbt query builds: then nothing is said about it."""
+    from ..dbt import derived as DV
+    from . import again as AG
+    try:
+        made = (DV.of(w.paths.warehouse, pid) or {}).get("made") or {}
+        model = w.ing.get("model")
+        specs, refs = dict(getattr(model, "specs", None) or {}), [r for m in getattr(model, "manifests", None) or [] for r in m.references]
+    except Exception:                                                # noqa: BLE001  (no record yet: not judged)
+        return
+    for c, d in made.items():
+        if c in columns:
+            columns[c].update(made=d["how"], **({"of": d["of"]} if d.get("of") else {}))
+    same = {tuple(x) for r in refs for x in (r.child, *r.parents)}
+    for c, parts in AG.parts_of(keys, columns, specs, same).items():
+        columns[c]["within"] = parts
+
+
 def build(w, live) -> dict:
     """The catalog from the pages' World (names, row counts, contracts, the map's links) and the live
     ready storage (each table's columns and types, a few values)."""
@@ -131,6 +150,7 @@ def build(w, live) -> dict:
             out[c] = {"name": w.column_name("table", tid, c), "kind": k, "type": typ}
         keys = [list(map(str, (c.get("params") or {}).get("columns") or [])) for c in (w.contracts.get(t["pipeline_id"]) or {}).get("checks") or []
                 if isinstance(c, dict) and c.get("type") == "unique"]
+        _made(w, t["pipeline_id"], out, [k for k in keys if k])
         tables[tid] = {"keys": [k for k in keys if k], "name": t["name"], "rows": info.get("rows") if info.get("rows") is not None else t.get("rows"),
                        "brief": t.get("brief") or "", "columns": out}
     links = []

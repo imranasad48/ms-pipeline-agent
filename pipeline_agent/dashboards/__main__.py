@@ -35,8 +35,8 @@ A chart:
  "sentence": one plain sentence a non-engineer understands, saying what it shows, in the friendly names,
  "table": a table id from `tables`,
  "joins": [table ids the table points to, from `links`] (optional; a joined column is "<table>.<column>"),
- "measure": {"kind": "count"} | {"kind": "count_distinct", "column"} |
-            {"kind": "sum"|"avg"|"min"|"max", "column": a number column (min/max also a time column)} |
+ "measure": {"kind": "count"} | {"kind": "count_distinct", "column", "with": [columns] (optional)} |
+            {"kind": "sum"|"avg"|"median"|"min"|"max", "column": a number column (min/max also a time column)} |
             {"kind": "sum", "column", "times": a second number column}   (the total of one times the other) |
             {"kind": "share", "where": {"column", "op", "value"}}   (the % of rows meeting the condition),
  "group": {"by": "time", "column": a time column, "grain": "day"|"week"|"month"} |
@@ -53,6 +53,10 @@ it: a chart with today's date written as a fixed date is refused.
 day, the newest figures, use "latest": today's data may not have come yet, and "today" would show nothing.
 A number that already holds all that came before it (a total so far, a level) is never added over days: take it on
 one day ("latest"), or draw it by day.
+A column whose "figure" (in `tables`) says that it stands for a group of rows (an average, a middle value, a rate) is
+never summed or averaged, and has no median: the average of averages is wrong. Measure the rows themselves in the table that
+holds them ("median" gives the typical value), or show it one row at a time. A column with "names_a_row_with" is
+counted together with those columns: {"kind": "count_distinct", "column", "with": [those columns]}.
 
 GOOD DASHBOARDS
 - Start with one to three single numbers that answer the question at a glance, then a line over time,

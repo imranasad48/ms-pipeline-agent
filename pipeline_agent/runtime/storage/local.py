@@ -243,7 +243,7 @@ class LocalStorage(Storage):
         ``tables`` and nothing else; one statement; rows up to ``row_limit``; a time limit."""
         import time as _t
 
-        from .charts import pa_day
+        from .charts import pa_day, pa_median
         if not self.path.exists():
             raise FileNotFoundError("no table has been loaded yet")
         allowed = set(tables)
@@ -264,6 +264,7 @@ class LocalStorage(Storage):
         try:
             con.execute("PRAGMA query_only=ON")
             con.create_function("pa_day", 2, pa_day, deterministic=True)
+            con.create_aggregate("pa_median", 1, pa_median)
             con.set_authorizer(auth)
             deadline = _t.monotonic() + time_limit_s
             con.set_progress_handler(lambda: 1 if _t.monotonic() > deadline else 0, 10000)

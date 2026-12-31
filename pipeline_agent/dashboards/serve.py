@@ -33,6 +33,14 @@ class NotServed(LookupError):
     """No such dashboard or chart (or not one that may be served)."""
 
 
+class NotRight(RuntimeError):
+    """The chart does not pass its checks on the data of now, so its figures are not shown. ``check``: the one it fails."""
+
+    def __init__(self, reason: str, check: str):
+        super().__init__(f"the chart did not pass its checks: {reason}")
+        self.reason, self.check = reason, check
+
+
 def _identity(live, table: str) -> str:
     key = (repr(live), table)
     with _lock:
@@ -82,7 +90,9 @@ def chart_rows(root, live, catalog: dict, did: str, cid: str, rng: tuple | None 
     spec = {k: v for k, v in ch.items() if k not in ("checks",)}
     tables = [ch.get("table")] + list(ch.get("joins") or [])
     idents = [_identity(live, t) for t in tables]
-    key = hashlib.sha256(json.dumps([VERSION, spec, rng, idents, tz or "", [catalog.get("today"), bool(catalog.get("today_over"))] if uses_today(spec) else ""], sort_keys=True, default=str).encode()).hexdigest()[:24]
+    known = {t: {c: [i.get("made"), i.get("within")] for c, i in (((catalog.get("tables") or {}).get(t) or {}).get("columns") or {}).items()
+                 if i.get("made")} for t in tables}             # what its figures are (again.py)
+    key = hashlib.sha256(json.dumps([VERSION, spec, rng, idents, known, tz or "", [catalog.get("today"), bool(catalog.get("today_over"))] if uses_today(spec) else ""], sort_keys=True, default=str).encode()).hexdigest()[:24]
     cache = D.folder(root) / "cache" / f"{did}__{cid}.json"
     try:
         hit = json.loads(cache.read_text())
@@ -90,11 +100,13 @@ def chart_rows(root, live, catalog: dict, did: str, cid: str, rng: tuple | None 
             return {**hit["out"], "cached": True}
     except (OSError, ValueError):
         pass
-    r = CK.run(spec, catalog, live, day_range=rng, label=label)
+    r = CK.run(spec, catalog, live, day_range=rng, label=label, after_load=True)
     if log_db is not None:
         _log(log_db, r)
     if not r["passed"]:
-        raise RuntimeError(f"the chart did not pass its checks: {r['reason']}")
+        if r["unasked"]:
+            raise RuntimeError(f"the chart could not be read: {r['reason']}")
+        raise NotRight(r["reason"], next(c["id"] for c in r["checks"] if not c["passed"]))
     cols = r["columns"]
     data = [dict(zip(cols, row)) for row in r["rows"]]
     if (ch.get("group") or {}).get("by") == "time" and "group" in cols:

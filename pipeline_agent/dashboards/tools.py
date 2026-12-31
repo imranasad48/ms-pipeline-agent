@@ -27,11 +27,18 @@ class Context:
         self.tried = 0
 
 
+def _figure(info: dict) -> dict:
+    """What the fixed rule of again.py goes by, where it matters."""
+    from .again import WORDS
+    return {**({"figure": f"{WORDS[info['made']]}, of a group of rows"} if info.get("made") in WORDS else {}),
+            **({"names_a_row_with": info["within"]} if info.get("within") else {})}
+
+
 def tables(c: Context) -> dict:
     out = []
     for t, info in c.catalog["tables"].items():
         out.append({"table": t, "name": info["name"], "holds": info.get("brief") or "", "rows": info.get("rows"),
-                    "columns": [{"column": k, "name": v["name"], "kind": v["kind"]} for k, v in info["columns"].items()]})
+                    "columns": [{"column": k, "name": v["name"], "kind": v["kind"], **_figure(v)} for k, v in info["columns"].items()]})
     return {"count": len(out), "tables": out, "today": c.catalog.get("today"),
             "kinds": {"number": "sum, average, minimum, maximum, a number filter", "time": "group by day, week or month",
                       "text": "group by category, count distinct values, a share of rows meeting a condition"}}

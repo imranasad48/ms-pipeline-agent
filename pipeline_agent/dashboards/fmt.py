@@ -116,7 +116,7 @@ def _in_a_sentence(name: str) -> str:
 
 
 SAYS_IT = {"max": ("highest", "largest", "maximum", "max", "latest"), "min": ("lowest", "smallest", "minimum", "min", "earliest"),
-           "avg": ("average", "mean", "avg"), "sum": ("total",), "count_distinct": ()}
+           "avg": ("average", "mean", "avg"), "median": ("middle", "median", "typical"), "sum": ("total",), "count_distinct": ()}
 PLAIN_VALUE = re.compile(r"^[a-z]+(?:_[a-z]+)*$")
 
 
@@ -157,7 +157,7 @@ def measure_heading(chart: dict, catalog: dict) -> str:
     if name and name.split(" ", 1)[0].lower() in SAYS_IT.get(k, ()) and not m.get("times"):
         return name                                                 # "Highest temperature (C)", not "Largest highest …"
     col = _in_a_sentence(name)
-    lead = {"count_distinct": "Different", "sum": "Total", "avg": "Average", "min": "Smallest",
+    lead = {"count_distinct": "Different", "sum": "Total", "avg": "Average", "median": "Middle", "min": "Smallest",
             "max": "Largest"}.get(k, "")
     if m.get("times"):
         col += " × " + _in_a_sentence(_col_name(chart, catalog, m["times"]))

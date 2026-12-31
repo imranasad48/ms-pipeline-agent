@@ -247,7 +247,7 @@ def bar_style(ch: dict, width: int) -> dict:
     first = ck.get("first_rows") or []
     kind = (ch.get("measure") or {}).get("kind")
     big = max([abs(float(r[1])) for r in first if len(r) > 1 and isinstance(r[1], (int, float))] or [0])
-    whole = big >= 1000 and kind in ("sum", "avg", "min", "max")            # decimals of a thousand say nothing on a bar
+    whole = big >= 1000 and kind in ("sum", "avg", "median", "min", "max")            # decimals of a thousand say nothing on a bar
     time = (ch.get("group") or {}).get("by") == "time"
     names = [str(F.category(r[0]) or "") for r in first if r]
     figs = [F.number(round(r[1]) if whole and isinstance(r[1], float) else r[1], kind) for r in first if len(r) > 1]
@@ -323,6 +323,20 @@ def render(doc: dict, catalog: dict, app_url: str, clock_day: dt.date, timezone:
                    "url": f"{app_url.rstrip('/')}/dashboards/{doc['id']}", "tooltip": "This dashboard in datAutonomic"}],
         "panels": panels, "templating": {"list": []}, "annotations": {"list": []},
     }
+
+
+def with_notes(panels: list, doc: dict, wrong: dict) -> list:
+    """The panels as they were accepted, with a note where a chart does not pass its checks on the data of now."""
+    titles = {str(c.get("title") or ""): c.get("id") for c in doc.get("charts") or []}
+    out = []
+    for p in panels:
+        hit = next((wrong[i] for t, i in titles.items() if i in wrong and t and (p.get("title") == t or str(p.get("title") or "").startswith(t + " ("))
+                    and p.get("type") != "text"), None)
+        out.append(p if hit is None else {
+            "id": p["id"], "type": "text", "title": p.get("title"), "gridPos": p.get("gridPos"),
+            "options": {"mode": "markdown", "content": f"**Not shown: its figures are not right with the data of now.**\n\n{hit.get('why') or ''}\n\n"
+                        "On the page of this dashboard in datAutonomic you can ask for a change."}})
+    return out
 
 
 def _panel(doc: dict, ch: dict, catalog: dict, pid: int, pos: dict) -> dict:

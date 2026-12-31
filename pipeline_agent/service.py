@@ -222,16 +222,22 @@ class Service:
         return out
 
     def dashboards_tick(self) -> list:
-        """The time range of accepted dashboards follows the loaded data (dashboards/agent.py ``follow``)."""
+        """The charts of accepted dashboards are checked again on what was loaded, and their time range follows it
+        (dashboards/agent.py ``follow``)."""
         from . import clock as CK
         from .dashboards import agent as AG
+        from .dashboards import definition as DD
         if not self.ws.storage.exists():
             return []
-        key = (self.ws.storage.change_key(), CK.load(self.ws.root).now().date().isoformat())
+        key = (self.ws.storage.change_key(), CK.load(self.ws.root).now().date().isoformat(),
+               tuple((d["id"], str(d.get("changed_at") or d.get("accepted_at"))) for d in DD.all_(self.ws.root) if d.get("status") == "live"))
         if key == getattr(self, "_dashboards_key", None):
             return []
         moved = AG.follow(self.ws.root)
         self._dashboards_key = key
+        if wrong := AG.state(self.ws.root):
+            self.log("dashboards: not shown, for it does not pass its checks on the data of now: "
+                     + "; ".join(f"{x['title']}: {x['why']}" for charts in wrong.values() for x in charts.values()))
         if moved:
             self.log("dashboards: the time range now ends on the newest day of the data: " + ", ".join(moved))
         return moved
@@ -921,7 +927,9 @@ class Service:
             except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
                 self.log(f"airflow-poller: the figures of {m.pipeline_id} are not known now: {type(ex).__name__}: {ex}")
                 results = []
-            self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off, unfit) if f] + results,
+            from .dashboards import agent as DAG
+            charts = DAG.findings(self.ws.root, m.dest_table)
+            self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off, unfit) if f] + results + charts,
                                        over=self._load_again_fine(m.pipeline_id, dags[m.pipeline_id]),
                                        sources=(f"airflow.{m.pipeline_id}", f"warehouse.{m.dest_table}",
                                                 OC.SOURCE_PREFIX + m.pipeline_id))

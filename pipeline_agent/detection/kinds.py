@@ -353,6 +353,7 @@ KINDS: dict = dict((
         ("table_missing", "the tables", "the table is there again"),
         ("table_empty", "the tables", "the table holds rows again"),
         ("sums_differ", "the counts and sums of the table", "a load finds no difference"),
+        ("chart_not_right", "the charts of the dashboards you accepted", "the chart is right again, was changed, or was taken away"),
         ("values_unfit", "the types the contract declares, read by the engine that builds the tables",
          "every value of the tables can be read as its type"),
         ("warehouse_unavailable", "the storage", "the storage can be read again"))),

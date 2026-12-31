@@ -12,8 +12,12 @@ CHECKS, in order (the first that fails stops the rest):
                (a minimum or maximum: the smallest or largest group is the total; an average or share:
                the groups weighted by their rows give the total; distinct values: no group has more than
                the total, and the groups together have at least as many); a count never exceeds the
-               table's row count; a share is between 0 and 100; and, for a new draft, a running total is not added
-               over days, nor its changes when they do not lead to it (running.py)
+               table's row count; a share is between 0 and 100; a figure that stands for a group of rows is not
+               added up or averaged once more, and a number that is only part of what names a row is not counted
+               alone (again.py); a running total is not added over days, nor its changes when they do not lead to
+               it (running.py)
+
+They are asked of a draft, and again after every load of the chart's tables (agent.py ``follow``).
 
 ``run(chart, catalog, live)`` -> {"passed", "checks": [{"id", "said", "passed", "detail"}], "columns",
 "rows", "sql", "params", "tables", "bytes_scanned", "reason"}.
@@ -27,6 +31,7 @@ import time
 from ..runtime.storage import ScanTooLarge
 from ..runtime.storage.charts import OPS, ROW_LIMIT, TODAY, ChartError, compile_chart, latest_back, newest_day, period_edges
 from ..dashboard.ui.words import count as _count
+from . import again as AG
 from . import definition as D
 from . import periods as PD
 from . import running as RT
@@ -41,7 +46,7 @@ CHECKS = (
     ("runs", f"Its query runs read-only and returns between 1 and {ROW_LIMIT} rows"),
     ("filled", "The measured column is not entirely empty"),
     ("reconciles", "Its numbers reconcile: the groups add up to the total, a count is never more than the "
-                   "table's rows, a share is between 0 and 100, and a running total is not added up over days"),
+                   "table's rows, a share is between 0 and 100, no average or running total is added up, and what is counted names one thing"),
 )
 SAID = dict(CHECKS)
 
@@ -89,6 +94,9 @@ def reconcile(chart: dict, total_row: list, base_row: list, groups: list | None)
         pick = lo if kind == "min" else hi
         return _close(pick, total), (f"the {'smallest' if kind == 'min' else 'largest'} group is {f(pick)}; "
                                      f"the total is {f(total)}")
+    if kind == "median":
+        ok = total is None and hi is None or None not in (lo, hi, total) and lo - TOLERANCE <= total <= hi + TOLERANCE
+        return ok, f"the groups' middle values go from {f(lo)} to {f(hi)}; that of all rows is {f(total)}"
     if kind in ("avg", "share"):
         got = (svn / sn) if sn else None
         return _close(got, total), f"the groups weighted by their rows give {f(got)}; the total is {f(total)}"
@@ -145,11 +153,13 @@ def days_named(chart: dict, catalog: dict, live, select, drafting: bool) -> tupl
 
 
 def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_bytes: int = MAX_SCAN_BYTES,
-        label: str = "dashboards", drafting: bool = False) -> dict:
+        label: str = "dashboards", drafting: bool = False, after_load: bool = False) -> dict:
     """Every check, in order; the chart's rows when they all pass. ``drafting``: a chart being drawn
-    up now (it may not write today's date as a fixed one)."""
+    up now (it may not write today's date as a fixed one). ``after_load``: a chart in use, read again: whether its
+    figures may be added up is asked as strictly as of a draft. ``unasked`` in the answer: the storage gave none, so
+    nothing is known about the chart."""
     out = {"passed": False, "checks": [], "columns": [], "rows": [], "sql": "", "params": [], "tables": [],
-           "bytes_scanned": 0, "bytes_billed": 0, "reason": "", "seconds": 0.0, "groups": None, "total": None, "left_out": ""}
+           "bytes_scanned": 0, "bytes_billed": 0, "reason": "", "seconds": 0.0, "groups": None, "total": None, "left_out": "", "unasked": False}
     started = time.monotonic()
 
     def done(cid, ok, detail=""):
@@ -195,6 +205,7 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
         return out
     except Exception as ex:                                          # noqa: BLE001
         done("scan", True, "")
+        out["unasked"] = True
         done("runs", False, f"its query did not run: {type(ex).__name__}: {str(ex)[:200]}")
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
@@ -212,6 +223,7 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
         total = select(*q.check["total"])["rows"][0]
         groups = select(*q.check["grouped_all"])["rows"][0] if "grouped_all" in q.check else None
     except Exception as ex:                                          # noqa: BLE001
+        out["unasked"] = True
         done("filled", False, f"its checks could not run: {type(ex).__name__}: {str(ex)[:200]}")
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
@@ -220,10 +232,14 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
         out["seconds"] = round(time.monotonic() - started, 2)
         return out
     ok, detail = reconcile(chart, total, base, groups)
-    if ok and drafting:
+    if ok:
+        ok, why = AG.judge(chart, catalog, total, groups)
+        detail = detail if ok else why
+    if ok and (drafting or after_load):
         try:
             ok, more = RT.judge(chart, catalog, live.chart_engine(), select, _num(total[0]))
         except Exception as ex:                                      # noqa: BLE001  (never passed over in silence)
+            out["unasked"] = after_load
             ok, more = False, f"it could not be checked whether this may be added up: {type(ex).__name__}: {str(ex)[:160]}"
         detail = more if not ok else "; ".join(x for x in (detail, more) if x)
     done("reconciles", ok, detail)

@@ -244,6 +244,21 @@ the warehouse and is kept. `pa workspaces add FOLDER` puts an existing workspace
   The table's contract must say what identifies a row; when it does not, the check says that it could not be made.
 - **"latest"** and "latest-7" in a condition are the newest day the data has, and days before it. A new chart that asks
   for "= today-1" on a column that never goes past today is refused. The draft says which day "latest" is.
-- The numbers behind this are in `thresholds.yaml` under `running`. Dashboards a person accepted before are not judged again.
+- The numbers behind this are in `thresholds.yaml` under `running`. An accepted dashboard is asked the same after every load (below).
 - **The time range of an accepted dashboard goes on with the data.** After a load the service moves its end to the newest day the
   charts show, forwards only (`dashboards/agent.py` `follow`), and logs it. Nothing else of what a person accepted changes.
+
+## Which figures may be used once more (brief AC2, stage 2)
+- **What kind of figure a column is** is read from the query that builds the table (`dbt/figures.py`): a value of a row, a count or
+  a sum, the smallest or largest, a number of different things, an average, a middle value, a rate. It is kept with every load
+  (`_pa_result_figures`). What the query does not show is not guessed: nothing is said about such a column. A workspace made
+  before this knows it from its next load on.
+- **The rule** (`dashboards/again.py`): counts and sums may be added. An average, a middle value, a rate or a number of different
+  things stands for a group of rows, so it is not added up, averaged, or made a middle of again, unless every group of the chart
+  holds exactly one of them. A number that names a row only together with other columns is not counted alone: the measure names
+  them (`"with"`), or the chart is grouped or filtered by them.
+- **"median"** is a measure: the middle value, worked out from the rows, the same on both storages.
+- **After every load** all charts of the accepted dashboards go through their checks again (`dashboards/agent.py` `follow`). One
+  that fails is not shown: a note stands in its place in Grafana, its page says why and offers a change, the reporting endpoint
+  gives no figure, and it is a finding (`run_health.chart_not_right`) until the chart is right again, changed or taken away. A
+  storage that does not answer says nothing about a chart: what was known of it stays.

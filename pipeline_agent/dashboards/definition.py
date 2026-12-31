@@ -11,8 +11,9 @@ SQL (runtime/storage/charts.py turns it into one SELECT):
     {"id", "title", "sentence",                     the sentence says what it shows, in friendly names
      "table": <a ready table>,
      "joins": [<a reference table the table's checks point to>],          optional
-     "measure": {"kind": count | count_distinct | sum | avg | min | max | share,
+     "measure": {"kind": count | count_distinct | sum | avg | median | min | max | share,
                  "column": <column>,                not for count or share
+                 "with": [<column>, ...],           optional, count_distinct only: what the column names a thing together with
                  "times": <a second number column>,       optional, sum only: the total of column x times
                  "where": {"column", "op", "value"}},                      share only
      "group": {"by": "time", "column", "grain": day | week | month}
@@ -54,7 +55,7 @@ SCHEMA = {
                 "sentence": {"type": "string", "maxLength": MAX_TEXT}, "table": {"type": "string"},
                 "joins": {"type": "array", "items": {"type": "string"}},
                 "measure": {"type": "object", "required": ["kind"], "properties": {
-                    "kind": {"enum": list(MEASURES)}, "column": {"type": "string"}, "times": {"type": "string"},
+                    "kind": {"enum": list(MEASURES)}, "column": {"type": "string"}, "times": {"type": "string"}, "with": {"type": "array", "maxItems": 3, "items": {"type": "string"}},
                     "where": {"type": "object", "properties": {"column": {"type": "string"}, "op": {"enum": list(OPS)},
                                                                "value": {}}}}},
                 "group": {"type": "object", "properties": {"by": {"enum": ["time", "category"]}, "column": {"type": "string"},
@@ -116,7 +117,7 @@ def chart_errors(chart: dict, catalog: dict) -> list:
     k = m.get("kind")
     if k not in MEASURES:
         out.append(f"{k!r} is not a measure ({', '.join(MEASURES)})")
-    elif k in ("sum", "avg"):
+    elif k in ("sum", "avg", "median"):
         col(m.get("column"), ("number",), f"{k} measured")
     elif k in ("min", "max"):
         col(m.get("column"), ("number", "time"), f"{k} measured")
@@ -133,6 +134,12 @@ def chart_errors(chart: dict, catalog: dict) -> list:
                     float(w.get("value"))
                 except (TypeError, ValueError):
                     out.append(f"the share compares the number column {w.get('column')!r} with {w.get('value')!r}")
+    if m.get("with"):
+        if k != "count_distinct" or not isinstance(m["with"], list):
+            out.append("only a count of different things names the columns they are counted together with, as a list")
+        else:
+            for x in m["with"]:
+                col(x)
     if m.get("times"):
         if k != "sum":
             out.append("only a sum multiplies its column by another")

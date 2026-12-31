@@ -64,6 +64,7 @@ KINDS = {
     "run_health.table_missing": ("A table is missing", "The table of this pipeline is not in the warehouse."),
     "run_health.table_empty": ("A table is empty", "The table of this pipeline holds no rows."),
     "run_health.sums_differ": ("A table was not what a full rebuild gives", "The table did not have the counts and sums of a full rebuild."),
+    "run_health.chart_not_right": ("A chart is not right any more", "A chart of a dashboard you accepted does not pass its checks on the data of now."),
     "run_health.values_unfit": ("Some values could not be read", "Some values cannot be read as the type of their column, and are empty in the table."),
     "run_health.warehouse_unavailable": ("The warehouse cannot be read", "The warehouse could not be opened."),
     "warehouse.changed_outside_load": ("A table changed outside a load", "The table in the warehouse was changed, and no load of this system did it."),
@@ -171,6 +172,9 @@ def seen(inc: dict, names=None) -> str:
     if k == "checks.failed" and obs.get("check"):
         return (f"The check of {obs['check']} stopped with an error ({obs.get('error')}), so nobody knows what it would have "
                 "found. The other checks of the file were made. It is tried again at every look.")
+    if k == "run_health.chart_not_right":
+        return (f"The chart “{obs.get('title')}” of the dashboard “{obs.get('dashboard_title')}” is not right with the data of now, so it is not "
+                f"shown. {obs.get('why') or ''} On the page of the dashboard you can ask for a change.")
     if k == "run_health.change_unconfirmed" and obs.get("text"):
         return str(obs["text"])
     text = KINDS[k][1] if k in KINDS else f"The check “{k}” found a deviation."
@@ -772,6 +776,7 @@ def goes_away(inc: dict) -> str:
         "run_health.table_empty": "the table is loaded with rows.",
         "run_health.sums_differ": "the next load leaves a table with the counts and sums of a full rebuild.",
         "run_health.values_unfit": "every value of the table can be read as its type: after a corrected file, or an approved change of how the column is read.",
+        "run_health.chart_not_right": "the chart passes its checks after a load, or the dashboard is changed or taken away.",
         "result.far_out": "a load leaves no figure that far outside the others. Closing it says that figures up to this size are true.",
         "result.more_than_there": "a load leaves a table that adds up to no more than its source holds. Closing it says that it is meant so.",
         "files.unplaced": "every file here belongs to a source, is set aside by you, or is gone from the folder.",

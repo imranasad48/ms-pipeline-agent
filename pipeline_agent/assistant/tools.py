@@ -153,7 +153,7 @@ def measure(w: M.World, table: str = "", measure: dict | None = None, filters: l
         return {"error": f"no ready table called {table!r}", "known": list(known)}
     chart = {"title": "a question", "sentence": "a question", "table": tid, "joins": list(joins or []), "measure": dict(measure or {}),
              "filters": list(filters or []), "kind": "table" if group else "number", **({"group": dict(group)} if group else {})}
-    r = CK.run(chart, cat, live, label="assistant")
+    r = CK.run(chart, cat, live, label="assistant", after_load=True)
     kind = chart["measure"].get("kind")
     head = {"what": fmt.measure_heading(chart, cat), "table": tid, "table_name": known[tid]["name"], "filters": chart["filters"],
             "covers": _covers(chart, cat), "workspace_day": cat["today"], "page": f"/data/{quote(tid)}"}

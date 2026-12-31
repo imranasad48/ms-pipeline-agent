@@ -19,6 +19,43 @@ SANDBOX_DAYS = 60
 DAY_MS = 86_400_000
 
 
+class _PercentileCont:
+    """PERCENTILE_CONT(x, share) OVER (...) as BigQuery works it out: between the two rows beside the place."""
+
+    def __init__(self):
+        self.xs, self.share = [], 0.5
+
+    def step(self, x, share):
+        self.share = share
+        if x is not None:
+            self.xs.append(x)
+
+    def inverse(self, x, share):
+        if x is not None:
+            self.xs.remove(x)
+
+    def value(self):
+        xs = sorted(self.xs)
+        if not xs:
+            return None
+        at = self.share * (len(xs) - 1)
+        low = int(at)
+        return xs[low] + (xs[min(low + 1, len(xs) - 1)] - xs[low]) * (at - low)
+
+    finalize = value
+
+
+class _AnyValue:
+    def __init__(self):
+        self.x = None
+
+    def step(self, x):
+        self.x = x if x is not None else self.x
+
+    def finalize(self):
+        return self.x
+
+
 class JobFailed(RuntimeError):
     pass
 
@@ -264,6 +301,8 @@ class FakeApi:
         q = q.replace(" AS STRING)", " AS TEXT)")
         con = sqlite3.connect(":memory:")
         con.create_function("pa_day", 2, pa_day)
+        con.create_window_function("PERCENTILE_CONT", 2, _PercentileCont)     # BigQuery's exact middle value is a window function
+        con.create_aggregate("ANY_VALUE", 1, _AnyValue)
         try:
             for n in tables:
                 t = self._live(n)

@@ -29,7 +29,8 @@ HOW YOU WORK
   the tools returned); "actions" lists what you prepare, if the person asked for something to be done.
 - A question about how many, how much, which one most, or what share is answered from the rows: read
   `table` for the columns, then call `measure`, as often as the question has parts. Its arguments:
-    table: a ready table; measure: {"kind": "count"} | {"kind": "count_distinct"|"avg"|"min"|"max", "column"}
+    table: a ready table; measure: {"kind": "count"} | {"kind": "count_distinct"|"avg"|"median"|"min"|"max", "column"}
+      ("with": [columns] beside a count_distinct whose number names a row only together with them)
       | {"kind": "sum", "column", "times": <optional second number column: the total of column x times>}
       | {"kind": "share", "where": {"column", "op", "value"}} (the percentage of the rows that meet it)
     filters: up to 5 of {"column", "op", "value"}, all of which must hold; op is one of

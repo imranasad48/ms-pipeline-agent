@@ -335,6 +335,7 @@ def accept(root, did: str, who: str, ctx=None) -> dict:
         _publish(root, new, _grafana_json(root, new, ctx))
         D.save(root, new)
         D.path_of(root, did).unlink()
+        _keep_state(root, {k: v for k, v in state(root).items() if k != target})      # its charts were just checked
         D.record(root, {"kind": "changed", "dashboard": target, "title": new["title"], "by": who, "draft": did})
         return new
     doc = {**doc, "status": "live", "accepted_by": who, "accepted_at": at}
@@ -382,46 +383,113 @@ def _publish(root, doc: dict, drawn: dict) -> None:
 
 
 def follow(root) -> list:
-    """After a load: the time range of every accepted dashboard ends on the newest day its charts over time show
-    (brief X9, E1: it was fixed on the day of acceptance, and the lines never went on). Only the end moves, and only
-    forwards; its start, its charts and a person's own copy in Grafana stay as they are. Returns the ids moved."""
-    from . import catalog as DC, grafana as GF, serve as SV
+    """After a load: every chart of every accepted dashboard goes through its checks again (brief AC2, stage 2: a chart can
+    be right with the first file and wrong with the second). One that fails is not shown: a note stands in its place in
+    Grafana until it is right again, and it is told as a finding (``findings``). And the time range ends on the newest day
+    the charts over time show (brief X9, E1); only the end moves, and only forwards; its start, its charts and a person's own
+    copy in Grafana stay as they are. Returns the ids whose range moved."""
+    from . import catalog as DC, serve as SV
+    from .again import for_reader
     from .. import workspace as W
     from ..dashboard.data import Paths
     from ..dashboard.ui import model as M
     from ..runtime.storage import workspace as SW
-    docs = [d for d in D.all_(root) if d.get("status") == "live" and any((c.get("group") or {}).get("by") == "time" for c in d.get("charts") or [])]
+    docs = [d for d in D.all_(root) if d.get("status") == "live"]
     if not docs:
+        _keep_state(root, {})
         return []
     ws = W.load(root)
     w = M.world(Paths.from_workspace(ws))
     live, cat = DC.for_world(w, lambda: SW.live(ws))
-    moved = []
+    moved, was, now = [], state(root), {}
     for d in docs:
         charts = []
         for c in d["charts"]:
-            if (c.get("group") or {}).get("by") == "time":
-                rows = SV.chart_rows(root, live, cat, d["id"], c["id"])["rows"]
-                if rows:
-                    c = {**c, "checks": {**(c.get("checks") or {}), "span": [str(rows[0][0]), str(rows[-1][0])]}}
-            charts.append(c)
-        fresh = _grafana_json(root, {**d, "charts": charts}, types.SimpleNamespace(catalog=cat, world=w))["time"]["to"]
-        done = False
-        for f in (GF.dashboards_dir(root) / f"{d['id']}.json", _drawn(root, d["id"])):
+            before = (was.get(d["id"]) or {}).get(c["id"])
             try:
-                have = json.loads(f.read_text())
-            except (OSError, ValueError):
-                continue
-            if str(have["time"]["to"]) < str(fresh):
-                have["time"]["to"] = fresh
-                if f.parent == GF.dashboards_dir(root):
-                    GF.publish(root, d, have)
-                else:
-                    f.write_text(json.dumps(have, ensure_ascii=False, sort_keys=True))
-                done = True
-        if done:
+                rows = SV.chart_rows(root, live, cat, d["id"], c["id"])["rows"]
+                if rows and (c.get("group") or {}).get("by") == "time":
+                    c = {**c, "checks": {**(c.get("checks") or {}), "span": [str(rows[0][0]), str(rows[-1][0])]}}
+            except SV.NotRight as ex:
+                now.setdefault(d["id"], {})[c["id"]] = {
+                    "check": ex.check, "why": for_reader(ex.reason), "title": c.get("title"), "table": c.get("table"), "dashboard": d.get("title"),
+                    "since": (before or {}).get("since") or dt.datetime.now().isoformat(timespec="seconds")}
+            except Exception as ex:                              # noqa: BLE001  (not read now: what is known of it stays)
+                print(f"[charts] {c.get('title')!r} could not be read after the load: {type(ex).__name__}: {str(ex)[:200]}")
+                if before:
+                    now.setdefault(d["id"], {})[c["id"]] = before
+            charts.append(c)
+        if _redraw(root, {**d, "charts": charts}, types.SimpleNamespace(catalog=cat, world=w), now.get(d["id"]) or {}):
             moved.append(d["id"])
+    _keep_state(root, now)
     return moved
+
+
+def _redraw(root, doc: dict, ctx, wrong: dict) -> bool:
+    """The Grafana file of a live dashboard as its owner accepted it, its end on the newest day, a note in the place of every
+    chart in ``wrong``. True when the end moved."""
+    from . import grafana as GF
+    shown, kept = GF.dashboards_dir(root) / f"{doc['id']}.json", _drawn(root, doc["id"])
+    try:
+        out = json.loads(shown.read_text())
+    except (OSError, ValueError):
+        return False
+    try:
+        whole = json.loads(kept.read_text())
+    except (OSError, ValueError):
+        whole = json.loads(json.dumps(out))              # drawn before the accepted drawing was kept
+    done, moved = json.dumps(out, sort_keys=True), False
+    if any((c.get("group") or {}).get("by") == "time" for c in doc.get("charts") or []):
+        fresh = _grafana_json(root, doc, ctx)["time"]["to"]
+        for have in (out, whole):
+            if str(have["time"]["to"]) < str(fresh):
+                have["time"]["to"], moved = fresh, True
+    if moved or wrong or not kept.is_file():
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(json.dumps(whole, ensure_ascii=False, sort_keys=True))
+    out["panels"] = GF.with_notes(whole["panels"], doc, wrong)
+    if json.dumps(out, sort_keys=True) != done:
+        GF.publish(root, doc, out)
+    return moved
+
+
+def _state_file(root) -> Path:
+    return D.folder(root) / "state.json.now"
+
+
+def state(root) -> dict:
+    """{dashboard: {chart: {"check", "why", "title", "table", "dashboard", "since"}}}: the accepted charts that do not pass
+    their checks on the data of now, as the last load left it."""
+    try:
+        got = json.loads(_state_file(root).read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _keep_state(root, now: dict) -> None:
+    f = _state_file(root)
+    if now or f.is_file():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(now, ensure_ascii=False, indent=1))
+
+
+NOT_RIGHT = "run_health.chart_not_right"
+
+
+def findings(root, table: str) -> list:
+    """The charts over ``table`` that are not shown now, as findings (told at once, over when the chart is right again, was
+    changed, or is gone)."""
+    live = {d["id"]: {c["id"] for c in d.get("charts") or []} for d in D.all_(root) if d.get("status") == "live"}
+    out = []
+    for did, charts in sorted(state(root).items()):
+        for cid, x in sorted(charts.items()):
+            if x.get("table") == table and cid in live.get(did, ()):
+                out.append({"source_id": f"warehouse.{table}", "check_id": f"{NOT_RIGHT}:{did}/{cid}", "family": "run_health", "severity": "warn",
+                            "expected": {}, "observed": {"dashboard": did, "chart": cid, **{k: x.get(k) for k in ("title", "why", "check", "since")},
+                                                         "dashboard_title": x.get("dashboard")},
+                            "files": [], "fingerprint": f"{did}/{cid}:{x.get('check')}:{x.get('since')}"})
+    return out
 
 
 def republish_all(root) -> int:
