@@ -18,6 +18,7 @@ from pathlib import Path
 from . import engine as E
 
 SAMPLE = 8
+WHOLE = 20_000                                 # the rows of the question that is no check (dbt/values.py): all it gives
 # A warehouse takes a query of a certain length only (BigQuery: 1 MB of text); the checks of a very wide source are asked in
 # as many queries as they need to stay under it. Half of it, because a name can take more bytes than letters.
 QUERY_MAX = 500_000
@@ -33,6 +34,13 @@ class Answer(dict):
     """{"status": pass | fail | error, "failures": n, "sample": [rows], "message": str}"""
 
 
+def _most(name: str) -> int:
+    """The rows kept of an answer: a sample of a check's, all of what the books on values ask."""
+    from .project import values_name
+    a, b = values_name("X").split("X")
+    return WHOLE if name.startswith(a) and name.endswith(b) else SAMPLE
+
+
 def summary(dialect: str, name: str, sql: str, sample: int = SAMPLE) -> str:
     """One test as one select: its name, how many rows its query selects, the first few as JSON."""
     body = sql.strip().rstrip(";")
@@ -45,21 +53,21 @@ def summary(dialect: str, name: str, sql: str, sample: int = SAMPLE) -> str:
 
 def combined(dialect: str, parts: dict) -> str:
     """Every test of ``parts`` ({name: compiled query}) in one query."""
-    return "\nunion all\n".join(summary(dialect, n, q) for n, q in sorted(parts.items()))
+    return "\nunion all\n".join(summary(dialect, n, q, _most(n)) for n, q in sorted(parts.items()))
 
 
 def together(dialect: str, parts: dict, most: int | None = None) -> list:
     """``parts`` in groups, each short enough to be one query; one that is longer by itself is a group of its own."""
     most = QUERY_MAX if most is None else most
-    out, size = [], 0
-    for n, q in sorted(parts.items()):
-        long = len(summary(dialect, n, q)) + 12
-        if not out or size + long > most:
-            out.append({})
-            size = 0
-        out[-1][n] = q
-        size += long
-    return out
+    out: list = []
+    for n in sorted(parts, key=lambda n: (_most(n) != SAMPLE, n)):      # the books on values last: into whichever has room
+        long = len(summary(dialect, n, parts[n], _most(n))) + 12
+        into = next((g for g in (out[-1:] if _most(n) == SAMPLE else out) if g[0] + long <= most), None)
+        if into is None:
+            out.append(into := [0, {}])
+        into[0] += long
+        into[1][n] = parts[n]
+    return [g for _size, g in out]
 
 
 def compiled(project: Path, names: list) -> dict:
@@ -93,7 +101,7 @@ def _words(text: str) -> str:
     return " ".join(keep)[:800] or "dbt printed nothing"
 
 
-def _answer(row: dict) -> Answer:
+def _answer(row: dict, most: int = SAMPLE) -> Answer:
     n = int(row.get("pa_failures") or 0)
     sample = []
     raw = row.get("pa_sample")
@@ -101,7 +109,7 @@ def _answer(row: dict) -> Answer:
         try:
             got = json.loads(raw) if isinstance(raw, str) else raw
             sample = [{str(k): (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:80])
-                       for k, v in (r or {}).items()} for r in (got or [])][:SAMPLE]
+                       for k, v in (r or {}).items()} for r in (got or [])][:most]
         except (ValueError, AttributeError):
             sample = []
     return Answer(status="pass" if n == 0 else "fail", failures=n, sample=sample, message="")
@@ -129,13 +137,13 @@ def run(project: Path, names: list, eng, log=print) -> tuple:
         if rows is not None:
             by = {str(r.get("pa_check")): r for r in rows}
             for n in group:
-                out[n] = _answer(by[n]) if n in by else Answer(status="error", failures=0, sample=[],
+                out[n] = _answer(by[n], _most(n)) if n in by else Answer(status="error", failures=0, sample=[],
                                                               message="the warehouse gave no answer for this test")
             continue
         log(f"[validate] the tests could not run together ({words[:300]}); asking each alone")
         for n, q in sorted(group.items()):
-            rows, words, res = _show(project, summary(eng.dialect, n, q), eng, log)
+            rows, words, res = _show(project, summary(eng.dialect, n, q, _most(n)), eng, log)
             asked += 1
             results += res or []
-            out[n] = _answer(rows[0]) if rows else Answer(status="error", failures=0, sample=[], message=words)
+            out[n] = _answer(rows[0], _most(n)) if rows else Answer(status="error", failures=0, sample=[], message=words)
     return out, results, asked

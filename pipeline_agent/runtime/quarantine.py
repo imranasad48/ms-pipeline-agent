@@ -120,7 +120,8 @@ def picks(r: dict, f, spec, tokens=(), parent_keys=None) -> dict:
         return _named(f, r)
     if f.status != "ok" or not f.records:
         return {}
-    return RR.select(_select_rule(r, spec), known_as(f, spec), tokens, parent_keys=parent_keys)
+    kept = (getattr(spec, "read_as_values", None) or {}).get(r.get("column"), ())
+    return RR.select(_select_rule(r, spec), known_as(f, spec), set(tokens) - set(kept) if kept else tokens, parent_keys=parent_keys)
 
 
 def _parent_keys(r: dict, files: dict, specs: dict) -> set:

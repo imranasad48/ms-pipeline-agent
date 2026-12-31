@@ -23,6 +23,7 @@ from . import onlynew as ON
 from . import project as P
 from . import rule as RL
 from . import unfit as UF
+from . import values as V
 
 WORK = "work.json"
 REBUILD_WORDS = "worked out again as a whole"
@@ -385,6 +386,7 @@ class Additions:
     # ------------------------------------------------------------ load
     def _publish_new(self, loc, raw, run_id, work, plan, files, log) -> int:
         """Every table's new rows into place: cleaned first, the ready table last with the load state."""
+        from .pipeline import values_kept
         d, done = self._scratch(loc, run_id), work["done"]
         built = json.loads((d / "built.json").read_text())
         stores, table, stamp = self.stores(loc), work["table"], built["load_time"]
@@ -410,8 +412,12 @@ class Additions:
             tests = self._layer_tests(d, sid)
             if not whole:
                 tests = UF.add_up(tests, CL.tests_of(stores[K.CLEANED], sid))
-            rec = CL.record_statements(sid, cl["build"][sid], me, tests, w["parts"], w["shape"])
-            stores[K.CLEANED].execute([], ddl=CL.DDL + ON.PARTS_DDL)
+            values = values_kept(d, sid)
+            if values is not None and not whole:
+                before = V.of(stores[K.CLEANED], sid)
+                values = V.add_up(values, before) if before else None       # what the earlier rows had is not known: say nothing
+            rec = CL.record_statements(sid, cl["build"][sid], me, tests, w["parts"], w["shape"], values)
+            stores[K.CLEANED].execute([], ddl=CL.DDL + ON.PARTS_DDL + V.DDL)
             with TL.span("publish: table loaded", table=f"{K.CLEANED}.{sid}"):
                 n = area.file("cleaned", sid, path)
                 held = stores[K.CLEANED].change_rows(

@@ -428,7 +428,7 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
         "See its activity", f"/activity?table={quote(t['table'])}")
     preview = preview_section(w, t, eng, base, query) if want else ""
     body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + preview + overview + asks + rows_section(w, t, eng) + columns
-            + whole_sec + recent + better + engineer)
+            + values_section(w, list(t["sources"]), base) + whole_sec + recent + better + engineer)
     return K.shell(t["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data")])
 
 
@@ -489,6 +489,61 @@ def delivery_section(w: M.World, spec, sid: str, back: str) -> str:
             '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Try this change</button></div></form></div></details>')
     return K.section("How it is delivered", f'<div style="border-top:1px solid var(--line)"><div class="bd">{K.kv(rows)}<div class="acts" '
                      f'style="margin-top:12px">{form}</div></div></div>', open_=True, hid="delivery")
+
+
+VALUES_SHOWN = 12
+
+
+def values_section(w: M.World, sids: list, back: str, form: bool = False) -> str:
+    """The books on values (dbt/values.py): what reading made of the delivered text, and the owner's answer about a word
+    (brief AC2, stage 2). ``form``: on the page of the source, where any word of any column can be named."""
+    from ... import columns as COL
+    from ...dbt import values as V
+    from ...healing import owner_says as OW
+    body, lost = "", 0
+    for sid in sids:
+        try:
+            decl = OW.declaration(Path(w.paths.manifests), sid)[1]
+            doc = V.of_warehouse(w.paths.warehouse, sid)
+        except Exception:                                      # noqa: BLE001  (nothing loaded yet, or its contract is told elsewhere)
+            continue
+        own = {n: c for c, n in COL.stored(decl).items()}
+        name = lambda c, sid=sid: w.column_name("source", sid, c)                          # noqa: E731
+        answer = lambda c, word, means, text, sid=sid: K.Raw(                              # noqa: E731
+            f'<form method="post" action="/source-says">{K.hidden({"source_id": sid, "back": back, "column": c, "word": word, "means": means})}'
+            f'<button class="btn ghost sm" type="submit">{text}</button></form>')
+        rows = []
+        for stored, kind, was, n in V.lines(doc or {}):
+            c = own.get(stored, stored)
+            text = (decl.get("expected_schema") or {}).get(c) == "string"
+            lost += n if kind in V.LOSES else 0
+            rows.append([name(c), V.said(kind, was, n), answer(c, was, "value", "It is a value") if kind == V.WORD and text else
+                         K.Raw('<span class="faint">it cannot be a number or a date</span>') if kind == V.WORD else ""])
+        for c, words in (decl.get("read_as_values") or {}).items():
+            rows += [[name(c), f"“{x}” is a value: you said so", answer(c, x, "none", "It means no value")] for x in words]
+        head = f'<div class="bd" style="padding-bottom:0"><b>{e(w.source_name(sid))}</b></div>' if len(sids) > 1 else ""
+        if doc is None:
+            body += head + '<div class="bd"><p class="muted">Nothing is known about its values before its next load.</p></div>'
+        elif not rows:
+            body += head + f'<div class="bd"><p class="muted">Every one of its {W.count(int(doc.get("rows") or 0), "row")} was read exactly as it was delivered.</p></div>'
+        else:
+            body += head + K.table(["Column", f"In {W.count(int(doc.get('rows') or 0), 'row')}", ""], rows[:VALUES_SHOWN])
+            if len(rows) > VALUES_SHOWN:
+                body += (f'<details><summary class="btn ghost sm">Show all {len(rows):,}</summary>'
+                         + K.table(["Column", f"In {W.count(int(doc.get('rows') or 0), 'row')}", ""], rows[VALUES_SHOWN:]) + "</details>")
+        if form:
+            cols = [c for c, t in (decl.get("expected_schema") or {}).items()]
+            body += ('<div class="bd"><details class="ask"><summary class="btn">Another word means “no value”</summary><div class="askbox">'
+                     f'<form method="post" action="/source-says">{K.hidden({"source_id": sid, "back": back, "means": "none"})}'
+                     '<label>In the column <select class="in" name="column">' + "".join(f'<option value="{e(c)}">{e(name(c))}</option>' for c in cols)
+                     + '</select></label><label>The word, as it is written <input class="in" name="word" maxlength="80" required></label>'
+                     '<button class="btn primary" type="submit">Try this change</button></form></div></details></div>')
+    if not body:
+        return ""
+    said = ('<div class="bd"><p class="muted">The files are kept as they came. To be counted and compared, their values are read as numbers, days and '
+            "words. This is what reading did to them. An answer is tried on all the files first, for every table that reads them, and shown to you.</p></div>")
+    return K.section("How the values were read", f'<div style="border-top:1px solid var(--line)" data-values>{said}{body}</div>',
+                     right=K.chip(W.count(lost, "value") + " lost something", "warn") if lost else "", open_=bool(lost), hid="values")
 
 
 def report_form(w: M.World, pid: str, sids: list, back: str, open_: bool = False) -> str:
@@ -760,5 +815,5 @@ def render_source(w: M.World, sid: str, eng: bool, query: dict | None = None) ->
             + f'<p style="margin-top:10px"><a href="/health/ingestion?source={quote(sid)}">Arrival of every file</a></p></div></div>')
     said = " ".join(x for x in (w.names.meaning("source", sid), w.names.row("source", sid)) if x)
     body = K.head(s["name"], said or "What comes in, exactly as it is delivered.",
-                  K.btn("See its activity", f"/activity?source={quote(sid)}")) + tiles + overview + how + files + columns + recent + engineer
+                  K.btn("See its activity", f"/activity?source={quote(sid)}")) + tiles + overview + how + files + columns + values_section(w, [sid], base, form=True) + recent + engineer
     return K.shell(s["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data?tab=sources")])

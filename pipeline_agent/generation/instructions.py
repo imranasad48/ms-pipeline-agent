@@ -43,8 +43,9 @@ WHAT IS YOURS TO DECIDE (the judgement the platform cannot make)
     check only when no built-in type expresses it;
   - per source: the id, expected_schema (the types of the SOURCE values, from the profile's
     observed types: a column with leading-zero digits or mixed values is `string`), missing_values (copy
-    what the profile states for a column: the texts that stand for "no value" in it; the column keeps
-    the type of its other values), written_as (copy it too: how the column's dates are written),
+    what the profile states for a column, of text too: the texts that stand for "no value" in it; the column
+    keeps the type of its other values), read_as_values (a column of text where one of the usual words for
+    "no value" is a value: `{<column>: [<the word>]}`), written_as (copy it too: how the column's dates are written),
     parts (copy it: the folders a `{...}` part of the path stands for; that part is a string column
     of the source), roles (only where the profile's `role` of a column is wrong for
     what the column means, e.g. a number that is a code: `roles: {<column>: identifier}`; one of

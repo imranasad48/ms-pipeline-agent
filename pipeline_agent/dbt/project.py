@@ -188,6 +188,11 @@ def test_name(owner: str, check_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", f"{owner}__{check_id}")
 
 
+def values_name(source_id: str) -> str:
+    """The question what typing does to the values of a source (dbt/values.py), under the name dbt keeps it."""
+    return test_name(f"cleaned__{source_id}", "values_read")
+
+
 def ready_tables(raw: dict) -> list:
     from ..contracts import kinds as K
     return K.tables(raw)[K.READY]
@@ -288,6 +293,7 @@ def how_read(s: dict, names: dict, known: dict | None) -> dict:
     """What the cleaned table of a source is told beyond names and types (macro ``pa_cleaned``: ``how``)."""
     how = {k: v for k, v in COL.reading(s, known).items() if v}
     said = {"missing": {names[c]: [str(x).strip() for x in v] for c, v in (s.get("missing_values") or {}).items() if c in names},
+            "values": {names[c]: [str(x).strip() for x in v] for c, v in (s.get("read_as_values") or {}).items() if c in names},
             "written": {names[c]: [MO.for_sql(p) for p in ps] for c, ps in (s.get("written_as") or {}).items() if c in names},
             "units": {r: list(u) for d, u in COL.units(s).items() for r in {(known or {}).get(d) or COL.plain(d)}},
             "zone": s.get("time_zone") if s.get("time_zone") != MO.UNKNOWN else None}
@@ -347,7 +353,11 @@ def assemble(project: Path, contracts: dict, folders: dict, known: dict | None =
         cleaned_doc["models"].append({"name": cleaned_name(sid), "data_tests": [
             {"pa_types_hold": {"name": cl_test, "arguments": {"source_id": sid, "declared": schema,
                                                               **({"aliases": aliases} if aliases else {}),
-                                                              **({"how": how} if how else {})}}}]})
+                                                              **({"how": how} if how else {})}}},
+            # not a check: the books on what typing does to the values, asked together with them (dbt/values.py)
+            {"pa_values_read": {"name": values_name(sid), "arguments": {"source_id": sid, "declared": schema,
+                                                                        **({"aliases": aliases} if aliases else {}),
+                                                                        **({"how": how} if how else {})}}}]})
         checks[raw_test] = {"pipeline_id": None, "check_id": f"raw.{sid}.{RAW_TEST}", "type": RAW_TEST, "layer": K.RAW,
                             "table": sid, "description": f"every delivered line of {sid} could be parsed"}
         checks[cl_test] = {"pipeline_id": None, "check_id": f"cleaned.{sid}.{CLEANED_TEST}", "type": CLEANED_TEST,

@@ -1,11 +1,12 @@
 """What the owner of a source says about its delivery (brief AC, stage 5): the day it comes on, how its files are
-named, whose clock its times are. Said on the page of the source, it goes the way every change of a contract goes:
+named, whose clock its times are, and whether a word in a column is a value or stands for none (brief AC2, stage 2). Said on the page of the source, it goes the way every change of a contract goes:
 written into the staged declaration, tried on all the files, shown with what it does to every table, approved.
 
 No agent is involved. What makes it right is that the owner says it; the rules look that every file keeps (or gets)
 its place under it, and that nothing else in the tables changes.
 
-    asked = {"source": id, "set": {"weekday": 0-6, "path_pattern": "...", "time_zone": "..."}, "since": "YYYY-MM-DD" or "",
+    asked = {"source": id, "set": {"weekday": 0-6, "path_pattern": "...", "time_zone": "...", "words": {column: {word: "value" | "none"}}},
+             "since": "YYYY-MM-DD" or "",
              "said": the change in one sentence, "by": who}"""
 from __future__ import annotations
 
@@ -76,6 +77,9 @@ def chosen(contracts, sid: str, form: dict, who: str, today: dt.date) -> dict:
             raise ValueError("choose a time zone from the list")
         now["time_zone"] = zone
         said.append("nobody knows whose clock its times are" if zone == MO.UNKNOWN else f"its times are the clock of {zone.replace('_', ' ')}")
+    if str(form.get("word") or "").strip():
+        now["words"], text = _word(decl, str(form.get("column") or ""), str(form["word"]).strip(), str(form.get("means") or ""))
+        said.append(text)
     if not now:
         raise ValueError("nothing is different from what is expected of this source already")
     since = str(form.get("since") or "").strip()
@@ -100,6 +104,38 @@ def chosen(contracts, sid: str, form: dict, who: str, today: dt.date) -> dict:
     return out
 
 
+def _word(decl: dict, col: str, word: str, means: str) -> tuple:
+    """({column: {word: what it is}}, the same in a sentence)."""
+    from ..detection.config import load_config
+    kind = (decl.get("expected_schema") or {}).get(col)
+    if kind is None:
+        raise ValueError("choose the column from the list")
+    if means not in ("value", "none"):
+        raise ValueError("say whether the word is a value or means that there is none")
+    if means == "value" and kind != "string":
+        raise ValueError(f"the column {col} holds {'numbers' if kind in ('int64', 'float64') else 'dates' if kind.startswith('date') else 'yes or no'}, "
+                         f"and “{word}” cannot be one. If the column is text, say so under “Something is wrong with this table”")
+    empty = {*load_config(workspace=False)["nulls"]["null_tokens"], *(str(x).strip() for x in (decl.get("missing_values") or {}).get(col) or [])} \
+        - {str(x).strip() for x in (decl.get("read_as_values") or {}).get(col) or []}
+    if (word in empty) == (means == "none"):
+        raise ValueError(f"“{word}” in {col} is read as {'“no value”' if means == 'none' else 'a value'} already")
+    return {col: {word: means}}, f"“{word}” in {col} is a value" if means == "value" else f"“{word}” in {col} means that there is no value"
+
+
+def _with_words(out: dict, words: dict) -> None:
+    from ..detection.config import load_config
+    usual = set(load_config(workspace=False)["nulls"]["null_tokens"])
+    for col, said in words.items():
+        for word, means in said.items():
+            for key, on in (("missing_values", means == "none" and word not in usual), ("read_as_values", means == "value" and word in usual)):
+                have = [x for x in (out.get(key) or {}).get(col) or [] if str(x).strip() != word] + ([word] if on else [])
+                rest = {**(out.get(key) or {}), col: have}
+                rest = {c: v for c, v in rest.items() if v}
+                out.pop(key, None)
+                if rest:
+                    out[key] = rest
+
+
 def changed(decl: dict, a: dict) -> dict:
     """The declaration as the owner says it is. With ``since``, what was so before stays true for the files until then."""
     out, now = json.loads(json.dumps(decl, default=str)), dict(a["set"])
@@ -112,6 +148,7 @@ def changed(decl: dict, a: dict) -> dict:
     if "weekday" in now:
         out["schedule"] = {**sch, "weekday": now["weekday"]}
     out.update({k: now[k] for k in ("path_pattern", "time_zone") if k in now})
+    _with_words(out, now.get("words") or {})
     return out
 
 
@@ -137,6 +174,29 @@ def stage(settings, case, a: dict) -> dict:
         {"decision": "FIX", "root_cause": f"{a['by']} says: {a['said']}", "attempts": 1,
          "files_changed": [path.relative_to(case.staging).as_posix()]}, ensure_ascii=False))
     return {"ok": True, "error": None}
+
+
+def claims(a: dict | None) -> bool:
+    """Does what the owner said change what the tables hold (and not only which file belongs where)?"""
+    return bool(a) and bool({"time_zone", "words"} & set(a["set"]))
+
+
+def claim_of(a: dict, before_db, after_db, table: str, ignore=()) -> dict | None:
+    """What this answer may change in a table: the columns named by it, and no other."""
+    if "words" not in a["set"]:
+        return moments_only(before_db, after_db, table, ignore)
+    from . import triage as T
+    b, n = T.table_rows(before_db, table, ignore), T.table_rows(after_db, table, ignore)
+    if b is None or n is None:
+        return None
+    said = [(w, means) for ws in a["set"]["words"].values() for w, means in ws.items()]
+    out = []
+    for w, means in said:                            # a column holds the word after the answer, or held it before
+        cols, rows = n if means == "value" else b
+        for i, c in enumerate(cols):
+            if c not in out and c in b[0] and c in n[0] and any(isinstance(r[i], str) and r[i].strip() == w for r in rows):
+                out.append(c)
+    return {"columns_added": [], "columns_changed": out}
 
 
 def moments_only(before_db, after_db, table: str, ignore=()) -> dict | None:

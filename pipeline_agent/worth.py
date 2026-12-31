@@ -7,7 +7,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from .detection.notable import KINDS, ROWS_HIGH, ROWS_LOW, STOPPED, VALUE_HIGH
+from .detection.notable import KINDS, ROWS_HIGH, ROWS_LOW, STOPPED, UNREAD_EMPTY, UNREAD_STOPPED, VALUE_HIGH
 
 FILE = "notable.jsonl"
 SHOWN = 12                       # names of columns in one line; the rest is a count
@@ -79,6 +79,10 @@ def _num(x) -> str:
     return f"{x:,.0f}" if x == int(x) else f"{x:,.4f}".rstrip("0").rstrip(".")
 
 
+def _named(cols: list) -> str:
+    return ", ".join(cols[:SHOWN]) + (f" and {len(cols) - SHOWN:,} more" if len(cols) > SHOWN else "")
+
+
 def says(n: dict, source: str, column: str = "", period: str = "") -> tuple:
     """(title, one sentence) of one line. Every number comes from the record."""
     where = f"{source}, {period or n['period']}"
@@ -93,6 +97,15 @@ def says(n: dict, source: str, column: str = "", period: str = "") -> tuple:
         one, more = len(cols) == 1, f" and {len(cols) - SHOWN:,} more" if len(cols) > SHOWN else ""
         text = (f"{where}: the file does not have {'the column' if one else f'{len(cols):,} columns:'} {', '.join(cols[:SHOWN])}{more}, which the "
                 f"delivery before still had. {'It' if one else 'They'} may be missing, so the file is loaded without {'it' if one else 'them'}")
+    elif n["kind"] == UNREAD_STOPPED:
+        cols = n["columns"]
+        text = (f"{where}: the file does not have {'the column' if len(cols) == 1 else f'{len(cols):,} columns:'} {_named(cols)}, which the delivery "
+                f"before still had. No table uses {'it' if len(cols) == 1 else 'them'}")
+    elif n["kind"] == UNREAD_EMPTY:
+        cols = n["columns"]
+        was, now = n["shares"][cols[0]]
+        text = (f"{where}: {_named(cols)} {'has' if len(cols) == 1 else 'have'} far more empty values than in any delivery before ({cols[0]}: "
+                f"{100 * now:.0f}% are empty, before {100 * was:.0f}%). No table uses {'it' if len(cols) == 1 else 'them'}")
     else:
         edge = "largest" if n["kind"] == VALUE_HIGH else "smallest"
         text = (f"{where}: {column or n['column']} reached {_num(n['value'])}, the {edge} in the {_num(n['deliveries'] + 1)} "

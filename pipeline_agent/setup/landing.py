@@ -111,6 +111,8 @@ def types(data_root, source: dict, restricted=()) -> dict:
             written[c] = [how]
         if MO.without_zone(every, kinds[c]):
             no_zone.append(c)
+    if marks := {w for v in missing.values() for w in v}:
+        missing.update(PR.same_words({c: {str(x) for x in v.values()} for c, v in values.items() if kinds[c] == "string"}, marks))
     return {"columns": kinds, "missing": missing, "written": written, "no_zone": no_zone,
             "optional": sorted(lacking), "read": read, "unread": unread}
 

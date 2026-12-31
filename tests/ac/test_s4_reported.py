@@ -58,8 +58,8 @@ def test_a_confirmed_repair_of_a_report_asks_whether_it_is_right_now(pages):  # 
 def test_one_explanation_of_a_case_is_said_once(pages):  # noqa: F811
     from pipeline_agent import cases as CS
     s = pages
-    ids = [s.store.insert_incident(pipeline_id="trips", source_id="rides", check_id=f"nulls.spike:{c}", period="2027-04-10", severity="warn",
-                                   files=["rides/rides_2027-04-10.csv"], status=S.OPEN, observed={"rows": 3}) for c in ("fare_eur", "minutes", "dock_to")]
+    ids = [s.store.insert_incident(pipeline_id="trips", source_id="rides", check_id=f"nulls.spike:{c}", period="2027-04-09", severity="warn",
+                                   files=["rides/rides_2027-04-09.csv"], status=S.OPEN, observed={"rows": 3}) for c in ("fare_eur", "minutes", "dock_to")]
     CS.place(s.store, [s.store.incident(i) for i in ids])
     d = s.ws.proposals / "p-77"
     d.mkdir(parents=True)

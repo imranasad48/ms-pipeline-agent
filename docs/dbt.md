@@ -93,6 +93,15 @@ replacements inside `load` of one run: the run is then recorded as failed and th
 and replaces all of them again. Raw is not part of the promise: it is the record of what was
 delivered, so a spoiled delivery is in raw even though nothing was built from it.
 
+**The books on values (brief AC2, stage 2; `dbt/values.py`).** Reading the delivered text as numbers, days and words changes
+it, and every kind of change is counted per column with the load that makes it, from the first load on: a word or a blank
+read as "no value", blanks cut from a value, digits a number cannot hold, leading zeros, a clock time a day does not keep, a
+unit made into another, and a value written another way that means the same. They are kept in the cleaned layer
+(`_pa_cleaned_values`), new rows add to them, and they are shown on the page of the table and of the source ("How the values
+were read"). There the owner answers that a word is a value, or that another word stands for none: it is written into the
+source's declaration (`read_as_values`, `missing_values`), tried on all the files and shown for approval, so it holds in
+every table. For that reason a model may not empty a word on its own (`generation/dbt_rules.py`).
+
 **A cleaned table is built once (brief T2).** Several pipelines read one source; its cleaned table
 is the same for all of them, so it is built by the first run that finds it out of date, and every
 other run reads it where it is kept (dbt is told its place, `pa_places`, and does not build it).

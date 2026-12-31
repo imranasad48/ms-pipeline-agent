@@ -2,7 +2,8 @@
 history the limits come from (recent.py): a number of rows inside its limits but further from what is usual, or
 from the delivery before, than the source's own ups and downs go; and a value of a column that is the largest or
 the smallest of every delivery so far; and a column that may be missing, that the delivery before still filled and
-this one does not have: allowed, and the end of something all the same (brief AC, stage 1). It is told as one line and is never a finding: no status, no hold, no agent
+this one does not have: allowed, and the end of something all the same (brief AC, stage 1); and a column no table loads
+that comes without values all at once, or stops coming (brief AC2, stage 2). It is told as one line and is never a finding: no status, no hold, no agent
 run, and no count of data faults takes it in. What a check raised about the same thing is not said again here."""
 from __future__ import annotations
 
@@ -10,10 +11,11 @@ from .. import roles as ROLES
 from . import recent as RC
 
 ROWS_LOW, ROWS_HIGH, VALUE_HIGH, VALUE_LOW = "rows_low", "rows_high", "value_high", "value_low"
-STOPPED = "column_stopped"
+STOPPED, UNREAD_EMPTY, UNREAD_STOPPED = "column_stopped", "unread_empty", "unread_stopped"
 KINDS = {ROWS_LOW: "Fewer rows than usual", ROWS_HIGH: "More rows than usual",
          VALUE_HIGH: "The largest value so far", VALUE_LOW: "The smallest value so far",
-         STOPPED: "A column stopped coming"}
+         STOPPED: "A column stopped coming", UNREAD_EMPTY: "A column no table uses lost its values",
+         UNREAD_STOPPED: "A column no table uses stopped coming"}
 
 
 def of_delivery(spec, ctx, profiles, findings) -> list:
@@ -36,6 +38,9 @@ def of_delivery(spec, ctx, profiles, findings) -> list:
                     out[(kind, "")] = note
         if gone := _stopped(spec, ctx, p):
             out[(STOPPED, "")] = {"kind": STOPPED, "column": "", "file": rel, "columns": gone}
+        for kind, cols in _unread(spec, ctx, p, raised).items():
+            if cols:
+                out[(kind, "")] = {"kind": kind, "column": "", "file": rel, **cols}
         for col, (kind, value, was, n) in _records(spec, ctx, rel).items():
             if not ROLES.has_range(ctx.cfg(spec), spec, col[0]):
                 continue                                        # a new highest number comes with every delivery
@@ -60,6 +65,28 @@ def _stopped(spec, ctx, p) -> list:
         return []                                               # no file with a place in the history
     had = (before or {}).get("nulls") or {}
     return [c for c in spec.expected_schema if c in may and c not in p.columns and had.get(c, 1) < 1]
+
+
+def _unread(spec, ctx, p, raised) -> dict:
+    """The columns no table loads that break from every delivery before this one: far more of their values are empty, or the
+    column is not there any more. Said once: the delivery after it has this one before it."""
+    was, cfg = [f for _, f, _ in RC.before(spec, ctx, p.rel)], ctx.cfg(spec)
+    if not was or not p.row_count or "schema.columns_changed" in raised:
+        return {}
+    empty, gone = {}, []
+    for c, last in (was[-1].get("beside") or {}).items():
+        shares = [f["beside"][c] for f in was if c in (f.get("beside") or {})]
+        if c in spec.expected_schema or last == 1:
+            continue
+        if c not in p.columns:
+            gone.append(c)
+            continue
+        now, top = p.null_counts.get(c, 0) / p.row_count, max(shares)
+        noise = cfg["nulls"]["z"] * (top * (1 - top) / p.row_count) ** 0.5
+        if now > top and (now > top + max(cfg["previous"]["null_points"], noise) or now == 1 and top ** p.row_count < cfg["previous"]["chance"]):
+            empty[c] = [last, now]
+    return {UNREAD_EMPTY: {"columns": list(empty), "shares": empty} if empty else {},
+            UNREAD_STOPPED: {"columns": gone} if gone else {}}
 
 
 def _records(spec, ctx, rel: str) -> dict:

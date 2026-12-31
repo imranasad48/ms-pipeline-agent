@@ -30,6 +30,14 @@ duplicates:
   max_duplicate_keys: 0          # distinct key values allowed to repeat within a day's data
   fallback_full_row: true        # no declared key -> flag fully identical rows
 
+previous:                        # a delivery beside the ones before it, from the second one on (checks/volume_nulls.py)
+  rows_times: 3                  # while no limits are learned: three times the largest, or a third of the smallest, delivery so
+                                 #   far. Quiet and busy days of one trade lie closer together than that
+  null_points: 0.25              # while no limits are learned: one value in four more is empty than in any delivery before;
+                                 #   less can be how the first few deliveries differ from each other
+  chance: 0.001                  # a column that is mostly empty can be empty in a short file by chance; less likely than one in
+                                 #   a thousand is taken for no chance
+
 stale_data:
   min_rows: 1                    # a file with fewer rows (an idle period) is never "stale"
 

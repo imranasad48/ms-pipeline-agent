@@ -59,6 +59,10 @@ A moment as text: an ISO date-time with an offset is an instant. One without an 
 clock of its source: {{ pa_instant('x', '<source id>') }}. When nobody knows that clock (`time_zone:
 unknown`), keep the text as it is, never compare it with another source's times, and say so in a
 warning. Never name a zone in a model.
+A word means the same in every table: a model never turns a text into nothing by itself (`nullif(x, 'word')`,
+`case when x = 'word' then null`). A text that stands for "no value" is declared at the source
+(missing_values); where the source's declaration is shared and in use already, keep the text and say it
+in a warning.
 "Today" is the workspace's day, {{ pa_today() }}; never current_date or another clock of the engine.
 A table column that has the name of a source field holds that field's values as delivered. A value
 you compute gets a name of its own.

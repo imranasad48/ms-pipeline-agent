@@ -230,6 +230,26 @@ def missing_marks(values: list, native: bool) -> list:
     return []
 
 
+def _shape(v: str) -> str:
+    return re.sub(r"[^\W\d_]", "a", re.sub(r"\d", "9", v))
+
+
+def same_words(texts: dict, marks) -> dict:
+    """{text column: [words]}: the words that stand for "no value" in the numbers and dates of a source (``marks``) stand
+    for it in its columns of text as well (brief AC2, stage 2). ``texts`` is {column: its different values}. Not where
+    the word is written like most of the column's other values: there it may be one of them, and the books on values
+    tell the owner nothing was read into it."""
+    out = {}
+    for c, values in texts.items():
+        have = {v.strip() for v in values if isinstance(v, str)}
+        got = sorted(have & set(marks))
+        others = [_shape(v) for v in have - set(got)]
+        got = [w for w in got if 2 * sum(s == _shape(w) for s in others) < len(others)]
+        if got:
+            out[c] = got
+    return out
+
+
 def _csv_options(raw: bytes) -> tuple[dict, str | None]:
     note = None
     if raw.startswith(b"\xef\xbb\xbf"):
@@ -654,7 +674,7 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
     from .. import roles as RO
     from ..detection.config import load_config
     cfg = load_config(workspace=False)
-    cols, n_files = [], len(ok)
+    cols, n_files, words = [], len(ok), set()
     unique_within, unique_across = [], []
     for c in order:
         vals, nulls, total, by_file = [], 0, 0, []
@@ -700,6 +720,7 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
                 break
         if marks:
             rec["missing_values"] = marks
+            words |= set(marks)
             by_file = [[v for v in xs if not (isinstance(v, str) and v.strip() in marks)] for xs in by_file]
         rec["role"], rec["role_why"] = RO.decide(typ, by_file, cfg)
         if how:
@@ -743,11 +764,20 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
             rec["sorted_within_file"] = f"{sorted_files} of {files_with} files"
             if within_n:
                 rec["within_file_period"] = f"{round(100 * within / within_n, 1)}% of values"
+        rec["_"] = (vals, total) if typ == "string" else None
         cols.append(rec)
         if per_date_unique and len(vals) and present[c] == n_files:
             unique_within.append(c)
             if distinct == len(vals):
                 unique_across.append(c)
+    texts = {r["name"]: r.pop("_") for r in cols}
+    same = same_words({c: set(map(str, got[0])) for c, got in texts.items() if got}, words) if words else {}
+    for rec in cols:
+        if marks := same.get(rec["name"]):
+            kept = [v for v in texts[rec["name"]][0] if not (isinstance(v, str) and v.strip() in marks)]
+            rec.update(missing_values=marks, null_rate=round(1 - len(kept) / texts[rec["name"]][1], 4), non_null=len(kept),
+                       distinct=len({json.dumps(v, default=str) for v in kept}),
+                       examples=[v[:40] if isinstance(v, str) else v for v in list(dict.fromkeys(kept))[:3]])
     keys = [{"columns": [c], "unique_within_each_date": True, "unique_across_files": c in unique_across}
             for c in unique_within]
     if not keys:

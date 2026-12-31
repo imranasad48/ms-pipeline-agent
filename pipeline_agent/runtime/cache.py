@@ -46,6 +46,8 @@ def settings_key(spec, tokens) -> str:
     doc = {"format": spec.format, "reader": spec.reader or {}, "sheet": getattr(spec, "sheet", None),
            "table": getattr(spec, "table", None), "schema": list((spec.expected_schema or {}).items()),
            "tokens": sorted(tokens or ()), "reader_code": reader_version()}
+    if kept := getattr(spec, "read_as_values", None):
+        doc["kept"] = {c: sorted(v) for c, v in kept.items()}
     return hashlib.sha1(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()[:20]
 
 

@@ -396,7 +396,7 @@ class Sources:
         if typed:
             for col, dtype in schema.items():
                 vals = data[col]
-                out, tokens = [], self._tokens | set(spec.missing_values.get(col, ()))
+                out, tokens = [], (set(self._tokens) - set(spec.read_as_values.get(col, ()))) | set(spec.missing_values.get(col, ()))
                 for i, v in enumerate(vals):
                     if _is_null(v, tokens):
                         out.append(None)

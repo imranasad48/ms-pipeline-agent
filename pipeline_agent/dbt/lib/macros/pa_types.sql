@@ -46,9 +46,20 @@
   {{- names[kind][0] if target.type == 'bigquery' else names[kind][1] -}}
 {%- endmacro -%}
 
-{#- is the value empty: null, or one of the texts that stand for "no value" -#}
-{%- macro pa_is_empty(x) -%}
-  ({{ x }} is null or {{ pa_strip(x) }} in ({%- for t in pa_null_tokens() -%}{{ pa_quote(t) }}{{ ", " if not loop.last }}{%- endfor -%}))
+{#- is the value empty: null, or one of the texts that stand for "no value" (but those in ``keep``, which are
+    values in this column: the contract's read_as_values) -#}
+{%- macro pa_is_empty(x, keep=[]) -%}
+  ({{ x }} is null or {{ pa_strip(x) }} in ({%- for t in pa_null_tokens() if t not in keep -%}{{ pa_quote(t) }}{{ ", " if not loop.last }}{%- endfor -%}))
+{%- endmacro -%}
+
+{#- the words read as "no value" in a column: {"list": [...], "in": the same for an IN (...)} -#}
+{%- macro pa_words_of(how, col) -%}
+  {%- set keep = how.get('values', {}).get(col, []) -%}
+  {%- set out = [] -%}
+  {%- for t in pa_null_tokens() + how.get('missing', {}).get(col, []) if t != '' and t not in keep and t not in out -%}{%- do out.append(t) -%}{%- endfor -%}
+  {%- set quoted = [] -%}
+  {%- for t in out -%}{%- do quoted.append(pa_quote(t)) -%}{%- endfor -%}
+  {{- return({'list': out, 'in': quoted | join(', ')}) -}}
 {%- endmacro -%}
 
 {#- ISO date-time text as the Python reader writes it (2027-03-01T06:13:00, fractions and an
@@ -140,10 +151,10 @@
 {%- endmacro -%}
 
 {#- delivered text as its declared type; null when it is empty OR does not fit (pa_fits tells the two apart) -#}
-{%- macro pa_cast(x, kind) -%}
+{%- macro pa_cast(x, kind, keep=[]) -%}
   {%- set s = pa_strip(x) -%}
   {%- if kind == 'string' -%}
-    case when {{ pa_is_empty(x) }} then null else {{ x }} end
+    case when {{ pa_is_empty(x, keep) }} then null else {{ x }} end
   {%- elif kind == 'int64' -%}
     case when {{ pa_is_empty(x) }} then null when {{ pa_matches(s, '^[+-]?[0-9]+$') }} then {{ pa_try(s, pa_type('int64')) }} end
   {%- elif kind == 'float64' -%}

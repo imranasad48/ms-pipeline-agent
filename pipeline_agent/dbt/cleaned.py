@@ -142,16 +142,20 @@ def tests_of(store, table: str) -> dict:
 
 
 def record(store, table: str, key: str, run_id: str, tests: dict | None = None, parts: dict | None = None,
-           shape: str = "") -> None:
+           shape: str = "", values: dict | None = None) -> None:
     """The table is published, built from ``key``, with what its tests found; the claim is done. ``parts``
     ({delivery: [rows, fingerprint]}) and ``shape``: what a later load may add its new rows to
-    (dbt/onlynew.py); without them the next load builds the table whole."""
+    (dbt/onlynew.py); without them the next load builds the table whole. ``values``: what typing did to its values
+    (dbt/values.py)."""
     from .onlynew import PARTS_DDL
-    store.execute(record_statements(table, key, run_id, tests, parts, shape), ddl=DDL + PARTS_DDL)
+    from .values import DDL as VALUES_DDL
+    store.execute(record_statements(table, key, run_id, tests, parts, shape, values), ddl=DDL + PARTS_DDL + VALUES_DDL)
 
 
-def record_statements(table, key, run_id, tests=None, parts=None, shape="") -> list:
-    return [["INSERT OR REPLACE INTO _pa_cleaned_state VALUES (?,?,?,?,?)",
+def record_statements(table, key, run_id, tests=None, parts=None, shape="", values=None) -> list:
+    from .values import record as books
+    return [books(table, run_id, values, _now()),
+            ["INSERT OR REPLACE INTO _pa_cleaned_state VALUES (?,?,?,?,?)",
              [table, key, run_id, _now(), json.dumps(tests or {}, default=str)]],
             ["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?", [table, run_id]],
             ["DELETE FROM _pa_cleaned_parts WHERE table_name=?", [table]],

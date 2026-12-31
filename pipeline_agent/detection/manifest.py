@@ -78,6 +78,8 @@ class SourceSpec:
     aliases: dict = field(default_factory=dict, hash=False)
     # what stands for "no value" in a column of numbers, dates or yes/no (contract `missing_values`): {column: (texts)}
     missing_values: dict = field(default_factory=dict, hash=False)
+    # words that read like "no value" and are values in this text column (contract `read_as_values`): {column: (texts)}
+    read_as_values: dict = field(default_factory=dict, hash=False)
     # what each column is, where the contract says it (contract `roles`; otherwise learned: roles.py)
     roles: dict = field(default_factory=dict, hash=False)
     # how the source was delivered until a day, oldest first (contract `earlier`): ({until, path_pattern, weekday, cadence}, ...)
@@ -133,7 +135,7 @@ class SourceSpec:
     def fingerprint(self) -> str:
         """Identity of the *checks* (the same source in two contracts -> the same value)."""
         blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k not in ("observed", "ready")
-                           and (v or k not in ("missing_values", "roles", "earlier", "parts", "time_zone", "written_as", "units"))},      # said only where a contract says it
+                           and (v or k not in ("missing_values", "read_as_values", "roles", "earlier", "parts", "time_zone", "written_as", "units"))},      # said only where a contract says it
                           sort_keys=True, default=_plain)
         return hashlib.sha1(blob.encode()).hexdigest()[:12]
 
@@ -213,6 +215,7 @@ def compile_source(s: dict) -> SourceSpec:
         ready=dict(s.get("ready") or {}),
         aliases=other_delivered(s),
         missing_values={str(k): tuple(str(x).strip() for x in v) for k, v in (s.get("missing_values") or {}).items()},
+        read_as_values={str(k): tuple(str(x).strip() for x in v) for k, v in (s.get("read_as_values") or {}).items()},
         roles={str(k): str(v) for k, v in (s.get("roles") or {}).items()},
         earlier=tuple(sorted((dict(x) for x in s.get("earlier") or []), key=lambda x: str(x["until"]))),
         parts={str(k): tuple(str(x) for x in v) for k, v in (s.get("parts") or {}).items()},

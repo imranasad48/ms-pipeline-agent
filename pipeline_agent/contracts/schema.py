@@ -34,7 +34,7 @@ TOP_REQUIRED = {"contract_version", "pipeline_id", "sources", "destination"}
 SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "max_unchanged_periods", "expected_schema", "formats", "unique", "critical_columns",
                "null_tolerance", "ranges", "closed_sets", "ordering", "series", "observed", "ready",
-               "optional_columns", "aliases", "stored_names", "missing_values", "roles", "earlier", "parts",
+               "optional_columns", "aliases", "stored_names", "missing_values", "read_as_values", "roles", "earlier", "parts",
                "time_zone", "written_as"}
 ALIAS_KEYS = {"name", "divide_by", "multiply_by"}
 EARLIER_KEYS = {"until", "path_pattern", "weekday", "cadence"}
@@ -320,18 +320,24 @@ def _source(e: _Errors, where: str, s) -> None:
                     e.at(f"{where}.stored_names.{c}", f"{n!r} is not a name of letters, digits and underscores")
                 elif taken.setdefault(n.lower(), c) != c:
                     e.at(f"{where}.stored_names.{c}", f"{n!r} is already the stored name of {taken[n.lower()]!r}")
-    marks = s.get("missing_values")          # what stands for "no value" in a column that is not text
-    if marks is not None:
+    # which texts stand for "no value" in a column, and which only look like it (brief AC2, stage 2)
+    for key, what in (("missing_values", "that stand for no value"), ("read_as_values", "that are values")):
+        marks = s.get(key)
+        if marks is None:
+            continue
         if not isinstance(marks, dict) or not marks:
-            e.at(f"{where}.missing_values", "must be a mapping {column: [texts that stand for no value]}")
-        else:
-            for c, v in marks.items():
-                if c not in schema:
-                    e.at(f"{where}.missing_values.{c}", "is not a column of the source's expected_schema")
-                elif schema[c] == "string":
-                    e.at(f"{where}.missing_values.{c}", "is a text column: every text in it is a value")
-                if not isinstance(v, list) or not v or not all(isinstance(x, str) and x.strip() for x in v):
-                    e.at(f"{where}.missing_values.{c}", "must be a non-empty list of texts")
+            e.at(f"{where}.{key}", f"must be a mapping {{column: [texts {what}]}}")
+            continue
+        for c, v in marks.items():
+            if c not in schema:
+                e.at(f"{where}.{key}.{c}", "is not a column of the source's expected_schema")
+            elif key == "read_as_values" and schema[c] != "string":
+                e.at(f"{where}.{key}.{c}", f"is a column of {schema[c]}: a word cannot be a value in it")
+            if not isinstance(v, list) or not v or not all(isinstance(x, str) and x.strip() for x in v):
+                e.at(f"{where}.{key}.{c}", "must be a non-empty list of texts")
+            elif both := {x.strip() for x in v} & {str(x).strip() for x in ((s.get("missing_values") or {}).get(c) or [])} \
+                    if key == "read_as_values" and isinstance(s.get("missing_values"), dict) else set():
+                e.at(f"{where}.{key}.{c}", f"{', '.join(sorted(both))}: said to stand for no value as well (missing_values)")
     said = s.get("roles")                    # what each column is, where a person or a build settled it (roles.py)
     if said is not None:
         from ..roles import ROLES

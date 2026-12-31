@@ -47,6 +47,8 @@ word.
 A text that stands for "no value" does not make a column of numbers a column of text: it is written into the contract
 (`missing_values`) when everything else in the column is a number or a date, and the text is one of the usual ways to
 write it (`nulls.missing_words` in `detection/config.yaml`) or has no letter or digit.
+The same word then stands for "no value" in the source's columns of text too, unless it is written like most of the other
+values there (a code among codes): then it stays, and is a question for the owner on the source's page.
 
 ## Moments
 

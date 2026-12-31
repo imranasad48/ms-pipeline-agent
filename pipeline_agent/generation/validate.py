@@ -344,6 +344,14 @@ def _live_sources(live_dir, pid: str, replacing: str | None) -> list:
     return []
 
 
+def _in_use(live_dir, pid: str, previous) -> Path | None | bool:
+    """The folder of the version in use a staged pipeline takes the place of; False for a conversion, which has to give
+    exactly the table of before and may not change the contract."""
+    if previous is not None:
+        return False
+    return Path(live_dir).parent / "pipelines" / pid if live_dir else None
+
+
 def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: Path, restricted=(),
                     warehouse: Path | None = None, replacing: str | None = None, run: bool = True,
                     python: str | None = None, source_names: bool = False, trial=None,
@@ -469,7 +477,7 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
               and c.get("type") == "custom"} if isinstance(raw, dict) else set()
     if is_dbt:
         if isinstance(raw, dict) and not validate_contract(raw):
-            rep.errors += [f"models: {e}" for e in DR.rules(staging, pid, raw)]
+            rep.errors += [f"models: {e}" for e in DR.rules(staging, pid, raw, _in_use(live_dir, replacing or pid, previous))]
     elif ppath.is_file():
         rep.errors += [f"code: {e}" for e in code_rules(ppath.read_text(), pid, custom)]
     if not run or rep.errors:

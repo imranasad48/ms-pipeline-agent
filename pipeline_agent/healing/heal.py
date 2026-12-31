@@ -105,7 +105,7 @@ def shared_proof(settings: Settings, case: Case, old: Path, new: Path, run_pipel
             return {"ok": False, "sources": reads, "why": "it does not load as it is either, so there is nothing to compare it with: "
                     + "; ".join(f"{k}: {v}" for k, v in list((built["before"].get("errors") or {}).items())[:2])}
         dbs = [trial(settings, case.work, f"shared_{other}_{t}") for t in ("before", "after")]
-        claim = OW.moments_only(*dbs, table, ignore) if (a := OW.asked(case)) and "time_zone" in a["set"] else claims.get(other)
+        claim = OW.claim_of(a, *dbs, table, ignore) if OW.claims(a := OW.asked(case)) else claims.get(other)
         return {"sources": reads, "table": table, **CL.against(*dbs, table, ignore, claim, other in wanted)}
     return for_each(settings, todo, one)
 
@@ -882,8 +882,8 @@ def first_as_stated(settings: Settings, case: Case, claim: dict | None, run, ful
         tags = ("column_before", "column_after")
     if T.table_rows(scope(tags[0]), table, ignore) is None and T.table_rows(scope(tags[1]), table, ignore) is not None:
         return beside_the_one_in_use(full, table, claim, case.pipeline_id in CL.chosen(case))
-    if (a := OW.asked(case)) and "time_zone" in a["set"]:
-        claim = OW.moments_only(scope(tags[0]), scope(tags[1]), table, ignore)
+    if OW.claims(a := OW.asked(case)):
+        claim = OW.claim_of(a, scope(tags[0]), scope(tags[1]), table, ignore)
     got = CL.against(scope(tags[0]), scope(tags[1]), table, ignore, claim, any_new=case.pipeline_id in CL.chosen(case))
     if got["ok"] or "lost" not in got or got["lost"] or got["gone"] or got["missing"] or got["unsaid"]:
         return got
@@ -967,7 +967,7 @@ def dbt_model_rules(case: Case) -> list | None:
     if not K.is_dbt(raw):
         return None
     root = case.staging if (case.staging / "pipelines" / case.pipeline_id).exists() else case.originals
-    return [str(e) for e in DR.rules(root, case.pipeline_id, raw)]
+    return [str(e) for e in DR.rules(root, case.pipeline_id, raw, case.originals / "pipelines" / case.pipeline_id)]
 
 
 def redefined_by(case: Case) -> dict:

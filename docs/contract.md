@@ -195,7 +195,8 @@ ignored_columns:
 | `formats` | no | `{column: regex}`: a string column's values must match (a date-format drift shows as a type change) |
 | `null_tolerance` | no | `{column: 0..1}`: allowed absolute rise of the null rate over its learned baseline, replacing the generic threshold. `1.0` exempts a free-text column |
 | `ranges` | no | `{column: {learn, min, max, min_exclusive, max_exclusive}}` for numeric columns. `learn: true` checks against the envelope learned from the history. Declared bounds are hard limits and are intersected with the learned envelope. A column absent here is not range-checked |
-| `missing_values` | no | `{column: [texts]}`: what stands for "no value" in a column of numbers, dates or yes/no (e.g. `NA`). The raw layer keeps the text; the cleaned layer and every check read it as empty |
+| `missing_values` | no | `{column: [texts]}`: what stands for "no value" in a column (e.g. `NA`), of text too. The raw layer keeps the text; the cleaned layer, so every table, and every check read it as empty |
+| `read_as_values` | no | `{column: [texts]}`: in a column of text, a word usually taken for "no value" (`nulls.null_tokens` in `detection/config.yaml`) that is a value there. Not together with `missing_values` for the same word |
 | `roles` | no | `{column: role}`: what a column is, when the values alone do not say it ([columns.md](columns.md#roles)). It counts before what was learned |
 | `parts` | when the pattern names parts | `{part: [values]}`: the known values of each [part of the path](#a-part-of-the-path-is-a-column); a file with another value has no place until a person accepts it |
 | `earlier` | no | how the source was delivered until a day ([How a source was delivered changes](#how-a-source-was-delivered-changes)) |

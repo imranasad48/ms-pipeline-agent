@@ -527,8 +527,10 @@ def profile_file(slot: ExpectedFile, spec: SourceSpec, null_tokens, as_delivered
                                spec.missing_values)
     p.columns, p.records, p.row_count = cols, kept if as_delivered else recs, len(recs)
     strict, cells = spec.format in NATIVE_FORMATS, spec.format == "xlsx"
+    every = tokens
     for col in cols:
         vals = [r.get(col) for r in recs]
+        tokens = every - set(spec.read_as_values.get(col, ())) if spec.read_as_values else every
         p.null_counts[col] = sum(_is_null(v, tokens) for v in vals)
         dtype = spec.expected_schema.get(col)
         if dtype is None:

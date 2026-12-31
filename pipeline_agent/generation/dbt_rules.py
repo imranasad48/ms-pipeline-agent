@@ -100,6 +100,37 @@ def query_problems(name: str, sql: str, may_ref: set, allowed_macros: set) -> li
     return out
 
 
+WORD = r"'((?:[^'\\]|\\.|'')*)'"
+TO_NOTHING = (re.compile(r"\bnullif\s*\((?P<of>[^']*?),\s*" + WORD + r"\s*\)", re.I | re.S),
+              re.compile(r"\bwhen\b(?P<of>(?:(?!\bthen\b|\bwhen\b)[^'])*?)(?:=|\bin\s*\()\s*(?P<words>" + WORD + r"(?:\s*,\s*" + WORD
+                         + r")*)\s*\)?\s*then\s+null\b", re.I | re.S))
+
+
+def emptied_words(sql: str) -> set:
+    """The words a query itself turns into nothing: nullif(x, 'word'), case when x = 'word' then null."""
+    body = _strip_comments(sql)
+    out = {m.group(2) for m in TO_NOTHING[0].finditer(body)}
+    for m in TO_NOTHING[1].finditer(body):
+        out |= {w.group(1) for w in re.finditer(WORD, m.group("words"))}
+    return {w.strip() for w in out if w.strip()}
+
+
+def word_problems(folder: Path, before: Path | None) -> list:
+    """A word means the same in every table (brief AC2, stage 2), so a model does not decide on its own that one means
+    nothing. What the version in use (``before``) already did stays as it is: a table made earlier can still be changed."""
+    had = set()
+    for p in P.model_files(before) if before is not None and Path(before).is_dir() else []:
+        had |= emptied_words(p.read_text())
+    out = []
+    for p in P.model_files(folder):
+        for w in sorted(emptied_words(p.read_text()) - had):
+            out.append(f"models/{p.name}: it turns the text '{w}' into nothing by itself, so another table of the same source would still show "
+                       "it. A text that stands for \"no value\" is declared where the source is declared (missing_values: {<column>: ['"
+                       f"{w}']}}). Where the declaration is shared and in use already, keep the text as it is and say it in notes.json: its owner "
+                       "answers it for every table on the page of the source")
+    return out
+
+
 def file_set(staging: Path, pid: str) -> tuple:
     """(errors, files found) for the staged files of a dbt pipeline."""
     staging = Path(staging)
@@ -131,10 +162,11 @@ def file_set(staging: Path, pid: str) -> tuple:
     return errors, found
 
 
-def rules(staging: Path, pid: str, raw: dict) -> list:
-    """The rules for the staged models and custom checks of a dbt pipeline, given its contract."""
+def rules(staging: Path, pid: str, raw: dict, before: Path | None | bool = None) -> list:
+    """The rules for the staged models and custom checks of a dbt pipeline, given its contract. ``before``: the folder
+    of the version in use, when there is one; False: a conversion, whose words are those of the pipeline it takes over."""
     folder = Path(staging) / "pipelines" / pid
-    out = list(P.problems(raw, folder))
+    out = list(P.problems(raw, folder)) + (word_problems(folder, before) if before is not False else [])
     sources = [str(s["id"]) for s in raw.get("sources") or []]
     models = {p.stem: p for p in P.model_files(folder)}
     helpers = {n for n in models if n.startswith(f"{pid}__")}

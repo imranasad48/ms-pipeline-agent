@@ -14,7 +14,7 @@ from .limits import Point, Rule, walk
 from .readers import CONTENT_FORMATS, profile_file
 from .schedule import due_dates, expected_files
 
-VERSION = 3          # 3: the mix of the categories and the steps of the moments (checks/lasting.py)
+VERSION = 4          # 3: the mix of the categories and the steps of the moments (checks/lasting.py); 4: the columns nobody loads
 
 
 def _facts_of(p, spec, cfg: dict) -> dict:
@@ -24,6 +24,7 @@ def _facts_of(p, spec, cfg: dict) -> dict:
     out: dict = {"rows": p.row_count}
     if p.row_count:
         out["nulls"] = {c: p.null_counts.get(c, 0) / p.row_count for c in p.columns if c in spec.expected_schema}
+        out["beside"] = {c: p.null_counts.get(c, 0) / p.row_count for c in p.columns if c not in spec.expected_schema}
         out["ranges"] = {}
         for c, r in spec.ranges.items():
             if not r.get("learn"):
@@ -96,6 +97,21 @@ def history(spec, ctx) -> list:
             pass                                     # read again next time
     ctx.limits[k] = out
     return out
+
+
+def before(spec, ctx, rel: str) -> list:
+    """[(rel, facts, hour)] of the deliveries with rows before this one, oldest first, of the same part of the path where the
+    source has parts ([]: it is the first, or has no place in the history)."""
+    k = ("before", spec.fingerprint)
+    if k not in ctx.limits:
+        from ..contracts import periods as P
+        got: dict = {}
+        for _, hour, r, f in history(spec, ctx):
+            per = P.place(spec, r.split("#", 1)[0])[0] if spec.parts else None
+            got.setdefault(per.parts if per else (), []).append((r, f, hour))
+        ctx.limits[k] = {r: (xs, i) for xs in got.values() for i, (r, _, _) in enumerate(xs)}
+    xs, i = ctx.limits[k].get(rel, ((), 0))
+    return [(r, f, hour) for r, f, hour in xs[:i] if f.get("rows")]
 
 
 def rule_for(kind: str, spec, cfg: dict) -> Rule:

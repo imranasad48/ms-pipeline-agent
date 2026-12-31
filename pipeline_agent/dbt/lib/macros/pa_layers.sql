@@ -54,7 +54,7 @@
   {%- elif kind in ('date', 'datetime') -%}
     {%- set iso = pa_cast(pa_moment_text(x, written) if written else x, kind) -%}
     {%- if kind == 'datetime' and how.get('zone') -%} {{ pa_zoned(iso, how['zone']) }} {%- else -%} {{ iso }} {%- endif -%}
-  {%- else -%} {{ pa_cast(x, kind) }}
+  {%- else -%} {{ pa_cast(x, kind, how.get('values', {}).get(col, [])) }}
   {%- endif -%}
 {%- endmacro -%}
 

@@ -48,6 +48,7 @@ from . import engine as E
 from . import ownclock as OC
 from . import project as P
 from . import unfit as UF
+from . import values as V
 from .. import timeline as TL
 
 COST_DDL = """
@@ -417,10 +418,12 @@ class DbtPipeline(Additions, Pipeline):
         area = self._area(loc, raw, run_id, work, eng) if work else None
         if work:
             eng.extra = {**(area.raw_place() if isinstance(eng, E.WarehouseEngine) else {}), "pa_places": area.places(tests=True)}
+        books = {P.values_name(sid): sid for sid in cl["build"]}
         with TL.span("tests: asked", tests=len(names)) as note:
-            answers, results, asked = CHK.run(project, names, eng, log)
+            answers, results, asked = CHK.run(project, [*names, *books], eng, log)
             note["queries"] = asked
         self._note_cost(loc, run_id, eng, results, "test", asked)
+        self._keep_books(loc, run_id, {sid: answers.get(n) for n, sid in books.items()}, log)
         rows, found = {}, []
         for name in names:
             c, a = checks[name], answers.get(name) or CHK.Answer(status="error", failures=0, sample=[],
@@ -484,6 +487,21 @@ class DbtPipeline(Additions, Pipeline):
             raise ValidationFailed(text)
         return found
 
+    def _keep_books(self, loc, run_id, answers: dict, log) -> None:
+        """What typing did to the values this run cleaned (dbt/values.py), kept until the tables are published. Never a
+        reason for a load to fail; without an answer nothing is said about these rows."""
+        docs = {}
+        for sid, a in answers.items():
+            if a is None or a["status"] == "error":
+                log(f"[validate] what typing did to the values of {sid} could not be counted: {(a or {}).get('message') or 'no answer'}"[:400])
+                docs[sid] = None
+                continue
+            docs[sid] = V.book(a["sample"])
+            for col, kind, was, n in V.lines(docs[sid])[:40]:
+                if kind in V.LOSES:
+                    log(f"[validate] cleaned.{sid}.{col}: {V.said(kind, was, n)}")
+        (self._scratch(loc, run_id) / "values.json").write_text(json.dumps(docs, ensure_ascii=False))
+
     # ------------------------------------------------------------ load: publish, table by table
     def _load(self, loc, raw, run_id, log) -> dict:
         d = self._scratch(loc, run_id)
@@ -545,7 +563,7 @@ class DbtPipeline(Additions, Pipeline):
                 continue
             rows = put(layer, t)
             if layer == K.CLEANED and t in cl["build"]:
-                CL.record(stores[K.CLEANED], t, cl["build"][t], CL.owner(self.id, run_id), layer_tests(d, t))
+                CL.record(stores[K.CLEANED], t, cl["build"][t], CL.owner(self.id, run_id), layer_tests(d, t), values=values_kept(d, t))
             log(f"[load] {layer}.{t}: {rows} row(s)")
         cols = [*got[(K.READY, table)]["columns"], *([[ltc, "timestamp"]] if ltc else [])]
         st = stores[K.READY]
@@ -576,6 +594,14 @@ def layer_tests(scratch: Path, source_id: str) -> dict:
     except (OSError, ValueError):
         return {}
     return {k: v for k, v in doc.items() if k in (f"raw.{source_id}.{P.RAW_TEST}", f"cleaned.{source_id}.{P.CLEANED_TEST}")}
+
+
+def values_kept(scratch: Path, source_id: str) -> dict | None:
+    """What typing did to the values of a source in this run (None: it could not be counted)."""
+    try:
+        return json.loads((Path(scratch) / "values.json").read_text()).get(source_id)
+    except (OSError, ValueError):
+        return None
 
 
 def _last_words(output: str) -> str:
