@@ -176,17 +176,14 @@ class DuckArea(Area):
 
     @property
     def steps_before(self) -> list:
-        s = [{"sql": f"set {k}='{v}'"} for k, v in self.settings.items()]
-        if self.keep and self.keep.exists():
-            s.append({"sql": f"attach '{self._path(self.keep)}' as {KEEP} (read_only)"})
-        return s
+        return [{"sql": f"attach '{self._path(self.keep)}' as {KEEP} (read_only)"}] if self.keep and self.keep.exists() else []
 
     @staticmethod
     def _path(p) -> str:
         return str(p).replace("'", "''")
 
     def do(self, steps: list) -> dict:
-        return self.eng._helper({"op": "do", "steps": [*self.steps_before, *steps]})
+        return self.eng._helper({"op": "do", "steps": [*self.steps_before, *steps], "settings": self.settings})
 
     def parse(self, queries: dict) -> dict:
         return self.eng._helper({"op": "do", "steps": [{"parse": queries}]})["parse"]
@@ -303,23 +300,15 @@ class DuckArea(Area):
 
     def profile(self, project: Path) -> None:
         """dbt opens the engine's own copy beside the build (read-only), under the same limits."""
-        import yaml
-        p = Path(project) / "profiles.yml"
-        head, body = p.read_text().split("\npa:\n", 1)
-        doc = yaml.safe_load("pa:\n" + body)
-        local = doc["pa"]["outputs"]["local"]
-        local["settings"].update({k: str(v) for k, v in self.settings.items()})
-        if self.keep and self.keep.exists():
-            local["attach"] = [{"path": str(self.keep), "alias": KEEP, "read_only": True}]
-        p.write_text(head + "\n" + yaml.safe_dump(doc, sort_keys=False))
+        E.profile(project, self.settings, [{"path": str(self.keep), "alias": KEEP, "read_only": True}]
+                  if self.keep and self.keep.exists() else None)
 
     def remember(self, run_id: str, how: str, identity: str, stamp: str, added: Path | None, gone: bool) -> None:
         """After the load: the engine's own copy holds what the layers hold, in one step. ``added``/``gone``
         are tables part.pa_added / part.pa_gone of the build; ``how`` "whole" copies the table."""
         self.keep.parent.mkdir(parents=True, exist_ok=True)
         t, meta = self.live(K.READY, self.table), {"run": run_id, "identity": identity, "table": self.table, "cleaned": {}}
-        steps = [{"sql": f"set {k}='{v}'"} for k, v in self.settings.items()]
-        steps += [{"sql": f"attach '{self._path(self.keep)}' as {KEEP}"}, {"sql": "begin"},
+        steps = [{"sql": f"attach '{self._path(self.keep)}' as {KEEP}"}, {"sql": "begin"},
                   {"sql": f"create schema if not exists {KEEP}.cleaned"}, {"sql": f"create schema if not exists {KEEP}.ready"}]
         for sid, w in self.work["sources"].items():
             to = self.live(K.CLEANED, sid)
@@ -339,7 +328,7 @@ class DuckArea(Area):
             steps.append({"sql": f"insert into {t} by name select *{when} from {self.name('part', 'pa_added')}"})
         steps += [{"sql": f"create or replace table {KEEP}.main.pa_meta as select {self.quote(json.dumps(meta))} as doc"},
                   {"sql": "commit"}, {"sql": f"detach {KEEP}"}]
-        self.eng._helper({"op": "do", "steps": steps})
+        self.eng._helper({"op": "do", "steps": steps, "settings": self.settings})
 
 
 def DUCK(kind: str) -> str:                                    # noqa: N802

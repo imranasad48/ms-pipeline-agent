@@ -191,6 +191,23 @@ class Engine:
         """Remove the build area."""
 
 
+def profile(project: Path, limits: dict, attach: list | None = None) -> None:
+    """The local engine's limits (and what is opened beside the build) in dbt's profile. They are given ONCE, when the
+    engine is opened: dbt says ``settings`` again at every connection it takes, and an engine that has begun to use
+    its disk refuses to be told again where that is, so a build too large for memory failed at every try."""
+    import yaml
+    if not limits and not attach:
+        return
+    p = Path(project) / "profiles.yml"
+    head, body = p.read_text().split("\npa:\n", 1)
+    doc = yaml.safe_load("pa:\n" + body)
+    local = doc["pa"]["outputs"]["local"]
+    local.setdefault("config_options", {}).update({k: str(v) for k, v in limits.items()})
+    if attach:
+        local["attach"] = attach
+    p.write_text(head + "\n" + yaml.safe_dump(doc, sort_keys=False))
+
+
 class DuckEngine(Engine):
     name = "DuckDB on this machine"
     dialect = "duckdb"
@@ -244,14 +261,7 @@ class DuckEngine(Engine):
         return self._helper({"op": "do", "steps": steps, "settings": self.settings})
 
     def limit(self, project: Path) -> None:
-        import yaml
-        if not self.settings:
-            return
-        p = Path(project) / "profiles.yml"
-        head, body = p.read_text().split("\npa:\n", 1)
-        doc = yaml.safe_load("pa:\n" + body)
-        doc["pa"]["outputs"]["local"]["settings"].update({k: str(v) for k, v in self.settings.items()})
-        p.write_text(head + "\n" + yaml.safe_dump(doc, sort_keys=False))
+        profile(project, self.settings)
 
     def leave_out(self, tables: dict) -> None:
         self.do([{"sql": "create schema if not exists aside"}, *[

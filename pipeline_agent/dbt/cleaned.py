@@ -43,6 +43,15 @@ def owner(pipeline_id: str, run_id: str) -> str:
     return f"{run_id}~{pipeline_id}"
 
 
+class WaitedEnough(RuntimeError):
+    """A cleaned table another load builds did not come within the time a load waits for it."""
+
+
+def _who(holder: str) -> str:
+    run, _, pid = str(holder).rpartition("~")
+    return f"of {pid} (run {run})" if run else str(holder)
+
+
 WAIT_S = 1800.0
 POLL_S = 2.0
 
@@ -168,7 +177,7 @@ def plan(raw_store, cleaned_store, sources: list, project: Path, run_id: str, lo
     pending = list(sources)
     wait_s = WAIT_S if wait_s is None else wait_s       # read when called: a setting, not a constant
     poll_s = POLL_S if poll_s is None else poll_s
-    deadline = time.monotonic() + wait_s
+    deadline, taken = time.monotonic() + wait_s, set()
     while pending:
         done = state(cleaned_store)
         waiting = []
@@ -195,12 +204,17 @@ def plan(raw_store, cleaned_store, sources: list, project: Path, run_id: str, lo
             break
         if time.monotonic() > deadline:
             for sid, holder in waiting[:1]:              # the other run never finished: build it here
+                if sid in taken:                         # taken over once already, and another load holds it again
+                    raise WaitedEnough(f"the cleaned table of {sid} is being built by the load {_who(holder)}, and has not been "
+                                       f"finished within {2 * wait_s / 60:g} minutes: this load stops waiting for it")
+                taken.add(sid)
                 cleaned_store.execute([["DELETE FROM _pa_cleaned_claim WHERE table_name=? AND run_id=?",
                                         [sid, holder]]], ddl=DDL)
             pending = [sid for sid, _ in waiting]
             deadline = time.monotonic() + wait_s
             continue
-        log(f"[extract] cleaned.{waiting[0][0]} is being built by run {waiting[0][1]}; waiting for it")
+        log(f"[extract] cleaned.{waiting[0][0]} is being built by run {waiting[0][1]}; waiting for it, "
+            f"{max(0, deadline - time.monotonic()) / 60:.0f} more minute(s) at most")
         time.sleep(poll_s)
         pending = [sid for sid, _ in waiting]
     return build, sorted(kept), why

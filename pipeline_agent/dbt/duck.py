@@ -138,11 +138,9 @@ def do(con, steps) -> dict:
 def main(spec_file: str) -> int:
     with open(spec_file) as fh:
         spec = json.load(fh)
-    con = duckdb.connect(spec["file"])
+    con = duckdb.connect(spec["file"], config={k: str(v) for k, v in (spec.get("settings") or {}).items()})
     out = {}
     try:
-        for name, value in (spec.get("settings") or {}).items():
-            con.execute(f"set {name}='{value}'")
         if spec["op"] == "do":
             out = do(con, spec["steps"])
         elif spec["op"] == "in":

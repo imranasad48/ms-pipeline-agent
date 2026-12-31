@@ -105,9 +105,10 @@ class Additions:
                                    f"{str(r.get('message') or '').strip()[:1500]}")
         return out["results"]
 
-    def _build_new(self, loc, raw, run_id, work, log) -> dict:
+    def _build_new(self, loc, raw, run_id, work, log, once_more: bool = True) -> dict:
         """The transform phase. Returns {"rows_built"}; ``areas.Misfit`` when a kept layer does not hold what
-        its record says (the caller then builds everything)."""
+        its record says (the caller then builds everything). A load starts itself over at most once
+        (``once_more``): whatever still does not fit after that goes the long way."""
         self._log = log
         project, made = self._project(loc, raw, run_id)
         eng = self._engine(loc, run_id, ())
@@ -124,12 +125,15 @@ class Additions:
             self._dbt(loc, run_id, project, eng, "--select", *[P.cleaned_name(s) for s in build])
         other = area.cleaned_ready()
         if other:
-            log(f"[transform] {other}: its cleaned table is made again from every delivery")
+            if not once_more:
+                raise A.Misfit(f"{other}, also after every table was read as a whole")
+            # a cleaned table this load makes is made from every delivery; one another table's load made already is
+            # read as it is kept now, not added to the engine's own copy, which has the columns of before
+            log(f"[transform] {other}: every cleaned table is taken as a whole, once")
             for w in work["sources"].values():
-                if w["build"]:
-                    w.update(build=ON.WHOLE, base="", fresh=[])
+                w.update(build=ON.WHOLE, base="", fresh=[]) if w["build"] else w.update(base="layer", fresh=[])
             work["why"] = work["why"] or other
-            return self._build_new(loc, raw, run_id, work, log)
+            return self._build_new(loc, raw, run_id, work, log, once_more=False)
         how, keys, why = self._how(area, raw, work, run_id, loc)
         old = area.old()
         if how != RL.REBUILD and old is None:
