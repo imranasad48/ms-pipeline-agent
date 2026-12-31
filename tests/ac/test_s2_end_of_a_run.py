@@ -115,8 +115,9 @@ def test_the_page_says_when_the_button_to_try_again_comes():
                                 "build": {"status": status, "tables": {
                                     "a": {"status": "failed", "said": "It did not load.", "can_said": "Try again.", "attempts": 1},
                                     "b": {"status": "running" if status == "running" else "done", "said": "", "attempts": 1}}}}, False)
-    assert "as soon as the other tables are done" in page("running") and "<button" not in page("running").split("It did not load.")[1].split("B <")[0]
-    assert "as soon as the other tables are done" not in page("failed") and ">Try again<" in page("failed")
+    # brief AC2, stage 1: the button is there while the others are built, and the page says when its turn comes
+    assert "it takes its turn after the other tables" in page("running") and ">Try again<" in page("running")
+    assert "it takes its turn" not in page("failed") and ">Try again<" in page("failed")
 
 
 @pytest.mark.parametrize("command,refused", [("pkill -f 'find / -name'", True), ("cd x; /usr/bin/killall python", True),

@@ -175,3 +175,11 @@ def test_a_removed_workspace_leaves_no_network(monkeypatch):
     monkeypatch.setattr("pipeline_agent.workspaces.remove", lambda root: False)
     RM.carry_out(p, log=lambda *_: None)
     assert ["network", "rm", "pa-x_default"] in calls and json.dumps(calls)
+
+
+def test_the_weekday_of_files_is_the_one_in_their_names_not_the_one_they_were_copied_on():
+    from pipeline_agent.setup import survey as SV
+    prof = {"periods": {"weekdays": ["Tuesday"], "distinct_periods": 4}, "arrival": {"arrival_weekday": {"Saturday": 4}}, "columns": []}
+    assert SV.facts(prof, {"cadence": "weekly"})["arrives"] == "every week, on Tuesdays"
+    prof["periods"]["weekdays"] = []                                 # the names say none: the day they came is all there is
+    assert SV.facts(prof, {"cadence": "weekly"})["arrives"] == "every week, on Saturdays"

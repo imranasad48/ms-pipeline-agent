@@ -224,8 +224,9 @@ def facts(prof: dict, entry: dict) -> dict:
     arr = (prof.get("arrival") or {})
     hours = (arr.get("hours_after") or {}).get("p95")
     days = _days(entry.get("date_range"), prof.get("periods") or {})
-    weekday = max(arr.get("arrival_weekday") or {}, key=(arr.get("arrival_weekday") or {}).get, default=None)
     per = prof.get("periods") or {}
+    named = per.get("weekdays") or []                    # the day in the names comes before the day the files were put here
+    weekday = named[0] if len(named) == 1 else max(arr.get("arrival_weekday") or {}, key=(arr.get("arrival_weekday") or {}).get, default=None)
     cols = [{"name": c["name"], "type": c.get("type"), "examples": [str(x) for x in (c.get("examples") or [])[:3]],
              "null_rate": c.get("null_rate"), "min": c.get("min"), "max": c.get("max"), "distinct": c.get("distinct"),
              **({"missing_values": c["missing_values"]} if c.get("missing_values") else {}),
