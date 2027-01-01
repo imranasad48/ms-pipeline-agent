@@ -9,7 +9,7 @@ from pathlib import Path
 
 from claude_agent_sdk import query
 
-from ..agent_end import until_answered
+from ..agent_end import at_home, until_answered
 from .case import Case
 from .checks import runner_argv
 from .settings import Settings
@@ -26,6 +26,7 @@ ABSOLUTE RULES{restricted}
   {editable}. Your tools refuse anything else: the live pipelines, contracts, data root,
   warehouse and system code are out of reach.
 - Do not change anything under case/. Do not install packages. No git commands.
+- Your shell stays in a folder you `cd` into. Write files by their path from the staging directory, after going back to it.
 - Never weaken or delete the pipeline's own validation checks to make a run pass. If a check's
   definition must genuinely change, say so in the diagnosis: every definition you change is
   detected, listed for the approver, and cannot count as evidence that your fix works.
@@ -368,8 +369,7 @@ async def run_agent(settings: Settings, case: Case) -> dict:
     opts = box.options(system, max_turns=80)
     log: list = []
     try:
-        async for msg in until_answered(query(prompt=user, options=opts),
-                                        (case.staging / "agent_out" / "decision.json").is_file):
+        async for msg in until_answered(query(prompt=user, options=opts), at_home(case.staging, "agent_out/decision.json", "agent_out/diagnosis.md")):
             for block in getattr(msg, "content", []) or []:
                 text = getattr(block, "text", None)
                 if text:

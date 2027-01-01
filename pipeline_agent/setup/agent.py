@@ -302,7 +302,7 @@ def cmd_agent(a) -> int:
     from claude_agent_sdk import query
 
     from .. import workspace as W
-    from ..agent_end import until_answered
+    from ..agent_end import at_home, until_answered
     from ..generation.containment import Containment, workspace_deny_read
     d = Path(a.dir).resolve()
     job = json.loads((d / "context" / "task.json").read_text())
@@ -317,7 +317,7 @@ def cmd_agent(a) -> int:
             "Write out/answer.json, then print the FINAL STATUS line.")
 
     async def go():
-        async for msg in until_answered(query(prompt=task, options=opts), (d / "out" / "answer.json").is_file):
+        async for msg in until_answered(query(prompt=task, options=opts), at_home(d, "out/answer.json")):
             for block in getattr(msg, "content", []) or []:
                 t = getattr(block, "text", None)
                 if t:

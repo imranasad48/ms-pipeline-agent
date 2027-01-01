@@ -9,6 +9,25 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+from pathlib import Path
+
+
+def at_home(root, *names):
+    """``names``: the files a run answers with, by their path in its folder ``root``. The returned function brings them there
+    and says whether the first is there. The shell of an agent stays in a folder it changed into, so a command that
+    writes the answer to its path writes it below that folder: written, said to be written, and found by nobody. Files
+    that were there before the run are no answer."""
+    root = Path(root)
+    below = lambda n: {p for p in root.rglob(Path(n).name) if p.is_file() and p != root / n and p.as_posix().endswith("/" + n)}      # noqa: E731
+    before = {n: below(n) for n in names}
+
+    def answered() -> bool:
+        for n in names:
+            if not (root / n).is_file() and (new := below(n) - before[n]):
+                (root / n).parent.mkdir(parents=True, exist_ok=True)
+                os.replace(max(new, key=lambda p: p.stat().st_mtime), root / n)
+        return (root / names[0]).is_file()
+    return answered
 
 
 def _running() -> dict:

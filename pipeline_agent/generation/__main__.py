@@ -49,7 +49,7 @@ def cmd_selftest(a) -> int:
 def cmd_agent(a) -> int:
     import anyio
     from claude_agent_sdk import query
-    from ..agent_end import until_answered
+    from ..agent_end import at_home, until_answered
     from .containment import Containment
     from .instructions import system_prompt, task_text
     from .job import selftest_command, staging_dir
@@ -85,6 +85,7 @@ def cmd_agent(a) -> int:
     print("TASK-BEGIN\n" + task + "\nTASK-END", flush=True)
 
     said = []                                             # what it wrote; its last line says how it ended
+    noted = at_home(st, "notes.json")
 
     async def go():
         async for msg in until_answered(query(prompt=task, options=opts), lambda: any("FINAL STATUS:" in t for t in said)):
@@ -101,6 +102,7 @@ def cmd_agent(a) -> int:
                 print(f"\n=== turns: {getattr(msg, 'num_turns', '?')} | subscription ===", flush=True)
 
     anyio.run(go)
+    noted()                                               # what the owner should know, wherever its shell stood when it wrote it
     print(f"containment: {len(box.log)} tool call(s) refused" + "".join(
         f"\n  refused {t}: {r}" for t, r in box.log))
     (jd / "refusals.json").write_text(json.dumps(box.log, indent=1))

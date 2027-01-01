@@ -17,7 +17,7 @@ from pathlib import Path
 import anyio
 import yaml
 
-from ..agent_end import until_answered
+from ..agent_end import at_home, until_answered
 from .verdict import READY
 
 NOTE, FOLDER = "second_look.json", "second_look"
@@ -168,7 +168,7 @@ async def _ask(settings, case, root: Path) -> None:
             *(str((case.root / n).resolve()) for n in ("proposal.md", "agent_transcript.txt", "diff.patch", "validation.json"))]
     box = Containment(staging=root, read_roots=(), restricted=settings.restricted_files, readonly=("case",), deny_read=tuple(deny))
     async for msg in until_answered(query(prompt="Read what lies under ./case/ and write note.json.", options=box.options(SYSTEM, max_turns=MAX_TURNS)),
-                                    (root / "note.json").is_file):
+                                    at_home(root, "note.json")):
         for block in getattr(msg, "content", []) or []:
             if getattr(block, "name", None):
                 from .. import timeline as TL
