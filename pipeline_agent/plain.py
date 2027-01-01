@@ -661,7 +661,7 @@ def not_settled(inc: dict, found: str = "", tried: str = "") -> str:
                 "schedule says; the evidence shows the last load and why it did not refresh.")
     reason = str(inc.get("reason") or "")
     if (m := re.match(r"goes with the same finding in (\S+) ", reason)):
-        return f"It is the same as what was seen for {m.group(1)}: what you decide there answers this one too. {CAN_DO}"
+        return f"It is the same as what was seen for {m.group(1)}: a change approved there is tried on this one too, and “Close all of it” closes both. {CAN_DO}"
     if reason.startswith("policy: this check is not healed automatically"):
         return f"No change is tried for a finding of this kind by itself: whether it is right is for you to say. {CAN_DO}"
     return " ".join(x for x in ("The system could not settle this by itself.", tried, f"What it found: {found}" if found else "",
