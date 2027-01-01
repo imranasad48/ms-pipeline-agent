@@ -80,6 +80,33 @@ def test_later_deliveries_add_to_it(tmp_path):
     assert doc["columns"]["code"]["zeros"]["n"] == 2
 
 
+def test_a_wide_source_is_counted_too(tmp_path):
+    """The answer of a source with many columns is longer than what is kept of dbt's words."""
+    global HEAD
+    many = [f"answer_{i:03}" for i in range(140)]
+    f, was = museum(tmp_path), HEAD
+    shared = f / "contracts" / "shared" / "sources.yaml"
+    raw = yaml.safe_load(shared.read_text())
+    raw["sources"][0]["expected_schema"].update({c: "string" for c in many})
+    shared.write_text(yaml.safe_dump(raw, sort_keys=False))
+    try:
+        HEAD = ",".join([was, *many])
+        put(f, 0, [r + ",N/A" * len(many) for r in FIRST])
+        doc, text = load(f)
+    finally:
+        HEAD = was
+    assert doc["rows"] == 5 and all(doc["columns"][c]["word"] == {"N/A": 5} for c in many) and doc["columns"]["town"]["word"] == {"N/A": 1, "NULL": 1}
+    assert "could not run together" not in text and "could not be counted" not in text
+
+
+def test_rows_nobody_counted_are_said_to_be_missing():
+    one = {"rows": 2, "columns": {"town": {"word": {"N/A": 1}}}}
+    assert V.add_up(one, {"rows": 3, "columns": {}}) == {"rows": 5, "columns": {"town": {"word": {"N/A": 1}}}}
+    assert V.add_up(one, None) == V.add_up(one, dict(V.UNCOUNTED)) == {**one, "partly": True}         # there before the books
+    assert V.add_up(None, one) == V.add_up(dict(V.UNCOUNTED), one) == {**one, "partly": True}
+    assert V.add_up(None, None) == V.UNCOUNTED
+
+
 @pytest.mark.parametrize("decl, towns, words", [
     ({}, ["Rome", None, "n.a.", None, None], {"N/A": 1, "NULL": 1}),
     ({"read_as_values": {"town": ["N/A"]}}, ["Rome", "N/A", "n.a.", None, None], {"NULL": 1}),
@@ -189,6 +216,12 @@ def test_the_pages_show_it_and_take_the_answer(running):
         assert "How the values were read" in visible(text) and "3 values “N/A” are read as “no value”" in visible(text)
         assert 'name="means" value="value"' in text and 'action="/source-says"' in text
     assert "Another word means “no value”" in visible(source) and "Another word means" not in visible(table)
+    store = open_storage(running.ws.warehouse).sibling("cleaned")
+    before = V.of(store, "rides")
+    for doc, words in ((dict(V.UNCOUNTED), "could not be counted at the last load"), ({**before, "partly": True}, "were loaded before this was counted")):
+        store.execute([V.record("rides", "x", doc, "2027-03-01")], ddl=V.DDL)
+        assert words in visible(DP.render_table(w, "trips", False)), words
+    store.execute([V.record("rides", "x", before, "2027-03-01")], ddl=V.DDL)
     # a column this table does not read is told on the page of the source, and this page says where
     f = running.ws.pipelines / "trips" / "models"
     with_dock = {p: p.read_text() for p in f.glob("*.sql")}

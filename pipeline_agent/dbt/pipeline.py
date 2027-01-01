@@ -489,12 +489,12 @@ class DbtPipeline(Additions, Pipeline):
 
     def _keep_books(self, loc, run_id, answers: dict, log) -> None:
         """What typing did to the values this run cleaned (dbt/values.py), kept until the tables are published. Never a
-        reason for a load to fail; without an answer nothing is said about these rows."""
+        reason for a load to fail; without an answer the page says that these rows were not counted."""
         docs = {}
         for sid, a in answers.items():
             if a is None or a["status"] == "error":
                 log(f"[validate] what typing did to the values of {sid} could not be counted: {(a or {}).get('message') or 'no answer'}"[:400])
-                docs[sid] = None
+                docs[sid] = dict(V.UNCOUNTED)
                 continue
             docs[sid] = V.book(a["sample"])
             for col, kind, was, n in V.lines(docs[sid])[:40]:
@@ -597,7 +597,7 @@ def layer_tests(scratch: Path, source_id: str) -> dict:
 
 
 def values_kept(scratch: Path, source_id: str) -> dict | None:
-    """What typing did to the values of a source in this run (None: it could not be counted)."""
+    """What typing did to the values of a source in this run (None: this run did not ask)."""
     try:
         return json.loads((Path(scratch) / "values.json").read_text()).get(source_id)
     except (OSError, ValueError):

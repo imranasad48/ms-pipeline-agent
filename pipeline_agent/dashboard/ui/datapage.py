@@ -540,6 +540,8 @@ def values_section(w: M.World, sids: list, back: str, form: bool = False, reads=
         head = f'<div class="bd" style="padding-bottom:0"><b>{e(w.source_name(sid))}</b></div>' if len(sids) > 1 else ""
         if doc is None:
             body += head + '<div class="bd"><p class="muted">Nothing is known about its values before its next load.</p></div>'
+        elif doc.get("uncounted"):
+            body += head + '<div class="bd"><p class="muted" data-uncounted>What reading did to its values could not be counted at the last load, so nothing is known about it here.</p></div>'
         elif not rows:
             body += head + f'<div class="bd"><p class="muted">Every one of its {W.count(int(doc.get("rows") or 0), "row")} was read exactly as it was delivered{", in the columns this table uses" if others else ""}.</p></div>'
         else:
@@ -547,6 +549,9 @@ def values_section(w: M.World, sids: list, back: str, form: bool = False, reads=
             if len(rows) > VALUES_SHOWN:
                 body += (f'<details><summary class="btn ghost sm">Show all {len(rows):,}</summary>'
                          + K.table(["Column", f"In {W.count(int(doc.get('rows') or 0), 'row')}", ""], rows[VALUES_SHOWN:]) + "</details>")
+        if (doc or {}).get("partly"):
+            body += (f'<div class="bd"><p class="muted">{W.count(int(doc.get("rows") or 0), "row")} of this source {"is" if doc.get("rows") == 1 else "are"} counted here. '
+                     "The others were loaded before this was counted, or could not be.</p></div>")
         if others:
             body += (f'<div class="bd"><p class="muted">{W.count(len(others), "other column")} this table does not use '
                      f'{"was" if len(others) == 1 else "were"} changed by reading too: <a href="/data/in/{quote(sid)}#values">see the page of the source</a>.</p></div>')

@@ -6,7 +6,8 @@ written another way. Every kind of change is counted, column by column, by the e
 rows that a load cleans, and added up over the deliveries. The counts are kept with the cleaned table, are shown on the
 page of the source and of every table that reads it, and the owner can answer: this word is a value, or it is none.
 
-    {"rows": rows typed, "columns": {stored name: {kind: {"n": cells, "e": an example}, "word": {word: cells}}}}
+    {"rows": rows typed, "columns": {stored name: {kind: {"n": cells, "e": an example}, "word": {word: cells}}},
+     "partly": true when some of its rows were never counted, "uncounted": true when none could be}
 
 The query is the macro ``pa_values_read`` (lib/macros/pa_values.sql), asked beside the tests of the cleaned table."""
 from __future__ import annotations
@@ -48,10 +49,17 @@ def book(rows: list) -> dict:
     return out
 
 
-def add_up(new: dict, before: dict | None) -> dict:
-    """The books of a cleaned table that only took in new rows: what was done to the earlier ones still stands."""
-    if not before:
-        return new
+UNCOUNTED = {"uncounted": True}
+
+
+def add_up(new: dict | None, before: dict | None) -> dict | None:
+    """The books of a cleaned table that only took in new rows: what was done to the earlier ones still stands. Rows that
+    nobody counted (they were there before the books, or the counting failed) are said to be missing, never left out silently."""
+    new = new or UNCOUNTED
+    if not before or before.get("uncounted"):
+        return new if new.get("uncounted") else {**new, "partly": True}
+    if new.get("uncounted"):
+        return {**before, "partly": True}
     out = json.loads(json.dumps(before))
     out["rows"] = int(before.get("rows") or 0) + int(new.get("rows") or 0)
     for col, kinds in (new.get("columns") or {}).items():
@@ -68,7 +76,7 @@ def add_up(new: dict, before: dict | None) -> dict:
 
 
 def record(source_id: str, run_id: str, doc: dict | None, at: str) -> list:
-    """None: this load could not count, and says nothing rather than something that is not so any more."""
+    """None: nothing was asked, and nothing is said rather than something that is not so any more."""
     if doc is None:
         return ["DELETE FROM _pa_cleaned_values WHERE table_name=?", [source_id]]
     return ["INSERT OR REPLACE INTO _pa_cleaned_values VALUES (?,?,?,?)", [source_id, json.dumps(doc, ensure_ascii=False, sort_keys=True), run_id, at]]

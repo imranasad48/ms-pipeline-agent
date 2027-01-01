@@ -85,12 +85,12 @@ def _show(project: Path, sql: str, eng, log) -> tuple:
     """(rows or None, dbt's words, run results) of one query asked through dbt."""
     got = E.run_dbt(project, ["show", *QUIET_START, "--inline", "{% raw %}" + sql + "{% endraw %}", "--limit",
                               "100000", "--output", "json", "--quiet"], eng.env(), eng.variables(), log, timeout=1800)
-    text = got["output"]
+    text = got.get("printed") or got["output"]
     try:
         doc = json.loads(text[text.index("{"):text.rindex("}") + 1])
         return list(doc.get("show") or []), "", got["results"]
     except ValueError:
-        return None, _words(text), got["results"]
+        return None, _words(got["output"]), got["results"]
 
 
 def _words(text: str) -> str:

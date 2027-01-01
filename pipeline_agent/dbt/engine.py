@@ -81,7 +81,7 @@ def scrub(text: str, env: dict) -> str:
 
 def run_dbt(project: Path, command: list, env: dict, variables: dict, log=print, timeout: float = 3600) -> dict:
     """Start dbt on the project. Returns {"code", "results": run_results.json's results or None,
-    "output": the last lines dbt printed}. Nothing dbt prints or writes holds the token: it reaches
+    "output": the last lines dbt printed, "printed": all of them (an answer is as long as it is)}. Nothing dbt prints or writes holds the token: it reaches
     dbt in its environment only, and what is logged is scrubbed all the same."""
     home = dbt_home()
     project = Path(project)
@@ -120,7 +120,7 @@ def run_dbt(project: Path, command: list, env: dict, variables: dict, log=print,
             note["in_nodes"] = round(sum(note["nodes"].values()), 1)
             if command[0] == "run":
                 note["built"] = sorted(n for n, r in zip(note["nodes"], doc) if r.get("status") == "success")
-    return {"code": p.returncode, "results": doc, "output": out[-6000:]}
+    return {"code": p.returncode, "results": doc, "output": out[-6000:], "printed": out}
 
 
 def cost_of(results: list) -> dict:

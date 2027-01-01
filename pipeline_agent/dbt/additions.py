@@ -416,9 +416,8 @@ class Additions:
             if not whole:
                 tests = UF.add_up(tests, CL.tests_of(stores[K.CLEANED], sid))
             values = values_kept(d, sid)
-            if values is not None and not whole:
-                before = V.of(stores[K.CLEANED], sid)
-                values = V.add_up(values, before) if before else None       # what the earlier rows had is not known: say nothing
+            if not whole:
+                values = V.add_up(values, V.of(stores[K.CLEANED], sid))
             rec = CL.record_statements(sid, cl["build"][sid], me, tests, w["parts"], w["shape"], values)
             stores[K.CLEANED].execute([], ddl=CL.DDL + ON.PARTS_DDL + V.DDL)
             with TL.span("publish: table loaded", table=f"{K.CLEANED}.{sid}"):
