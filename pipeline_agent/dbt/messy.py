@@ -483,6 +483,7 @@ class Result:
 
 
 def outcome(res: dict, storage, table: str) -> Outcome:
+    from ..assumed import told
     r = res.get("results") or {}
     if r and all(v == "pass" for k, v in r.items() if k.startswith("step:")) and r.get("step:load") == "pass":
         info = storage.info(table)
@@ -491,7 +492,7 @@ def outcome(res: dict, storage, table: str) -> Outcome:
     at = next((k[len("step:"):] for k, v in r.items() if k.startswith("step:") and v != "pass"), "start")
     why = errs.get(f"step:{at}") or errs.get("runner") or ""
     if at == "validate":
-        bad = [c["check_id"] for c in res.get("checks") or [] if not c.get("passed")]
+        bad = [c["check_id"] for c in res.get("checks") or [] if not c.get("passed") and not told(c)]
         why = "check(s) failed: " + ", ".join(bad[:8]) if bad else why
     return Outcome(False, stopped_at=at, why=str(why))
 

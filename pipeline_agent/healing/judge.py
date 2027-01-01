@@ -17,6 +17,7 @@ another look at it (reviewer.py).
 before, fails on the files of one period alone and passes on all of them, is no fault either."""
 from __future__ import annotations
 
+from ..assumed import told_keys
 from ..dbt import unfit as UF
 from .verdict import FAILED, READY
 
@@ -37,7 +38,7 @@ def _check(key: str) -> tuple:
     return kind, sid, cid
 
 
-def _why(key: str, proofs: dict, checks: list, newly: bool) -> str:
+def _why(key: str, proofs: dict, checks: list, newly: bool, own=()) -> str:
     """Why this is no objection ("" when it is one)."""
     kind, sid, cid = _check(key)
     if kind in ("detect", "output") and cid == ORDER:
@@ -47,16 +48,18 @@ def _why(key: str, proofs: dict, checks: list, newly: bool) -> str:
     if newly and kind == "validate" and UF.is_unfit(key.partition(":")[2]):
         n = next((int(c.get("failing_rows") or 0) for c in checks if f"validate:{c.get('check_id')}" == key), 0)
         return UF.words(n, UF.source_of(key.partition(":")[2])) + ". It stops no load"
+    if newly and kind == "validate" and key in told_keys(checks) and key not in own:          # a rule the change itself brings is confirmed with it
+        return next(str(c["message"]) for c in checks if f"validate:{c.get('check_id')}" == key) + ", and you are told"
     return ""
 
 
-def settle(d: dict, proofs: dict, checks: list) -> dict:
+def settle(d: dict, proofs: dict, checks: list, own=()) -> dict:
     """``d`` (verdict.decide) without what is no objection; {key: why} of what was taken out is in ``settled``. The
     verdict follows from what is left. The one thing a change has to put right is never taken out."""
     gone = {}
     for name in LISTS:
         for k in d[name]:
-            if w := _why(k, proofs, checks, name == "unmasked_failures"):
+            if w := _why(k, proofs, checks, name == "unmasked_failures", own):
                 if name != "unresolved_targets" or len(d["target_keys"]) > 1:
                     gone[k] = w
     return _without(d, gone)
@@ -75,7 +78,8 @@ def on_all_files(v: dict, others: dict) -> dict:
     """The same with every table loaded from all the files, and passing there. ``others``: {table's pipeline: how its
     load went} (heal.compare_others)."""
     whole = "on the files of this period alone it does not hold, and with all the files it does"
-    gone = {k: whole for k in v["unmasked_failures"] if k.startswith("validate:")}
+    broke = told_keys(v.get("checks_after")) & set(v.get("non_evidence") or [])      # a limit of its own that rows break is broken by them in any load
+    gone = {k: whole for k in v["unmasked_failures"] if k.startswith("validate:") and k not in broke}
     tables = (v.get("proofs") or {}).get("tables") or {}
     for o, p in tables.items():
         left = [k for k in p.get("keys") or [] if not (k.startswith("validate:") and k in (p.get("newly") or []))]

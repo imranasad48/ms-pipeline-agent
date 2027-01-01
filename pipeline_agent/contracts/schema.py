@@ -61,7 +61,7 @@ OBSERVED_KEYS = {"files", "total_rows", "null_rates", "rows_per_file", "key_cand
 REF_KEYS = {"child", "parent", "description"}
 REF_SIDE_KEYS = {"source", "column"}
 STEP_KEYS = {"id", "file", "function", "description"}
-CHECK_KEYS = {"id", "type", "description", "params"}
+CHECK_KEYS = {"id", "type", "description", "params", "assumed", "stated", "confirmed"}        # the last three: assumed.py
 DEST_KEYS = {"table", "load_time_column", "mode"}
 DEST_GONE = ("type", "path")        # where a table is kept is the workspace's storage setting, not the contract's
 LOAD_MODES = ("full_refresh", "incremental")
@@ -832,6 +832,11 @@ def _orchestration(e: _Errors, raw: dict, source_ids: set) -> None:
         elif cid in ids:
             e.at(f"{w}.id", f"duplicate check id {cid!r}")
         ids.add(cid)
+        if not isinstance(c.get("assumed", True), bool):
+            e.at(f"{w}.assumed", "must be true or false")
+        for k in ("stated", "confirmed"):
+            if k in c and (not isinstance(c[k], str) or not c[k].strip()):
+                e.at(f"{w}.{k}", "must be a non-empty string")
         for msg in validate_check(w, c, {x for x in source_ids if isinstance(x, str)}):
             e.append(msg)
 

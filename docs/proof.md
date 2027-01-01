@@ -57,6 +57,12 @@ history does not load, everything is loaded at once and the report says that not
 no check can show). Both are shown word for word: on the review page, on the page of the finding whatever became of it, on the page of
 the build and on the page of the table.
 
+The notes of a table describe it as it is. They may also hold `boundaries`: where the calculation divides time (the day a week
+begins on, the months of a season), one sentence for each line that was drawn; the self-test of a new table asks for them
+when a model does that. A repair reads the notes in `case/notes.json` and hands in `agent_out/notes.json` when a sentence is no
+longer true after its change; they take over when the change is approved (`state/notes/<table>.json`). A change approved without
+them is named beside the notes, with its date.
+
 ## When a build fails twice for one reason
 
 A build is tried a second time by itself. It is not when another table of the same source already stopped for that reason, nor

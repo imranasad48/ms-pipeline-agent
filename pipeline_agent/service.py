@@ -370,6 +370,11 @@ class Service:
         self.log(f"incident {iid}: {asked['by']} said via {channel} about {source_id}: {asked['said']}")
         return {"incident_id": iid, "said": asked["said"], "status": self.store.incident(iid)["status"]}
 
+    def rule_says(self, pipeline_id: str, rule: str, what: str, channel: str = "dashboard") -> dict:
+        from .healing.proposals import decision_record
+        return rule_said(self.settings, self.life, pipeline_id, rule, what, decision_record(channel, self.settings.actor), self.log,
+                         busy=bool(self.jobs.active()))
+
     def _run_again(self, pipeline_id: str) -> str | None:
         """One load now, because a person asked for it (never while its loads are held, or it is being generated)."""
         from .runtime import holds as H
@@ -947,6 +952,13 @@ class Service:
             except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
                 self.log(f"airflow-poller: the figures of {m.pipeline_id} are not known now: {type(ex).__name__}: {ex}")
                 results = []
+            from . import assumed as ASM
+            from .contracts import shared as SH
+            try:                                              # rows that break a rule nobody confirmed (assumed.py)
+                results += ASM.findings(self.ws.warehouse, m.pipeline_id, m.dest_table, SH.load(Path(self.ws.contracts) / f"{m.pipeline_id}.yaml") or {},
+                                        source_config(cfg, m.pipeline_id), N.fine(self.ws.root).get(f"warehouse.{m.dest_table}") or ())
+            except Exception as ex:                           # noqa: BLE001  (asked again at the next poll)
+                self.log(f"airflow-poller: the assumed rules of {m.pipeline_id} are not known now: {type(ex).__name__}: {ex}")
             from .dashboards import agent as DAG
             charts = DAG.findings(self.ws.root, m.dest_table)
             self.life.apply_run_health(m.pipeline_id, found + [f for f in (own, off, unfit) if f] + results + charts,
@@ -1390,7 +1402,7 @@ def wait_for_service(ws, pid: int | None = None, timeout: float = 60) -> dict | 
 
 
 INCIDENT_ACTIONS = ("fine", "load_again", "set_files_aside", "heal_this", "confirm", "release", "resolve", "close", "load_column", "ignore_column", "rebuild_table",
-                    "meant_table", "leave_out", "reopen", "close_case", "ignore_columns")
+                    "meant_table", "leave_out", "reopen", "close_case", "ignore_columns", "rule_right", "rule_gone")
 
 
 def _rows_said(rows: list) -> str:
@@ -1458,10 +1470,25 @@ def start_rebuild(ws_root, pipeline_id: str, decided: dict, trigger=None) -> str
     return run_id
 
 
+def rule_said(settings, life, pipeline_id: str, rule: str, what: str, decided: dict, log=lambda *_: None, busy: bool = False, note: str = "") -> dict:
+    """The owner's word on an assumed rule, from its finding or from the page of its table (assumed.py). The finding about
+    it, if there is one, is closed by it."""
+    from . import assumed as ASM
+    if busy:
+        from .dashboard.jobs import GENERATING_REFUSAL
+        raise SystemExit(GENERATING_REFUSAL + " Nothing was changed.")
+    doc = ASM.answer(settings, pipeline_id, rule, what, decided)
+    if life is not None:
+        life.rule_answered(pipeline_id, rule, doc["rule"], what, decided, note)
+    log(f"{pipeline_id}: the assumed rule {rule} ({doc['rule']}) " + ("was confirmed" if what == ASM.RIGHT else "was taken away"))
+    return doc
+
+
 def incident_action(settings, life, action: str, incident_id: str, note: str = "", channel: str = "cli",
                     log=lambda *_: None, busy: bool = False, trigger=None, rebuild=None, tables=None,
                     file: str = "", rows="", like: bool = False, again=None, only=None) -> dict:
     """One person's decision on one incident, with or without a running service (Service.incident_action)."""
+    from . import assumed as ASM
     from .healing.proposals import decision_record
     decided = decision_record(channel, settings.actor)
     try:
@@ -1503,6 +1530,15 @@ def incident_action(settings, life, action: str, incident_id: str, note: str = "
                 f"in the contract of {doc['pipeline_id']} via {channel}")
             return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"],
                     "column": doc["column"], "pipeline_id": doc["pipeline_id"], "resolution": "resolved_by_person"}
+        if action in ("rule_right", "rule_gone"):              # what the building agent assumed: the owner's word on it
+            inc = life.store.incident(incident_id)
+            if inc is None:
+                raise KeyError(incident_id)
+            kind, _, cid = str(inc["check_id"]).partition(":")
+            if kind != ASM.FINDING or inc["status"] == "resolved":
+                raise ValueError(f"{incident_id} is not about an assumed rule that waits for an answer")
+            doc = rule_said(settings, life, inc["pipeline_id"], cid, action.removeprefix("rule_"), decided, log, busy, note)
+            return {"incident_id": incident_id, "status": life.store.incident(incident_id)["status"], "resolution": "resolved_by_person", **doc}
         if action == "ignore_columns":                         # every new column of a case, by one decision
             if busy:
                 from .dashboard.jobs import GENERATING_REFUSAL

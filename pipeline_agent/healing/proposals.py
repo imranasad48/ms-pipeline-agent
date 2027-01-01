@@ -308,6 +308,7 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
         for pid in pids if changed else []:
             install_runtime_proposal(settings, root, pid, checked=True)
         install_shared(settings, root, changed)
+        _rules_and_notes(settings, root, pids if changed else [], need, decided or decision_record(channel, settings.actor))
     else:
         for r in changed:
             shutil.copy2(root / "staging" / r, settings.live_path(r))
@@ -318,6 +319,25 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
                           fixed=str(entry.get("decision") or "FIX") == "FIX",
                           also=affected_pipelines(settings, meta, changed))
     return changed
+
+
+def _rules_and_notes(settings: Settings, root: Path, pids: list, need: list, decided: dict) -> None:
+    """An approved change is the owner's word on the rules it writes (each was shown and ticked), and the notes of the
+    table are from now on those the change handed in (brief AC2, stage 4). Nothing here can undo an approval."""
+    from .. import assumed as ASM, installs as INS
+    from ..generation import notes as NT
+    for pid in pids:
+        live = settings.live_path(f"contracts/{pid}.yaml")
+        try:
+            if live.is_file() and ASM.confirm_in(live, need, f"{decided.get('decided_by', 'unknown')}, {dt.date.today()}, with {root.name}") and settings.workspace_root:
+                INS.note(settings.workspace_root, [live])
+            if settings.workspace_root:
+                own = root / "staging" / "agent_out" / NT.FILE
+                said = json.loads((root / "staging" / "agent_out" / "decision.json").read_text()) if (root / "staging" / "agent_out" / "decision.json").is_file() else {}
+                NT.approved(Path(settings.workspace_root) / "state" / "jobs", settings.workspace_root, pid,
+                            own if pid == pids[0] and own.is_file() else None, str(said.get("root_cause") or ""))
+        except (OSError, ValueError) as ex:
+            print(f"{root.name}: the notes of {pid} could not be brought up to date: {ex}")
 
 
 def _again(settings: Settings, proposal_id: str, why: str, lifecycle, channel: str, decided: dict | None, said: str = "") -> SystemExit:

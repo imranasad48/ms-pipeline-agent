@@ -185,10 +185,14 @@ def _first_sentences(text: str, n: int = 2) -> str:
     return " ".join(out)
 
 
+TOLD = "told"                         # broken by some rows, and only told (assumed.py)
+
+
 def _table_checks(w: M.World, t: dict) -> tuple[dict, list, dict]:
     """({column: [check]}, [checks of the whole table], {check id: passed at the last load})."""
     c = w.contracts.get(t["pipeline_id"]) or {}
-    result = {str(x.get("check_id")): bool(x.get("passed")) for x in (t["run"] or {}).get("checks") or []}
+    from ... import assumed as ASM
+    result = {str(x.get("check_id")): TOLD if ASM.told(x) else bool(x.get("passed")) for x in (t["run"] or {}).get("checks") or []}
     by_col, whole = {}, []
     for ch in c.get("checks") or c.get("validation_checks") or []:
         params = ch.get("params") or {}
@@ -253,8 +257,8 @@ def _check_cell(checks, result, said) -> str:
     if not checks:
         return K.Raw('<span class="faint">no check</span>')
     known = [result[c["id"]] for c in checks if c.get("id") in result]
-    st = (K.status("not checked yet", "mut") if not known else K.status("Passed", "ok") if all(known)
-          else K.status("Failed", "bad"))
+    st = (K.status("not checked yet", "mut") if not known else K.status("Passed", "ok") if all(x is True for x in known)
+          else K.status("Failed", "bad") if False in known else K.status("Some rows break it", "warn"))
     return K.Raw(f'{st}<div class="faint" style="font-size:12.5px;margin-top:2px">' + "<br>".join(e(said(c)) for c in checks) + "</div>")
 
 
@@ -356,7 +360,8 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
     by_col, whole, result = _table_checks(w, t)
 
     def said(c):
-        text = _sentence(c.get("description") or c.get("type"))
+        from ... import assumed as ASM                        # a limit is said as it is checked, whatever was written beside it
+        text = _sentence(ASM.says(c) if c.get("type") in ASM.LIMITS else c.get("description") or c.get("type"))
         return text if eng else N.reword(w.names, text, "table", t["table"])
     st = next((x for x in w.sto.get("tables") or [] if x.get("table") == t["table"]), None) or {}
     cols = list(st.get("columns") or [])
@@ -420,8 +425,8 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
                                   for x in lay.get("tables") or []], "No layer record.") + "</div>")
     from ...generation import notes as NT
     from .model import _jobs_dir
-    said_by = NT.of_table(_jobs_dir(w.paths), t["pipeline_id"]) if w.paths and w.paths.root else {}
-    asks = notes_section(said_by, hid="owner-notes")
+    said_by = NT.of_table(_jobs_dir(w.paths), t["pipeline_id"], w.paths.root) if w.paths and w.paths.root else {}
+    asks = notes_section(said_by, hid="owner-notes") + assumed_section(w, t, base)
     better = change_section(w, t, base, (query.get("report") or [""])[0] == "1")
     want = (query.get("preview") or [""])[0] == "1"
     acts = (K.btn("Preview rows", f"{base}?preview=1#preview") if not want else "") + K.btn(
@@ -436,13 +441,48 @@ def notes_section(notes: dict, hid: str = "") -> str:
     """What the system wants the owner to know about how a table was made (generation/notes.py)."""
     if not notes:
         return ""
+    from ...generation import notes as NT
     part = lambda head, items: (f"<p><b>{head}</b></p><ul class=plain>" + "".join(f"<li>{e(W.scrub(x))}</li>" for x in items) + "</ul>"  # noqa: E731
                                 if items else "")
     return K.section("How it was made: what you should know", '<div style="border-top:1px solid var(--line)"><div class="bd" data-notes>'
-                     + part("Choices I made that only you can confirm", notes.get("decisions") or [])
-                     + part("What no check can show", notes.get("warnings") or [])
+                     + "".join(part(head, notes.get(k) or []) for k, head in NT.HEADS.items())
+                     + part("Changed since this was written, so a sentence above may no longer hold",
+                            [f"{K.short_day(x['at'])}: {x['what'] or 'a change was approved'}" for x in notes.get("since") or []])
                      + '<p class="sm-note">Is one of them wrong? Say so under “Something is wrong with this table”, and it is worked out again.</p>'
                      "</div></div>", open_=True, hid=hid)
+
+
+def assumed_section(w: M.World, t: dict, back: str) -> str:
+    """The rules about values that nobody stated, with what each makes of the rows in the table, and the owner's two
+    answers (assumed.py; brief AC2, stage 4)."""
+    from ... import assumed as ASM
+    from ...contracts import shared as SH
+    pid = t["pipeline_id"]
+    try:
+        raw = SH.load(Path(w.paths.manifests) / f"{pid}.yaml") or {}
+        rules = ASM.listed(w.paths.warehouse, pid, raw, lambda c: w.column_name("table", t["table"], c))
+    except Exception:                                      # noqa: BLE001  (a contract that cannot be read is told elsewhere)
+        return ""
+    if not rules:
+        return ""
+
+    def row(x):
+        f = {"pipeline_id": pid, "rule": x["id"]}
+        stops = f"{x['rows']:,} row(s) in the table break it now: as long as their files hold them, the next load stops. " if x["rows"] else ""
+        return [x["words"][:1].upper() + x["words"][1:], ASM.does(x), K.Raw(
+            K.ask("It is right", "From the next load on, a load that breaks it is stopped and nothing of it is loaded. " + stops + "Recorded with your name.",
+                  "/rule-says", {**f, "what": ASM.RIGHT}, back, "Yes, hold loads to it")
+            + K.ask("Take it away", "No row is held against it any more. Recorded with your name.", "/rule-says", {**f, "what": ASM.GONE}, back,
+                    "Yes, take it away"))]
+    real, low = [x for x in rules if x["rows"] or not x["least"]], [x for x in rules if not x["rows"] and x["least"]]
+    head = ["The rule", "The rows in the table", ""]
+    body = ('<div class="bd"><p class="muted">I made these up when I built the table; nobody told me that they are right. A row that breaks one is '
+            "loaded and you are told. No load is stopped by it until you say that it is right.</p></div>"
+            + (K.table(head, [row(x) for x in real]) if real else "")
+            + (f'<details><summary class="btn ghost sm">{len(low)} that only say a figure is not below nought or one</summary>{K.table(head, [row(x) for x in low])}</details>'
+               if low else ""))
+    return K.section("Rules I assumed", f'<div style="border-top:1px solid var(--line)" data-assumed>{body}</div>', right=K.chip(str(len(rules))),
+                     open_=any(x["rows"] for x in rules), hid="assumed")
 
 
 def delivery_section(w: M.World, spec, sid: str, back: str) -> str:

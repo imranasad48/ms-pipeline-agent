@@ -32,7 +32,10 @@ YOUR FILES (relative to your working directory, the job's staging folder)
                                   [...]}, one plain sentence each, no technical names. A decision is a
                                   choice you made that only the owner can confirm (what a row stands
                                   for, which of two readings holds, what is left out); a warning is
-                                  what no check can show. They are shown word for word. [] when none
+                                  what no check can show. Also "boundaries": [...] when the calculation
+                                  depends on where you divided time (the day a week begins on, the months
+                                  of a season, the hours of a business day): one sentence for each line
+                                  you drew. They are shown word for word. [] when none
 Write nothing else. pipelines/@@PID@@/pipeline.py is there already, written by the platform: do not
 change it. The platform writes the DAG file, the cleaned models, the tests of the typed checks and
 the dbt project. Everything under context/ is read-only reference material.

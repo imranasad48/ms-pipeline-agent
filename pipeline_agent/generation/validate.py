@@ -35,6 +35,7 @@ import yaml
 
 from .. import columns as COL
 from ..contracts import shared as SH
+from .. import assumed as ASM
 from ..dbt import unfit as UF
 
 REPO = Path(__file__).resolve().parents[2]
@@ -514,6 +515,9 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
             continue
         if UF.is_unfit(c["check_id"]) and UF.source_of(c["check_id"]) in live_shared:
             rep.warnings.append(f"{c['message']}. How this source is read was approved before and is not this table's to change")
+        elif ASM.told(c):
+            rep.warnings.append(f"check {c['check_id']}: {c['message']}, and the owner is told and asked. Leave the limit as you believe it is right; "
+                                "never fit it to the data")
         else:
             rep.errors.append(f"check {c['check_id']} failed: {c['message']}")
     if rep.run and not rep.run.get("rows_written"):
@@ -531,6 +535,10 @@ def validate_staged(staging: Path, pid: str, other_contracts: Path, data_root: P
     if is_dbt and rep.errors:                            # what dbt said, where a model or a test failed
         said = [ln for ln in (res.get("output") or "").splitlines() if ln.startswith(("[dbt]", "[validate]"))]
         rep.lines += ["  " + ln[:400] for ln in said[-40:]]
+    if is_dbt and source_names and previous is None and not K.is_landing(raw or {}):       # what it assumed, it says
+        from . import notes as NT
+        folder = staging / "pipelines" / pid
+        rep.errors += [*ASM.unsaid(raw or {}, folder), *NT.unsaid(folder, NT.of_file(staging / NT.FILE))]
     if is_dbt and source_names and previous is None and not rep.errors and not K.is_landing(raw or {}):
         _repeats_kept(rep, staging, pid, raw or {}, data_root, restricted, python,
                       trial if trial is not None else staging / "scratch" / "warehouse.db")

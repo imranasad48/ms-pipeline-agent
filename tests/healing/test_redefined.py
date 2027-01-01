@@ -88,7 +88,7 @@ def _loosen_minutes(case, to=-1000):
     """Change what `minutes_not_negative` means (with the contract versioned as policy demands)."""
     p = case.staging / "contracts" / "trips.yaml"
     text = p.read_text()
-    old = "{id: minutes_not_negative, type: range, params: {column: minutes, min: 0}}"
+    old = "{id: minutes_not_negative, type: range, params: {column: minutes, min: 0}"
     assert old in text and "\nversion: 1\n" in text
     p.write_text(text.replace(old, old.replace("min: 0", f"min: {to}")).replace("\nversion: 1\n", "\nversion: 2\n")
                  + "change_log:\n  - {version: 2, change: negative minutes are accepted}\n")

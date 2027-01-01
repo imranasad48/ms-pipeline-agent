@@ -48,6 +48,7 @@ from . import engine as E
 from . import ownclock as OC
 from . import project as P
 from . import unfit as UF
+from .. import assumed as ASM
 from . import values as V
 from .. import timeline as TL
 
@@ -471,6 +472,7 @@ class DbtPipeline(Additions, Pipeline):
         unfit = [r for r in found if not r.passed and UF.is_unfit(r.id) and not str(r.message).startswith("could not run")]
         for r in unfit:                                       # told, with its count; no reason for the other rows to stay out
             r.message = UF.words(r.failing_rows, UF.source_of(r.id))
+        unfit += ASM.mark([r for r in found if r.id not in layered], raw)       # a rule nobody confirmed: the same (assumed.py)
         with open(self._scratch(loc, run_id) / "layer_checks.json", "w") as fh:
             json.dump({r.id: r.__dict__.copy() for r in found if r.id in layered}, fh, default=str)   # kept with each
         M.record_checks(loc.warehouse, self.id, run_id, found)               # cleaned table this run publishes
@@ -478,7 +480,7 @@ class DbtPipeline(Additions, Pipeline):
         failed = [r for r in found if not r.passed and r not in broken and r not in unfit]
         log(f"[validate] {len(found) - len(failed) - len(broken)}/{len(found)} checks passed "
             f"(dbt tests, in the build area, {asked} quer{'y' if asked == 1 else 'ies'})"
-            + (f"; {len(unfit)} tell of values that cannot be read" if unfit else ""))
+            + (f"; {len(unfit)} tell of something and stop nothing" if unfit else ""))
         if failed or broken:
             text = failure_text(failed, broken, len(found))
             if not broken:                # a check that could not run is asked again: what it reads stays, and

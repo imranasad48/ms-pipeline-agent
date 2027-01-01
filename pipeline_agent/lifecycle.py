@@ -1690,6 +1690,19 @@ class Lifecycle:
                                   resolution=S.BY_PERSON, accepted_fingerprint=inc["fingerprint"], needs_human=0)
         return self.store.incident(incident_id)
 
+    def rule_answered(self, pipeline_id: str, rule: str, words: str, what: str, decided: dict | None = None, note: str = "") -> list:
+        """A person confirmed an assumed rule or took it away (assumed.py): the finding about it is closed by that."""
+        from .assumed import FINDING, RIGHT
+        said = f"the rule “{words}” is right: said by" if what == RIGHT else f"the rule “{words}” was taken away, its rows are real: said by"
+        hit = self.store.incidents("pipeline_id=? AND check_id=? AND status<>?", (pipeline_id, f"{FINDING}:{rule}", S.RESOLVED))
+        for inc in hit:
+            if self._offered(inc):
+                self._supersede(inc.get("proposal_id"), "a person answered the finding")
+            with self.store.tx():
+                self.store.transition(inc["incident_id"], S.RESOLVED, self._said(said, decided, note)[:500], resolution=S.BY_PERSON,
+                                      accepted_fingerprint=inc["fingerprint"], needs_human=0)
+        return [i["incident_id"] for i in hit]
+
     def heal_this(self, incident_id: str, decided: dict | None = None) -> dict:
         """A person sends a backlog incident (found when its source was first evaluated, so never
         healed or alerted), or one escalated only because the load was held then, through the

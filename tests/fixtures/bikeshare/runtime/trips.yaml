@@ -59,7 +59,7 @@ validation_checks:
     type: columns
     params: {columns: [ride_ref, bike_ref, dock_from, dock_to, started_at, minutes, fare_eur, ride_date,
                        start_dock_capacity], ordered: true}
-  - {id: minutes_not_negative, type: range, params: {column: minutes, min: 0}}
+  - {id: minutes_not_negative, type: range, params: {column: minutes, min: 0}, confirmed: "the owner, 2027-01-01"}
   - {id: started_at_iso, type: format, params: {column: started_at, kind: datetime}}
   - {id: start_dock_observed, type: foreign_key, params: {column: dock_from, source: dock_feed, source_column: dock_id}}
   - {id: capacity_known_when_dock_observed_that_day, type: custom,

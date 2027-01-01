@@ -61,6 +61,13 @@ def need_actions(n: dict, back: str) -> str:
                              "tried on all the data, and the rows load with the next load. If a check of the table "
                              "rejects them, this is refused and you are told why.", "/incident-action", f, back,
                              "Yes, load these rows", note="Why the values are real (needed)", note_required=True))
+        elif (action, case) == ("rule_gone", "rule"):
+            out.append(K.ask("These rows are real", "The rule was my assumption, and it is taken away: no later row is held against it. "
+                             "Recorded with your name.", "/incident-action", f, back, "Yes, take the rule away", primary=True))
+        elif (action, case) == ("rule_right", "rule"):
+            out.append(K.ask("The rule is right", f"From the next load on a load that breaks it is stopped and nothing of it is loaded. "
+                             f"{int(P._obs(inc).get('rows') or 0):,} row(s) in the table break it now: as long as their files hold them, the next load stops, and I "
+                             "work out with you what becomes of them. Recorded with your name.", "/incident-action", f, back, "Yes, hold loads to it"))
         elif (action, case) == ("connect_files", "files"):
             out.append('<a class="btn" href="/setup?add=1">Connect as a new source</a>')
         elif (action, case) == ("set_files_aside", "files"):

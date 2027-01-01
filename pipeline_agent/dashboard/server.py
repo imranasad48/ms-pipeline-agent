@@ -392,6 +392,16 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     return self._redirect(f"Refused: {ex}", True)
             if self.path == "/source-says":
                 return self._source_says(form)
+            if self.path == "/rule-says":                     # the owner's word on a rule that was assumed (assumed.py)
+                f = {k: (v or [""])[0].strip() for k, v in form.items()}
+                if service is None:
+                    return self._redirect("This needs the running service (`pa up`).", True)
+                try:
+                    out = service.rule_says(f.get("pipeline_id", ""), f.get("rule", ""), f.get("what", ""))
+                except (SystemExit, KeyError, ValueError) as ex:
+                    return self._redirect(f"Nothing was changed: {ex}", True)
+                return self._redirect(f"“{out['rule'][:1].upper()}{out['rule'][1:]}”: " + ("confirmed. From the next load on, a load that breaks it stops."
+                                      if out["answer"] == "right" else "taken away. No row is held against it any more."))
             if self.path in ("/incident-action", "/report-incident"):
                 return self._incident_post(form)
             if self.path == "/files/take-back":
@@ -1043,6 +1053,8 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         "leave_out": f"Leaving out {out.get('left_out', 'the rows')} is being prepared and tried; the change "
                                      "will be shown to you for approval.",
                         "reopen": "It is open again and waits for you.",
+                        "rule_gone": "The rule is taken away.",
+                        "rule_right": "The rule is confirmed: from the next load on, a load that breaks it stops.",
                         "load_again": "The table is being loaded again now. This closes by itself when that load succeeds.",
                         "set_files_aside": f"{len(out.get('files') or [])} file(s) set aside: they are in no table, and are listed "
                                            "on the page of the source, where you can take this back.",

@@ -362,7 +362,8 @@ def failure_words(db, pid: str, run_id: str | None, log=None) -> str:
     if not run or run.get("status") != "failed" or (run_id and run.get("run_id") != run_id):
         return ""
     table = run.get("destination_table") or pid
-    every = [c for c in run.get("checks") or [] if not c.get("passed")]
+    from ..assumed import told
+    every = [c for c in run.get("checks") or [] if not c.get("passed") and not told(c)]
     broken = [c for c in every if str(c.get("message") or "").startswith("could not run")]
     bad = [c for c in every if c not in broken]               # a check that could not run found nothing in the data
     more = (f" {len(broken)} more of its checks could not run." if len(broken) != 1 else

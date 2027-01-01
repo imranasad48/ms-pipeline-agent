@@ -55,15 +55,17 @@ def files_without(data_root, dest, leave_out: set, restricted=(), own: bool = Fa
 
 def passed(res: dict | None) -> bool:
     from ..dbt.unfit import is_unfit                         # such values stop no load: they are judged by themselves
-    got = (res or {}).get("results") or {}
+    from ..assumed import told_keys
+    got, told = (res or {}).get("results") or {}, told_keys((res or {}).get("checks"))
     return bool(got) and all(v == "pass" for k, v in got.items()
-                             if k.startswith(("step:", "validate:")) and not is_unfit(k.removeprefix("validate:")))
+                             if k.startswith(("step:", "validate:")) and not is_unfit(k.removeprefix("validate:")) and k not in told)
 
 
 def why(res: dict | None) -> str:
     """What stopped a load, as it said it."""
+    from ..assumed import told_keys
     errs = [f"{k.removeprefix('step:')}: {v}" for k, v in ((res or {}).get("errors") or {}).items()]
-    bad = [f"check {c['check_id']}: {c.get('message') or 'failed'}" for c in (res or {}).get("checks") or [] if not c.get("passed")]
+    bad = [f"check {c['check_id']}: {c.get('message') or 'failed'}" for c in (res or {}).get("checks") or [] if not c.get("passed") and f"validate:{c['check_id']}" not in told_keys([c])]
     return "; ".join([*errs, *bad])[:900] or "no reason was recorded"
 
 

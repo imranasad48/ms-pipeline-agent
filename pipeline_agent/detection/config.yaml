@@ -218,4 +218,5 @@ severity:
   series.steps_missing:      warn
   result.far_out:            warn    # a table's own figure: it may be true, a person knows
   result.more_than_there:    warn
+  result.assumed_rule:       warn    # nobody stated the rule: the rows are loaded, a person says which of the two is right
   mix.changed:               warn    # the business may have changed, or how the source writes it: a person knows which

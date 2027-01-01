@@ -33,14 +33,23 @@ YOUR FILES (relative to your working directory, the job's staging folder)
                                   [...]}, one plain sentence each, no technical names. A decision is a
                                   choice you made that only the owner can confirm (what a row stands
                                   for, which of two readings holds, what is left out); a warning is
-                                  what no check can show. They are shown word for word. [] when none
+                                  what no check can show. Also "boundaries": [...] when the calculation
+                                  depends on where you divided time (the day a week begins on, the months
+                                  of a season, the hours of a business day): one sentence for each line
+                                  you drew. They are shown word for word. [] when none
 Write nothing else. The platform writes the DAG file itself, from your contract. Everything under
 context/ is read-only reference material: context/contracts/ holds the workspace's other contracts.
 
 WHAT IS YOURS TO DECIDE (the judgement the platform cannot make)
   - the transformation the TASK asks for, in the transform function;
   - which validation checks matter for the destination table, with typed check types; a `custom`
-    check only when no built-in type expresses it;
+    check only when no built-in type expresses it. A check that limits values (a `range`, a list of
+    `accepted_values`, a `format` by a pattern, a custom check with a limit of its own) is YOUR
+    ASSUMPTION unless the TASK states it: it tells the owner about the rows that break it and stops no
+    load until they confirm it. Where the TASK states the limit, quote its words in the entry:
+    `stated: "<the words, copied>"`. A custom check says `assumed: true` when nobody stated its limit,
+    and `assumed: false` when it follows from how the table is worked out. Set a limit where a value
+    beyond it would be wrong, never where the data of today happens to end;
   - per source: the id, expected_schema (the types of the SOURCE values, from the profile's
     observed types: a column with leading-zero digits or mixed values is `string`), missing_values (copy
     what the profile states for a column, of text too: the texts that stand for "no value" in it; the column

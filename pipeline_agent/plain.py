@@ -50,6 +50,7 @@ KINDS = {
     "series.cadence_gap": ("Readings are missing", "A series of readings stopped arriving for longer than its normal rhythm."),
     "series.flatline": ("Readings stopped changing", "A series of readings shows exactly the same value again and again."),
     "result.far_out": ("A figure is far outside the others", "A figure of {col} is far outside the other figures of its table."),
+    "result.assumed_rule": ("Rows break a rule that was only assumed", "Some rows break the rule {col}, which nobody has confirmed."),
     "result.more_than_there": ("A total is larger than its source", "{col} holds more in all than the source it is added up from."),
     "series.steps_missing": ("Steps of time are missing", "Records come at an even step of time, and some steps have none."),
     "mix.changed": ("The mix of values changed", "The shares of the values of {col} are not what they were."),
@@ -182,6 +183,10 @@ def seen(inc: dict, names=None) -> str:
         return columns_changed(obs, lambda c: column_label(inc, c, names))
     if k == "mix.changed":
         return mix_changed(obs, _expected(inc), column_label(inc, col, names))
+    if k == "result.assumed_rule" and obs.get("rows"):
+        exp = _expected(inc)
+        raw, rule = str(exp.get("column") or ""), str(exp.get("rule") or "")
+        return assumed_rule(obs, rule.replace(raw, column_label(inc, raw, names), 1) if raw else rule)
     if k.startswith("result."):
         return result_off(k, obs, column_label(inc, col, names))
     if k == "series.steps_missing":
@@ -261,6 +266,14 @@ def result_off(kind: str, obs: dict, col: str) -> str:
             f"99 of 100 stay below {_figure(x['usual'])}. " + (f"The largest: {rows}. " if rows else "")
             + "The table works this figure out, so the files can be right and the figure wrong. Nothing is changed by itself: “Report a "
               "problem” on the table's page has it looked into, and closing it says that figures up to this size are true.")
+
+
+def assumed_rule(obs: dict, rule: str) -> str:
+    n, of = int(obs["rows"]), int(obs.get("of") or 0)
+    seen = ", ".join(_figure(v) if isinstance(v, (int, float)) else str(v) for v in (obs.get("examples") or [])[:3])
+    return (f"{n:,} of {of:,} rows {'breaks' if n == 1 else 'break'} a rule I assumed when I built the table: “{rule}”. "
+            + (f"They hold for example {seen}. " if seen else "") + "Nobody has told me that the rule is right, so the rows are loaded and no "
+            "load is stopped. Say that the rule is right, and a load that breaks it stops; or say that the rows are real, and the rule is taken away.")
 
 
 def steps_missing(obs: dict, expected: dict) -> str:
@@ -792,6 +805,7 @@ def goes_away(inc: dict) -> str:
         "run_health.values_unfit": "every value of the table can be read as its type: after a corrected file, or an approved change of how the column is read.",
         "run_health.chart_not_right": "the chart passes its checks after a load, or the dashboard is changed or taken away.",
         "result.far_out": "a load leaves no figure that far outside the others. Closing it says that figures up to this size are true.",
+        "result.assumed_rule": "no loaded row breaks the rule, or you say that it is right or take it away. Closing it says that this many rows may break it.",
         "result.more_than_there": "a load leaves a table that adds up to no more than its source holds. Closing it says that it is meant so.",
         "files.unplaced": "every file here belongs to a source, is set aside by you, or is gone from the folder.",
         "freshness.missing_file": "the file arrives: it is looked for at every check.",

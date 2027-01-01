@@ -156,6 +156,8 @@ def incident_choices(r: dict) -> list:
         return [("load_column", "column"), ("ignore_column", "column")]
     if check in ("run_health.airflow_run_failed", "run_health.change_unconfirmed") and status in ("open", "escalated"):
         return [("load_again", "load")]
+    if check.startswith("result.assumed_rule:") and status in ("open", "escalated", "heal_failed"):
+        return [("rule_gone", "rule"), ("rule_right", "rule"), ("close", "stuck")]
     if check == "files.unplaced" and status in ("open", "escalated", "heal_failed"):
         return [("connect_files", "files"), ("set_files_aside", "files")]
     if status in ("open", "escalated") and any(n in reason for n in (ASK_NOTE, BLOCK_NOTE)):
@@ -212,6 +214,11 @@ def incident_action(r: dict, tables=()) -> Raw:
                                  "a load succeeds.", None, "approve"),
         ("set_files_aside", "files"): ("Set aside", "These files are not for the tables. They are listed on the page of the "
                                        "source, where this can be taken back.", "Why (optional)", "secondary"),
+        ("rule_gone", "rule"): ("These rows are real", "The rule is taken out of the table's contract. Recorded with your name.", None, "approve"),
+        ("rule_right", "rule"): ("The rule is right", "It is confirmed in the contract. From the next load on, a load that breaks it stops, also "
+                                 "for the rows that break it now.", None, "secondary"),
+        ("close", "stuck"): ("Close", "The rule stays one that only tells. This is not raised again for as many rows or fewer.",
+                             "Why it can be closed (needed)", "secondary"),
         ("heal_this", "queue"): ("Heal this", "Send this incident through the normal queue: triage, then the "
                                  "healing agent, then a proposal you approve or reject.", None, "secondary"),
     }

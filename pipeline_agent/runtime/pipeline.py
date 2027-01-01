@@ -483,7 +483,9 @@ class Pipeline:
             for d in CK.derived_under_source_names(table, ctx.sources, raw["destination"].get("load_time_column")):
                 log(f"[source-names] {d['column']}: {d['differing']} of {d['distinct']} distinct value(s) are "
                     f"not in {', '.join(d['sources'])}.{d['column']} (e.g. {', '.join(map(str, d['examples']))})")
-        table_failed = [r.id for r in results if not r.passed and r.type in INC.WHOLE_TABLE]
+        from .. import assumed as ASM
+        told = ASM.mark(results, raw)                         # broken, told, and loaded all the same (assumed.py)
+        table_failed = [r.id for r in results if not r.passed and r.type in INC.WHOLE_TABLE and r not in told]
         if plan.kind == "periods" and table_failed and INC.has_removed(files):
             log("[validate] not rebuilt in full to rule out dependent periods: a loaded file is no longer in the "
                 "data root and a rebuild would drop its rows (`pa pipelines backfill` decides that)")
@@ -499,7 +501,7 @@ class Pipeline:
             self._save_built(loc, raw, run_id, files, plan, state, table, parts, as_read)
             return self._validate(loc, raw, run_id, log)
         M.record_checks(loc.warehouse, self.id, run_id, results)
-        failed = [r.id for r in results if not r.passed]
+        failed = [r.id for r in results if not r.passed and r not in told]
         log(f"[validate] {len(results) - len(failed)}/{len(results)} checks passed"
             + (" (row checks on the processed periods, table checks on the whole table)"
                if plan.kind == "periods" else ""))

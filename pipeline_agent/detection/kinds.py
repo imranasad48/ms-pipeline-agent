@@ -334,6 +334,8 @@ KINDS: dict = dict((
        says=lambda b, c: f"{c} may be up to {_num(b['most'])}."),
     _k("result.more_than_there", "", "the source the figures are added up from", bound=_most("times"), covers=_within("times"),
        says=lambda b, c: f"{c} may hold in all up to {_num(b['most'])} times what its source holds."),
+    _k("result.assumed_rule", "", "a rule that was assumed when the table was built", bound=_most("rows"), covers=_within("rows"),
+       says=lambda b, c: f"Up to {_num(b['most'])} rows may break the assumed rule “{c}”; it stays a rule that only tells."),
     # ---- the checks themselves
     _k("checks.not_run", "checks", "the columns the contract names for the checks", after=CONTRACT, bound=_reasons, covers=_reason_covered,
        says=lambda b, c: f"These checks of {c} need not run: {', '.join(b['checks'])}."),

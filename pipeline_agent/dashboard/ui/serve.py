@@ -55,6 +55,8 @@ SAID = {
                                            "asked about it again. Recorded with your name.",
     ("/incident-action", "ignore_columns"): "The new columns of this file are written down as known and are not loaded. You will not be "
                                             "asked about them again. Recorded with your name.",
+    ("/incident-action", "rule_gone"): "The rule is taken away. No later row is held against it. Recorded with your name.",
+    ("/incident-action", "rule_right"): "The rule is confirmed. From the next load on, a load that breaks it stops. Recorded with your name.",
     ("/incident-action", "confirm"): "The rows stay out of the table, and this is closed. Recorded with your name.",
     ("/incident-action", "release"): "The rule was removed; the rows load with the next load. Recorded with your name.",
     ("/incident-action", "rebuild_table"): "The table is being loaded again from its sources. Recorded with your name.",

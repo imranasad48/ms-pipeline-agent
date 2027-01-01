@@ -470,6 +470,7 @@ def run(setup) -> None:
             from ..generation import notes as NT
             follow(notes=NT.read(Path(ws.jobs) / str(job.get("job_id") or "-")))      # what it wants the owner to know, also when it failed
             if job.get("status") == "succeeded":
+                follow(assumed=_assumed(ws, str(job.get("pipeline_id") or tid)))
                 rows = job.get("rows_loaded")
                 _set(setup, lambda b: b["tables"][tid].update(status="done", rows=rows, finished_at=S.now(),
                                                               said=f"Built and loaded: {_count(rows, 'row')}." if rows is not None
@@ -538,3 +539,13 @@ def run(setup) -> None:
     except Exception as ex:                               # noqa: BLE001  (never leave the page waiting)
         _set(setup, lambda b: b.update(status="failed", finished_at=S.now(),
                                        error=f"{type(ex).__name__}: {ex}"))
+
+
+def _assumed(ws, pid: str) -> list:
+    """The rules the building agent made up for this table, with what they make of its history (assumed.py)."""
+    from .. import assumed as ASM
+    from ..contracts import shared as SH
+    try:
+        return ASM.listed(ws.warehouse, pid, SH.load(Path(ws.contracts) / f"{pid}.yaml") or {})
+    except Exception:                                      # noqa: BLE001  (the table's page lists them too)
+        return []

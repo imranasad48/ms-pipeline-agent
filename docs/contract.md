@@ -62,7 +62,7 @@ destination: {table: rentals, load_time_column: loaded_at}
 | `references` | no | referential pairs (below) |
 | `brief`, `created`, `version`, `change_log` | no | provenance. Healing requires that a changed contract raises `version` and adds a `change_log` entry |
 | `steps` | no | `[{id, file, function, description}]`: the functions of a pipeline written before the runtime. Not allowed in a runtime contract |
-| `validation_checks` | runtime: yes | `[{id, type, description, params}]`: assertions about the **destination table**, run before the table is swapped in. They are never source checks. In a runtime contract each `type` is one of the [runtime check types](runtime.md#contract-additions-for-runtime-pipelines) with exactly its parameters. A `referential_integrity` entry is an error: write it under `references` |
+| `validation_checks` | runtime: yes | `[{id, type, description, params}]`: assertions about the **destination table**, run before the table is swapped in. They are never source checks. In a runtime contract each `type` is one of the [runtime check types](runtime.md#contract-additions-for-runtime-pipelines) with exactly its parameters. A `referential_integrity` entry is an error: write it under `references` An entry may also hold `stated` (the owner's words for a limit, which have to stand in `brief`), `confirmed` (who confirmed it, when) and `assumed` (`true` or `false`, for a `custom` check): see [Rules that were assumed](#rules-that-were-assumed) |
 | `build` | no | `{test_db, attempts_used, status}` from the generation run |
 | `quarantine` | no (runtime contracts) | row rules that **contain** instead of block, per source ([Quarantine](#quarantine)). Absent by default: a new pipeline blocks |
 | `optional_columns` | no (runtime contracts) | `{source id: [column, ...]}`: columns of that source's `expected_schema` a file may lack ([Optional columns](#optional-columns)) |
@@ -505,3 +505,19 @@ engineer view keeps the ids. `pa names show | validate | apply --file F` and `pa
 They are words only. The file is beside the contracts and not inside one because a contract's bytes
 decide whether a table is built again; nothing that loads, checks or detects reads the names, and
 the dbt project's fingerprint is taken before the descriptions are written (tests/test_names.py).
+
+## Rules that were assumed
+
+A check that limits values (`range`, `accepted_values`, `format` with a pattern, or a `custom` check that says `assumed: true`)
+is an assumption of whoever wrote it, until its entry holds the owner's own words for it (`stated`, and they stand in the
+`brief`) or the owner confirmed it (`confirmed`). Every load makes the check. When rows break it, they are loaded, the load
+succeeds, and the finding `result.assumed_rule:<check id>` tells how many they are and what they hold. The owner answers on
+that finding or on the page of the table, under "Rules I assumed":
+
+* **The rule is right**: `confirmed` is written into the entry. From the next load on, a load that breaks it stops.
+* **These rows are real**: the entry is taken out.
+* Closing the finding leaves the rule as one that only tells, and up to that many rows are no finding again.
+
+Approving a change that writes such a rule confirms it: the review page shows the rule and asks for it by name. Checks that
+follow from what the table is (`unique`, `not_null`, `columns`, `row_count`, `foreign_key`, `reconcile`, a `format` of dates)
+stop a load as before. (`pipeline_agent/assumed.py`)

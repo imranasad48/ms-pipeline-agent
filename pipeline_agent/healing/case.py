@@ -403,6 +403,10 @@ def assemble_case(settings: Settings, incident_id, now: dt.datetime | None = Non
             (raw_dir / _clean_rel(f)).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, raw_dir / _clean_rel(f))
 
+    if settings.workspace_root:                       # what its owner is told about the table now (brief AC2, stage 4)
+        from ..generation import notes as NT
+        told = NT.of_table(Path(settings.workspace_root) / "state" / "jobs", pid, settings.workspace_root)
+        (case.staging / "case" / NT.FILE).write_text(json.dumps({k: told.get(k) or [] for k in NT.PARTS}, indent=1, ensure_ascii=False))
     (case.staging / "case" / "incident.json").write_text(json.dumps(inc, indent=1, default=str))
     (case.staging / "case" / "scope.json").write_text(json.dumps(scope, indent=1))
     (root / "case.json").write_text(json.dumps({

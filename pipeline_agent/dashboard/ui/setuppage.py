@@ -22,6 +22,7 @@ from html import escape as e
 from pathlib import Path
 from urllib.parse import quote
 
+from ...generation import notes as NT
 from ...setup import changes as CH
 from ...setup import decisions as D
 from ...setup import howmany as HM
@@ -698,6 +699,18 @@ def given(form: dict, doc: dict) -> dict:
 
 
 # ------------------------------------------------------------------ step 5: the build
+def _assumed(tid: str, rules: list) -> str:
+    """The rules nobody stated, with what they make of the whole history: the first place the owner sees the finished table."""
+    from ... import assumed as ASM
+    shown = [x for x in rules if x["rows"] or not x["least"]]
+    if not shown:
+        return ""
+    return ('<p><b>Rules I assumed</b></p><p class="muted">Nobody told me these. A row that breaks one is loaded and you are told; no load stops for it '
+            'until you say that the rule is right.</p><ul class="plain" data-assumed>'
+            + "".join(f"<li>{e(W.scrub(x['words']))}: {e(ASM.does(x))}</li>" for x in shown)
+            + f'</ul><p><a href="/data/{quote(tid)}#assumed">Say which of them are right</a></p>')
+
+
 def _screen_build(doc: dict, eng: bool) -> str:
     b = doc.get("build") or {}
     plan = {t["id"]: t for t in (doc.get("plan") or {}).get("tables") or []}
@@ -718,8 +731,9 @@ def _screen_build(doc: dict, eng: bool) -> str:
             + f'<p>table <code>{e(tid)}</code>, attempt {int(t.get("attempts") or 0)}</p>', eng)
         notes = t.get("notes") or {}
         told = "".join(f"<p><b>{head}</b></p><ul class=plain>" + "".join(f"<li>{e(W.scrub(x))}</li>" for x in notes[k]) + "</ul>"
-                       for k, head in (("decisions", "Choices I made that only you can confirm"), ("warnings", "What no check can show"))
+                       for k, head in NT.HEADS.items()
                        if notes.get(k)) if t["status"] in ("done", "failed") else ""
+        told += _assumed(tid, t.get("assumed") or []) if t["status"] == "done" else ""
         items += (f'<div class="item"><div class="text"><div class="title">{e((plan.get(tid) or t)["name"])} '
                   f'<span class="{tone[t["status"]]}">{word[t["status"]]}</span></div>'
                   f'<div class="says">{e(t.get("said") or "")} {e((t.get("can_said") or "") + later) if failed else ""}</div>'
