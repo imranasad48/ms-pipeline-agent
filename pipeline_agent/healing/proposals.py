@@ -332,10 +332,9 @@ def _rules_and_notes(settings: Settings, root: Path, pids: list, need: list, dec
             if live.is_file() and ASM.confirm_in(live, need, f"{decided.get('decided_by', 'unknown')}, {dt.date.today()}, with {root.name}") and settings.workspace_root:
                 INS.note(settings.workspace_root, [live])
             if settings.workspace_root:
-                own = root / "staging" / "agent_out" / NT.FILE
                 said = json.loads((root / "staging" / "agent_out" / "decision.json").read_text()) if (root / "staging" / "agent_out" / "decision.json").is_file() else {}
                 NT.approved(Path(settings.workspace_root) / "state" / "jobs", settings.workspace_root, pid,
-                            own if pid == pids[0] and own.is_file() else None, str(said.get("root_cause") or ""))
+                            NT.handed_in(root / "staging" / "agent_out" / NT.FILE, pid, first=pid == pids[0]), str(said.get("root_cause") or ""))
         except (OSError, ValueError) as ex:
             print(f"{root.name}: the notes of {pid} could not be brought up to date: {ex}")
 

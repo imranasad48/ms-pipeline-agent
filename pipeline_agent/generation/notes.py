@@ -32,6 +32,15 @@ def of_file(path) -> dict | None:
     return {k: _lines(doc.get(k)) for k in PARTS if _lines(doc.get(k))} if isinstance(doc, dict) else None
 
 
+def handed_in(path, pid: str, first: bool = False) -> dict | None:
+    """The notes a change hands in for one table: {"<table's pipeline>": {...}}, or, for the ``first`` table it is about,
+    the notes alone. None: it hands in none for this table."""
+    doc = _doc(path)
+    if isinstance(doc.get(pid), dict):
+        return {k: _lines(doc[pid].get(k)) for k in PARTS if _lines(doc[pid].get(k))}
+    return of_file(path) if first and set(doc) & set(PARTS) else None
+
+
 def read(job_dir) -> dict:
     """{"decisions": [...], "boundaries": [...], "warnings": [...]} of one build ({} when it left none)."""
     return of_file(Path(job_dir) / "staging" / FILE) or {}
@@ -67,8 +76,8 @@ def of_table(jobs_dir, pid: str, root=None) -> dict:
     return {**now, "since": rec["since"]} if rec.get("since") and now else now
 
 
-def approved(jobs_dir, root, pid: str, handed_in, what: str) -> None:
-    """A change of this table was approved. ``handed_in``: the notes file of the change; ``what``: the change in one sentence."""
+def approved(jobs_dir, root, pid: str, new: dict | None, what: str) -> None:
+    """A change of this table was approved. ``new``: the notes it hands in (None: none); ``what``: the change in one sentence."""
     job = next((f.parent.name for f in sorted(Path(jobs_dir).glob("g-*/job.json"), reverse=True)
                 if (d := _doc(f)).get("pipeline_id") == pid and d.get("status") == "succeeded" and (f.parent / "staging").is_dir()), "")
     p = _kept(root, pid)
@@ -76,7 +85,6 @@ def approved(jobs_dir, root, pid: str, handed_in, what: str) -> None:
     rec = _doc(p)
     if rec.get("job") != job:
         rec = {}
-    new = of_file(handed_in) if handed_in else None
     if new is not None:
         p.with_suffix(".now.json").write_text(json.dumps(new, indent=1, ensure_ascii=False))
         rec = {"job": job, "own": True, "since": []}

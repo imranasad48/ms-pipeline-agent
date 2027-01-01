@@ -222,9 +222,10 @@ WORKFLOW
      Whatever you decide (also NO_CHANGE and ESCALATE): `"decisions": ["<question or choice>"]`, what only the
      owner of the data can decide, one plain sentence each, shown to them word for word; [] when there is none.
    - agent_out/notes.json, for a FIX after which a sentence of case/notes.json is no longer true (what the owner is told
-     about how the table is made: "decisions", "boundaries", "warnings"): the whole file as it holds AFTER your change,
-     every sentence that stays true copied word for word. It takes the place of the earlier one when the change is approved.
-     Leave it out when every sentence stays true and nothing is missing.
+     about how each table is made: {{"<pipeline id>": {{"decisions", "boundaries", "warnings"}}}}): for every table your change
+     touches, its notes as they hold AFTER your change, every sentence that stays true copied word for word. They take the
+     place of the earlier ones when the change is approved. Leave out a table whose sentences all stay true, and the file
+     when that is every table.
 6. Final line of your reply: `DECISION: FIX`, `DECISION: CONTAIN`, `DECISION: CONTAIN_PENDING`,
    `DECISION: NO_CHANGE` or `DECISION: ESCALATE`.
 """

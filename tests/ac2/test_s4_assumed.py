@@ -295,7 +295,17 @@ def test_the_repair_agent_reads_the_notes_as_they_are(tmp_path):
         less_ten(case)
         return done(case, **CLAIM)
     run_heal(w.settings, report(w), agent_fn=agent)
-    assert seen == {"decisions": ["As they come"], "boundaries": ["A week begins on Monday"], "warnings": []}
+    assert seen == {"lands": {"decisions": ["As they come"], "boundaries": ["A week begins on Monday"], "warnings": []},
+                    "places": {"decisions": [], "boundaries": [], "warnings": []}}
+
+
+def test_one_change_hands_in_the_notes_of_every_table_it_touches(tmp_path):
+    f = tmp_path / NT.FILE
+    f.write_text(json.dumps({"lands": {"decisions": ["a"]}, "places": {"warnings": ["b"]}}))
+    assert [NT.handed_in(f, p, first=p == "lands") for p in ("lands", "places", "other")] == [{"decisions": ["a"]}, {"warnings": ["b"]}, None]
+    f.write_text(json.dumps({"decisions": ["a"]}))
+    assert [NT.handed_in(f, p, first=p == "lands") for p in ("lands", "places")] == [{"decisions": ["a"]}, None]
+    assert NT.handed_in(tmp_path / "none.json", "lands", first=True) is None
 
 
 # ------------------------------------------------------------------ a line in time

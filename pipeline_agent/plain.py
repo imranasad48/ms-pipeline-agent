@@ -271,7 +271,7 @@ def result_off(kind: str, obs: dict, col: str) -> str:
 def assumed_rule(obs: dict, rule: str) -> str:
     n, of = int(obs["rows"]), int(obs.get("of") or 0)
     seen = ", ".join(_figure(v) if isinstance(v, (int, float)) else str(v) for v in (obs.get("examples") or [])[:3])
-    return (f"{n:,} of {of:,} rows {'breaks' if n == 1 else 'break'} a rule I assumed when I built the table: “{rule}”. "
+    return (f"{n:,} of {of:,} rows {'breaks' if n == 1 else 'break'} a rule I assumed when I built the table: {rule}. "
             + (f"They hold for example {seen}. " if seen else "") + "Nobody has told me that the rule is right, so the rows are loaded and no "
             "load is stopped. Say that the rule is right, and a load that breaks it stops; or say that the rows are real, and the rule is taken away.")
 
