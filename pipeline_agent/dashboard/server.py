@@ -248,6 +248,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                 return self._send(200, b"ok", "text/plain")
             from .ui import kit as _K
             _K.CURRENT.set(paths)                # the frame of every page names this workspace
+            _K.SAID.set(("", False))
             if url.path.startswith("/internal/"):
                 return self._internal("GET")
             if url.path == "/said":                      # what the last button said, for a program that pressed it

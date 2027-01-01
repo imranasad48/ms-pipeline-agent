@@ -1470,7 +1470,13 @@ class Lifecycle:
         with self.store.tx():
             cur = next(iter(self.store.incidents("pipeline_id=? AND source_id=? AND period=? AND check_id=?",
                                                  (pipeline_id, source_id, period, PERSON_CHECK))), None)
-            if cur is not None and cur["status"] != S.RESOLVED:
+            # what the owner says of a source takes the place of what they said of it before, unless that is being worked on
+            again = (cur is not None and (marks or {}).get("source_change") and (json.loads(cur["observed_json"] or "{}") or {}).get("source_change")
+                     and (cur["status"] in (S.OPEN, S.PROPOSAL_READY, S.ESCALATED)))
+            if again:
+                if self._offered(cur):
+                    self._supersede(cur.get("proposal_id"), f"{who} said it anew")
+            elif cur is not None and cur["status"] != S.RESOLVED:
                 raise ValueError(f"a report for this pipeline, source and period is still open ({cur['incident_id']})")
             if cur is not None:
                 self._new_occurrence(cur, fp, dict(severity="warn", expected_json=cur["expected_json"],

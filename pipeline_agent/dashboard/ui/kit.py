@@ -119,6 +119,8 @@ CURRENT = _cv.ContextVar("pa_current_paths", default=None)
 # what the running service says of itself for the request being answered (ui/serve.py sets it): every
 # page's frame shows "Checked ... ago" from it, not only the pages that are handed it (brief X2)
 RUNTIME = _cv.ContextVar("pa_current_runtime", default=None)
+# what the button just pressed did, (words, is it a refusal): the frame shows it on every page, whether the page knows of it or not
+SAID = _cv.ContextVar("pa_just_said", default=("", False))
 # what the page being made shows beside the World (model.beside), taken before it is made
 BESIDE = _cv.ContextVar("pa_current_beside", default=None)
 
@@ -275,6 +277,8 @@ def shell(title: str, active: str, body: str, eng: bool, ctx: Ctx, crumb: list |
                    f'{icon(k)}{e(label)}{ct}</a>')
     button, pop = _switcher(ctx)
     here = ctx.here or "/"
+    if not flash:
+        flash, flash_error = SAID.get()
     view = (f'<div class="view"><a href="/view?mode=everyday&amp;back={e(here)}" class="{"" if eng else "on"}" id="view-everyday">'
             f'{icon("person")}<span class="lb">Everyday</span></a>'
             f'<a href="/view?mode=engineer&amp;back={e(here)}" class="{"on" if eng else ""}" id="view-engineer">'

@@ -114,6 +114,7 @@ def get(paths, path: str, query: dict, eng: bool, generating=None, runtime=None,
         to = REDIRECTS[p]
         return 303, to + (("&" if "?" in to else "?") + urlencode(rest, doseq=True) if rest else ""), "redirect"
     from . import engineer as E
+    K.SAID.set((W.scrub((query.get("msg") or [""])[0]), "err" in query))
     if p in E.PAGES:
         return 200, E.PAGES[p](M.world(paths), query, runtime, jobs, airflow=airflow), "text/html; charset=utf-8"
     flash = W.scrub((query.get("msg") or [""])[0])
@@ -190,6 +191,7 @@ def frame_page(paths, eng: bool, runtime=None) -> str:
     counts and the "Checked ... ago" pill from (static/app.js, brief X7)."""
     K.CURRENT.set(paths)
     K.RUNTIME.set(runtime)
+    K.SAID.set(("", False))
     K.BESIDE.set(M.beside(paths))
     return K.shell("", "", "", eng, K.Ctx.light(paths, "/"))
 
