@@ -460,6 +460,8 @@ class Setup:
         measured = []
         if correction and res["ok"]:
             measured = self._identifiers(correction, res["answer"] or {}, srcs, previous, checked)
+        elif res["ok"]:
+            measured = self._found(srcs, checked, dropped)
         for u in checked.values():
             u.pop("counted_now", None)
         reply, left = "", []
@@ -505,6 +507,30 @@ class Setup:
     def _mark(doc: dict, key: str, before: dict, changes: list) -> None:
         """Keep what a source's line said before its last change, for "Changed: … (was …)" and Undo."""
         doc["sources"][key]["changed"] = {"was": before, "lines": changes, "at": S.now()}
+
+    def _found(self, srcs: dict, checked: dict, dropped: list) -> list:
+        """Identifiers of three columns and more in the first reading, which the profile does not look for: every row is counted
+        for them (brief AC2, stage 5). One the person's own words name and the data contradicts is asked about, with the rows;
+        one that is only a guess is not kept."""
+        measured = []
+        for k, u in checked.items():
+            columns, said = u.pop("wanted", None), u.pop("wanted_said", "")
+            if not columns:
+                continue
+            m = ID.measure(self.ws.data_root, srcs[k], columns, self.ws.restricted_files)
+            measured.append(m)
+            for f in ("asked", "key_confirmed", "repeats"):
+                u.pop(f, None)
+            if not m["error"] and not m["shared"]:
+                u["key"] = columns
+                if said:
+                    u["key_confirmed"] = True
+                continue
+            u["key"] = []
+            if said and not m["error"]:
+                u["asked"] = m
+            dropped.append(f"{k}: {columns!r} does not identify a row: {m['error'] or ID.finding(m)}")
+        return measured
 
     def _identifiers(self, correction: dict, answer: dict, srcs: dict, previous: dict, checked: dict) -> list:
         """What the person says identifies a row, measured on every row of the source. Changes

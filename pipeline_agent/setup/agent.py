@@ -55,9 +55,10 @@ HARD RULES
   fixed rules. You may also read the data files under the data root named in task.json to see real
   values. Never state anything about the data that the profile or the files do not show. Never
   invent a figure, a value, a column or a file.
-- You choose only among what the profile found. An identifying column set must be one of the
-  source's "keys" in facts.json, or contain one of them (with other columns of the source); only a
-  person's correction may name another. A link must be one of the source's "links" in facts.json.
+- You choose only among what the profile found. An identifying column set is one of the source's
+  "keys" in facts.json, or contains one of them (with other columns of the source). The profile
+  tries one and two columns together, never more: where a row is identified by others, name them,
+  and the system counts every row of the source for them. A link must be one of the source's "links" in facts.json.
   A column must be one of the source's columns, spelled exactly as in facts.json.
 - Every figure you write is checked against what was counted, and a sentence whose figure does not
   equal the thing it counts is not shown. Count before you write, and prefer no figure at all.
@@ -81,9 +82,15 @@ For EVERY source in context/facts.json write, under "sources" keyed by the sourc
   "row"      "One row is ..." (what a single record stands for)
   "key"      the list of columns that identifies a row: one of that source's "keys" in
              facts.json (or that key with further columns of the source, when the business
-             identifies a record that way), or [] when nothing identifies a row. A key that
+             identifies a record that way), or the three or more columns that do together when
+             "keys" has none that fits, or [] when nothing identifies a row. A key that
              holds a measured quantity (an amount, a weight, a count) is unique by coincidence:
              take one without, if there is one
+  "identified" ONLY when the person's words say what identifies a row, or what there is one row for:
+             {"said": their words, copied exactly}. One sentence may say it for many sources: then
+             give it, and the columns it means as "key", to EVERY source it speaks about, also when
+             "keys" does not have them. Never write that columns do not identify a row: the system
+             counts that, and asks the person about the rows that contradict it
   "links"    the links that are real relationships of the business, each copied from that source's
              "links" in facts.json as {"column", "to", "to_column"} (leave out the ones that are a
              coincidence of values)
@@ -373,8 +380,8 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
     """(what holds, what was dropped and why) for an ``understand`` answer. ``sources``: {key: the
     surveyed source with its facts}; ``previous``: {key: understanding} kept where the answer says
     nothing usable. ``correction`` ({"source", "text"}): the answer to a person's correction: only
-    the source they corrected may change, and an identifier the person named that the profile did
-    not find is returned under "wanted" for the caller to measure (flow.py). ``said``: everything they wrote so far;
+    the source they corrected may change. An identifier the profile did not find is returned under
+    "wanted" for the caller to measure (flow.py), with the person's words for it, if there are any, under "wanted_said". ``said``: everything they wrote so far;
     what the answer gives as their words has to stand there."""
     out, dropped = {}, []
     given = answer.get("sources") if isinstance(answer.get("sources"), dict) else {}
@@ -406,11 +413,15 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
                     and any(set(c) <= set(key_cols) for c in f.get("keys") or []):
                 u["key"] = key_cols                      # a key the profile found, or one with more of the source's columns
             else:
-                if correction and key_cols and len(set(key_cols)) == len(key_cols) <= 8 \
-                        and set(key_cols) <= {c["name"] for c in f.get("columns") or []}:
+                could = key_cols and len(set(key_cols)) == len(key_cols) <= 8 and set(key_cols) <= {c["name"] for c in f.get("columns") or []}
+                if could:
                     u["wanted"] = key_cols
-                dropped.append(f"{key}: {a.get('key')!r} does not identify a row in the data (the profile found: "
-                               f"{f.get('keys') or 'no key'})")
+                if could and not correction:             # the profile tries no more than two columns together: counted by the caller
+                    from .. import rhythm as R
+                    u["wanted_said"] = R.quoted((a.get("identified") or {}).get("said") if isinstance(a.get("identified"), dict) else "", said)
+                else:
+                    dropped.append(f"{key}: {a.get('key')!r} does not identify a row in the data (the profile found: "
+                                   f"{f.get('keys') or 'no key'})")
         if "links" in a and isinstance(a.get("links"), list):
             real = {(ln["column"], ln["to"], ln["to_column"]) for ln in f.get("links") or []}
             links = []

@@ -415,3 +415,28 @@ def test_a_total_of_many_rows_added_in_another_order_is_the_same_total():
     assert not same_number(17_839_111_657.27, 17_839_111_657.28) and not same_number(1e12 + 0.25, 1e12 + 0.5)
     left = unmatched([("x", 100.00000000000003)], [("x", 100.0), ("x", 100.00000000000001)])       # its counterpart is found among near ones
     assert left[0] == [] and len(left[1]) == 1
+
+
+# ------------------------------------------------------------------ what there is one row for, in a description of many sources
+SPELLS = "Goals and saves have one row per player, season and spell."
+
+
+def spells(path: Path, twice=False):
+    rows = [f"p{p},{2000 + y},{k},{(p * y + k) % 4},{(p + y * k) % 3}" for p in range(6) for y in range(8) for k in (1, 2)]
+    path.write_text("player,season,spell,count,late\n" + "\n".join([*rows, *(["p1,2003,2,9,9"] if twice else [])]) + "\n")
+
+
+def test_an_identifier_of_three_columns_is_counted_and_taken_for_every_source_one_sentence_names(fresh, tmp_path):
+    G, S_, C = "goals_*.csv", "saves_*.csv", "cards_*.csv"
+    key = ["player", "season", "spell"]
+    said = {"key": key, "identified": {"said": "Goals and saves have one row per player, season and spell"}}
+    (tmp_path / "empty").mkdir(exist_ok=True)
+    for n, twice in (("goals_2026.csv", False), ("saves_2026.csv", True), ("cards_2026.csv", True)):
+        spells(tmp_path / "empty" / n, twice)
+    s = fresh([], more={G: said, S_: said, C: {"key": key}})
+    s.explained(SPELLS)
+    got = {k: x["understanding"] for k, x in s.doc()["sources"].items()}
+    assert got[G]["key"] == key and got[G]["key_confirmed"]                         # every row counted: the person's words hold
+    assert got[S_]["key"] == [] and got[S_]["asked"]["columns"] == key and got[S_]["asked"]["shared"] == 2      # asked, with the rows
+    assert got[C]["key"] == [] and "asked" not in got[C]                             # only a guess, and a wrong one
+    assert len([x for x in s.doc()["dropped"]["understand"] if "does not identify a row: " in x]) == 2
