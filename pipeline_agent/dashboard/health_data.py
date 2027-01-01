@@ -57,7 +57,7 @@ def cached(key: tuple, fn, ttl: float = TTL_S):
     with _cache_lock:
         if len(_cache) > 400:
             _cache.clear()
-        _cache[key] = (now, value)
+        _cache[key] = (time.monotonic(), value)          # from when it is known: an answer that took long is not old at once
     return value
 
 

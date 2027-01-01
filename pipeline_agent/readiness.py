@@ -225,13 +225,34 @@ def load_seen(state_dir) -> dict | None:
     return doc.get("files") if isinstance(doc.get("files"), dict) else None
 
 
+def load_whole(state_dir) -> dict:
+    """{rel: [size, time of the last change, how it is read]} of the files the watcher has read whole."""
+    try:
+        got = json.loads(arrivals_path(state_dir).read_text()).get("whole")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+# files this program has read whole: (path, how it is read) -> (size, time of the last change). Whether a file is complete is asked
+# again and again until the day it is due has passed: hours for the file of a day, most of a year for the file of a year. The answer
+# for a file that has not changed is the one it had, and it is not read once more for it (brief AC2, stage 5).
+_WHOLE: dict = {}
+
+
+def _reading(spec) -> str:
+    return hashlib.sha256(json.dumps([spec.format, getattr(spec, "table", None), getattr(spec, "reader", None) or {}],
+                                     sort_keys=True, default=str).encode()).hexdigest()[:12]
+
+
 class Gate:
     """Judges files against the rule above. One per detection pass, pipeline run or watcher poll."""
 
     def __init__(self, data_root, *, settle_default: float = DEFAULT_SETTLE_S, tolerance_hours=lambda spec: 0.0,
                  seen: dict | None = None, clock_now: dt.datetime | None = None, wall_now: float | None = None,
-                 tokens=(), cache: dict | None = None):
+                 tokens=(), cache: dict | None = None, whole: dict | None = None):
         self.root = Path(data_root)
+        self.whole = whole or {}
         self.settle_default, self.tolerance_hours = float(settle_default), tolerance_hours
         self.seen = seen
         self.wall = time.time() if wall_now is None else float(wall_now)
@@ -249,7 +270,7 @@ class Gate:
             return own if own is not None else C.source_config(cfg, spec.source_id)["freshness"]["late_tolerance_hours"]
         return cls(Path(ws.data_root).resolve(), settle_default=workspace_settle(ws), tolerance_hours=tol,
                    seen=load_seen(ws.state) if seen == "load" else seen, clock_now=clock_now,
-                   tokens=tuple(cfg["nulls"]["null_tokens"]), cache=cache)
+                   tokens=tuple(cfg["nulls"]["null_tokens"]), cache=cache, whole=load_whole(ws.state))
 
     def last_change(self, rel: str, st, value=None) -> float:
         """Wall-clock time of the file's last change, as far as it is known (0: long ago)."""
@@ -294,8 +315,14 @@ class Gate:
             return Readiness(INCOMPLETE if overdue else ARRIVING, why, since, False)
         if overdue:
             return Readiness(READY, "", since, True, ready_at)       # no longer waited for: read as it is
+        how, now_ = _reading(spec), (st.st_size, st.st_mtime_ns)
+        if spec.format != "sqlite" and (_WHOLE.get((path.as_posix(), how)) == now_ or self.whole.get(rel) == [*now_, how]):
+            _WHOLE[path.as_posix(), how] = now_                       # read whole before, and not changed since
+            return Readiness(READY, "", since, True, ready_at)
         ok, detail = structure(path, spec, self.tokens, self.cache, rel)
         if ok:
+            if spec.format != "sqlite":                               # (a database is asked whether someone writes to it just now)
+                _WHOLE[path.as_posix(), how] = now_
             return Readiness(READY, "", since, True, ready_at)
         return Readiness(ARRIVING, f"not complete yet: {detail}", since, True)
 
@@ -365,6 +392,7 @@ class Watcher:
         self.first_at = self.last_at = None
         self.started = False
         self._specs_key, self._specs, self._cfg = None, {}, None
+        self.read_as: dict = {}           # rel -> (path, how it is read), of every file of the last poll
         self.arriving: dict = {}          # rel -> (source_id, Readiness), as of the last poll
         self.removed: set = set()         # files that disappeared and wait in `pending` for the next batch
         self.batch_removed: set = set()   # those of the batch last released
@@ -473,6 +501,7 @@ class Watcher:
                 obs["unsettled_since"] = None                         # it settled: that delivery is over
             obs["state"] = r.state
         self.arriving = arriving
+        self.read_as = {rel: ((gate.root / rel).as_posix(), _reading(spec)) for _sid, spec, rel, _per in files}
         self._publish(now)
         if not self.pending:
             self.first_at = self.last_at = None
@@ -519,7 +548,8 @@ class Watcher:
                       **({"unsettled_since": o["unsettled_since"]} if o.get("unsettled_since") else {})}
                 for rel, o in self.seen.items() if o["state"] != READY or now - (o["changed_at"] or 0) < 3600}
         doc = {"at": dt.datetime.fromtimestamp(now).isoformat(timespec="seconds"), "files": keep,
-               "arriving": {rel: {"source_id": sid, **r.to_doc()} for rel, (sid, r) in sorted(self.arriving.items())}}
+               "arriving": {rel: {"source_id": sid, **r.to_doc()} for rel, (sid, r) in sorted(self.arriving.items())},
+               "whole": {rel: [*known, how] for rel, (path, how) in sorted(self.read_as.items()) if (known := _WHOLE.get((path, how)))}}
         text = json.dumps(doc, indent=1, sort_keys=True)
         path = arrivals_path(self.ws.state)
         try:

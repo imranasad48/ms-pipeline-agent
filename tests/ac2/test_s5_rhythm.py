@@ -456,3 +456,37 @@ def test_a_sentence_that_an_identifier_is_right_confirms_it_and_no_other(fresh, 
     got = {k: x["understanding"] for k, x in s.doc()["sources"].items()}
     assert got[H]["key"] == got[G]["key"] == key
     assert got[H]["key_confirmed"] and not got[G].get("key_confirmed")
+
+
+# ------------------------------------------------------------------ a file that is due in months is not read again and again
+def test_a_file_whose_due_day_is_far_off_is_read_once_to_see_that_it_is_whole(tmp_path, monkeypatch):
+    import time as T
+    from pipeline_agent import readiness as RD
+    f = put(tmp_path, "takings_2026.csv", at="2026-12-01T06:00")
+    spec = compile_source(source("yearly", "takings_{YYYY}.csv", 8900))
+    read, real = [], RD.structure
+    monkeypatch.setattr(RD, "structure", lambda *a, **k: (read.append(1), real(*a, **k))[1])
+    gate = lambda **k: RD.Gate(tmp_path, clock_now=dt.datetime(2026, 12, 1, 9), wall_now=T.time(), **k)      # noqa: E731
+    due = dt.datetime(2027, 1, 6, 20)
+    assert all(gate().assess(spec, f.name, due).ready for _ in range(3)) and len(read) == 1
+    known = [f.stat().st_size, f.stat().st_mtime_ns, RD._reading(spec)]
+    RD._WHOLE.clear()                                                               # another program: told by what the watcher wrote down
+    assert gate(whole={f.name: known}).assess(spec, f.name, due).ready and len(read) == 1
+    with f.open("a") as h:
+        h.write("cut off in the mid")                                               # changed: read again, and seen to be cut off
+    os.utime(f, (1_700_000_000, 1_700_000_000))
+    got = gate(whole={f.name: known}).assess(spec, f.name, due)
+    assert len(read) == 2 and not got.ready and "not complete" in got.reason
+
+
+def test_an_answer_that_took_long_is_not_old_at_once(monkeypatch):
+    from pipeline_agent.dashboard import health_data as HD
+    HD.clear_cache()
+    at, asked = [100.0], []
+    monkeypatch.setattr(HD.time, "monotonic", lambda: at[0])
+
+    def slow():
+        asked.append(1)
+        at[0] += 12
+        return "answer"
+    assert [HD.cached(("slow",), slow, ttl=3) for _ in range(20)] == ["answer"] * 20 and len(asked) == 1
