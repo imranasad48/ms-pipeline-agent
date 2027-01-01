@@ -362,6 +362,11 @@ def _tail(p) -> str:
     return lines[-1].strip()[:300] if lines else f"docker compose exited {p.returncode}"
 
 
+# a stopped container remembers its network by number: when that one was taken out of Docker (`docker network prune`, a clean-up by hand), it can
+# never start again, and is made anew on the network there is now (brief AC2, stage 7: a workspace of ac-final that `pa up` could not bring back)
+NO_NETWORK = r"network [0-9a-f]{12,} not found"
+
+
 def repair(ws, log=print, wait_s: float = 300, before: dict | None = None) -> list:
     """Look at every container of the stack, start or repair what is down, and wait until each works:
     [{"part", "found", "did", "ok", "why"}]. A container that starts over and over, or is unhealthy, is
@@ -379,6 +384,8 @@ def repair(ws, log=print, wait_s: float = 300, before: dict | None = None) -> li
             failed.update({n: "docker compose did not finish within 15 minutes" for n in names})
             return False
         if p.returncode != 0:
+            if not anew and re.search(NO_NETWORK, f"{p.stderr or ''}{p.stdout or ''}", re.I):
+                return go(names, anew=True, wait=wait)
             failed.update({n: _tail(p) for n in names})
             return False
         for n in names:
