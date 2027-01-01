@@ -330,14 +330,14 @@ def check_words(key: str, source_name, descriptions: dict) -> str:
     if kind in ("contain", "contain_pending"):
         return "exactly the affected rows are set aside, and no other"
     if kind == "fix":
-        return "every changed value has a basis stated in the delivery"
+        return "every changed value has a stated basis: the delivery's or your own"
     if kind == "load_column":
         col = rest.rsplit(".", 1)[-1] if "." in rest else ""
         return f"the new column{' “' + col + '”' if col else ''} is loaded as delivered and nothing else changes"
     if kind == "identifier":
         return f"two different records of {source_name(rest.rsplit(':', 1)[-1])} are both kept, and an exact copy is loaded once"
     if kind == "declared_key":
-        return f"the new key of {source_name(rest.rsplit(':', 1)[-1])} tells rows apart that the old one took for the same"
+        return f"what identifies a row of {source_name(rest.rsplit(':', 1)[-1])} no longer takes different rows for the same"
     if kind == "clock":
         return "every step counts from this workspace's day"
     if kind == "whole_data":
@@ -531,6 +531,8 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
     bp = proofs.get("basis")
     if bp and bp.get("values_unchanged"):
         out.append("No value that was found unusual is changed by this: they load as they were delivered.")
+    elif bp and bp.get("by_owner"):
+        out.append(f"What becomes of the values that were found unusual is your word: {W.scrub(bp['why'])}.")
     elif bp:
         out.append(f"{W.count(int(bp.get('flagged_rows') or 0), 'row')} would load with other values. "
                    + ("The delivery states the basis for that." if bp.get("ok") else

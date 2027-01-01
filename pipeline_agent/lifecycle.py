@@ -818,8 +818,10 @@ class Lifecycle:
         for old, new in zip(sorted(open_), sorted(fresh)):
             inc = existing.pop(old)
             self.store.update_incident(inc["incident_id"], check_id=new)
-            self.store.note(inc["incident_id"], f"what identifies a row was changed from {old.partition(':')[2]} to "
-                            f"{new.partition(':')[2]}; rows are still repeated under it, so this finding stays open")
+            was, now = (x.partition(":")[2] for x in (old, new))
+            self.store.note(inc["incident_id"], f"what identifies a row was changed from {was} to {now}; rows are still repeated under it, "
+                            "so this finding stays open" if now else f"{was} no longer identifies a row, and nothing else does; some rows are the "
+                            "same in every column")
             existing[new] = {**inc, "check_id": new}
 
     def _new_occurrence(self, cur: dict, fp: str, evidence: dict, backlog: bool, reason: str) -> None:

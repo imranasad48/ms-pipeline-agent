@@ -98,6 +98,34 @@ def test_the_proposal_says_tested_and_not_right(tmp_path):
     assert "TESTED" in said(case) and "READY_FOR_APPROVAL" not in said(case).split("##")[0]
 
 
+def test_a_change_the_owner_described_for_unusual_values_is_tested_and_their_words_are_its_basis(tmp_path):
+    """Seen: such a change was right, and the run ended in a crash when it was written down."""
+    from pipeline_agent.dashboard.ui import change as C
+    w = World(tmp_path)
+    w.write(3, rows=[*w.rows(3)[:5], ["Weir", "Land2", 900, 0]])
+    iid = w.finding("value_range.out_of_bounds:Head Count", 3, rule={"rule": "out_of_range", "column": "Head Count", "max": 500}, family="values",
+                    asked="They are real. Keep every row, and say in Places which ones are above 500.")
+
+    def agent(settings, case):
+        model(case, "places", lambda t: t.replace("Head_Count as heads", "Head_Count as heads, Head_Count > 500 as above_500"))
+        return done(case, tables={"places": {"columns_added": ["above_500"], "columns_changed": []}})
+    case, verdict = run_heal(w.settings, iid, agent_fn=agent)
+    v = json.loads((case.root / "validation.json").read_text())
+    assert verdict in (V.READY, V.TRIED) and v["proofs"]["basis"]["ok"], said(case)
+    assert "fix:changed_values_have_a_stated_basis" not in v["unresolved_targets"]
+    assert v["proofs"]["basis"]["by_owner"] and "the owner's word" in said(case) and "Keep every row" in said(case)
+    told = C.tested({**v, "proofs": {"basis": {"ok": True, "by_owner": True, "why": "the owner said how: “Keep them”"}}}, None, str, {}, False, {})
+    assert any("is your word" in x and "Keep them" in x for x in told) and not any("0 rows would load" in x for x in told)
+
+
+def test_a_finding_that_was_never_tried_is_not_said_to_have_been():
+    from pipeline_agent import plain as P
+    inc = {"check_id": "value_range.out_of_bounds:heads", "reason": "goes with the same finding in 2027-W10 (inc_1): one decision answers both"}
+    assert "2027-W10" in P.not_settled(inc, tried="The system could not finish its work on it.") and "could not finish" not in P.not_settled(inc, tried="could not finish")
+    inc["reason"] = "policy: this check is not healed automatically"
+    assert "could not finish" not in P.not_settled(inc, tried="could not finish") and "for you to say" in P.not_settled(inc)
+
+
 # ------------------------------------------------------------------ an approval stands on the test that was shown
 def ready(w, monkeypatch):
     """A tested change that waits; and a list of the pipelines an approval loads again."""

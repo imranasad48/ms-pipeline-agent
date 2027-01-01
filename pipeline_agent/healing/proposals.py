@@ -182,6 +182,8 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
         bp = (v.get("proofs") or {}).get("basis")
         if bp and bp.get("values_unchanged"):
             L += [f"**No flagged value is changed**: {bp['why']}.", ""]
+        elif bp and bp.get("by_owner"):
+            L += [f"**What becomes of the flagged values is the owner's word**: {bp['why']}.", ""]
         elif bp:
             L += ["### Does the delivery state the basis of the changed values?", "",
                   f"- The findings flag **{bp['flagged_rows']}** row(s) by value ({', '.join(bp['flagged_columns'])}); "
