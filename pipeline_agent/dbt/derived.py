@@ -18,6 +18,7 @@ import json
 
 from ..contracts import kinds as K
 from ..runtime import metadata as M
+from . import flow as FL
 from . import onlynew as ON
 from . import rule as RL
 
@@ -104,29 +105,56 @@ def _once(top: dict, name: str) -> bool:
 # ------------------------------------------------------------------------------- asking the engine
 def ask(got: dict, table: str, columns: list, rows_of, source_at, cfg: dict, big: bool, label=lambda _s, t: t) -> dict:
     """{column: {"figures", "usual", "most", "beyond", "limit", "at", "total", "there"}}. ``rows_of(sql)``: the rows
-    of a query; ``source_at(schema, table)``: the name of a table the query reads, where the tables are; ``big``:
-    asked of BigQuery."""
+    of a query; the rest as in ``asking``."""
+    return FL.driven(asking(got, table, columns, source_at, cfg, big, label), lambda qs: {k: rows_of(q) for k, q in qs.items()})
+
+
+def asking(got: dict, table: str, columns: list, source_at, cfg: dict, big: bool, label=lambda _s, t: t):
+    """The same in turns: gives {name: query}, takes {name: its rows}, and gives back what was found. One query says
+    everything about every column, one more everything about a source (brief AC2, stage 6: a warehouse bills a
+    query for every table it reads, whatever little it asks). ``source_at(schema, table)``: the name of a table the
+    query reads, where the tables are; ``big``: asked of BigQuery."""
     num, out = "float64" if big else "double", {}
     ident = (lambda c: "`" + str(c).replace("`", "") + "`") if big else (lambda c: '"' + str(c).replace('"', '""') + '"')
     words = [c for c, k in columns if k not in NUMBERS][:4]
-    for c in got["columns"]:
-        x = f"abs(cast({ident(c)} as {num}))"
-        q = f"approx_quantiles({x}, 100)[offset(99)]" if big else f"quantile_cont({x}, 0.99)"
-        [[n, usual, most, total]] = rows_of(f"select count(*), {q}, max({x}), sum(cast({ident(c)} as {num})) from {table} where {ident(c)} <> 0")
-        doc = {"figures": int(n or 0), "usual": usual, "most": most, "total": total}
+    if not got["columns"]:
+        return out
+    size = {c: f"abs(cast({ident(c)} as {num}))" for c in got["columns"]}
+    picks = []
+    for i, c in enumerate(got["columns"]):
+        there = f"case when {ident(c)} <> 0 then "
+        x = f"{there}{size[c]} end"
+        picks += [f"count({there}1 end) as n{i}", (f"approx_quantiles({x}, 100)[offset(99)]" if big else f"quantile_cont({x}, 0.99)") + f" as u{i}",
+                  f"max({x}) as m{i}", f"sum({there}cast({ident(c)} as {num}) end) as t{i}"]
+    queries, at_source = {"all": f"select {', '.join(picks)} from {table}"}, {}
+    for c, (at, of) in got["sums"].items():
+        at_source.setdefault(at, []).append((c, of))
+    for j, (at, mine) in enumerate(sorted(at_source.items())):
+        queries[f"source{j}"] = "select " + ", ".join(
+            f"sum(cast({ident(of)} as {num})) as t{i}, min(cast({ident(of)} as {num})) as l{i}" for i, (_c, of) in enumerate(mine)) + f" from {source_at(*at)}"
+    said = yield queries
+    [row] = said["all"]
+    far = {}
+    for i, c in enumerate(got["columns"]):
+        n, usual, most, total = row[4 * i:4 * i + 4]
+        out[c] = doc = {"figures": int(n or 0), "usual": usual, "most": most, "total": total}
         if n and n >= cfg["min_figures"] and usual and most > cfg["beyond"] * usual:
-            limit = cfg["beyond"] * usual
-            pick = ", ".join(ident(w) for w in [*words, c])
-            doc["limit"] = limit
-            doc["beyond"] = int(rows_of(f"select count(*) from {table} where {x} > {float(limit)!r}")[0][0])
-            doc["at"] = [dict(zip([*words, c], [None if v is None else v if isinstance(v, (int, float)) else str(v) for v in r]))
-                         for r in rows_of(f"select {pick} from {table} where {x} > {float(limit)!r} order by {x} desc limit 3")]
-        if c in got["sums"]:
-            at, of = got["sums"][c]
-            [[there, low]] = rows_of(f"select sum(cast({ident(of)} as {num})), min(cast({ident(of)} as {num})) from {source_at(*at)}")
+            doc["limit"] = limit = cfg["beyond"] * usual
+            pick = ", ".join(f"{ident(w)} as w{k}" for k, w in enumerate([*words, c]))
+            far[f"n{i}"] = f"select count(*) as n from {table} where {size[c]} > {float(limit)!r}"
+            far[f"at{i}"] = f"select {pick} from {table} where {size[c]} > {float(limit)!r} order by {size[c]} desc limit 3"
+    more = (yield far) if far else {}
+    for i, c in enumerate(got["columns"]):
+        if f"n{i}" in more:
+            out[c]["beyond"] = int(more[f"n{i}"][0][0])
+            out[c]["at"] = [dict(zip([*words, c], [None if v is None else v if isinstance(v, (int, float)) else str(v) for v in r]))
+                            for r in sorted(more[f"at{i}"], key=lambda r: -abs(float(r[-1])))]
+    for j, (at, mine) in enumerate(sorted(at_source.items())):
+        [row] = said[f"source{j}"]
+        for i, (c, of) in enumerate(mine):
+            there, low = row[2 * i:2 * i + 2]
             if there is not None and low is not None and low >= 0:
-                doc["there"] = {"source": label(*at), "column": of, "total": there}
-        out[c] = doc
+                out[c]["there"] = {"source": label(*at), "column": of, "total": there}
     return out
 
 

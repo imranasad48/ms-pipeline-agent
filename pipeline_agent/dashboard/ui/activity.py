@@ -195,6 +195,12 @@ def load_entries(w: M.World) -> list:
         tries = HD.failed_tries(w.paths, w.scope)
     except Exception:                                                  # noqa: BLE001
         tries = []
+    try:
+        from ...runtime import metadata as RM
+        from ...runtime.storage import jobs as J
+        asked = RM.jobs_of(w.paths.warehouse)
+    except Exception:                                                  # noqa: BLE001  (the list is shown without it)
+        asked = {}
     for r in tries:                                          # tried again under the same run: each failure stays on the list
         t = W.parse_time(r.get("finished_at"))
         if t is not None:
@@ -236,7 +242,8 @@ def load_entries(w: M.World) -> list:
                         "quiet": False,
                         "text": " · ".join(x for x in (what, f"{W.count(r['rows_written'], 'row')} after the load"
                                                if r.get("rows_written") is not None else "",
-                                               "every check passed" if not bad else f"{W.count(bad, 'check')} failed") if x)})
+                                               "every check passed" if not bad else f"{W.count(bad, 'check')} failed",
+                                               J.words(asked.get((r["pipeline_id"], r["run_id"]))) if asked else "") if x)})
     once = {}
     for q in quiet.values():
         if q["n"] == 1:                                      # tables that ran once together: one line (the reference's "12 tables")

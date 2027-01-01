@@ -662,6 +662,7 @@ def brought_up_to_date(w: M.World, t: dict) -> str:
     table whose loads keep no such record."""
     from ...dbt import onlynew as ON
     from ...runtime import metadata as RM
+    from ...runtime.storage import jobs as J
     try:
         st = RM.storage(w.paths.warehouse)
         rule, work = ON.rule_of(st, t["pipeline_id"]), ON.work_of(st, t["pipeline_id"], loads_only=True)
@@ -682,6 +683,9 @@ def brought_up_to_date(w: M.World, t: dict) -> str:
         elif work["same"] == 0:
             line += " With only the new rows added its counts and sums were not those of a full rebuild, so the same load built it whole."
         out.append(e(line))
+        asked = J.words(RM.jobs_of(w.paths.warehouse, t["pipeline_id"]).get((t["pipeline_id"], work["run_id"])), st.name)
+        if asked:
+            out.append(f'<span id="asked">{e(f"It took {asked}. A warehouse bills at least 10 MB for each table a query reads; uploads are not billed.")}</span>')
     return "".join(f'<p class="muted" style="margin-top:8px">{x}</p>' for x in out) and (
         '<div id="how">' + "".join(f'<p class="muted" style="margin-top:8px">{x}</p>' for x in out) + "</div>")
 

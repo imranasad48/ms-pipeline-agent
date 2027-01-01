@@ -164,10 +164,25 @@ def _for_bigquery(sql: str) -> str:
     return "".join(out)
 
 
+def driven(turns, ask):
+    """Something that asks in turns, each turn answered by ``ask({name: query})``."""
+    try:
+        queries = next(turns)
+        while True:
+            queries = turns.send(ask(queries))
+    except StopIteration as end:
+        return end.value
+
+
 def follow(sql: str, helper, ask, label, place=None, bigquery: bool = False) -> dict:
+    """``following``, answered by ``ask({id: sql})``: {id: a number}, from where the tables are."""
+    return driven(following(sql, helper, label, place, bigquery), ask)
+
+
+def following(sql: str, helper, label, place=None, bigquery: bool = False):
     """{"steps": [...], "rows": n} of a query, or {"why": what could not be followed}.
-    ``helper(steps)``: the local engine's hands (duck.py "do"); ``ask({id: sql})``: {id: a number}, from where the tables
-    are; ``place(schema, table)``: the name of a table there, when it is another one than in the query."""
+    ``helper(steps)``: the local engine's hands (duck.py "do"); it gives {id: a query of one number} once and takes
+    {id: the number}; ``place(schema, table)``: the name of a table there, when it is another one than in the query."""
     got = helper([{"parse": {"q": sql, "t": "select count(*) as n", "s": "select count(*) as n from (select 1 as x) as pa_q", "one": "select 1"}}])
     qs = got["parse"]["queries"]
     if qs["q"].get("error"):
@@ -226,7 +241,7 @@ def follow(sql: str, helper, ask, label, place=None, bigquery: bool = False) -> 
             for b in ('"{}"', "{}") if not bigquery else ("`{}`", "{}"):
                 queries = {k: re.sub(r"(?:[`\"]?\w+[`\"]?\.)?" + re.escape(a.format(schema) + "." + b.format(table)) + r"(?![\w`\"])",
                                      lambda _m: there, q) for k, q in queries.items()}
-    n = {k: int(v) for k, v in ask(queries).items()}
+    n = {k: int(v) for k, v in (yield queries).items()}
     steps = []
     for i, s in enumerate(r.steps):
         out = {k: v for k, v in s.items() if k not in ("rule", "matched", "right", "right_matched")}

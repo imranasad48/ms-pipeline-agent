@@ -93,8 +93,19 @@ def run_phase(pipeline, phase: str, run_id: str, log=print, locations=None) -> d
     from . import context as C
     from . import metadata as M
     from .holds import Held
+    from .storage import jobs as J
     at = M.utc_now()
-    got = run(lambda: pipeline.run_phase(phase, run_id, locations, origin="airflow"), log)
+
+    def step():
+        J.start()
+        try:
+            pipeline.run_phase(phase, run_id, locations, origin="airflow")
+        finally:
+            try:
+                M.record_jobs(C.for_run(C.resolve(locations), run_id).warehouse, pipeline.id, run_id, phase, J.so_far())
+            except Exception as ex:                            # noqa: BLE001  (a count is not worth failing a load)
+                log(f"[{phase}] what was asked of the warehouse could not be kept: {type(ex).__name__}: {str(ex)[:200]}")
+    got = run(step, log)
     db = C.for_run(C.resolve(locations), run_id).warehouse
     answer, words = got["answer"], None
     if not answer:

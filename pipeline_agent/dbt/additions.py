@@ -152,9 +152,13 @@ class Additions:
                 columns = area.columns("ready", table)
         area.as_it_will_be(how, keys, old)
         sql = CHK.compiled(project, [table])[table]
-        same, off = None, []
+        same, off, asked = None, [], None
+        if not work["rule_sql"]:
+            work["rule_sql"] = sql if area.eng.dialect == "duckdb" else self._read_here(loc, raw, run_id, log)
+        if area.eng.dialect != "duckdb":                       # a warehouse is asked once, for all that is read now
+            asked = self._asked_once(loc, raw, run_id, area, work, columns, sql if how != RL.REBUILD else None)
         if how != RL.REBUILD:
-            off = self._reconcile(loc, area, sql, columns)
+            off = self._reconcile(loc, area, sql, columns) if asked is None else asked["reconcile"]
             same = not off
             if off:
                 log(f"[transform] the table with the new rows added is not what the whole query gives, in {len(off)} "
@@ -163,13 +167,13 @@ class Additions:
                 how, keys, why = RL.REBUILD, None, "with the new rows added it did not equal the whole query"
                 self._dbt(loc, run_id, project, eng, "--exclude", "path:models/cleaned")
                 area.as_it_will_be(how, keys, old)
-        added, gone = self._different(area, how, keys, old, columns)
-        n = area.ask(f"select count(*) as n from {area.name('will', table)}")[0][0]
+                if asked is not None:
+                    asked = self._asked_once(loc, raw, run_id, area, work, columns, None)
+        added, gone = area.different(how, keys, old, columns)
+        n = area.rows_will(how, old, added, gone)
         self._note_extra(loc, run_id, eng, area)
         self._keep_lineage(loc, run_id, project)
-        if not work["rule_sql"]:
-            work["rule_sql"] = sql if area.eng.dialect == "duckdb" else self._read_here(loc, raw, run_id, log)
-        self._count_new(loc, raw, run_id, area, work, log)
+        self._count_new(loc, raw, run_id, area, work, log, asked)
         usual = self._usual(area, raw, work, run_id, loc)
         work["done"] = {"how": how, "why": why, "keys": [k["column"] for k in keys or []], "whole": old is None,
                         "columns": columns, "added": added, "gone": gone, "rows": n, "rows_read": area.rows_read,
@@ -202,34 +206,93 @@ class Additions:
     def _label(schema: str, table: str) -> str:
         return table.partition("__kept__")[2] or table
 
-    def _count_new(self, loc, raw, run_id, area, work, log) -> None:
+    def _count_new(self, loc, raw, run_id, area, work, log, asked: dict | None = None) -> None:
+        if asked is not None:
+            self._keep_asked(loc, run_id, work["table"], asked, log)
+            return
+
         def found():
             area.look(RL.REBUILD)                              # what the query reads is every cleaned row now
-            here = area.eng if area.eng.dialect == "duckdb" else self._parser(loc, run_id)[1]
-            return FL.follow(work["rule_sql"], lambda steps: here._helper({"op": "do", "steps": steps}),
-                             lambda qs: self._ask_all(area.do if area.eng.dialect == "duckdb" else None, area.ask, qs), self._label,
-                             None if area.eng.dialect == "duckdb" else
-                             lambda _s, t: area.name("ready" if "__kept__" in t else "seen", t),
-                             bigquery=area.eng.dialect == "bigquery")
+            return FL.follow(work["rule_sql"], lambda steps: area.eng._helper({"op": "do", "steps": steps}),
+                             lambda qs: self._ask_all(area.do, qs), self._label)
         self._keep_flow(loc, run_id, work["table"], log, found)
-        duck = area.eng.dialect == "duckdb"
         self._keep_figures(loc, raw, run_id, work["rule_sql"], area.columns("ready", work["table"]), area.name("will", work["table"]),
-                           (lambda s, t: f'"{s}"."{t}"') if duck else (lambda _s, t: area.name("seen", t)),
-                           (lambda q: area.do([{"ask": "x", "sql": q}])["x"]["rows"]) if duck else area.ask, not duck, log)
+                           lambda s, t: f'"{s}"."{t}"', lambda q: area.do([{"ask": "x", "sql": q}])["x"]["rows"], log)
 
-    def _keep_figures(self, loc, raw, run_id, sql, columns, table, place, rows_of, big, log) -> None:
-        """The figures the table works out, looked at where they are (dbt/derived.py). Never a reason for a load to
-        fail: what could not be looked at is said in the log and the finding of the load before stays."""
+    # ------------------------------------------------------------ a warehouse is asked once (brief AC2, stage 6)
+    def _asked_once(self, loc, raw, run_id, area, work, columns, reconcile: str | None) -> dict:
+        """What is read of a table once it is built: whether it is what the whole query gives (``reconcile``: that query,
+        where only new rows were added), where its rows went, and the figures it works out."""
+        area.look(RL.REBUILD)                                  # what the query reads is every cleaned row now
+        turns = {}
+        if reconcile:
+            tol = float(self._loading(loc)["reconcile_tolerance"])
+            turns["reconcile"] = self._comparing(ON.reconcile_sql(reconcile, area.name("will", area.table), columns, area, tol))
+        turns["rows"] = self._rows_turns(loc, run_id, work["rule_sql"], lambda _s, t: area.name("ready" if "__kept__" in t else "seen", t))
+        turns["figures"] = self._figure_turns(loc, raw, run_id, work["rule_sql"], columns, area.name("will", work["table"]),
+                                              lambda _s, t: area.name("seen", t))
+        with TL.span("the built table: asked once"):
+            got = together(turns, area.ask_all)
+        if isinstance(got.get("reconcile"), BaseException):
+            raise got["reconcile"]
+        return got
+
+    @staticmethod
+    def _comparing(sql: str):
+        rows = (yield {"periods": sql})["periods"]
+        return sorted(rows, key=lambda r: str(r[0] or ""))
+
+    def _rows_turns(self, loc, run_id, sql, place):
+        here = self._parser(loc, run_id)[1]
+        turns = FL.following(sql, lambda steps: here._helper({"op": "do", "steps": steps}), self._label, place, bigquery=True)
+        try:
+            queries = next(turns)
+            said = yield {k: f"select ({q}) as n" for k, q in queries.items()}
+            turns.send({k: rows[0][0] for k, rows in said.items()})
+        except StopIteration as end:
+            return end.value
+
+    def _figure_turns(self, loc, raw, run_id, sql, columns, table, place):
         from . import derived as DV
         from . import figures as FG
         ltc = raw["destination"].get("load_time_column")
+        parse, mine = self._parser(loc, run_id)[0], self._without_time(columns, ltc)
+        got = DV.worked_out(sql, raw, mine, parse, self._label)
+        kinds = FG.made(sql, raw, mine, parse, self._label)
+        found = yield from DV.asking(got, table, mine, place, self._results(loc), True, self._label)
+        return {"columns": found, "made": kinds}
+
+    def _keep_asked(self, loc, run_id, table, asked: dict, log) -> None:
+        def said(x):
+            if isinstance(x, BaseException):
+                raise x
+            return x
+        self._keep_flow(loc, run_id, table, log, lambda: said(asked["rows"]))
+        if "figures" in asked:
+            self._keep_found(loc, run_id, lambda: said(asked["figures"]), log)
+
+    def _keep_figures(self, loc, raw, run_id, sql, columns, table, place, rows_of, log) -> None:
+        from . import derived as DV
+        from . import figures as FG
+        ltc = raw["destination"].get("load_time_column")
+
+        def looked():
+            parse = self._parser(loc, run_id)[0]
+            got = DV.worked_out(sql, raw, self._without_time(columns, ltc), parse, self._label)
+            kinds = FG.made(sql, raw, self._without_time(columns, ltc), parse, self._label)
+            return {"columns": DV.ask(got, table, self._without_time(columns, ltc), rows_of, place, self._results(loc), False, self._label),
+                    "made": kinds}
+        self._keep_found(loc, run_id, looked, log)
+
+    def _keep_found(self, loc, run_id, looked, log) -> None:
+        """The figures the table works out, looked at where they are (dbt/derived.py). Never a reason for a load to
+        fail: what could not be looked at is said in the log and the finding of the load before stays."""
+        from . import derived as DV
         try:
             with TL.span("figures: looked at"):
-                parse = self._parser(loc, run_id)[0]
-                got = DV.worked_out(sql, raw, self._without_time(columns, ltc), parse, self._label)
-                kinds = FG.made(sql, raw, self._without_time(columns, ltc), parse, self._label)
-                found = DV.ask(got, table, self._without_time(columns, ltc), rows_of, place, self._results(loc), big, self._label)
-            M.storage(loc.warehouse).execute([DV.record(self.id, run_id, {"columns": found, "made": kinds}, M.utc_now())], ddl=DV.DDL)
+                doc = looked()
+            found = doc["columns"]
+            M.storage(loc.warehouse).execute([DV.record(self.id, run_id, doc, M.utc_now())], ddl=DV.DDL)
             off = [c for c, d in found.items() if d.get("beyond")]
             log(f"[transform] {len(found)} figure(s) the table works out were looked at"
                 + (f"; far outside the others: {', '.join(off)}" if off else ""))
@@ -246,52 +309,49 @@ class Additions:
         return DC.source_config(DC.load_config(workspace=ws), self.id)["results"]
 
     @staticmethod
-    def _ask_all(do, ask, queries: dict) -> dict:
-        """Every count in one go: a warehouse is asked once, for all of them."""
-        if do is not None:
-            return {k: v["rows"][0][0] for k, v in do([{"ask": k, "sql": q} for k, q in queries.items()]).items()}
-        rows = ask("select * from (" + " union all ".join(f"select '{k}' as k, ({q}) as n" for k, q in queries.items()) + ") x")
-        return {r[0]: r[1] for r in rows}
+    def _ask_all(do, queries: dict) -> dict:
+        """Every count in one go."""
+        return {k: v["rows"][0][0] for k, v in do([{"ask": k, "sql": q} for k, q in queries.items()]).items()}
 
     def _count_whole(self, loc, raw, run_id, project, eng, log) -> None:
         """The same for a load that built everything in one step."""
         table = raw["destination"]["table"]
+        if eng.dialect != "duckdb":
+            self._count_there(loc, raw, run_id, eng, table, log)
+            return
 
         def found():
-            if eng.dialect == "duckdb":
-                def hands(steps):
-                    return eng._helper({"op": "do", "steps": steps})
-                return FL.follow(CHK.compiled(project, [table])[table], hands, lambda qs: self._ask_all(hands, None, qs), self._label)
-            area = A.WarehouseArea(eng, raw, {"table": table, "sources": {}, "moving": []}, None, {})
-            var = eng.variables()
-
-            def place(_schema, t):
-                if "__kept__" in t:
-                    return f"`{area.project}.{var['pa_ready_schema']}.{var['pa_ready_prefix']}{t}`"
-                p = (var.get("pa_places") or {}).get(P.cleaned_name(t)) or {"schema": var["pa_cleaned_schema"], "prefix": var["pa_cleaned_prefix"]}
-                return f"`{area.project}.{p['schema']}.{p['prefix']}{t}`"
-            here = self._parser(loc, run_id)[1]
-            got = FL.follow(self._read_here(loc, raw, run_id, log), lambda steps: here._helper({"op": "do", "steps": steps}),
-                            lambda qs: self._ask_all(None, area.ask, qs), self._label, place, bigquery=True)
-            self._note_extra(loc, run_id, eng, area)
-            return got
+            def hands(steps):
+                return eng._helper({"op": "do", "steps": steps})
+            return FL.follow(CHK.compiled(project, [table])[table], hands, lambda qs: self._ask_all(hands, qs), self._label)
         self._keep_flow(loc, run_id, table, log, found)
-        if eng.dialect == "duckdb":
-            info = eng.do([{"ask": "x", "sql": f"select column_name, data_type from information_schema.columns where table_schema = 'ready' and "
+        info = eng.do([{"ask": "x", "sql": f"select column_name, data_type from information_schema.columns where table_schema = 'ready' and "
                                                f"table_name = '{table}' order by ordinal_position"}])["x"]["rows"]
-            self._keep_figures(loc, raw, run_id, CHK.compiled(project, [table])[table], [[c, E.kind_of_duck(t)] for c, t in info],
-                               f'"ready"."{table}"', lambda s, t: f'"{s}"."{t}"',
-                               lambda q: eng.do([{"ask": "x", "sql": q}])["x"]["rows"], False, log)
-        elif not raw.get("quarantine"):
-            area = A.WarehouseArea(eng, raw, {"table": table, "sources": {}, "moving": []}, None, {})
-            var = eng.variables()
+        self._keep_figures(loc, raw, run_id, CHK.compiled(project, [table])[table], [[c, E.kind_of_duck(t)] for c, t in info],
+                           f'"ready"."{table}"', lambda s, t: f'"{s}"."{t}"',
+                           lambda q: eng.do([{"ask": "x", "sql": q}])["x"]["rows"], log)
 
-            def at(_schema, t):
-                p = (var.get("pa_places") or {}).get(P.cleaned_name(t)) or {"schema": var["pa_cleaned_schema"], "prefix": var["pa_cleaned_prefix"]}
-                return f"`{area.project}.{p['schema']}.{p['prefix']}{t}`"
-            self._keep_figures(loc, raw, run_id, self._read_here(loc, raw, run_id, log), area.columns("ready", table), area.name("ready", table),
-                               at, area.ask, True, log)
-            self._note_extra(loc, run_id, eng, area)
+    def _count_there(self, loc, raw, run_id, eng, table, log) -> None:
+        """The same where a warehouse built it, asked once."""
+        area, var = A.WarehouseArea(eng, raw, {"table": table, "sources": {}, "moving": []}, None, {}), eng.variables()
+
+        def place(_schema, t):
+            if "__kept__" in t:
+                return f"`{area.project}.{var['pa_ready_schema']}.{var['pa_ready_prefix']}{t}`"
+            p = (var.get("pa_places") or {}).get(P.cleaned_name(t)) or {"schema": var["pa_cleaned_schema"], "prefix": var["pa_cleaned_prefix"]}
+            return f"`{area.project}.{p['schema']}.{p['prefix']}{t}`"
+        try:
+            sql = self._read_here(loc, raw, run_id, log)
+        except Exception as ex:                                # noqa: BLE001  (a book is not worth failing a load)
+            self._keep_asked(loc, run_id, table, {"rows": ex}, log)
+            return
+        turns = {"rows": self._rows_turns(loc, run_id, sql, place)}
+        if not raw.get("quarantine"):
+            turns["figures"] = self._figure_turns(loc, raw, run_id, sql, area.columns("ready", table), area.name("ready", table), place)
+        with TL.span("the built table: asked once"):
+            got = together(turns, area.ask_all)
+        self._keep_asked(loc, run_id, table, got, log)
+        self._note_extra(loc, run_id, eng, area)
 
     @staticmethod
     def _without_time(types: list, ltc) -> list:
@@ -363,20 +423,6 @@ class Additions:
             area.look(RL.REBUILD)
             tol = float(self._loading(loc)["reconcile_tolerance"])
             return area.ask(ON.reconcile_sql(sql, area.name("will", area.table), columns, area, tol))
-
-    def _different(self, area, how, keys, old, columns) -> tuple:
-        """The rows that come and the rows that go, as tables of the build; how many of each."""
-        new = area.name("ready", area.table)
-        count = lambda t: int(area.ask(f"select count(*) as n from {area.name('part', t)}")[0][0])   # noqa: E731
-        if old is None:
-            return int(area.ask(f"select count(*) as n from {area.name('will', area.table)}")[0][0]), 0
-        if how == RL.APPEND:
-            area.run(area.table_of("part", "pa_added", f"select * from {new}"))
-            return count("pa_added"), 0
-        come, go = ON.differs_sql(area.old_part(how, keys, old), {"name": new, "columns": columns}, area)
-        area.run(area.table_of("part", "pa_added", come))
-        area.run(area.table_of("part", "pa_gone", go))
-        return count("pa_added"), count("pa_gone")
 
     def _note_extra(self, loc, run_id, eng, area) -> None:
         """What the area itself asked of the warehouse, counted with what dbt asked."""
@@ -488,6 +534,44 @@ class Additions:
         return (f"select {area.listed(cols)} from {area.old()} o where {area.row_text('o', cols)} not in "
                 f"(select {area.row_text('g', cols)} from {area.name('part', 'pa_gone')} g) "
                 f"union all select {new} from {area.name('part', 'pa_added')}")
+
+
+def together(turns: dict, ask_all) -> dict:
+    """Several things that ask in turns (dbt/flow.py ``driven``), asked as one: every turn is ONE question for all of
+    them. {name: what it gave, or the error that ended it}. When the one question is refused, each is asked alone, so
+    that what is wrong with one leaves the others their answers."""
+    out, waiting = {}, {}
+
+    def on(name, go):
+        try:
+            waiting[name] = go()
+        except StopIteration as end:
+            out[name] = end.value
+        except Exception as ex:                                # noqa: BLE001  (given back as what it is)
+            out[name] = ex
+    for name, t in turns.items():
+        on(name, lambda t=t: next(t))
+    while waiting:
+        now, answers = dict(waiting), {}
+        waiting.clear()
+        for name in [n for n, qs in now.items() if not qs]:
+            answers[name] = {}
+        asked = {n: qs for n, qs in now.items() if qs}
+        try:
+            got = ask_all({f"{n}.{k}": q for n, qs in asked.items() for k, q in qs.items()}) if asked else {}
+            answers.update({n: {k: got[f"{n}.{k}"] for k in qs} for n, qs in asked.items()})
+        except Exception as ex:                                # noqa: BLE001
+            for n, qs in asked.items():
+                try:
+                    if len(asked) == 1:
+                        raise ex
+                    alone = ask_all({f"{n}.{k}": q for k, q in qs.items()})
+                    answers[n] = {k: alone[f"{n}.{k}"] for k in qs}
+                except Exception as own:                       # noqa: BLE001
+                    answers[n] = own
+        for name, a in answers.items():
+            on(name, (lambda t=turns[name], a=a: t.throw(a)) if isinstance(a, BaseException) else (lambda t=turns[name], a=a: t.send(a)))
+    return out
 
 
 def _last(output: str) -> str:

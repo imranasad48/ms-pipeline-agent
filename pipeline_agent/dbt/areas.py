@@ -17,6 +17,7 @@ The two areas differ in how a name is written and how a statement is run, and in
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -151,6 +152,26 @@ class Area:
             new = (f"select {self.listed(cols)} from {old} where {touched} not in "
                    f"(select j from {self.name('part', 'pa_touched')}) union all {new}")
         self.run(self.view_of("will", self.table, new))
+
+    def different(self, how: str, keys: list | None, old: str | None, columns: list) -> tuple:
+        """The rows that come and the rows that go, as the tables pa_added and pa_gone of the build; how many of each."""
+        from . import rule as RL
+        from .onlynew import differs_sql
+        new = self.name("ready", self.table)
+        count = lambda t: int(self.ask(f"select count(*) as n from {self.name('part', t)}")[0][0])   # noqa: E731
+        if old is None:
+            return int(self.ask(f"select count(*) as n from {self.name('will', self.table)}")[0][0]), 0
+        if how == RL.APPEND:
+            self.run(self.table_of("part", "pa_added", f"select * from {new}"))
+            return count("pa_added"), 0
+        come, go = differs_sql(self.old_part(how, keys, old), {"name": new, "columns": columns}, self)
+        self.run(self.table_of("part", "pa_added", come))
+        self.run(self.table_of("part", "pa_gone", go))
+        return count("pa_added"), count("pa_gone")
+
+    def rows_will(self, how: str, old: str | None, added: int, gone: int) -> int:
+        """How many rows the table will have."""
+        return int(self.ask(f"select count(*) as n from {self.name('will', self.table)}")[0][0])
 
     def old_part(self, how: str, keys: list | None, old: str) -> str:
         """The rows of the live table this load may change."""
@@ -390,10 +411,23 @@ class WarehouseArea(Area):
         for k in ("bytes_processed", "bytes_billed"):
             self.billed[k] += int(got.get(k) or 0)
 
+    def _do(self, sql):
+        """One statement. A view is made through the API, where no job is run for it, and one that is there already as
+        it should be is left (brief AC2, stage 6: of the 99 jobs of a delivery 44 made views)."""
+        m = re.match(r"create or replace view `([^`.]+)\.([^`.]+)\.([^`]+)` as ", sql)
+        if m is None or not hasattr(self.api, "view"):
+            self._count(self.api.run(sql))
+            return
+        made = self.__dict__.setdefault("made", {})
+        if made.get(m.group(2, 3)) != sql:
+            made.pop(m.group(2, 3), None)
+            self.api.view(m.group(2), m.group(3), sql[m.end():])
+            made[m.group(2, 3)] = sql
+
     def run(self, *statements):
         from concurrent.futures import ThreadPoolExecutor
         if len(statements) == 1:
-            self._count(self.api.run(statements[0]))
+            self._do(statements[0])
         elif statements:                                       # views of different kinds build on each other: in turn
             order: dict = {}
             for s in statements:
@@ -401,13 +435,47 @@ class WarehouseArea(Area):
                                  []).append(s)
             with ThreadPoolExecutor(4) as pool:
                 for _, group in sorted(order.items()):
-                    for got in pool.map(self.api.run, group):
-                        self._count(got)
+                    list(pool.map(self._do, group))
 
     def ask(self, sql, limit=1000):
         got = self.api.select(sql, [], row_limit=limit, timeout_s=600)
         self._count(got)
         return got["rows"]
+
+    def ask_all(self, queries: dict) -> dict:
+        """{name: the rows of its query}, asked as ONE query: the warehouse bills each query for every table it reads.
+        Every column of a query has a name of its own."""
+        got = self.ask(" union all ".join(f"select {self.quote(k)} as pa_k, to_json_string(array(select as struct * from ({q}))) as pa_rows"
+                                          for k, q in queries.items()), limit=len(queries))
+        return {k: [list(r.values()) for r in json.loads(rows)] for k, rows in got}
+
+    def different(self, how, keys, old, columns):
+        """Both in one statement, into one table that says of each row which way it goes and how many come: how many
+        there are is then read from the description of the table and its first row, without a query."""
+        from . import rule as RL
+        from .onlynew import differs_sql
+        st, t = self._table("ready", self.table)
+        if old is None or how == RL.APPEND:                    # what was built comes, as it is
+            return int(st.info(t)["rows"]), 0
+        come, go = differs_sql(self.old_part(how, keys, old), {"name": self.name("ready", self.table), "columns": columns}, self)
+        cols, ltc = self.listed(columns), [[c, ty] for c, ty in self.old_types() if c == self.ltc]
+        last = "".join(f", cast(null as {ty}) as {self.ident(c)}" for c, ty in ltc)
+        self.run(self.table_of("part", "pa_both", f"with pa_b as (select 1 as pa_way, {cols}{last} from ({come}) union all select 0, "
+                               f"{self.listed([*columns, *ltc])} from ({go})), pa_c as (select countif(pa_way = 1) as pa_come from pa_b) "
+                               "select b.*, c.pa_come from pa_b b cross join pa_c c"))
+        both, name = self._table("part", "pa_both")
+        rows = int(both.info(name)["rows"])
+        come = int(both.api.head(both.prefix + name, 1)[0][-1]) if rows else 0
+        there = self.name("part", "pa_both")
+        self.run(self.view_of("part", "pa_added", f"select {cols} from {there} where pa_way = 1"),
+                 self.view_of("part", "pa_gone", f"select {self.listed([*columns, *ltc])} from {there} where pa_way = 0"))
+        return come, rows - come
+
+    def rows_will(self, how, old, added, gone):
+        st, t = self._table("ready", self.table)
+        if old is None or how == WHOLE or how not in ("append", "keys"):
+            return int(st.info(t)["rows"])
+        return int(self.eng.stores[K.READY].info(self.table)["rows"]) - gone + added
 
     def types(self, kind, table):
         st, t = self._table(kind, table)
@@ -418,6 +486,8 @@ class WarehouseArea(Area):
         return [[c, self._at(True).kind_of_type(t)] for c, t in self.types(kind, table)]
 
     def file(self, kind, table, path):
+        if kind == "part" and table in ("pa_added", "pa_gone"):
+            return self._one_way(table == "pa_added", path)
         st, t = self._table(kind, table)
         info = st.info(t)
         ks = [st.kind_of_type(x) for _, x in info["columns"]]
@@ -429,6 +499,22 @@ class WarehouseArea(Area):
             for rec in self.api_of(st).rows(st.prefix + t):
                 fh.write(json.dumps([T.from_warehouse(v, k) for v, k in zip(rec, ks)], ensure_ascii=False) + "\n")
                 n += 1
+        return n
+
+    def _one_way(self, come: bool, path) -> int:
+        """The rows that come, or those that go, listed from the table that holds both."""
+        st, t = self._table("part", "pa_both")
+        info = st.info(t)
+        if info is None:                                       # a load that only adds: the table that was built
+            return self.file("ready", self.table, path)
+        names = [c for c, _ in info["columns"]]
+        keep = [i for i, c in enumerate(names) if c not in ("pa_way", "pa_come") and not (come and c == self.ltc)]
+        ks, way, n = [st.kind_of_type(x) for _, x in info["columns"]], names.index("pa_way"), 0
+        with open(path, "w") as fh:
+            for rec in self.api_of(st).rows(st.prefix + t):
+                if bool(rec[way]) is come:
+                    fh.write(json.dumps([T.from_warehouse(rec[i], ks[i]) for i in keep], ensure_ascii=False) + "\n")
+                    n += 1
         return n
 
     @staticmethod

@@ -156,8 +156,11 @@ class Steady:
 
         def call(*a, **k):
             from ... import timeline as TL
+            from . import jobs as J
             with TL.span(f"warehouse: {name}", **({"table": a[0]} if a and isinstance(a[0], str) else {})):
-                return self._again(lambda: fn(*a, **k))
+                out = self._again(lambda: fn(*a, **k))
+            J.count(name, k, out)
+            return out
         return call
 
     def _again(self, fn, landed=None):
@@ -185,8 +188,11 @@ class Steady:
                 return None
             return {"bytes": 0} if identity_of(self.get_table(name)) != before else None
         from ... import timeline as TL
+        from . import jobs as J
         with TL.span("warehouse: load job", table=name, rows=len(rows)):
-            return self._again(lambda: self._inner.load(name, schema, rows, replace, labels, widen), landed)
+            out = self._again(lambda: self._inner.load(name, schema, rows, replace, labels, widen), landed)
+        J.count("load", {}, out)
+        return out
 
 
 class Kept:
@@ -452,6 +458,17 @@ class GoogleApi:
     def run(self, sql: str) -> dict:
         """One statement of a build in its build area (a view, a small table)."""
         return self._ran(self.client.query(sql))
+
+    def view(self, dataset: str, name: str, sql: str) -> dict:
+        """A view of a build, made or changed through the API: no job is run for it (brief AC2, stage 6)."""
+        from google.api_core.exceptions import Conflict
+        t = self.bq.Table(self.bq.DatasetReference(self.project, dataset).table(name))
+        t.view_query = sql
+        try:
+            self.client.create_table(t)
+        except Conflict:
+            self.client.update_table(t, ["view_query"])
+        return {}
 
     @staticmethod
     def _ran(job) -> dict:

@@ -367,6 +367,9 @@ class DbtPipeline(Additions, Pipeline):
         cost = E.cost_of(results)
         if queries is not None and isinstance(eng, E.WarehouseEngine):
             cost["queries"] = max(cost["queries"], queries)       # a warehouse was asked (a local engine is not)
+        if step != "area" and isinstance(eng, E.WarehouseEngine):     # what this program asked itself is counted where it asks
+            from ..runtime.storage import jobs as J
+            J.add(queries=cost["queries"], bytes_billed=cost["bytes_billed"])
         p = self._scratch(loc, run_id) / "cost.json"
         try:
             doc = json.loads(p.read_text())

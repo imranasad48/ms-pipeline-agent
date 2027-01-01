@@ -76,6 +76,9 @@ CREATE TABLE IF NOT EXISTS _pa_run_tries (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, try INTEGER NOT NULL, status TEXT, phase TEXT,
   started_at TEXT, finished_at TEXT, checks_total INTEGER, checks_failed INTEGER, error TEXT,
   PRIMARY KEY (pipeline_id, run_id, try));
+CREATE TABLE IF NOT EXISTS _pa_load_jobs (
+  pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, phase TEXT NOT NULL, queries INTEGER NOT NULL, uploads INTEGER NOT NULL,
+  bytes_billed INTEGER NOT NULL, recorded_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS _pa_phase_use (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, phase TEXT NOT NULL, started_at TEXT NOT NULL, seconds REAL,
   peak_mb REAL, ended TEXT);
@@ -159,6 +162,33 @@ def next_try(db, pid: str, run_id: str, phase: str) -> None:
 def record_phase(db, pid: str, run_id: str, phase: str, at: str, seconds: float, peak_mb: float, ended: str) -> None:
     """What one try of a step took, and how it ended ("" = well): kept for every try."""
     _exec(db, [["INSERT INTO _pa_phase_use VALUES (?,?,?,?,?,?,?)", [pid, run_id, phase, at, seconds, peak_mb, ended[:2000]]]])
+
+
+def record_jobs(db, pid: str, run_id: str, phase: str, doc: dict) -> None:
+    """What one try of a step asked of a warehouse (runtime/storage/jobs.py); nothing where it asked nothing."""
+    if doc["queries"] or doc["uploads"]:
+        _exec(db, [["INSERT INTO _pa_load_jobs VALUES (?,?,?,?,?,?,?)",
+                    [pid, run_id, phase, doc["queries"], doc["uploads"], doc["bytes_billed"], utc_now()]]])
+
+
+def jobs_of(db, pid: str | None = None) -> dict:
+    """{(pipeline, run): {"queries", "uploads", "bytes_billed", "steps": {step: the same}}}: every try of every step counts."""
+    st = storage(db)
+    if not st.exists():
+        return {}
+
+    def q(con):
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name='_pa_load_jobs'").fetchone():
+            return []
+        return con.execute("SELECT pipeline_id, run_id, phase, SUM(queries), SUM(uploads), SUM(bytes_billed) FROM _pa_load_jobs"
+                           + (" WHERE pipeline_id=?" if pid else "") + " GROUP BY 1, 2, 3 ORDER BY MIN(rowid)", (pid,) if pid else ()).fetchall()
+    out: dict = {}
+    for p, run, phase, *n in st.read(q, timeout_s=10):
+        one = out.setdefault((p, run), {"queries": 0, "uploads": 0, "bytes_billed": 0, "steps": {}})
+        one["steps"][phase] = dict(zip(("queries", "uploads", "bytes_billed"), n))
+        for k, v in one["steps"][phase].items():
+            one[k] += v
+    return out
 
 
 def phases_of(db, pid: str, run_id: str) -> list:
