@@ -369,3 +369,30 @@ def test_a_contract_may_not_contradict_itself_about_the_rhythm():
     a = compile_source(source("monthly", "takings_{YYYY}-{MM}.csv", 816))
     b = compile_source(source("monthly", "takings_{YYYY}-{MM}.csv", 816, said="once a month"))
     assert a.fingerprint == b.fingerprint                                 # words change no check
+
+
+# ------------------------------------------------------------------ what the pages say of it from day to day
+def slots(tmp_path, src: dict, now: str, days=30) -> list:
+    from types import SimpleNamespace as NS
+    from pipeline_agent.dashboard import health_data as HD
+    HD.clear_cache()
+    at = dt.datetime.fromisoformat(now)
+    paths = NS(data_root=tmp_path, root=None, restricted=(), manifests=tmp_path)
+    got = HD.source_slots(paths, NS(config={}), compile_source({**src, "schedule": {**src["schedule"], "lateness_tolerance_hours": 1}}),
+                          NS(clock_now=at, replay=False, data_from=lambda: at.date() - dt.timedelta(days=days)), {}, set())
+    return [(s["period"], s["state"], str(s["day"])) for s in got]
+
+
+def test_nobody_waits_for_the_file_of_a_month_that_has_just_begun(tmp_path):
+    for m, came in (("2026-08", "2026-09-01"), ("2026-09", "2026-10-01")):
+        put(tmp_path, f"takings_{m}.csv", at=f"{came}T06:00")
+    src = source("monthly", "takings_{YYYY}-{MM}.csv", 816)                                 # due 34 days after the month begins
+    assert slots(tmp_path, src, "2026-10-01T09:00") == [("2026-08", "on time", "2026-09-01"), ("2026-09", "on time", "2026-10-01"), ("2026-10", "not due", "2026-11-04")]
+    assert slots(tmp_path, src, "2026-11-04T00:30")[-2:] == [("2026-10", "still arriving", "2026-11-04"), ("2026-11", "not due", "2026-12-05")]
+    assert slots(tmp_path, src, "2026-11-05T09:00")[-2] == ("2026-10", "missing", "2026-11-04")
+
+
+def test_the_newest_delivery_of_a_yearly_source_is_shown_long_after_it_came(tmp_path):
+    put(tmp_path, "takings_2025.csv", at="2025-12-01T06:00")
+    src = source("yearly", "takings_{YYYY}.csv", 8900)
+    assert ("2025", "on time", "2025-12-01") in slots(tmp_path, src, "2026-07-10T09:00", days=7)

@@ -328,8 +328,9 @@ def not_ready(paths: Paths, model: Model) -> dict:
 def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict, holds: set) -> list:
     """Every file the schedule expects from one source in the range, with its state at the
     workspace clock: [{rel, period, day, hour, state, arrived, due, bytes, held, why}].
-    A scheduled source (hourly, daily, weekly) has a slot per expected file from its first file
+    A scheduled source has a slot per expected file from its first file
     on; an irregular or static source has the files that are there."""
+    from ..contracts import periods as PER
     from ..detection import schedule as SC
     from ..detection.watch import period_key
     files = {rel: (per, size, at) for rel, per, size, at in source_files(paths, spec)}
@@ -340,6 +341,8 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
 
     waiting = not_ready(paths, model)
 
+    long_ = spec.cadence in PER.LONG
+
     def state_of(slot, present):
         w = waiting.get(slot.rel.split("#", 1)[0]) if present is not None else None
         if w is not None:                     # there, but not ready to be read yet
@@ -349,6 +352,8 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
                 return MISSING if not spec.dated else ARRIVING
             if slot.start is not None and now < slot.start:
                 return NOT_DUE
+            if long_ and now.date() < slot.available_at.date():
+                return NOT_DUE                # a month, a quarter or a year is under way: nobody waits for its file yet
             return MISSING if now >= slot.available_at + tol else ARRIVING
         arrived = present[2]
         if scope.replay and slot.available_at is not None and arrived > now and now < slot.available_at + tol:
@@ -366,6 +371,8 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
         why = [i["check_id"] for i in inc]
         if present is not None and any(c.startswith(INCOMPLETE_CHECKS) for c in why):    # an unusual count is no lateness
             st = INCOMPLETE
+        if long_ and day is not None:         # shown on the day it came, or is due: not on the first day of its month or year
+            day = (present[2] if present is not None else slot.available_at).date()
         out.append({"rel": rel, "ref": slot.rel, "period": period, "day": day, "hour": slot.start.hour if (
             slot.start is not None and spec.cadence == "hourly") else None,
             "state": st, "arrived": present[2] if present else None, "due": slot.available_at,
@@ -388,12 +395,16 @@ def source_slots(paths: Paths, model: Model, spec, scope: Scope, incidents: dict
                 for slot in SC.expected_files(spec, day, paths.data_root, cache=listing):
                     add(slot, day)
         return out
-    day = max(days[0], lo) if lo is not None else days[0]
+    back = dt.timedelta(days=(spec.available_after_hours or 0) // 24 + PER.LONGEST[PER.SPAN[spec.cadence]]) if long_ else dt.timedelta(0)
+    day = max(days[0], lo - back) if lo is not None else days[0]
     while day <= today:
         for slot in SC.expected_files(spec, day, paths.data_root, cache=listing):
             if slot.start is None or slot.start <= now:
                 add(slot, day)
         day += dt.timedelta(days=1)
+    if long_ and lo is not None:              # the range is one of days on which files come; the newest delivery is always shown
+        kept = [x for x in out if x["day"] >= lo or x["state"] in (MISSING, INCOMPLETE)]
+        out = kept if any(x["state"] != NOT_DUE for x in kept) else [x for x in out if x["state"] != NOT_DUE][-1:] + kept
     return out
 
 
@@ -616,7 +627,7 @@ def ingestion(paths: Paths, scope: Scope) -> dict:
         all_files = source_files(paths, spec)
         by_now = [f for f in all_files if not scope.replay or f[3] <= scope.clock_now]    # what the workspace's day has seen
         last = max(by_now or all_files, key=lambda f: f[3]) if all_files else None
-        latest = slots[-1] if slots else None
+        latest = next((s for s in reversed(slots) if s["state"] != NOT_DUE), slots[-1] if slots else None)
         frows = rows_of.get(sid, {})
         sources.append({
             "source_id": sid, "pipelines": model.readers.get(sid, []), "cadence": spec.cadence,
