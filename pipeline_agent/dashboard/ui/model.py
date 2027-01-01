@@ -502,7 +502,7 @@ class World:
         # page; __init__ sets the address again from finding_state once both lists exist
         st = self.finding_state(rel) if hasattr(self, "working") else {}
         addr = f"/review/{st['review']}" if st.get("review") else f"/evidence/{rel['incident_id']}"
-        return (f"It stopped because of the finding “{P.name(rel['check_id'])}” in {self.where(rel)}: {col}; "
+        return (f"It stopped because of the finding “{P.name(rel['check_id'])}” in {self.where(rel)}{f': {col}' if col else ''}; "
                 "it closes when that is settled."), addr
 
     def _at_the_latest(self) -> str:

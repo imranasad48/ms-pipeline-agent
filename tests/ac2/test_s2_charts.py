@@ -191,6 +191,7 @@ def test_a_chart_that_is_wrong_since_a_load_is_not_shown_and_told_until_it_is_ri
     assert now["Rides a day"] == accepted["Rides a day"]
     [inc] = s.store.incidents("check_id LIKE 'run_health.chart_not_right%'")
     assert inc["status"] != "resolved" and "“Fares” of the dashboard “Trips” is not right with the data of now" in plain.seen(inc)
+    assert "once the chart is right" in plain.not_settled(inc) and "its schedule" not in visible(get(s, "/")[1])
     code, _ = get(s, "/reporting/dashboards/trips-1/charts/c1")
     assert code != 200                                              # no figure leaves the system
     page = visible(get(s, "/dashboards/trips-1")[1])

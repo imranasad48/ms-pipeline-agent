@@ -644,6 +644,8 @@ def fix_ready(inc: dict, contain: bool, where: str, names=None) -> tuple[str, st
 def not_settled(inc: dict, found: str = "", tried: str = "") -> str:
     """What is said when the system could not settle something by itself: what the agent found, why no
     fix is offered, and what a person can do. Home's card, the evidence page and the email."""
+    if kind_of(inc.get("check_id") or "") == "run_health.chart_not_right":
+        return "Ask for a change on the page of its dashboard. It closes by itself once the chart is right, was changed, or was taken away."
     if str(inc.get("check_id") or "").startswith("run_health."):
         after = next_try(_obs(inc)) if kind_of(inc.get("check_id") or "") == "run_health.airflow_run_failed" else None
         if after:
