@@ -155,6 +155,7 @@ class Replay:
         self.name, self.data, self.zone = conf["name"], Path(conf["data_root"]), zoneinfo.ZoneInfo(conf["timezone"])
         self.db, self.inc = ws / (conf.get("warehouse") or "warehouse/warehouse.db"), ws / "state" / "incidents.db"
         self.standing = set()                                        # findings that were there before the first delivery
+        self.asked = set()                                           # findings that waited already when the newest delivery was laid down
 
     def pa(self, *args) -> str:
         r = subprocess.run([str(PA), "--workspace", str(self.ws), *args], capture_output=True, text=True)
@@ -190,6 +191,15 @@ class Replay:
                                "WHERE status<>'resolved' AND backlog=0")
         return [f for f in found if (f["status"] in ASKS or f["needs_human"]) and (f["incident_id"], f["occurrence"]) not in self.standing]
 
+    def unanswered(self, since: dt.datetime, files: list) -> list:
+        """Delivered files that are not in and about which nothing has been said yet: no load of their table has ended since they came, and
+        no new finding waits. Their load is still to come, whatever older question stands open."""
+        new = [a for a in self.asks() if (a["incident_id"], a["occurrence"]) not in self.asked]
+        utc = since.astimezone(dt.timezone.utc).isoformat()[:19]
+        ended = {r["pipeline_id"] for r in rows(self.db, "SELECT pipeline_id FROM _pa_runs WHERE origin<>'test' AND status<>'running' AND "
+                                                         "substr(replace(started_at,' ','T'),1,19)>=?", (utc,))}
+        return [f"{p} without {f[0]}" for p, f in self.not_in(files).items() if not new and p not in ended]
+
     def busy(self, since: dt.datetime, looked: bool) -> list:
         utc, local = since.astimezone(dt.timezone.utc).isoformat()[:19], since.astimezone(self.zone).isoformat()[:19]
         b = [f"job {j['kind']}" for j in rows(self.inc, "SELECT kind FROM jobs WHERE status IN ('queued','running')")]
@@ -218,8 +228,7 @@ class Replay:
         end, calm, doing = time.monotonic() + self.limit, None, ["nothing yet"]
         while time.monotonic() < end:
             doing = self.busy(since, looked=bool(files))
-            # a file nobody has loaded and nobody waits for a person about: the load is still to come
-            doing = doing or [f"{p} without {f[0]}" for p, f in self.not_in(files).items() if not self.asks()]
+            doing = doing or self.unanswered(since, files)
             if doing:
                 calm = None
             else:
@@ -256,6 +265,7 @@ class Replay:
             self.say(f"{self.name}: up in {time.monotonic() - began:.0f} s, {len(out['moved'])} figures changed by the update, {len(self.standing)} findings stood already")
             for day, files in self.plan["days"] if not stuck else []:
                 t, s = now(), time.monotonic()
+                self.asked = {(a["incident_id"], a["occurrence"]) for a in self.asks()}
                 self.deliver(day, files)
                 left = self.settle(t, files)
                 missing, asks = self.not_in(files), self.asks()

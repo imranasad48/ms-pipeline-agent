@@ -119,3 +119,26 @@ def test_it_never_answers_and_never_approves():
     text = Path(Z.__file__).read_text().split('"""', 2)[2]
     assert not any(w in text for w in ("approve", "/feed/", "POST", "urlopen", "heal\""))
     assert set(__import__("re").findall(r'self\.pa\("(\w+)"', text)) == {"up", "down", "clock"}
+
+
+def test_an_older_open_question_does_not_make_a_file_that_has_just_come_look_answered(tmp_path):
+    """Seen in the first replays: with a question open, a quiet quarter of a minute before the load began was taken for its end."""
+    ws = Z.restore(snapshot(tmp_path), "zoo_kites", tmp_path / "ws", tmp_path / "data")
+    c = sqlite3.connect(ws / "warehouse/warehouse.db")
+    c.execute("create table _pa_runs(pipeline_id, status, origin, started_at)")
+    c.commit()
+    r = Z.Replay(ws, Z.read_plan(PLAN), tmp_path, 1)
+    since = dt.datetime(2031, 5, 2, 3, tzinfo=dt.timezone.utc)
+    r.asked = {("i1", 1), ("i3", 1)}                                            # both stood open when the file was laid down
+    assert r.asks() and r.unanswered(since, ["flights/b.csv"]) == ["kites without flights/b.csv"]
+    assert r.unanswered(since, ["flights/a.csv"]) == []                          # this one is in
+    c.execute("insert into _pa_runs values ('kites','running','airflow','2031-05-02T03:00:09+00:00')")
+    c.commit()
+    assert r.unanswered(since, ["flights/b.csv"])                                # a load that runs has not said anything yet
+    c.execute("update _pa_runs set status='failed'")
+    c.commit()
+    assert r.unanswered(since, ["flights/b.csv"]) == []                          # its load ended without it: a person is needed
+    c.execute("delete from _pa_runs")
+    c.commit()
+    r.asked = {("i1", 1)}
+    assert r.unanswered(since, ["flights/b.csv"]) == []                          # a new question came with it
