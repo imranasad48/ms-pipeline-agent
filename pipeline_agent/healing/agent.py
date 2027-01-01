@@ -216,6 +216,8 @@ WORKFLOW
      content is compared with what that column held: where it differs for a good reason (a value spelled anew, another
      unit), say why: `"mapping": {{"<declared column>": "<one sentence>"}}`. A pair that differs and has no stated
      reason is an objection to the change.
+     When the owner answered that values a finding flags are to stay as they were delivered, the finding is still there
+     after the change, and rightly: `"stays": "<their words for it, copied from the instruction>"`.
      About `warnings` again: They are shown to that person word for word; [] when there is none.
      Whatever you decide (also NO_CHANGE and ESCALATE): `"decisions": ["<question or choice>"]`, what only the
      owner of the data can decide, one plain sentence each, shown to them word for word; [] when there is none.

@@ -519,6 +519,30 @@ def values_not_touched(case, basis: dict | None) -> dict | None:
             "are kept: these values load as they were delivered, and what is changed is what stopped the load"}
 
 
+ANSWER_KEY = "answer"
+
+
+def stays_proof(case, claims: dict | None = None) -> dict:
+    """{(source, check): why} of the findings about values that stay as they were delivered because the owner said so: the
+    file still shows them after the change, and the table too, and that is no fault of it. The agent names the owner's
+    words in its decision (``stays``), and they have to be words of their answer to the finding: nobody else can say so.
+    Nothing of it holds when the change says itself that it takes rows out or gives a column other values; what it does
+    without saying so is held against it by the comparison of the tables with and without it."""
+    try:
+        said = json.loads((case.staging / "agent_out" / "decision.json").read_text()).get("stays")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    plain = lambda t: " ".join(re.sub(r"[\"'“”‘’]", "", str(t or "")).lower().split()).strip(" .!")           # noqa: E731
+    quote, out = plain(said), {}
+    if any(c.get("rows_gone") or c.get("columns_changed") for c in (claims or {}).values() if c):
+        return {}
+    for inc in case.targets or [case.incident]:
+        rule = rule_of(inc) or {}
+        if len(quote.split()) >= 3 and rule.get("rule") in VALUE_RULES and quote in plain(answered(inc)):
+            out[(inc["source_id"], str(inc["check_id"]))] = f"these values stay as they were delivered, as the owner said: “{' '.join(str(said).split())}”"
+    return out
+
+
 def basis_proof(settings, case, basis: dict | None) -> dict | None:
     """A FIX for a finding about cell values (out of range, null, frozen) leaves the flagged rows in
     the table with other values than the delivery holds, or without them. That is ready for

@@ -336,6 +336,9 @@ def check_words(key: str, source_name, descriptions: dict) -> str:
         return f"the new column{' “' + col + '”' if col else ''} is loaded as delivered and nothing else changes"
     if kind == "identifier":
         return f"two different records of {source_name(rest.rsplit(':', 1)[-1])} are both kept, and an exact copy is loaded once"
+    if kind == "answer":
+        sid, _, cid = rest.partition(":")
+        return f"what was found in {source_name(sid)} (“{P.name(cid).lower()}”) is dealt with as you answered"
     if kind == "declared_key":
         return f"what identifies a row of {source_name(rest.rsplit(':', 1)[-1])} no longer takes different rows for the same"
     if kind == "clock":
@@ -528,6 +531,8 @@ def tested(v: dict | None, trial, source_name, descriptions: dict, full_load_fai
         q = sum(len(x) for d in (cp.get("quarantined") or {}).values() for x in d.values())
         out.append(f"The problem selects {W.count(n, 'row')} in the files; the fix set aside {W.count(q, 'row')}"
                    + (", exactly those." if cp.get("exact") else ", which are not the same rows."))
+    for p in (proofs.get("stays") or {}).values():
+        out.append(f"What was found is still in the file and in the tables after this change, and is meant to be: {W.scrub(p['why'])}.")
     bp = proofs.get("basis")
     if bp and bp.get("values_unchanged"):
         out.append("No value that was found unusual is changed by this: they load as they were delivered.")

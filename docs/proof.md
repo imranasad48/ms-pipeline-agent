@@ -11,7 +11,9 @@ silence. There are three outcomes (`healing/judge.py`). None of them says that a
 
 No objection is: another order of the columns; cells that could not be read, seen for the first time because the file can be read now
 (the page says how many); and what the owner answered to the finding (how a value is to be read, that a key is taken away, that a
-column may be empty).
+column may be empty). When the owner answered that unusual values are to stay as delivered, the finding is still there after the
+change, and is meant to be: the agent quotes their words (`stays` in `decision.json`), they must be words of that answer, and it does
+not hold for a change that says it takes rows out or alters values.
 
 ## What it costs
 

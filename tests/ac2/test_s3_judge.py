@@ -98,24 +98,37 @@ def test_the_proposal_says_tested_and_not_right(tmp_path):
     assert "TESTED" in said(case) and "READY_FOR_APPROVAL" not in said(case).split("##")[0]
 
 
-def test_a_change_the_owner_described_for_unusual_values_is_tested_and_their_words_are_its_basis(tmp_path):
-    """Seen: such a change was right, and the run ended in a crash when it was written down."""
-    from pipeline_agent.dashboard.ui import change as C
+@pytest.mark.parametrize("stays,more,ready", [("Keep every row", {}, True), ("", {}, False), ("they said it is all fine", {}, False),
+                                              ("Keep every row", {"columns_changed": ["head_count"]}, False)])
+def test_values_the_owner_said_to_keep_are_no_objection_in_any_table_that_holds_them(tmp_path, stays, more, ready):
+    """Seen: such a change was right, and the run ended in a crash when it was written down; then the values that were to
+    stay, and did, were held against it. Only the owner's own words allow it, and only when nothing else is done to the values."""
     w = World(tmp_path)
+    for p in (w.root / "pipelines/places/models/places.sql", w.root / "contracts/places.yaml"):       # the table has the delivered column
+        p.write_text(p.read_text().replace("as heads", "as head_count").replace("heads", "head_count"))
+    edit(w.root / "contracts/shared/sources.yaml", lambda d: d["sources"][0].update(ranges={"Head Count": {"learn": False, "max": 500}}))
     w.write(3, rows=[*w.rows(3)[:5], ["Weir", "Land2", 900, 0]])
     iid = w.finding("value_range.out_of_bounds:Head Count", 3, rule={"rule": "out_of_range", "column": "Head Count", "max": 500}, family="values",
                     asked="They are real. Keep every row, and say in Places which ones are above 500.")
 
     def agent(settings, case):
-        model(case, "places", lambda t: t.replace("Head_Count as heads", "Head_Count as heads, Head_Count > 500 as above_500"))
-        return done(case, tables={"places": {"columns_added": ["above_500"], "columns_changed": []}})
+        model(case, "places", lambda t: t.replace("Head_Count as head_count", "Head_Count as head_count, Head_Count > 500 as above_500"))
+        return done(case, tables={"places": {"columns_added": ["above_500"], "columns_changed": [], **more}}, stays=stays)
     case, verdict = run_heal(w.settings, iid, agent_fn=agent)
     v = json.loads((case.root / "validation.json").read_text())
-    assert verdict in (V.READY, V.TRIED) and v["proofs"]["basis"]["ok"], said(case)
-    assert "fix:changed_values_have_a_stated_basis" not in v["unresolved_targets"]
     assert v["proofs"]["basis"]["by_owner"] and "the owner's word" in said(case) and "Keep every row" in said(case)
-    told = C.tested({**v, "proofs": {"basis": {"ok": True, "by_owner": True, "why": "the owner said how: “Keep them”"}}}, None, str, {}, False, {})
+    assert ready or "output:" in json.dumps(v["proofs"]["tables"]), v["proofs"]["tables"]          # it is in the other table, and held against the change
+    assert (verdict == V.READY) is ready, (v["unresolved_targets"], v["regressions"], v["proofs"].get("tables"))
+    assert bool(v["proofs"].get("stays")) is ready and ("is meant to be" in said(case)) is ready
+
+
+def test_the_page_says_whose_word_it_is_that_unusual_values_stay():
+    from pipeline_agent.dashboard.ui import change as C
+    told = C.tested({"proofs": {"basis": {"ok": True, "by_owner": True, "why": "the owner said how: “Keep them”"},
+                                "stays": {"s:c": {"ok": True, "why": "these values stay as they were delivered, as the owner said: “Keep them”"}}}},
+                    None, str, {}, False, {})
     assert any("is your word" in x and "Keep them" in x for x in told) and not any("0 rows would load" in x for x in told)
+    assert any("is meant to be" in x for x in told)
 
 
 def test_a_finding_that_was_never_tried_is_not_said_to_have_been():

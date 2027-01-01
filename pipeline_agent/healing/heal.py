@@ -671,6 +671,13 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             proofs.pop("basis")
         else:
             before[BASIS_KEY], after[BASIS_KEY] = PASS, PASS if proofs["basis"]["ok"] else FAIL
+        for (sid, cid), why in T.stays_proof(case, claims).items():      # still there after the change, and meant to be
+            still = [k for k in (f"detect:{sid}:{cid}", f"output:{sid}:{cid}") if k in after and after[k] != PASS]
+            for k in still:
+                before.pop(k, None), after.pop(k)
+            if still:
+                before[f"{T.ANSWER_KEY}:{sid}:{cid}"], after[f"{T.ANSWER_KEY}:{sid}:{cid}"] = FAIL, PASS
+                proofs.setdefault("stays", {})[f"{sid}:{cid}"] = {"ok": True, "why": why}
     if not isinstance(case, _OneOf):
         now = TR.after_state(settings, case, baseline, before, after)
         if now is not None:
@@ -786,7 +793,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     targets = select_targets(before, case.detection_keys)
     if decision in CONTAINS and CONTAIN_KEY[decision] in before and CONTAIN_KEY[decision] not in targets:
         targets = sorted(targets + [CONTAIN_KEY[decision]])
-    targets = sorted(set(targets) | {k for k in before if k.startswith((IDENTIFIER_KEY, DECLARED_KEY, CLOCK_KEY))})
+    targets = sorted(set(targets) | {k for k in before if k.startswith((IDENTIFIER_KEY, DECLARED_KEY, CLOCK_KEY, T.ANSWER_KEY + ":"))})
     # a pipeline without the runtime has no load of all the files to prove it on: it keeps the earlier
     # rule (``excuse_targets`` below, when its source had to be emptied for the control)
     excused = excused_targets(targets, after, baseline.get("scope_artifacts", [])) if case.runtime else []
@@ -847,6 +854,8 @@ def other_table(settings: Settings, case: Case, other: str, decision: str, basis
     failing = [k for k, v in base["pipeline"].items() if v == FAIL and k not in base["scope_artifacts"]]
     values = {f"output:{t['source_id']}:{t['check_id']}" for t in case.targets or [case.incident]
               if (T.rule_of(t) or {}).get("rule") in T.VALUE_RULES} if as_delivered else set()
+    if decision == FIX:                  # the owner said that these stay, and that holds for every table that has them
+        values |= {f"output:{sid}:{cid}" for sid, cid in T.stays_proof(case, claims)}
     damaged = [k for k, v in (base.get("output") or {}).items() if v == FAIL and k not in values]
     if not touched:
         if damaged:

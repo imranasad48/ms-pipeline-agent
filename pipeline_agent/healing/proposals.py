@@ -179,6 +179,8 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
             L += [f"**What identifies a row of `{sid}`**: {p['why']}.", ""]
         if v.get("surfaced"):
             L += ["Seen with the change, and nothing it caused: " + ", ".join(v["surfaced"]), ""]
+        for k, p in ((v.get("proofs") or {}).get("stays") or {}).items():
+            L += [f"**`{k}` is still found after the change, and is meant to be**: {p['why']}.", ""]
         bp = (v.get("proofs") or {}).get("basis")
         if bp and bp.get("values_unchanged"):
             L += [f"**No flagged value is changed**: {bp['why']}.", ""]
