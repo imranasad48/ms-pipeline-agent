@@ -292,12 +292,31 @@ def _doubts(key: str, s: dict, busy: bool) -> str:
         elif d["kind"] == "quantity":
             buttons = _post("identifier", "Yes, it identifies a row", {"key": key})
         elif d["kind"] == "none":
-            buttons = _post("identifier", "Nothing does: count every row", {"key": key})
+            rows = "" if busy else (f'<form method="post" action="/setup/identifier" class="fields"><input type="hidden" name="key" value="{e(key)}">{_EVERYWHERE}'
+                                    '<button class="btn small" type="submit">Nothing does: count every row</button></form>')
+        elif d["kind"] == "alone" and not busy:
+            rows = rhythm_form(key, s)
         elif d["kind"] == "zone" and not busy:
             rows = zone_form("/setup/zone", {"key": key}, u.get("time_zone") or "", everywhere=True)
         out += (f'<div class="says"><span class="warn">{e(d["text"])}</span></div>{rows}'
                 + (f'<div class="line">{buttons}</div>' if buttons and not busy else ""))
     return out
+
+
+_EVERYWHERE = '<label class="check"><input type="checkbox" name="everywhere" value="1"> The same for every other source I am asked about</label>'
+
+
+def rhythm_form(key: str, s: dict) -> str:
+    """How often a source comes of which there is one file: only what its name allows is offered."""
+    from ... import rhythm as R
+    f = s.get("facts") or {}
+    now, days = f.get("cadence"), f.get("days") or {}
+    week = (days.get("weekdays") or [None])[0] if len(days.get("weekdays") or []) == 1 else None
+    may = [c for c in R.STATED if not R.fits({"cadence": c, "weekday": week}, days) and not (c == "weekly" and not week)]
+    may.sort(key=lambda c: c != now)
+    return (f'<form method="post" action="/setup/rhythm" class="fields"><input type="hidden" name="key" value="{e(key)}">'
+            f'<label>It comes<select name="comes" required>{"".join(f"<option value={chr(34)}{c}{chr(34)}>{e(R.arrives(c, week))}</option>" for c in may)}</select></label>'
+            f'{_EVERYWHERE}<button class="btn small" type="submit">Save</button></form>')
 
 
 def zone_form(action: str, hidden: dict, now: str, everywhere: bool = False, label: str = "The clock its times are written by") -> str:
@@ -313,7 +332,7 @@ def zone_form(action: str, hidden: dict, now: str, everywhere: bool = False, lab
             + f'<label>{e(label)}<select name="zone" required>'
             + ("" if now and now != MO.UNKNOWN else '<option value="" selected disabled>Choose a zone</option>')
             + opts + f'<option value="{MO.UNKNOWN}"{" selected" if now == MO.UNKNOWN else ""}>I do not know it</option></select></label>'
-            + ('<label class="check"><input type="checkbox" name="everywhere" value="1"> The same for every other source I am asked about</label>' if everywhere else "")
+            + (_EVERYWHERE if everywhere else "")
             + '<button class="btn small" type="submit">Save</button></form>')
 
 
@@ -351,7 +370,7 @@ def _understood_card(doc: dict, eng: bool, busy: bool, open_: str = "") -> str:
         n = len(u.get("links") or [])
         cells = (("Source", f'<a class="rowlink" href="{e(href)}"><b>{e(u["name"])}</b></a>'
                             f'<span class="sub" title="{e(_what_it_is(u))}">{e(_what_it_is(u))}</span>{_changed_mark(key, s, busy)}'),
-                 ("Arrives", "No schedule" if f.get("cadence") == "static" else e(str(f.get("arrives") or ""))), ("Identified by", e(_identified(s))),
+                 ("Arrives", "No schedule" if f.get("cadence") == "static" and not f.get("rhythm_told") else e(str(f.get("arrives") or "").split(":")[0])), ("Identified by", e(_identified(s))),
                  ("Links", str(n) if n else "None"),
                  ("Status", K.chip("Check this", "warn") + f'<span class="why" data-why title="{e(_why(doubt))}">{e(_why(doubt))}</span>' if doubt
                   else K.chip("Looks right", "ok")))
@@ -492,12 +511,16 @@ def _decision(title: str, now: str, detail: str, hid: str, open_: bool = False) 
                      attrs=f'id="{hid}" data-decision' + (" open" if open_ else ""))
 
 
+def _lag(h: float) -> str:
+    return W.count(round(h / 24), "day") if h >= 72 else W.count(max(1, round(h)), "hour")
+
+
 def _decisions(doc: dict, ws, eng: bool, tz: str | None = None) -> str:
     d, sources = shown(doc), doc["sources"]
     dated = {k: s for k, s in sources.items() if (s.get("facts") or {}).get("cadence") not in (None, "static")}
     name = lambda k: (sources[k].get("understanding") or {}).get("name") or k      # noqa: E731
     late = d["late"]
-    seen = "; ".join(f'{name(k)} usually arrives about {W.count(max(1, round(s["facts"]["arrival_hours"])), "hour")} after its period '
+    seen = "; ".join(f'{name(k)} usually arrives about {_lag(s["facts"]["arrival_hours"])} after its period '
                      f'{"starts" if s["facts"].get("cadence") != "weekly" else "is due"}'
                      for k, s in dated.items() if s["facts"].get("arrival_hours") is not None)
     per = "".join(f'<label>{e(name(k))}, hours after it is due'

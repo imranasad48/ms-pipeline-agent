@@ -271,10 +271,12 @@ sources:
 
 | field | meaning |
 |---|---|
-| `cadence` | `hourly`, `daily`, `weekly`, `irregular` or `static` |
+| `cadence` | `hourly`, `daily`, `weekly`, `monthly`, `quarterly`, `yearly`, `irregular` or `static` |
 | `period` | `filename` (the period comes from the date tokens in `path_pattern`) or `none` (an undated source; only with `static`) |
 | `weekday` | weekly only, required: the day the file is due (0 = Monday) |
-| `available_after_hours` | required for hourly, daily and weekly: when a file is due, in hours after its period starts (weekly: after midnight of the due day). Irregular: optional |
+| `available_after_hours` | required for every cadence but irregular and static: when a file is due, in hours after its period starts (weekly: after midnight of the due day). For a month, a quarter or a year it covers the length of the period itself. Irregular: optional |
+| `rhythm` | what was said of how often it comes where the files' names do not show it: `monthly`, `quarterly`, `yearly` or `once` with cadence irregular (files named by a day), `once` or `replaced` with cadence static |
+| `said` | the owner's own words for it, or `nobody` when there is one file and nobody said whether another one comes |
 | `lateness_tolerance_hours` | hours past due before a file counts as late (default: the generic threshold) |
 | `max_silence_days` | irregular only: days without any file before that counts as silence |
 
@@ -325,6 +327,7 @@ A dated source names each file's period with tokens in braces:
 | `{YYYY}` `{MM}` `{DD}` | calendar year, month, day |
 | `{HH}` | hour 00–23 |
 | `{GGGG}` `{WW}` | ISO week-based year, ISO week number |
+| `{Q}` | number of the quarter, 1 to 4 |
 
 Tokens may appear anywhere in the relative path, folders included (`{YYYY}/{MM}/{DD}/dump.jsonl`),
 each at most once. Each cadence needs a particular set of tokens:
@@ -334,6 +337,9 @@ each at most once. Each cadence needs a particular set of tokens:
 | hourly | `{YYYY} {MM} {DD} {HH}` |
 | daily | `{YYYY} {MM} {DD}` |
 | weekly | `{GGGG} {WW}`, or `{YYYY} {MM} {DD}` (named by the due date) |
+| monthly | `{YYYY} {MM}` |
+| quarterly | `{YYYY} {Q}` |
+| yearly | `{YYYY}` |
 | irregular | `{YYYY} {MM} {DD}`, optionally `{HH}` |
 | static | none |
 
@@ -348,6 +354,8 @@ Expected files per day D:
 - **hourly**: 24 files, one per hour of D.
 - **daily**: D's file.
 - **weekly**: on the due weekday, the file of the ISO week containing D.
+- **monthly, quarterly, yearly**: on the first day of the month, quarter or year, its file. It is due
+  `available_after_hours` after that day begins.
 - **irregular**: whichever files are named for D. No file is expected, so silence is judged by `max_silence_days`.
 - **static**: the one file, every day.
 
@@ -374,7 +382,8 @@ earlier:                                                       # how it was, unt
   - {until: "2027-03-31", path_pattern: "${DATA_ROOT}/sales/sales_{YYYY}{MM}{DD}.csv", weekday: 2}
 ```
 
-An entry says only what was different then: `path_pattern`, `weekday`, `cadence`. Every file is judged by what
+An entry says only what was different then: `path_pattern`, `weekday`, `cadence`,
+`available_after_hours`. Every file is judged by what
 was so on the day its own name carries. The columns of both times are one declaration: other names go into
 `aliases`, a column only one of them has into `optional_columns`.
 

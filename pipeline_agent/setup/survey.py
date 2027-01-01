@@ -13,6 +13,7 @@ from pathlib import Path
 
 import yaml
 
+from .. import rhythm as R
 from ..contracts import periods as P
 from ..profiling import profile as PR
 from ..profiling.catalog import SQLITE_EXT, build_catalog
@@ -21,16 +22,13 @@ FORMAT_WORDS = {"csv": "text files with one record per line (CSV)", "json": "JSO
                 "jsonl": "JSON files with one record per line", "xlsx": "Excel workbooks (.xlsx)",
                 "sqlite": "a table of a database file (SQLite)"}
 READS = "text files (.csv, .tsv, .txt), JSON (.json, .jsonl, .ndjson), Excel workbooks (.xlsx) and SQLite database files (.db, .sqlite)"
-SCHEDULES = ("a new file every hour, every day or every week (the date is read from the file's name or its folder), "
+SCHEDULES = ("a new file every hour, day, week, month, quarter or year (the date is read from the file's name or its folder), "
              "files that arrive now and then, and files or database tables that are simply there")
-ARRIVES = {"hourly": "every hour", "daily": "every day", "weekly": "every week",
-           "irregular": "now and then, on no fixed schedule", "static": "it is simply there: no schedule"}
+ARRIVES, arrives = R.ARRIVES, R.arrives
 SAMPLE_ROWS = 5
 SAID = "said_of_sources.json"
 MAX_SOURCES = 30
-_MONTH = re.compile(r"(?<!\d)(?:19|20)\d\d[-_.]?(?:0[1-9]|1[0-2])(?!\d)")
-_QUARTER = re.compile(r"(?<!\d)(?:19|20)\d\d[-_.]?[Qq][1-4](?!\d)")
-_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+_SEASON = re.compile(r"(?<!\d)(?:19|20)\d\d\D?\d\d(?!\d)")
 
 
 class ConnectError(ValueError):
@@ -77,12 +75,9 @@ def _unsupported_schedule(names: list) -> str:
         why = P.order_of((x[2], x[4], x[5]) for x in late)[1]
         if why:
             return why + ". Rename them with the year first (2027-03-04) and they are read"
-    if all(_MONTH.search(n) for n in names) and not any(P.infer_pattern(n)[2] for n in names):
-        return "their names carry a month (one file a month)"
-    if all(_QUARTER.search(n) for n in names):
-        return "their names carry a quarter (one file a quarter)"
-    if all(_YEAR.search(n) for n in names):
-        return "their names carry a year but no day or week"
+    if P.seasons(m[0] for n in names if (m := _SEASON.search(n))):
+        return ("their names carry a season over two years (2026-27), which reads like a month. With one year in the name "
+                "(2026) they are read")
     return "their names differ by a number that is not a date the system can read"
 
 
@@ -113,8 +108,7 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None, apa
             unreadable.append({"what": f"{folder + '/' if folder else ''}{shape.replace('#', '…')}", "files": len(group),
                                "paths": sorted(f for c in group for f in c["files"]), "example": names[0],
                                "why": f"These {len(group)} files look like one source that is delivered on a schedule, but "
-                                      f"{_unsupported_schedule(names)}. The system schedules {SCHEDULES}. Monthly and "
-                                      "quarterly files are not supported yet."})
+                                      f"{_unsupported_schedule(names)}. The system schedules {SCHEDULES}."})
     for c in catalog:
         if id(c) in series:
             continue
@@ -151,57 +145,47 @@ def survey(data_root, contracts_dir, restricted=(), only: str | None = None, apa
 # ------------------------------------------------------------------ the facts of each source
 def _cadence(prof: dict, hint: str) -> str:
     said = str((prof.get("periods") or {}).get("suggests") or "")
-    for word in ("hourly", "daily", "weekly", "irregular"):
+    for word in (*P.SCHEDULED, "irregular"):
         if said.startswith(word):
             return word
     return hint if hint in ARRIVES else "static"
 
 
-def arrives(cadence: str, weekday: str | None = None) -> str:
-    return ARRIVES[cadence] + (f", on {weekday}s" if weekday and cadence == "weekly" else "")
-
-
 def _days(span, periods: dict) -> dict:
     """What the dates in the files' names say of the rhythm: on which weekdays they fall, and whether days are left out."""
     return {"weekdays": periods.get("weekdays") or [], "missing": periods.get("missing_days"), "files": periods.get("distinct_periods") or 0,
-            "granularity": periods.get("granularity")}
+            "granularity": periods.get("granularity"), "most_in": periods.get("most_in") or {},
+            "first": periods.get("first")}
 
 
 def rhythm_fits(told: dict, f: dict) -> str:
     """Why a rhythm the person states cannot be right for the files that are here ("" when it can)."""
-    d, cad = f.get("days") or {}, told.get("cadence")
-    gran = d.get("granularity")
-    if gran is None:
-        return "the files carry no date, so nothing can be expected on a day"
-    if cad == "hourly" and gran != "hour":
-        return "the files' names carry no hour"
-    if cad == "daily" and gran != "day":
-        return "the files' names do not carry a day" if gran == "week" else "the files' names carry an hour"
-    if cad == "daily" and d.get("missing"):
-        return f"{d['missing']:,} days between the first and the last file have none"
-    if cad == "weekly" and gran == "hour":
-        return "the files' names carry an hour"
-    if cad == "weekly" and gran == "day" and d.get("weekdays") not in ([], [told.get("weekday")]):
-        return "the dates in the files' names fall on " + " and ".join(d["weekdays"])
-    return ""
+    return R.fits(told, f.get("days") or {})
 
 
-def as_told(f: dict, told: dict | None) -> dict:
-    """The facts of a source with the rhythm the person stated in the place of the one that was read from the files."""
+def as_told(f: dict, told: dict | None, open_: bool = False) -> dict:
+    """The facts of a source with the rhythm the person stated in the place of the one that was read from the files.
+    ``open_``: there is one file, and the person went on without saying whether another one comes."""
+    read = f.get("read") or {k: f[k] for k in ("cadence", "arrives", "rhythm_told") if k in f}      # what the files show by themselves
+    f = {**{k: v for k, v in f.items() if k not in ("rhythm_told", "rhythm_open")}, **read}
     if not told or rhythm_fits(told, f):
-        return f
-    return {**f, "cadence": told["cadence"], "arrives": arrives(told["cadence"], told.get("weekday")), "rhythm_told": True}
+        return {**f, **({"rhythm_open": True} if open_ else {})}
+    return {**f, "read": read, "cadence": "static" if read["cadence"] == "static" else
+            R.schedule(told, f.get("pattern") or "")["cadence"], "arrives": arrives(told["cadence"], told.get("weekday")),
+            "rhythm_told": dict(told)}
 
 
 def keep_said(ws, doc: dict) -> None:
     """What the person said of each source and no file can show, for the jobs that build from it (generation/job.py):
-    {catalog key: {"time_zone", "cadence", "weekday"}} in state/setup/said_of_sources.json."""
+    {catalog key: {"time_zone", "cadence", "weekday", "said"}} in state/setup/said_of_sources.json."""
     import json
     from . import session as S
     out = {}
     for k, s in (doc.get("sources") or {}).items():
         u = s.get("understanding") or {}
         said = {**({"time_zone": u["time_zone"]} if u.get("time_zone") else {}), **(u.get("arrives") or {})}
+        if u.get("rhythm_open") and not u.get("arrives"):
+            said["said"] = R.NOBODY
         if said:
             out[k] = said
     at = S.folder(ws) / SAID
@@ -247,9 +231,12 @@ def facts(prof: dict, entry: dict) -> dict:
         links.append({"column": r["column"], "to": r["parent"], "to_column": r["parent_column"],
                       "share": r.get("child_values_inside")})
     rows = (prof.get("rows") or {})
-    return {"cadence": cadence, "arrives": arrives(cadence, weekday), "days": days,
+    shown = per.get("rhythm") or cadence                # named by a day and a month apart each time: said so, and no day is due
+    return {"cadence": cadence, "arrives": arrives(shown, weekday), "days": days,
+            **({"rhythm_told": {"cadence": shown}} if per.get("rhythm") else {}),
             **({"parts": prof["parts"]} if prof.get("parts") else {}),
-            "arrival_hours": hours if isinstance(hours, (int, float)) and 0 <= hours <= 24 * 21 else None, "first": per.get("first"), "last": per.get("last"),
+            "arrival_hours": hours if isinstance(hours, (int, float)) and 0 <= hours <= (
+                2 * 24 * P.LONGEST[P.SPAN[cadence]] if cadence in P.SPAN else 24 * 21) else None, "first": per.get("first"), "last": per.get("last"),
             "rows_per_file": (rows.get("per_file") or {}).get("median"), "rows_total": rows.get("estimated_total"),
             "columns": cols, "keys": keys, "links": links,
             "delivery": str((prof.get("delivery") or {}).get("reading") or ""),

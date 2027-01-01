@@ -48,7 +48,7 @@ def as_it_came(entry: dict) -> str:
     if entry.get("path_pattern"):
         said.append(f"named “{P.relative(entry['path_pattern'])}”")
     if entry.get("cadence"):
-        said.append(f"coming {entry['cadence']}")
+        said.append(f"coming {entry.get('rhythm') or entry['cadence']}")
     if entry.get("weekday") is not None:
         said.append(f"on {DAYS[int(entry['weekday'])]}s")
     return ", ".join(said) or "otherwise"

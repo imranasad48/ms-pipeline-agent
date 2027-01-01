@@ -291,14 +291,17 @@ def _tolerance(model: Model, spec) -> dt.timedelta:
 
 
 def schedule_text(spec) -> str:
+    from .. import rhythm as R
+    from ..contracts import periods as P
     if spec.cadence == "static":
-        return "one file, no schedule"
+        return "one file, no schedule" if not spec.rhythm else R.ARRIVES[spec.rhythm]
     days = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-    text = {"hourly": "every hour", "daily": "every day", "irregular": "irregular"}.get(spec.cadence, spec.cadence)
+    text = {"hourly": "every hour", "daily": "every day", "irregular": R.ARRIVES[spec.rhythm] if spec.rhythm else "irregular", **{c: R.ARRIVES[c] for c in P.LONG}}.get(spec.cadence, spec.cadence)
     if spec.cadence == "weekly":
         text = "weekly" + (f", {days[spec.weekday]}" if spec.weekday is not None else "")
     if spec.available_after_hours is not None:
-        text += f", due {spec.available_after_hours:g} h after the period starts"
+        text += (f", due {spec.available_after_hours / 24:,.0f} days after the {P.SPAN[spec.cadence]} begins" if spec.cadence in P.LONG else
+                 f", due {spec.available_after_hours:g} h after the period starts")
     if spec.cadence == "irregular" and spec.max_silence_days:
         text += f", at most {_count(spec.max_silence_days, 'day')} of silence"
     return text

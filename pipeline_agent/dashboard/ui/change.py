@@ -201,6 +201,15 @@ def _of_source(k: str, x, y) -> list | None:
     day = lambda s: DAYS[s["weekday"]] + "s" if isinstance(s, dict) and isinstance(s.get("weekday"), int) else ""      # noqa: E731
     if k == "path_pattern" and x and y:
         return [f"its files are named “{P.relative(y)}”, not “{P.relative(x)}”"]
+    if k == "schedule" and isinstance(x, dict) and isinstance(y, dict) and any(x.get(f) != y.get(f) for f in ("cadence", "rhythm", "said")):
+        from ... import rhythm as R
+        was = {f: v for f, v in x.items() if f != "said"}
+        out = [f"it comes {R.in_words(y)} (so far: {R.in_words(was)})"]
+        if y.get("max_silence_days") != x.get("max_silence_days") and y.get("max_silence_days"):
+            out.append(f"you are told when no file has come for {y['max_silence_days']} days")
+        if y.get("cadence") in P.LONG:
+            out.append(f"a file is late {y['available_after_hours'] / 24:,.0f} days after its {P.SPAN[y['cadence']]} begins")
+        return out
     if k == "schedule" and isinstance(x, dict) and isinstance(y, dict) and x.get("weekday") != y.get("weekday") and day(y):
         rest = lambda s: {a: b for a, b in s.items() if a != "weekday"}                    # noqa: E731
         return [f"its files are expected on {day(y)}" + (f", not on {day(x)}" if day(x) else ""), *differences(rest(x), rest(y), "its schedule")]

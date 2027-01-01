@@ -5,6 +5,8 @@
     daily      one file per business date; due at midnight + available_after_hours
     weekly     one file on the business date whose weekday is ``weekday``; due at that day's
                midnight + available_after_hours; its period is the ISO week containing that day
+    monthly, quarterly, yearly   one file on the first day of its month, quarter or year; due at that
+               day's midnight + available_after_hours (which covers the length of the period itself)
     irregular  whatever files exist whose name carries the business date (none expected);
                due at period start + available_after_hours when declared
     static     the same single file every day; no period, no arrival time
@@ -83,6 +85,11 @@ def expected_files(spec: SourceSpec, business_date: dt.date, data_root: Path,
         start = _week_start(business_date)
         return [_slot(spec, data_root, P.render(pat, {**P.values_for(business_date), **parts}),
                       start, start + _WEEK, due_midnight=midnight) for parts in each]
+    if span := P.SPAN.get(spec.cadence):
+        if P.begins(business_date, span) != business_date:
+            return []
+        end = dt.datetime.combine(P.step(business_date, span), dt.time.min)
+        return [_slot(spec, data_root, P.render(pat, {**P.values_for(business_date), **parts}), midnight, end) for parts in each]
     if spec.cadence == "irregular":
         spec = whole
         out = []
@@ -90,7 +97,7 @@ def expected_files(spec: SourceSpec, business_date: dt.date, data_root: Path,
             if per.day != business_date:
                 continue
             start = midnight + (per.hour or 0) * _HOUR
-            out.append(_slot(spec, data_root, rel, start, start + (_HOUR if per.hour is not None else _DAY)))
+            out.append(_slot(spec, data_root, rel, start, P.ends(per)))
         return out
     raise ValueError(f"{spec.source_id}: unknown cadence {spec.cadence!r}")
 
@@ -113,7 +120,7 @@ def history_window(manifests, data_root: Path, mode: str = "complete",
                    cache: dict | None = None) -> tuple[dt.date, dt.date]:
     """Business-date window of the data history, from the contracts' file patterns.
 
-    complete  the span every scheduled source (hourly/daily/weekly) covers: from the latest first
+    complete  the span every scheduled source (all but the irregular) covers: from the latest first
               due date to the earliest last due date. Used by calibration: replaying it never asks
               for a file before its source's history began or after it ended.
     any       from the earliest first due date to the latest last due date of any dated source.
@@ -141,17 +148,18 @@ def history_window(manifests, data_root: Path, mode: str = "complete",
     return min(a for a, _ in spans), max(b for _, b in spans)
 
 
-def period_step(spec: SourceSpec) -> dt.timedelta:
-    return _WEEK if spec.cadence == "weekly" else _DAY
-
-
 def due_before(spec: SourceSpec, day: dt.date) -> dt.date:
     """The day a delivery was due before the one of ``day``: one period earlier, by the schedule of that time (a
     source whose weekday changed has one step that is not a week)."""
-    back = day - period_step(spec.at(day))
+    was = spec.at(day)
+    span = P.SPAN.get(was.cadence)
+    back = P.step(day, span, -1) if span else day - (_WEEK if was.cadence == "weekly" else _DAY)
     if not spec.earlier or spec.at(back) == spec.at(day):
         return back
     then = spec.at(back)
+    if span := P.SPAN.get(then.cadence):
+        last = P.begins(day - _DAY, span)
+        return last if spec.at(last) == then else back
     return next((d for n in range(1, 8) if (d := day - n * _DAY) and spec.at(d) == then
                  and (then.cadence != "weekly" or d.weekday() == then.weekday)), back)
 

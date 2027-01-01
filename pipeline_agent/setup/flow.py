@@ -418,7 +418,7 @@ class Setup:
         text = render_markdown(prof)
         with self.session.change() as d:
             for k, f in facts.items():
-                f = SV.as_told(f, (d["sources"][k].get("understanding") or {}).get("arrives"))
+                f = SV.as_told(f, (u := d["sources"][k].get("understanding") or {}).get("arrives"), bool(u.get("rhythm_open")))
                 d["sources"][k]["facts"] = f
                 d["sources"][k]["sample"] = SV.sample(self.ws.data_root, {**d["sources"][k], "facts": f},
                                                       self.ws.restricted_files)
@@ -454,12 +454,14 @@ class Setup:
         previous = {k: s["understanding"] for k, s in doc["sources"].items() if s.get("understanding")}
         srcs = {k: s for k, s in self.doc()["sources"].items()}
         about = (correction or {}).get("source")
-        checked, dropped = A.check_understanding(res["answer"] or {}, srcs, previous, correction)
+        checked, dropped = A.check_understanding(res["answer"] or {}, srcs, previous, correction, doc.get("description") or "")
         for u in checked.values() if res["ok"] and not correction else ():
             u.pop("new", None)
         measured = []
         if correction and res["ok"]:
             measured = self._identifiers(correction, res["answer"] or {}, srcs, previous, checked)
+        for u in checked.values():
+            u.pop("counted_now", None)
         reply, left = "", []
         if res["ok"]:
             known = FG.Counts({k: {**s, "understanding": checked.get(k) or {}} for k, s in srcs.items()}, about=about,
@@ -473,7 +475,7 @@ class Setup:
         with self.session.change() as d:
             for k, u in checked.items():
                 d["sources"][k]["understanding"] = u
-                d["sources"][k]["facts"] = SV.as_told(d["sources"][k].get("facts") or {}, u.get("arrives"))
+                d["sources"][k]["facts"] = SV.as_told(d["sources"][k].get("facts") or {}, u.get("arrives"), bool(u.get("rhythm_open")))
                 if changed.get(k):
                     self._mark(d, k, previous[k], changed[k])
             d["understood_at"] = S.now()
@@ -511,8 +513,8 @@ class Setup:
         said = str(answer.get("identifier") or "").strip().lower()
         measured = []
         for k, u in checked.items():
-            if k not in previous or correction.get("source") not in (None, k):
-                continue
+            if k not in previous or correction.get("source") not in (None, k) or u.get("counted_now"):
+                continue                                 # (counted_now: they said that every row of it counts)
             before, wanted = previous[k], u.pop("wanted", None)
             columns = wanted or list(u.get("key") or [])
             unchanged = columns == list(before.get("key") or []) and not wanted
@@ -532,6 +534,12 @@ class Setup:
                 continue
             for f in ("asked", "key_confirmed", "repeats"):
                 u.pop(f, None)
+            if told == "rejected" and not correction.get("source") and before.get("key") and not ID.speaks_of(before, correction.get("text")):
+                for f in ("key", "asked", "key_confirmed", "repeats"):       # a sentence about other sources: this one keeps its own
+                    u.pop(f, None)
+                    if f in before:
+                        u[f] = before[f]
+                continue
             if told == "rejected":
                 if correction.get("source") or not unchanged:
                     u["key"], u["asked"] = [], {"columns": []}
@@ -589,6 +597,7 @@ class Setup:
         self.note("Explain", f"{what} ({before['name']})", CH.told(lines))
         with self.session.change() as d:
             d["sources"][key]["understanding"] = u
+            d["sources"][key]["facts"] = SV.as_told(d["sources"][key].get("facts") or {}, u.get("arrives"), bool(u.get("rhythm_open")))
             if lines:
                 self._mark(d, key, before, lines)
             d["confirmed"].pop("explain", None)
@@ -607,9 +616,43 @@ class Setup:
             u["asked"] = {**u["asked"], "answer": answer}
         self._settle(key, "You said these rows are " + ("separate records" if answer == "keep" else "mistakes"), fn)
 
-    def keep_identifier(self, key: str) -> None:
+    def _others(self, key: str, kind: str) -> list:
+        """The other sources that wait for the answer to the same question."""
+        return [k for k, s in self.doc()["sources"].items() if k != key and s.get("understanding") and any(d["kind"] == kind for d in ID.doubts(s))]
+
+    def set_rhythm(self, key: str, cadence: str, everywhere: bool = False) -> None:
+        """How often a source comes of which there is one file, said by the person with the form beside the question."""
+        from .. import rhythm as R
+        doc = self.doc()
+        asked = [key] + (self._others(key, "alone") if everywhere else [])
+        why = {k: "choose one from the list" if cadence not in R.STATED or cadence == "weekly" and not self._weekday(doc, k) else
+               R.fits({"cadence": cadence, "weekday": self._weekday(doc, k)}, ((doc["sources"].get(k) or {}).get("facts") or {}).get("days") or {}) for k in asked}
+        if why[key]:
+            raise Refused(f"That cannot be: {why[key]}.")
+
+        def fn(u):
+            u["arrives"] = told
+            u.pop("rhythm_open", None)
+            u.pop("rhythm_not", None)
+        for k in asked:
+            if not why[k]:
+                told = {"cadence": cadence, "weekday": self._weekday(doc, k) if cadence == "weekly" else None}
+                self._settle(k, f"You said it comes {R.arrives(cadence, told['weekday'])}", fn)
+        if left := [doc["sources"][k]["understanding"]["name"] for k in asked if why[k]]:
+            self.session.say("system", f"That cannot be so for {', '.join(left)}: the names of their files do not fit it. I still ask about them.")
+
+    @staticmethod
+    def _weekday(doc: dict, key: str) -> str | None:
+        """The one weekday the dates in a source's names fall on."""
+        days = (((doc["sources"].get(key) or {}).get("facts") or {}).get("days") or {}).get("weekdays") or []
+        return days[0] if len(days) == 1 else None
+
+    def keep_identifier(self, key: str, everywhere: bool = False) -> None:
         """The person says an identifier that holds a quantity does identify a row, or, where none was
-        found, that nothing does."""
+        found, that nothing does (``everywhere``: for every other source that is asked the same)."""
+        if everywhere:
+            for k in self._others(key, "none"):
+                self.keep_identifier(k)
         u = ((self.doc().get("sources") or {}).get(key) or {}).get("understanding") or {}
 
         def fn(u):
@@ -628,6 +671,7 @@ class Setup:
         self.note("Explain", f"Undid the last change of {s['understanding']['name']}", CH.told(s["changed"]["lines"]))
         with self.session.change() as d:
             d["sources"][key]["understanding"] = before
+            d["sources"][key]["facts"] = SV.as_told(d["sources"][key].get("facts") or {}, before.get("arrives"), bool(before.get("rhythm_open")))
             d["sources"][key].pop("changed", None)
             d["confirmed"].pop("explain", None)
             self._replan(d)
@@ -684,6 +728,7 @@ class Setup:
             raise Refused("The folder has changed since I looked. I am looking again; please check what I found, and then continue.")
         doc = self.doc()
         self._take_clocks(doc)
+        self._leave_open(doc)
         doc = self.doc()
         self.note("Explain", "Confirmed what was understood",
                   {k: {x: s["understanding"].get(x) for x in ("name", "row", "key", "time_zone") if x != "time_zone" or s["understanding"].get(x)} for k, s in doc["sources"].items()},
@@ -714,6 +759,23 @@ class Setup:
             self.note("Explain", "Whose clock the times are: not known", "; ".join(open_), "confirmation")
             self.session.say("system", f"Nobody has said whose clock the times of {', '.join(open_)} are. They are kept as they are written. You "
                                        "can say it later on the source's page.")
+
+    def _leave_open(self, doc: dict) -> None:
+        """"Continue" with a source of one file, and nobody said whether another one comes: that is kept and said, never guessed."""
+        open_ = []
+        with self.session.change() as d:
+            for s in d["sources"].values():
+                u = s.get("understanding") or {}
+                if any(x["kind"] == "alone" for x in ID.doubts(s)):
+                    u["rhythm_open"] = True
+                    s["facts"] = SV.as_told(s.get("facts") or {}, None, True)
+                    open_.append((u["name"], (s["facts"] or {}).get("cadence")))
+        if open_:
+            dated = [n for n, c in open_ if c != "static"]
+            self.note("Explain", "Whether another file comes: not known", "; ".join(n for n, _ in open_), "confirmation")
+            self.session.say("system", f"There is one file each of {', '.join(n for n, _ in open_)}, and nobody has said whether another one comes. "
+                             + (f"For {', '.join(dated)} I expect the next one by the date in its name. " if dated else "")
+                             + "You can say it later on the source's page.")
 
     def _plan(self, request: dict | None = None) -> str:
         """The proposal. ``request`` ({"text", "source"}): what the person asked of this one."""

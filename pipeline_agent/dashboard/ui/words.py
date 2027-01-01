@@ -75,7 +75,7 @@ def type_word(t) -> str:
     return TYPES.get(str(t or "").strip().lower(), str(t or "").strip().lower() or "not stated")
 
 
-CADENCE = {"hourly": "hourly", "daily": "daily", "weekly": "weekly", "monthly": "monthly", "static": "always there"}
+CADENCE = {"hourly": "hourly", "daily": "daily", "weekly": "weekly", "monthly": "monthly", "quarterly": "quarterly", "yearly": "yearly", "static": "always there"}
 
 
 def cadence(c) -> str:
@@ -195,10 +195,16 @@ INTERNAL_PATTERNS = (
 )
 
 
+W_QUARTER = ("first", "second", "third", "fourth")
+
+
 def period_word(period) -> str:
     """A period as a person writes it: "14 August 2026", "14 August 2026, 10:00", else as it is."""
     if str(period or "") in ("files", "silence"):           # not a day: the finding says what it is about
         return ""
+    from ...contracts.periods import span_of
+    if (s := span_of(period)) is not None:
+        return {"month": f"{s[1]:%B %Y}", "quarter": f"{W_QUARTER[(s[1].month - 1) // 3]} quarter of {s[1].year}", "year": str(s[1].year)}[s[0]]
     m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})(?::?\d{2})?)?", str(period or ""))
     if not m:
         return str(period or "")

@@ -46,7 +46,7 @@ class Point:
     day: dt.date
     value: float
     ref: str = ""               # the file, or the period, the value comes from
-    span: int = 1               # days the delivery covers (a week's file: 7), ending the day before `day` if > 1
+    span: int = 1               # days the delivery covers (a week's file: 7, ending the day before `day`; longer ones begin on it)
     hour: int | None = None     # a file per hour
 
 
@@ -56,6 +56,8 @@ YEARLY = ("time of year", "end of month")       # places that come back once a y
 
 def phases(p: Point) -> tuple:
     """Where in the week, the month and the year a delivery lies."""
+    if p.span > 7:                                       # a file of a month, a quarter or a year: only the time of the year tells
+        return (("time of year", p.day.month),) if p.span < 365 else ()
     last = p.day - dt.timedelta(days=1) if p.span > 1 else p.day
     out = []
     if p.hour is not None:

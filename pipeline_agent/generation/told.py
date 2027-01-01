@@ -11,9 +11,9 @@ import yaml
 
 from ..contracts import periods as P
 from ..contracts import shared as SH
+from .. import rhythm as R
 from ..moments import UNKNOWN
 
-DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
 def _profiled(staging: Path) -> dict:
@@ -40,18 +40,23 @@ def as_told(s: dict, p: dict) -> tuple[dict, list]:
         out["time_zone"] = zone
         said.append("whose clock its times are: " + (zone if zone != UNKNOWN else "nobody has said it"))
     if told.get("cadence"):
-        sch = dict(out.get("schedule") or {})
-        want = {"cadence": told["cadence"], **({"weekday": DAYS.index(told["weekday"])} if told.get("weekday") else {})}
-        if any(sch.get(k) != v for k, v in want.items()):
-            if want["cadence"] != "weekly":
-                sch.pop("weekday", None)
-            if want["cadence"] == "irregular":
-                sch.pop("available_after_hours", None)
-            else:
-                from ..setup.landing import ARRIVES_AFTER
-                sch.setdefault("available_after_hours", ARRIVES_AFTER[want["cadence"]])
-            out["schedule"] = {**sch, **want}
-            said.append(f"that it comes {told['cadence']}" + (f", on {told['weekday']}s" if told.get("weekday") else ""))
+        was = dict(out.get("schedule") or {})
+        new = R.schedule(told, str(out.get("path_pattern") or ""), was)
+        if was.get("cadence") in P.SCHEDULED and new["cadence"] in P.SCHEDULED and was["cadence"] not in P.LONG and new["cadence"] not in P.LONG \
+                and "available_after_hours" in was:
+            new["available_after_hours"] = was["available_after_hours"]      # as it was measured
+        if new != was:
+            out["schedule"] = new
+            said.append(f"that it comes {R.arrives(told['cadence'], told.get('weekday'))}")
+    elif told.get("said") == R.NOBODY and (out.get("schedule") or {}).get("said") != R.NOBODY:
+        out["schedule"] = {**(out.get("schedule") or {}), "said": R.NOBODY}
+        said.append("that there is one file of it, and nobody has said whether another one comes")
+    sch = out.get("schedule") or {}
+    if sch.get("cadence") in P.LONG:                     # due when its period is over and the files have usually come, by the platform's own count
+        due = R.after(sch["cadence"], ((p.get("arrival") or {}).get("hours_after") or {}).get("p95"))
+        if sch.get("available_after_hours") != due:
+            out["schedule"] = {**sch, "available_after_hours": due}
+            said.append(f"that a file is late {due / 24:,.0f} days after its {P.SPAN[sch['cadence']]} begins")
     return out, said
 
 

@@ -233,11 +233,6 @@ def fine(root) -> dict:
 
 
 def first_day(period: str) -> str | None:
-    p = str(period or "")
-    try:
-        if "-W" in p:
-            g, w = p.split("-W")
-            return dt.date.fromisocalendar(int(g), int(w), 1).isoformat()
-        return dt.date.fromisoformat(p[:10]).isoformat()
-    except ValueError:
-        return None
+    from .contracts.periods import day_of
+    d = day_of(period)
+    return d.isoformat() if d else None

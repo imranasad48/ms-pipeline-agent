@@ -37,7 +37,7 @@ SOURCE_KEYS = {"id", "format", "path_pattern", "reader", "schedule", "delivery",
                "optional_columns", "aliases", "stored_names", "missing_values", "read_as_values", "roles", "earlier", "parts",
                "time_zone", "written_as"}
 ALIAS_KEYS = {"name", "divide_by", "multiply_by"}
-EARLIER_KEYS = {"until", "path_pattern", "weekday", "cadence"}
+EARLIER_KEYS = {"until", "path_pattern", "weekday", "cadence", "available_after_hours"}
 READY_KEYS = {"settle_seconds", "signal", "marker", "checksum", "change"}
 READY_SIGNALS = ("marker", "checksum", "record_count")
 CHANGE_KEYS = {"kind", "column"}
@@ -53,7 +53,7 @@ READER_KEYS = {
 }
 READER_REQUIRED = {"sqlite": {"table"}}
 SCHEDULE_KEYS = {"cadence", "period", "weekday", "available_after_hours",
-                 "lateness_tolerance_hours", "max_silence_days"}
+                 "lateness_tolerance_hours", "max_silence_days", "rhythm", "said"}
 RANGE_KEYS = {"learn", "min", "max", "min_exclusive", "max_exclusive"}
 ORDERING_KEYS = {"time_column", "within_period", "sorted"}
 SERIES_KEYS = {"entity_column", "time_column", "value_columns"}
@@ -135,7 +135,7 @@ def _schedule(e: _Errors, where: str, sch, fmt: str, pattern) -> None:
             e.at(f"{where}.weekday", "weekly needs weekday: 0-6 (0 = Monday), the day the file is due")
     elif "weekday" in sch:
         e.at(f"{where}.weekday", "only for cadence: weekly")
-    if cad in ("hourly", "daily", "weekly"):
+    if cad in P.SCHEDULED:
         if not _is_num(sch.get("available_after_hours")) or sch["available_after_hours"] < 0:
             e.at(f"{where}.available_after_hours",
                  "required for a scheduled cadence: hours after the period starts (weekly: after "
@@ -156,6 +156,12 @@ def _schedule(e: _Errors, where: str, sch, fmt: str, pattern) -> None:
             e.at(f"{where}.max_silence_days", "only for cadence: irregular")
         elif not _is_int(sch["max_silence_days"]) or sch["max_silence_days"] < 1:
             e.at(f"{where}.max_silence_days", "must be an integer >= 1")
+    if "said" in sch and (not isinstance(sch["said"], str) or not sch["said"].strip()):
+        e.at(f"{where}.said", "must be the words of whoever said how often it comes")
+    if "rhythm" in sch:                                   # what was said, where the names of the files do not show it
+        may = {"static": ("once", "replaced"), "irregular": (*P.LONG, "once")}.get(cad, ())
+        if sch["rhythm"] not in may:
+            e.at(f"{where}.rhythm", f"with cadence: {cad} it may be {' or '.join(may) or 'left out only'}, not {sch['rhythm']!r}")
 
 
 def _reader(e: _Errors, where: str, rd, fmt: str) -> None:
@@ -216,7 +222,7 @@ def _delivered_earlier(e: _Errors, where: str, s: dict, pat, schema: dict) -> No
     patterns = [pat] if isinstance(pat, str) else []
     if earlier is not None:
         if not isinstance(earlier, list) or not earlier:
-            e.at(f"{where}.earlier", "must be a non-empty list of {until, path_pattern, weekday, cadence}")
+            e.at(f"{where}.earlier", "must be a non-empty list of {until, path_pattern, weekday, cadence, available_after_hours}")
         elif sch.get("cadence") == "static":
             e.at(f"{where}.earlier", "a static source has no earlier deliveries")
         else:
@@ -236,11 +242,11 @@ def _delivered_earlier(e: _Errors, where: str, s: dict, pat, schema: dict) -> No
                     continue
                 patterns.append(p)
                 then = {**{k: v for k, v in sch.items() if k != "weekday" or x.get("cadence", "weekly") == "weekly"},
-                        **{k: x[k] for k in ("cadence", "weekday") if k in x}}
+                        **{k: x[k] for k in ("cadence", "weekday", "available_after_hours") if k in x}}
                 if then.get("cadence") == "static":
                     e.at(f"{w}.cadence", "a source that is delivered one after another was never static")
                     continue
-                _schedule(e, f"{w}.schedule", {k: v for k, v in then.items() if k != "max_silence_days"}, s.get("format"), p)
+                _schedule(e, f"{w}.schedule", {k: v for k, v in then.items() if k not in ("max_silence_days", "rhythm", "said")}, s.get("format"), p)
             if len(set(days)) != len(days):
                 e.at(f"{where}.earlier", "two entries end on the same day")
     named = {n for p in patterns for n in P.parts_of(p)}
@@ -492,7 +498,7 @@ def _source(e: _Errors, where: str, s) -> None:
             sch = s.get("schedule") if isinstance(s.get("schedule"), dict) else {}
             if sch.get("cadence") in ("static", "irregular"):
                 e.at(f"{where}.series", "series checks need files with a scheduled period "
-                                        "(hourly, daily or weekly)")
+                                        "(hourly, daily, weekly, monthly, quarterly or yearly)")
     if "observed" in s:
         e.keys(f"{where}.observed", s["observed"], OBSERVED_KEYS)
     if "ready" in s:

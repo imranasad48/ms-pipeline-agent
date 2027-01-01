@@ -108,9 +108,12 @@ def _ident(rule: dict, r: dict):
 
 def period_of(ts: dt.datetime, like: str | None) -> str | None:
     """The period label a time belongs to, in the form of the label ``like`` (YYYY-MM-DD,
-    YYYY-MM-DDTHH or YYYY-Www)."""
+    YYYY-MM-DDTHH, YYYY-Www, YYYY-MM, YYYY-Qn or YYYY)."""
     if not like:
         return None
+    from .periods import span_label, span_of
+    if (s := span_of(like)) is not None:
+        return span_label(ts.date(), s[0])
     if "W" in like:
         y, w, _ = ts.isocalendar()
         return f"{y:04d}-W{w:02d}"

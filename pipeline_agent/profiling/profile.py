@@ -40,6 +40,7 @@ import json
 import math
 import re
 import statistics
+from collections import Counter
 from pathlib import Path
 
 import yaml
@@ -601,12 +602,22 @@ def _identifiers(prof: dict) -> None:
 
 def _periods(rels: list, pers: dict) -> dict:
     labels = sorted({_label(p) for p in pers.values() if p is not None})
-    kinds = {("hour" if p.hour is not None else "day" if p.day is not None else "week")
+    kinds = {("hour" if p.hour is not None else p.span or "day" if p.day is not None else "week")
              for p in pers.values() if p is not None}
-    gran = "hour" if "hour" in kinds else "day" if "day" in kinds else "week"
+    gran = next((k for k in P.FINEST if k in kinds), "week")
     out: dict = {"granularity": gran, "first": labels[0] if labels else None,
                  "last": labels[-1] if labels else None, "distinct_periods": len(labels)}
-    if gran == "day":
+    firsts = {P.first_day(p) for p in pers.values() if p is not None} - {None}
+    out["most_in"] = {s: max(Counter(P.begins(d, s) for d in firsts).values(), default=0) for s in P.MONTHS}
+    if gran in P.MONTHS:
+        at = sorted(firsts)
+        months = (at[-1].year - at[0].year) * 12 + at[-1].month - at[0].month
+        span = months // P.MONTHS[gran] + 1
+        out[f"{gran}s_spanned"], out[f"missing_{gran}s"] = span, span - len(at)
+        cad = P.GRANULARITY_CADENCE[gran]
+        out["suggests"] = (f"{cad} (one file for every {gran} of the span)" if span == len(at) else
+                           f"{cad} with missing {gran}s" if span - len(at) < len(at) else f"irregular ({gran}s without a file)")
+    elif gran == "day":
         days = sorted({p.day for p in pers.values() if p})
         span = (days[-1] - days[0]).days + 1
         gaps = [(b - a).days for a, b in zip(days, days[1:])]
@@ -621,6 +632,8 @@ def _periods(rels: list, pers: dict) -> dict:
             out["suggests"] = "daily (one file for every day of the span)"
         else:
             out["suggests"] = "irregular (days without a file)" if gaps else "a single day"
+            if said := _long_rhythm(gaps):
+                out["suggests"], out["rhythm"] = f"irregular ({said}: one file for every {P.SPAN[said]}, named by a day)", said
     elif gran == "hour":
         hours = sorted({_period_start(p) for p in pers.values() if p})
         span = int((hours[-1] - hours[0]).total_seconds() // 3600) + 1
@@ -635,6 +648,12 @@ def _periods(rels: list, pers: dict) -> dict:
         out["missing_weeks"] = span - len(weeks)
         out["suggests"] = "weekly (one file per ISO week)" if span == len(weeks) else "weekly with missing weeks"
     return out
+
+
+def _long_rhythm(gaps: list) -> str | None:
+    """Files named by a day that are a month, a quarter or a year apart each time (three gaps at least)."""
+    near = {"monthly": (28, 31), "quarterly": (89, 92), "yearly": (365, 366)}
+    return next((c for c, (lo, hi) in near.items() if len(gaps) >= 3 and all(lo <= g <= hi for g in gaps)), None)
 
 
 def _arrival(root: Path, rels: list, pers: dict, periods: dict) -> dict:
@@ -752,8 +771,7 @@ def _columns(ok: list, pers: dict, native: bool, tokens) -> tuple[list, list]:
                 per = pers.get(rel)
                 start = _period_start(per)
                 if start is not None:
-                    end = start + (dt.timedelta(hours=1) if per.hour is not None else
-                                   dt.timedelta(days=1) if per.day is not None else dt.timedelta(days=7))
+                    end = P.ends(per)
                     for v in tv:
                         try:
                             t = dt.datetime.fromisoformat(v).replace(tzinfo=None)

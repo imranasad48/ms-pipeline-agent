@@ -495,8 +495,14 @@ def delivery_section(w: M.World, spec, sid: str, back: str) -> str:
     named = P.relative(spec.path_pattern)
     weekly = spec.cadence == "weekly" and spec.weekday is not None
     rows = [("Its files are named", K.Raw(f'<span class="mono">{e(named)}</span>'))]
-    if spec.dated:
-        rows.append(("It comes", W.cadence(spec.cadence) + (f", on {DAYS[spec.weekday]}s" if weekly else "")))
+    from ... import rhythm as R
+    from .. import health_data as HD
+    sch = {"cadence": spec.cadence, "weekday": spec.weekday, "rhythm": spec.rhythm, "said": spec.said}
+    rows.append(("It comes", R.in_words(sch, len(HD.source_files(w.paths, spec)))))
+    if spec.cadence in P.LONG and spec.available_after_hours is not None:
+        rows.append(("A file is late", f"{spec.available_after_hours / 24:,.0f} days after its {P.SPAN[spec.cadence]} begins"))
+    elif spec.cadence == "irregular" and spec.max_silence_days:
+        rows.append(("You are told", f"when no file has come for {spec.max_silence_days} days"))
     for name, vals in spec.parts.items():
         rows.append((W.name(name), f"{len(vals)} known: " + ", ".join(vals[:12]) + (f" and {len(vals) - 12} more" if len(vals) > 12 else "")))
     for x in reversed(spec.earlier):
@@ -507,14 +513,19 @@ def delivery_section(w: M.World, spec, sid: str, back: str) -> str:
                      "kept as they are written: nobody has said whose clock they are, so they are not compared with the time somewhere else"
                      if zone else "read as they are written. Where one carries no zone, nobody has said whose clock it is"))
     day = (w.clock_now.date() if hasattr(w.clock_now, "date") else w.clock_now)
-    fields = ""
+    now = spec.rhythm or spec.cadence
+    fields = ('<label>How often it comes <select class="in" name="comes">'
+              + "".join(f'<option value="{"" if c == now else c}"{" selected" if c == now else ""}>{e(R.ARRIVES[c])}</option>'
+                        for c in dict.fromkeys([now, *R.STATED]))
+              + '</select></label><label>or in your own words <input class="in" name="comes_said" maxlength="300" '
+              'placeholder="for example: a new file every month, on the first"></label>')
     if weekly:
         fields += ('<label>The day it comes on <select class="in" name="weekday">'
                    + "".join(f'<option value="{i}"{" selected" if i == spec.weekday else ""}>{d}</option>' for i, d in enumerate(DAYS)) + "</select></label>")
     fields += f'<label>How its files are named <input class="in mono" name="pattern" value="{e(named)}" required></label>'
     if spec.dated:
         fields += ('<p class="sm-note">{YYYY} stands for the year, {MM} for the month, {DD} for the day, {HH} for the hour, {GGGG} and {WW} for the '
-                   "year and number of a week.</p>"
+                   "year and number of a week, {Q} for the number of a quarter.</p>"
                    f'<label>The day or the names hold from this day on (empty: they always did) <input class="in" type="date" name="since" value="{e(str(day))}"></label>')
     zones = [z for z in dict.fromkeys([zone, _here_tz(), "UTC"]) if z and z != MO.UNKNOWN]
     fields += ('<label>Whose clock its times are <select class="in" name="zone">'

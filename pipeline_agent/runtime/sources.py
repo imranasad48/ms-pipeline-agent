@@ -18,7 +18,7 @@ with its row count and status: that is what run metadata records as "rows read p
     file: its values are null there;
   * undeclared columns are kept as text (detection reports them as schema drift);
   * ``with_file=True`` adds ``_source_file`` (data-root-relative path) and ``_period`` (the period the
-    file name states: YYYY-MM-DD, YYYY-MM-DDTHH or YYYY-Www; null for an undated source).
+    file name states: YYYY-MM-DD, YYYY-MM-DDTHH, YYYY-Www, YYYY-MM, YYYY-Qn or YYYY; null for an undated source).
 Rows a contract ``quarantine`` rule set aside (runtime/quarantine.py) are not in the records: no
 read can see them.
 A file the reader cannot use (truncated, unreadable) fails the extract unless the pipeline reads
@@ -107,6 +107,8 @@ def period_label(per) -> str | None:
         return f"{per.iso_week[0]:04d}-W{per.iso_week[1]:02d}"
     if per.day is None:
         return None
+    if per.span:
+        return P.span_label(per.day, per.span)
     return per.day.isoformat() + (f"T{per.hour:02d}" if per.hour is not None else "")
 
 

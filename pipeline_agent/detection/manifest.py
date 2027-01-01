@@ -49,12 +49,15 @@ class SourceSpec:
     format: str
     path_pattern: str
     expected_schema: dict = field(hash=False)          # column -> dtype, in contract order
-    cadence: str = "static"                            # hourly|daily|weekly|irregular|static
+    cadence: str = "static"                            # contracts/periods.py CADENCES
     period: str = "none"                               # filename|none
     weekday: int | None = None                         # weekly: due day (0 = Monday)
     available_after_hours: float | None = None
     lateness_tolerance_hours: float | None = None      # None: the threshold default
     max_silence_days: int | None = None                # irregular only
+    # how often it comes as the owner says it where the files' names do not show it, and their words (rhythm.py)
+    rhythm: str | None = field(default=None, hash=False)
+    said: str | None = field(default=None, hash=False)
     reader: dict = field(default_factory=dict, hash=False)
     # How each period's file relates to the previous one (contract `delivery`):
     #   incremental - every period carries new records; a file equal to the previous one is stale.
@@ -122,6 +125,7 @@ class SourceSpec:
     def _then(self, x: dict) -> "SourceSpec":
         cadence = x.get("cadence", self.cadence)
         return replace(self, path_pattern=x.get("path_pattern", self.path_pattern), cadence=cadence, earlier=(),
+                       available_after_hours=x.get("available_after_hours", self.available_after_hours),
                        weekday=x.get("weekday", self.weekday) if cadence == "weekly" else None)
 
     def at(self, day) -> "SourceSpec":
@@ -134,7 +138,7 @@ class SourceSpec:
     @property
     def fingerprint(self) -> str:
         """Identity of the *checks* (the same source in two contracts -> the same value)."""
-        blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k not in ("observed", "ready")
+        blob = json.dumps({k: _freeze(v) for k, v in self.__dict__.items() if k not in ("observed", "ready", "rhythm", "said")
                            and (v or k not in ("missing_values", "read_as_values", "roles", "earlier", "parts", "time_zone", "written_as", "units"))},      # said only where a contract says it
                           sort_keys=True, default=_plain)
         return hashlib.sha1(blob.encode()).hexdigest()[:12]
@@ -199,7 +203,7 @@ def compile_source(s: dict) -> SourceSpec:
                                if sch.get("available_after_hours") is not None else None),
         lateness_tolerance_hours=(float(sch["lateness_tolerance_hours"])
                                   if sch.get("lateness_tolerance_hours") is not None else None),
-        max_silence_days=sch.get("max_silence_days"),
+        max_silence_days=sch.get("max_silence_days"), rhythm=sch.get("rhythm"), said=sch.get("said"),
         reader=dict(s.get("reader") or {}),
         delivery=s.get("delivery", "incremental"),
         max_unchanged_periods=s.get("max_unchanged_periods"),

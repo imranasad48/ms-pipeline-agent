@@ -58,6 +58,14 @@ def mentioned(column: str, name: str, text: str) -> bool:
     return any(w and f" {' '.join(w)} " in flat for w in (_words(column), _words(name)))
 
 
+def speaks_of(u: dict, text: str) -> bool:
+    """Does a sentence written about no source in particular name this one, or what identifies its rows?"""
+    flat = " " + " ".join(re.findall(r"\w+", str(text or "").lower())) + " "
+    named = " ".join(re.findall(r"\w+", str(u.get("name") or "").lower()))
+    cols = u.get("columns") or {}
+    return bool(named) and f" {named} " in flat or any(mentioned(c, (cols.get(c) or {}).get("name") or c, text) for c in u.get("key") or [])
+
+
 def quantities(columns: list, facts: dict) -> list:
     return [c for c in columns if is_quantity(c, facts)]
 
@@ -189,6 +197,13 @@ def doubts(source: dict, name=lambda c: c) -> list:
                         + (f"I take it as the clock of {z.replace('_', ' ')}" + (f": {u['zone_why'].rstrip('.')}" if u.get("zone_why") else "") + ". Is that right?"
                            if z else "Where does that clock stand? Until you say it, its times are kept as they are written, and none of them is "
                                      "compared with the time somewhere else.")})
+    if f.get("columns") and source.get("files") == 1 and source.get("kind") != "table" and not (u.get("arrives") or u.get("rhythm_open") or u.get("rhythm_not")):
+        from .. import rhythm as R
+        from ..contracts import periods as P
+        seen = (f.get("days") or {}).get("first")
+        out.append({"kind": "alone", "why": "does another file come?", "text": "There is one file of it. " + (
+            f"By the date in its name ({seen}) I take it that a new one comes {R.ARRIVES[f['cadence']]}. Is that right?"
+            if seen and f.get("cadence") in P.SCHEDULED else "Did it come once, or is it written again from time to time?")})
     if u.get("rhythm_not"):
         out.append({"kind": "rhythm", "why": "how often does it come?", "text": u["rhythm_not"]})
     for c in f.get("columns") or []:

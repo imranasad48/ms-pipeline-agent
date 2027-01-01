@@ -28,7 +28,7 @@ def _links(u: dict, names: dict) -> set:
 def _rhythm(u: dict) -> str:
     from .survey import arrives
     a = u.get("arrives")
-    return arrives(a["cadence"], a.get("weekday")) if a else "as its files show it"
+    return arrives(a["cadence"], a.get("weekday")) if a else "not known" if u.get("rhythm_open") else "as its files show it"
 
 
 def zone(u: dict) -> str:

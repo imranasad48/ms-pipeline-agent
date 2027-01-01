@@ -364,7 +364,8 @@ class Service:
         pids = source_pipelines(self.ws.contracts).get(source_id) or []
         if not pids:
             raise KeyError("no table reads this source")
-        asked = OW.chosen(self.ws.contracts, source_id, form, decided.get("decided_by") or "the owner", self.clock().now().date())
+        asked = OW.chosen(self.ws.contracts, source_id, form, decided.get("decided_by") or "the owner", self.clock().now().date(),
+                           [rel for rel, hidden in ledger.walk(Path(self.settings.data_root), self.settings.restricted_files) if not hidden])
         iid = self.life.report(pids[0], source_id, ledger.PERIOD, asked["said"], files=OW.files_for(self.settings, asked), decided=decided,
                                marks={"source_change": asked})
         self.log(f"incident {iid}: {asked['by']} said via {channel} about {source_id}: {asked['said']}")

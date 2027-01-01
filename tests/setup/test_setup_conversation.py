@@ -75,7 +75,7 @@ def test_a_workspace_with_no_pipelines_opens_on_the_setup_conversation(fresh):
     assert "Tell me about your data" in text and "1 Connect" in text and "5 Build" in text
     assert "Connect where it lives, describe it in your own words, and check that I understood it." in text
     # what can be read and on what schedules, said plainly; what the system lacks, said in one line
-    assert "CSV" in text and "Excel" in text and "every hour, every day or every week" in text
+    assert "CSV" in text and "Excel" in text and "every hour, day, week, month, quarter or year" in text
     assert "Dashboards are drawn in Grafana, which comes with the system" in text and "Power BI" not in html  # X4, 3.2
     assert "More warehouses will be added here." in text
     assert "Other databases, cloud folders and web services are not available yet." in text
@@ -275,13 +275,13 @@ def test_what_cannot_be_read_or_scheduled_is_named_with_the_reason(fresh):
     (root / "contracts_scans").mkdir()
     (root / "contracts_scans" / "lease.pdf").write_bytes(b"%PDF-1.4 not a table")
     (root / "closing").mkdir()
-    for q in ("2026Q3", "2026Q4", "2027Q1"):
+    for q in ("2024-25", "2025-26", "2026-27"):              # a season over two years: neither a year nor a month
         (root / "closing" / f"closing_{q}.csv").write_text("account,amount\ncash,10\n")
     text = plain(s.post("/setup/data", path=str(root)))
     assert "What I cannot read yet" in text
     assert "lease.pdf" in text and "cannot read .pdf files yet" in text
-    assert "closing" in text and "Monthly and quarterly files are not supported yet." in text
-    assert "every hour, every day or every week" in text
+    assert "closing" in text and "their names carry a season over two years" in text
+    assert "every hour, day, week, month, quarter or year" in text
     keys = set(s.doc()["sources"])
     assert not any("closing" in k or "lease" in k for k in keys) and RIDES in keys
     # a folder that is not there, and a folder with nothing readable

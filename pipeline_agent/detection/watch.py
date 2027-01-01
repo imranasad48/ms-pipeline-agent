@@ -7,6 +7,7 @@ No date is passed in. A pass
          undated source           one unit, period "-"
          hourly / daily / irregular   one unit per calendar day named by its files ("2026-11-20")
          weekly                   one unit per ISO week ("2026-W47")
+         monthly/quarterly/yearly one unit per month, quarter or year ("2026-11", "2026-Q4", "2026"), evaluated on its first day
          irregular with max_silence_days   also one "silence" unit, judged by the clock
          any source beside which a file lies that has no place   also one "files" unit (ledger.py): every
                                   file under the data root is accounted for in every pass
@@ -57,7 +58,16 @@ def period_key(spec, day: dt.date) -> str:
     if spec.cadence == "weekly":
         g, w, _ = day.isocalendar()
         return f"{g}-W{w:02d}"
+    span = P.SPAN.get(spec.cadence) or (P.named_span(spec.at(day).path_pattern) if spec.cadence == "irregular" else None)
+    if span:
+        return P.span_label(day, span)
     return day.isoformat()
+
+
+def _before(spec, day: dt.date) -> dt.date:
+    """The day the delivery before this one was due."""
+    span = P.SPAN.get(spec.cadence)
+    return P.step(day, span, -1) if span else day - (dt.timedelta(days=7) if spec.cadence == "weekly" else _DAY)
 
 
 def period_day(spec, period: str) -> dt.date | None:
@@ -67,7 +77,7 @@ def period_day(spec, period: str) -> dt.date | None:
     if "-W" in period:
         g, w = period.split("-W")
         return dt.date.fromisocalendar(int(g), int(w), (getattr(spec, "weekday", None) or 0) + 1)
-    return dt.date.fromisoformat(period[:10])
+    return P.day_of(period)
 
 
 def _sha(obj) -> str:
@@ -186,11 +196,10 @@ def build_units(manifests, ctx: Context, files: dict, listing: dict, as_of: dt.d
         }
         deps: dict = {"extra": extra}
         if spec.dated and day is not None:
-            step = dt.timedelta(days=7) if spec.cadence == "weekly" else _DAY
             if spec.delivery == "snapshot" or spec.cadence == "irregular":
                 deps["own"] = prefix[spec.source_id].upto(day - _DAY)
             else:
-                deps["previous"] = [sha_of(s) for s in expected_files(spec, day - step, ctx.data_root, cache=ctx.cache)]
+                deps["previous"] = [sha_of(s) for s in expected_files(spec, _before(spec, day), ctx.data_root, cache=ctx.cache)]
         ref_day = day if day is not None else today
         deps["parents"] = {sid: prefix[sid].upto(ref_day if specs[sid].dated else None)
                            for sid in sorted(parents_of.get(spec.source_id, ()))}

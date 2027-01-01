@@ -5,6 +5,7 @@ A contract's ``path_pattern`` names each file's period with explicit tokens, eac
 
     {YYYY}  calendar year        {MM} month   {DD} day of month   {HH} hour (00-23)
     {GGGG}  ISO week-based year  {WW} ISO week number (01-53)
+    {Q}     number of the quarter (1-4)
 
 Examples: ``ledger/rentals_{YYYY}{MM}{DD}.csv``, ``feed/events_{YYYY}-{MM}-{DD}T{HH}.json``,
 ``reports/summary_{GGGG}-W{WW}.xlsx``, ``{YYYY}/{MM}/{DD}/dump.jsonl``. Tokens may appear anywhere in
@@ -16,8 +17,15 @@ Which tokens a cadence needs (checked by the contract validator):
     hourly     {YYYY} {MM} {DD} {HH}
     daily      {YYYY} {MM} {DD}
     weekly     {GGGG} {WW}   or   {YYYY} {MM} {DD} (the file is named by its due date)
-    irregular  {YYYY} {MM} {DD} [{HH}]
+    monthly    {YYYY} {MM}
+    quarterly  {YYYY} {Q}
+    yearly     {YYYY}
+    irregular  {YYYY} {MM} {DD} [{HH}]   or what a month, a quarter or a year needs (files that leave some out)
     static     none (period: none)
+
+A month, a quarter and a year are longer than a day: ``FilePeriod.day`` is the FIRST day of them, and the file is
+judged on that day (brief AC2, stage 5). It is due ``available_after_hours`` after that day begins, which covers the
+length of the period itself.
 
 A token in small letters is a PART of the path that says something about its rows: in
 ``{station}/readings_{station}_{YYYY}-{MM}-{DD}.csv`` every folder is one station, and the source has a
@@ -43,15 +51,23 @@ PART_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 ANY_RE = re.compile(r"\{([A-Z]+|[a-z][a-z0-9_]*)\}")
 BY_NAME, BY_DATE, BY_DAY, BY_PART = "name", "date", "day", "part"      # why a file has no place in a source
 TOKENS = {"YYYY": r"\d{4}", "MM": r"\d{2}", "DD": r"\d{2}", "HH": r"\d{2}",
-          "GGGG": r"\d{4}", "WW": r"\d{2}"}
+          "GGGG": r"\d{4}", "WW": r"\d{2}", "Q": r"[1-4]"}
 GLOB_CHARS = set("*?[]")
-CADENCES = ("hourly", "daily", "weekly", "irregular", "static")
-DATED = ("hourly", "daily", "weekly", "irregular")
+LONG = ("monthly", "quarterly", "yearly")
+SCHEDULED = ("hourly", "daily", "weekly", *LONG)            # a file is expected at a known time
+CADENCES = (*SCHEDULED, "irregular", "static")
+DATED = (*SCHEDULED, "irregular")
+SPAN = {"monthly": "month", "quarterly": "quarter", "yearly": "year"}
+MONTHS = {"month": 1, "quarter": 3, "year": 12}
+LONGEST = {"month": 31, "quarter": 92, "year": 366}         # days
 TOKEN_SETS = {
     "hourly": [{"YYYY", "MM", "DD", "HH"}],
     "daily": [{"YYYY", "MM", "DD"}],
     "weekly": [{"GGGG", "WW"}, {"YYYY", "MM", "DD"}],
-    "irregular": [{"YYYY", "MM", "DD"}, {"YYYY", "MM", "DD", "HH"}],
+    "monthly": [{"YYYY", "MM"}],
+    "quarterly": [{"YYYY", "Q"}],
+    "yearly": [{"YYYY"}],
+    "irregular": [{"YYYY", "MM", "DD"}, {"YYYY", "MM", "DD", "HH"}, {"YYYY", "MM"}, {"YYYY", "Q"}, {"YYYY"}],
     "static": [set()],
 }
 
@@ -82,7 +98,7 @@ def check_pattern(pattern: str, cadence: str) -> None:
     bad = sorted(GLOB_CHARS & set(ANY_RE.sub("", rel)))
     if bad:
         raise PatternError(f"glob characters {''.join(bad)!r} are not allowed; name the period with "
-                           "date tokens ({YYYY}, {MM}, {DD}, {HH}, {GGGG}, {WW})")
+                           "date tokens ({YYYY}, {MM}, {DD}, {HH}, {GGGG}, {WW}, {Q})")
     toks = tokens_of(rel)
     unknown = [t for t in toks if t not in TOKENS]
     if unknown:
@@ -128,7 +144,7 @@ def render(pattern: str, values: dict) -> str:
 def values_for(day: dt.date, hour: int | None = None) -> dict:
     g, w, _ = day.isocalendar()
     v = {"YYYY": f"{day.year:04d}", "MM": f"{day.month:02d}", "DD": f"{day.day:02d}",
-         "GGGG": f"{g:04d}", "WW": f"{w:02d}"}
+         "GGGG": f"{g:04d}", "WW": f"{w:02d}", "Q": str((day.month + 2) // 3)}
     if hour is not None:
         v["HH"] = f"{hour:02d}"
     return v
@@ -141,6 +157,70 @@ class FilePeriod:
     hour: int | None
     iso_week: tuple | None         # (ISO year, week) if named by week
     parts: tuple = ()              # ((part, its text), ...) of the path
+    span: str | None = None        # "month" | "quarter" | "year": the name carries no day, and ``day`` is its first
+
+
+def begins(day: dt.date, span: str) -> dt.date:
+    """The first day of the month, the quarter or the year a day lies in."""
+    n = MONTHS[span]
+    return day.replace(month=(day.month - 1) // n * n + 1, day=1)
+
+
+def step(day: dt.date, span: str, by: int = 1) -> dt.date:
+    """The first day of the month, quarter or year ``by`` of them later (or earlier)."""
+    m = begins(day, span).year * 12 + begins(day, span).month - 1 + by * MONTHS[span]
+    return dt.date(m // 12, m % 12 + 1, 1)
+
+
+def named_span(pattern: str) -> str | None:
+    """"month" | "quarter" | "year" when that is all a pattern names of its date."""
+    toks = set(tokens_of(pattern))
+    return next((k for c, k in SPAN.items() if toks == TOKEN_SETS[c][0]), None)
+
+
+def span_label(day: dt.date, span: str) -> str:
+    """How a month, a quarter or a year is written wherever a period stands: 2026-03, 2026-Q1, 2026."""
+    return {"month": f"{day.year:04d}-{day.month:02d}", "quarter": f"{day.year:04d}-Q{(day.month + 2) // 3}", "year": f"{day.year:04d}"}[span]
+
+
+_SPAN_LABEL = re.compile(r"(\d{4})(?:-(\d{2})|-Q([1-4]))?")
+
+
+def span_of(label) -> tuple | None:
+    """("month" | "quarter" | "year", its first day) of such a label; None for any other text."""
+    m = _SPAN_LABEL.fullmatch(str(label or ""))
+    if not m:
+        return None
+    try:
+        return ("month" if m[2] else "quarter" if m[3] else "year",
+                dt.date(int(m[1]), int(m[2]) if m[2] else int(m[3]) * 3 - 2 if m[3] else 1, 1))
+    except ValueError:
+        return None
+
+
+def day_of(label) -> dt.date | None:
+    """The first day of any period as it is written (2026-08-14, 2026-08-14T10, 2026-W33, 2026-08, 2026-Q3, 2026)."""
+    p = str(label or "")
+    if (s := span_of(p)) is not None:
+        return s[1]
+    try:
+        if "-W" in p:
+            g, w = p.split("-W")
+            return dt.date.fromisocalendar(int(g), int(w), 1)
+        return dt.date.fromisoformat(p[:10])
+    except ValueError:
+        return None
+
+
+def ends(per: "FilePeriod") -> dt.datetime | None:
+    """The first instant after a period."""
+    day = first_day(per)
+    if day is None:
+        return None
+    at = dt.datetime.combine(day, dt.time(per.hour or 0))
+    if per.hour is not None:
+        return at + dt.timedelta(hours=1)
+    return dt.datetime.combine(step(day, per.span), dt.time.min) if per.span else at + dt.timedelta(days=7 if per.day is None else 1)
 
 
 def parse(pattern: str, rel_path: str, rx: re.Pattern | None = None) -> FilePeriod | None:
@@ -149,7 +229,11 @@ def parse(pattern: str, rel_path: str, rx: re.Pattern | None = None) -> FilePeri
     if not m:
         return None
     g = m.groupdict()
+    span = None
     try:
+        if "YYYY" in g and "DD" not in g:
+            span = "month" if "MM" in g else "quarter" if "Q" in g else "year"
+            g = {**g, "MM": g.get("MM") or str(int(g.get("Q") or 1) * 3 - 2), "DD": "1"}
         day = dt.date(int(g["YYYY"]), int(g["MM"]), int(g["DD"])) if "YYYY" in g else None
         hour = int(g["HH"]) if "HH" in g else None
         if hour is not None and not 0 <= hour <= 23:
@@ -160,7 +244,7 @@ def parse(pattern: str, rel_path: str, rx: re.Pattern | None = None) -> FilePeri
             dt.date.fromisocalendar(week[0], week[1], 1)     # validates the week number
     except ValueError:
         return None
-    return FilePeriod(day, hour, week, tuple((k[2:], v) for k, v in g.items() if k.startswith("p_")))
+    return FilePeriod(day, hour, week, tuple((k[2:], v) for k, v in g.items() if k.startswith("p_")), span)
 
 
 def static_prefix(pattern: str) -> str:
@@ -281,6 +365,37 @@ _INFER = [
 ]
 
 
+# A month, a quarter or a year by itself: looked for only where no day, hour or week stands (coarse). The century is part of
+# it, so that a number of four or six digits is not taken for one.
+_COARSE = [
+    (re.compile(r"(?<!\d)((?:19|20)\d{2})([-_. ]?)(0[1-9]|1[0-2])(?!\d)"), "{YYYY}%s{MM}", "month"),
+    (re.compile(r"(?<!\d)((?:19|20)\d{2})([-_. ]?)[Qq]([1-4])(?!\d)"), None, "quarter"),
+    (re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d|[-_.]\d{2}(?!\d))"), "{YYYY}", "year"),
+]
+_MONTH_FIRST = re.compile(r"(?<!\d)(0[1-9]|1[0-2])([-_. ])((?:19|20)\d{2})(?!\d)")
+FINEST = ("hour", "day", "week", "month", "quarter", "year")
+
+
+def coarse(name: str) -> tuple[str, str | None, str | None]:
+    """(tokenised name, "month" | "quarter" | "year" | None, the matched text): the last month, quarter or year a name carries."""
+    for rx, template, kind in _COARSE:
+        if kind == "quarter" and (found := list(_MONTH_FIRST.finditer(name))):
+            m = found[-1]
+            return name[:m.start()] + "{MM}" + m[2] + "{YYYY}" + name[m.end():], "month", m.group(0)
+        if found := list(rx.finditer(name)):
+            m = found[-1]
+            text = m.group(0)
+            tok = template if kind == "year" else template % m[2] if kind == "month" else "{YYYY}" + text[4:-1] + "{Q}"
+            return name[:m.start()] + tok + name[m.end():], kind, text
+    return name, None, None
+
+
+def seasons(texts) -> bool:
+    """Do these year-and-two-digit texts name a season over two years (2010-11, 2011-12) and not a month? Two of them show it."""
+    got = {(int(x[:4]), int(x[-2:])) for x in texts if re.fullmatch(r"\d{4}\D?\d{2}", x)}
+    return len(got) > 1 and all(b == (a + 1) % 100 for a, b in got)
+
+
 def _plausible(kind: str, groups: tuple) -> bool:
     try:
         if kind == "week":
@@ -336,4 +451,5 @@ def order_of(pairs) -> tuple:
     return first, ""
 
 
-GRANULARITY_CADENCE = {"hour": "hourly", "day": "daily", "week": "weekly", None: "static"}
+GRANULARITY_CADENCE = {"hour": "hourly", "day": "daily", "week": "weekly", "month": "monthly", "quarter": "quarterly",
+                       "year": "yearly", None: "static"}

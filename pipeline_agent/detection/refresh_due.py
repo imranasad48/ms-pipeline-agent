@@ -8,7 +8,7 @@ and to which no new file can ever be due, it was stale for ever.
 
 A refresh is due for two reasons, and each is judged on the clock it lives on:
 
-  data      a dated source (hourly, daily, weekly) had a period come due. Its due moment is the
+  data      a dated source (not an irregular one) had a period come due. Its due moment is the
             contract's schedule (period start + available_after_hours) on the WORKSPACE clock
             (clock.py). Live, that is the wall clock. In replay the clock stands still: what is due
             by the frozen time became due, on the wall clock, no later than the moment the clock
@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import datetime as dt
 from zoneinfo import ZoneInfo
+
+from ..contracts import periods as P
 
 UTC = dt.timezone.utc
 PRESETS = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@weekly": "0 0 * * 0",
@@ -116,12 +118,14 @@ def data_due(spec, now: dt.datetime) -> dt.datetime | None:
     available_after_hours)."""
     after = getattr(spec, "available_after_hours", None)
     cad = getattr(spec, "cadence", "static")
-    if after is None or cad not in ("hourly", "daily", "weekly"):
+    if after is None or cad not in P.SCHEDULED:
         return None
     lag = dt.timedelta(hours=float(after))
     t = now - lag                                       # the latest period start that is due by now
     if cad == "hourly":
         start = t.replace(minute=0, second=0, microsecond=0)
+    elif span := P.SPAN.get(cad):
+        start = dt.datetime.combine(P.begins(t.date(), span), dt.time.min)
     elif cad == "daily":
         start = dt.datetime.combine(t.date(), dt.time.min)
     else:                                               # weekly: due at midnight of its weekday

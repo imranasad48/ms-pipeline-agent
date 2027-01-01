@@ -73,7 +73,8 @@ The SOURCE PROFILE below was measured from the files. Use it:
     suggested_options plus any envelope path the profile shows holding in every document (a record
     count equal to the records, a generation timestamp, a window start/end);
   - schedule: cadence from the periods (`suggests`); available_after_hours from the arrival hours
-    (at least the observed maximum, so no file of the history counts as late); weekly sources need
+    (at least the observed maximum, so no file of the history counts as late; for monthly, quarterly and yearly
+    files they cover the length of the period, and the platform writes them); weekly sources need
     `weekday` (the arrival weekday);
   - whose clock the times are: a column with `says_no_zone` holds a time of day and not the zone it
     is in. `the_owner_says` holds what the owner answered; the platform writes it into the

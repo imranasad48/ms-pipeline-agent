@@ -29,6 +29,7 @@ from ..contracts import periods as P
 from ..contracts import shared as SH
 from ..profiling import profile as PR
 from .. import moments as MO
+from .. import rhythm as R
 from . import session as S
 
 PIPELINE = "other_sources"
@@ -37,8 +38,6 @@ MEANING = "The files of every connected source that no ready-to-use table is bui
 ROW = "One row is one file that was read."
 COLUMNS = ("source", "file", "rows_read")
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-# hours after the period starts (weekly: after the due day starts), where no arrival was measured
-ARRIVES_AFTER = {"hourly": 2, "daily": 30, "weekly": 24}
 
 
 def pipeline_id(contracts_dir) -> str:
@@ -118,16 +117,11 @@ def types(data_root, source: dict, restricted=()) -> dict:
 
 
 def schedule(facts: dict) -> dict:
-    cad = facts.get("cadence") or "static"
-    if cad == "static":
-        return {"cadence": "static", "period": "none"}
-    out = {"cadence": cad, "period": "filename"}
-    if cad == "weekly":
-        out["weekday"] = next((i for i, d in enumerate(DAYS) if d in str(facts.get("arrives") or "")), 0)
-    if cad in ARRIVES_AFTER:
-        h = facts.get("arrival_hours")
-        out["available_after_hours"] = h if isinstance(h, (int, float)) and h >= 0 else ARRIVES_AFTER[cad]
-    return out
+    told = facts.get("rhythm_told") or {"cadence": facts.get("cadence") or "static",
+                                        "weekday": next((d for d in DAYS if d in str(facts.get("arrives") or "")), None)}
+    if facts.get("rhythm_open"):
+        told = {**told, "said": R.NOBODY}
+    return R.schedule(told, facts["pattern"], hours=facts.get("arrival_hours"))
 
 
 def declaration(source: dict, measured: dict) -> dict:

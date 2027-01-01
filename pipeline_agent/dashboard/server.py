@@ -670,7 +670,7 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     flow.folders(f("key"), f("together") == "1")
                 elif action == "new":
                     flow.read_new()
-                elif action in ("correct", "repeats", "identifier", "undo", "zone"):
+                elif action in ("correct", "repeats", "identifier", "undo", "zone", "rhythm"):
                     to = "/setup?" + urllib.parse.urlencode({"source": f("key")}) if action != "undo" else to   # its panel stays open
                     if action == "correct":
                         flow.correct(f("key"), f("text"))
@@ -678,8 +678,10 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                         flow.answer_repeats(f("key"), f("answer"))
                     elif action == "zone":
                         flow.set_zone(f("key"), f("zone"), bool(f("everywhere")))
+                    elif action == "rhythm":
+                        flow.set_rhythm(f("key"), f("comes"), bool(f("everywhere")))
                     elif action == "identifier":
-                        flow.keep_identifier(f("key"))
+                        flow.keep_identifier(f("key"), bool(f("everywhere")))
                     else:
                         flow.undo(f("key"))
                 elif action == "connected":

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 
+from ..contracts import periods as P
 from .limits import Point, Rule, walk
 from .readers import CONTENT_FORMATS, profile_file
 from .schedule import due_dates, expected_files
@@ -163,7 +164,7 @@ def bands(ctx, spec, kind: str, check_id: str, value, min_periods: int, own_marg
     if spec.source_id not in (ctx.config.get("learned") or {}):   # no check of this kind runs before `pa learn` has
         return ctx.limits.setdefault(k, {})                        # looked at the source once, as ever
     cfg = ctx.cfg(spec)
-    span = 7 if spec.cadence == "weekly" else 1
+    span = 7 if spec.cadence == "weekly" else P.LONGEST.get(P.SPAN.get(spec.cadence) or P.named_span(spec.path_pattern), 1)
     pts = [Point(day, float(v), rel, span, hour) for day, hour, rel, f in history(spec, ctx) if (v := value(f)) is not None]
     rule = rule_for(kind, spec, cfg)
     if own_margin is not None:

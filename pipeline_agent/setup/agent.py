@@ -89,14 +89,23 @@ For EVERY source in context/facts.json write, under "sources" keyed by the sourc
              coincidence of values)
   "columns"  for every column of the source: {"name": 1 to 4 words, "meaning": one short sentence}
   "arrives"  ONLY when the person's words say how often this source comes, or on which day:
-             {"cadence": "hourly"|"daily"|"weekly"|"irregular", "weekday": "Monday" to "Sunday" or
-             null}. Leave it out when they do not say it: the files are measured
+             {"cadence": "hourly"|"daily"|"weekly"|"monthly"|"quarterly"|"yearly"|"irregular"|"once"
+             (it came once, no other file is expected)|"replaced" (the same file is written again
+             under its name), "weekday": "Monday" to "Sunday" or null, "said": the person's words
+             that say it, copied exactly}. One sentence of theirs may say it for many sources ("every
+             month we get a file of each", "the lists came once"): then give it to EVERY source it
+             speaks about. Leave it out when they do not say it: the files are measured
   "time_zone" ONLY for a source whose rows say a time of day without saying whose clock it is
              (facts.json lists such columns under "says_no_zone"; a time may also be spread over
              several columns, a day beside an hour): {"zone": the zone's name in the tz database
              ("Europe/Paris", "UTC") when the person's words or the data show where that clock
              stands, else null, "why": one short sentence saying what shows it, "columns": the
-             columns that say the time}. The person is asked about it; never assume world time
+             columns that say the time, "said": the person's words when THEY say whose clock it is,
+             copied exactly, else null}. The person is asked about it; never assume world time
+  "counted"  ONLY when the person says that nothing identifies a row of this source, or that every row
+             of it counts: {"said": their words, copied exactly}. One sentence may say it for many
+             sources ("in the others, count every row"): then give it to EVERY source it speaks
+             about, and to no source whose identifier they leave as it is
 Also "reply": one or two plain sentences to the person saying what you looked at and anything they
 should check. If context/task.json has a "correction", the person corrected what is in
 context/current.json: change exactly what they asked (for the source named, or for all if none is
@@ -111,7 +120,7 @@ change, why the data does not allow it.
 
 out/answer.json: {"reply": "...", "sources": {"<key>": {"name": ..., "meaning": ..., "row": ...,
 "key": [...], "links": [...], "columns": {"<column>": {"name": ..., "meaning": ...}},
-"arrives": {...}, "time_zone": {...}}}}
+"arrives": {...}, "time_zone": {...}, "counted": {...}}}}
 """
 
 PLAN = """TASK: plan
@@ -360,12 +369,13 @@ def default_understanding(source: dict) -> dict:
 
 
 def check_understanding(answer: dict, sources: dict, previous: dict | None = None,
-                        correction: dict | None = None) -> tuple[dict, list]:
+                        correction: dict | None = None, said: str = "") -> tuple[dict, list]:
     """(what holds, what was dropped and why) for an ``understand`` answer. ``sources``: {key: the
     surveyed source with its facts}; ``previous``: {key: understanding} kept where the answer says
     nothing usable. ``correction`` ({"source", "text"}): the answer to a person's correction: only
     the source they corrected may change, and an identifier the person named that the profile did
-    not find is returned under "wanted" for the caller to measure (flow.py)."""
+    not find is returned under "wanted" for the caller to measure (flow.py). ``said``: everything they wrote so far;
+    what the answer gives as their words has to stand there."""
     out, dropped = {}, []
     given = answer.get("sources") if isinstance(answer.get("sources"), dict) else {}
     for k in given:
@@ -412,10 +422,13 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
                     dropped.append(f"{key}: the link {ln!r} is not one the data shows")
             u["links"] = links
         have = {c["name"] for c in f.get("columns") or []}
+        words = (said, (correction or {}).get("text") or "")
         if isinstance(a.get("arrives"), dict):
-            _rhythm(key, a["arrives"], f, u, dropped)
+            _rhythm(key, a["arrives"], f, u, dropped, words)
         if isinstance(a.get("time_zone"), dict):
-            _clock(key, a["time_zone"], have, u, dropped, bool(correction))
+            _clock(key, a["time_zone"], have, u, dropped, bool(correction), words)
+        if isinstance(a.get("counted"), dict):
+            _counted(key, a["counted"], base, u, dropped, words, bool(correction and correction.get("source")))
         cols = dict(u.get("columns") or {})
         for c, v in (a.get("columns") or {}).items() if isinstance(a.get("columns"), dict) else []:
             if c not in have:
@@ -441,14 +454,35 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
-def _rhythm(key: str, a: dict, f: dict, u: dict, dropped: list) -> None:
+def _counted(key: str, a: dict, base: dict, u: dict, dropped: list, words, about_it: bool) -> None:
+    """The person says that nothing identifies a row, perhaps for many sources in one sentence: taken for each one that has no
+    identifier. One that has an identifier keeps it (``base``: as it was), unless the sentence names it or was written about it."""
+    from .. import rhythm as R
+    from .identity import speaks_of
+    if not (quote := R.quoted(a.get("said"), *words)):
+        dropped.append(f"{key}: that nothing identifies a row is not in the person's words ({a.get('said')!r})")
+        return
+    if base.get("key") and not about_it and not speaks_of(base, quote):
+        dropped.append(f"{key}: it has an identifier the data bears out ({', '.join(base['key'])}); a sentence about many sources does not take it away")
+        u.pop("wanted", None)
+        u.update(key=list(base["key"]), counted_now=True)
+        return
+    u.pop("asked", None)
+    u.pop("wanted", None)
+    u.update(key=[], key_confirmed=True, counted_said=quote, counted_now=True)
+
+
+def _rhythm(key: str, a: dict, f: dict, u: dict, dropped: list, words=()) -> None:
     """The rhythm the person stated, kept when the files that are here do not contradict it; else the person is told."""
+    from .. import rhythm as R
     from .survey import arrives, rhythm_fits
     cad, day = str(a.get("cadence") or ""), str(a.get("weekday") or "").strip().capitalize() or None
-    if cad not in ("hourly", "daily", "weekly", "irregular") or (day is not None and day not in DAYS):
+    if cad not in R.STATED or (day is not None and day not in DAYS):
         dropped.append(f"{key}: {a!r} is not a rhythm a source can have")
         return
     told = {"cadence": cad, "weekday": day if cad == "weekly" else None}
+    if quote := R.quoted(a.get("said"), *words):
+        told["said"] = quote
     if cad == "weekly" and day is None:                  # "every week": the day is the one the files show
         seen = (f.get("days") or {}).get("weekdays") or []
         told["weekday"] = seen[0] if len(seen) == 1 else None
@@ -461,10 +495,11 @@ def _rhythm(key: str, a: dict, f: dict, u: dict, dropped: list) -> None:
         u.pop("arrives", None)
         return
     u.pop("rhythm_not", None)
+    u.pop("rhythm_open", None)
     u["arrives"] = told
 
 
-def _clock(key: str, a: dict, have: set, u: dict, dropped: list, corrected: bool) -> None:
+def _clock(key: str, a: dict, have: set, u: dict, dropped: list, corrected: bool, words=()) -> None:
     """Whose clock the times are, as the agent reads it from the person's words or the data: a proposal, until the
     person says it. What the person chose is changed only by their own correction."""
     from .. import moments as MO
@@ -479,6 +514,9 @@ def _clock(key: str, a: dict, have: set, u: dict, dropped: list, corrected: bool
         if corrected and zone != u.get("time_zone"):
             u.pop("zone_confirmed", None)
         u["time_zone"], u["zone_why"] = str(zone), _one_line(a.get("why"), N.LINE_MAX)
+        from .. import rhythm as R
+        if R.quoted(a.get("said"), *words):              # their own words: nobody is asked again, however many sources they spoke about
+            u["zone_confirmed"] = True
 
 
 def check_plan(answer: dict, sources: dict, taken_ids=(), source_ids=()) -> tuple[dict, list]:

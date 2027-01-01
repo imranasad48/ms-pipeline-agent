@@ -190,7 +190,7 @@ def system_card(w: M.World, runtime: dict | None) -> str:
 
 
 # ------------------------------------------------------------------ Pipelines (D14)
-_ORDER = ["hourly", "daily", "weekly", "monthly", "static"]
+_ORDER = ["hourly", "daily", "weekly", "monthly", "quarterly", "yearly", "static"]
 
 
 def scheduler_cell(pid: str, status: dict | None) -> str:

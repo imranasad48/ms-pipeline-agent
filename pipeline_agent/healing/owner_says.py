@@ -1,11 +1,11 @@
-"""What the owner of a source says about its delivery (brief AC, stage 5): the day it comes on, how its files are
+"""What the owner of a source says about its delivery (brief AC, stage 5): how often and on which day it comes, how its files are
 named, whose clock its times are, and whether a word in a column is a value or stands for none (brief AC2, stage 2). Said on the page of the source, it goes the way every change of a contract goes:
 written into the staged declaration, tried on all the files, shown with what it does to every table, approved.
 
 No agent is involved. What makes it right is that the owner says it; the rules look that every file keeps (or gets)
 its place under it, and that nothing else in the tables changes.
 
-    asked = {"source": id, "set": {"weekday": 0-6, "path_pattern": "...", "time_zone": "...", "words": {column: {word: "value" | "none"}}},
+    asked = {"source": id, "set": {"schedule": {...}, "weekday": 0-6, "path_pattern": "...", "time_zone": "...", "words": {column: {word: "value" | "none"}}},
              "since": "YYYY-MM-DD" or "",
              "said": the change in one sentence, "by": who}"""
 from __future__ import annotations
@@ -18,6 +18,7 @@ import yaml
 
 from .. import ledger as LEDGER
 from .. import moments as MO
+from .. import rhythm as R
 from ..contracts import periods as P
 from ..contracts import shared as SH
 
@@ -52,19 +53,26 @@ def declaration(contracts: Path, sid: str) -> tuple[Path, dict]:
     raise ValueError("this source is declared nowhere")
 
 
-def chosen(contracts, sid: str, form: dict, who: str, today: dt.date) -> dict:
-    """What the form of the source's page says, checked. ValueError tells in plain words what is not right with it."""
+def chosen(contracts, sid: str, form: dict, who: str, today: dt.date, files: list | None = None) -> dict:
+    """What the form of the source's page says, checked (``files``: the source's own, by their paths). ValueError tells in plain words what is not right with it."""
     from ..contracts.schema import validate_contract
     _, decl = declaration(Path(contracts), sid)
     sch, now, said = decl.get("schedule") or {}, {}, []
+    if (comes := _comes(decl, form, files)) is not None:
+        now["schedule"], path, text = comes
+        said.append(text)
+        if path:
+            now["path_pattern"] = path
+            said.append(f"its files are named “{P.relative(path)}”")
+        sch = now["schedule"]
     day = str(form.get("weekday") or "")
-    if day != "" and int(sch.get("weekday", -1)) != int(day):
+    if day != "" and "schedule" not in now and int(sch.get("weekday", -1)) != int(day):
         if sch.get("cadence") != "weekly" or "WW" in P.tokens_of(decl["path_pattern"]) and "DD" not in P.tokens_of(decl["path_pattern"]):
             raise ValueError("only a source that comes every week has a day of the week")
         now["weekday"] = int(day)
         said.append(f"its files come on {DAYS[int(day)]}s")
     pattern = str(form.get("pattern") or "").strip().lstrip("/")
-    if pattern and pattern != P.relative(decl["path_pattern"]):
+    if pattern and pattern != P.relative(decl["path_pattern"]) and pattern != P.relative(now.get("path_pattern") or ""):
         try:
             P.check_pattern(pattern, sch.get("cadence") or "static")
         except P.PatternError as ex:
@@ -83,7 +91,8 @@ def chosen(contracts, sid: str, form: dict, who: str, today: dt.date) -> dict:
     if not now:
         raise ValueError("nothing is different from what is expected of this source already")
     since = str(form.get("since") or "").strip()
-    if since and not {"weekday", "path_pattern"} & set(now):
+    if since and (not {"weekday", "path_pattern", "schedule"} & set(now) or "static" in ((decl.get("schedule") or {}).get("cadence"), sch.get("cadence"))
+                  or _the_same_days(decl.get("schedule") or {}, now)):
         since = ""
     if since:
         try:
@@ -102,6 +111,58 @@ def chosen(contracts, sid: str, form: dict, who: str, today: dt.date) -> dict:
     if bad:
         raise ValueError("this cannot be written down: " + "; ".join(b.split(":", 1)[-1].strip() for b in bad[:2]))
     return out
+
+
+def _the_same_days(was: dict, now: dict) -> bool:
+    """Does the answer leave every file in its place (only the words, or what is said of them, are new)?"""
+    new = now.get("schedule")
+    return bool(new) and "path_pattern" not in now and all(was.get(k) == new.get(k) for k in ("cadence", "weekday"))
+
+
+def _comes(decl: dict, form: dict, files: list | None) -> tuple | None:
+    """(the schedule, the path pattern when it has to change, the same in a sentence) of what the owner says about how often
+    the source comes: chosen from the list, or in their words, which are kept as they are. None when nothing was said."""
+    cad, words = str(form.get("comes") or "").strip(), " ".join(str(form.get("comes_said") or "").split())
+    if not cad and not words:
+        return None
+    was, pattern = decl.get("schedule") or {}, decl["path_pattern"]
+    told = {"cadence": cad, "weekday": None} if cad else R.read(words)
+    if told is None:
+        raise ValueError(f"I cannot read from “{words}” how often it comes. Choose it from the list as well; your words are kept beside it")
+    if told["cadence"] not in R.STATED:
+        raise ValueError("choose from the list how often it comes")
+    if words:
+        told["said"] = words[:R.SAID_MAX]
+        told["weekday"] = told["weekday"] or next((d for d in DAYS if d.lower() in words.lower()), None)
+    path = None
+    if not P.tokens_of(pattern) and told["cadence"] in P.SPAN:       # one file so far, and its name carries the year or the month
+        name, kind, _ = P.coarse(P.relative(pattern))
+        path = pattern = P.DATA_ROOT_VAR + "/" + name if kind else pattern
+        path = path if kind else None
+    if told["cadence"] == "weekly" and told["weekday"] is None and (d := str(form.get("weekday") or "")):
+        told["weekday"] = DAYS[int(d)]
+    days = shown_by(pattern, files)
+    if told["cadence"] == "weekly" and told["weekday"] is None and len(days.get("weekdays") or []) == 1:
+        told["weekday"] = days["weekdays"][0]
+    if why := R.fits(told, days):
+        raise ValueError(f"you said it comes {R.arrives(told['cadence'], told['weekday'])}, but {why}")
+    new = R.schedule(told, pattern, was)
+    if new == was and not path:
+        return None
+    return new, path, f"it comes {R.arrives(told['cadence'], told['weekday'])}" + (f" (“{told['said']}”)" if told.get("said") else "")
+
+
+def shown_by(pattern: str, files: list | None) -> dict:
+    """What the dates in the names of a source's files show of its rhythm (setup/survey.py)."""
+    from ..profiling.profile import _periods
+    from ..setup.survey import _days
+    if not P.tokens_of(pattern):
+        return {"granularity": None, "files": 0}
+    rx = P.compile_pattern(pattern)
+    pers = {f: per for f in files or [] if (per := P.parse(pattern, f, rx)) is not None}
+    if not pers:
+        return {"granularity": R._named(pattern), "files": 0}
+    return _days(None, _periods(sorted(pers), pers))
 
 
 def _word(decl: dict, col: str, word: str, means: str) -> tuple:
@@ -141,10 +202,15 @@ def changed(decl: dict, a: dict) -> dict:
     out, now = json.loads(json.dumps(decl, default=str)), dict(a["set"])
     sch = dict(out.get("schedule") or {})
     if a.get("since"):
+        new = now.get("schedule") or {}
         was = {k: v for k, v in (("path_pattern", out["path_pattern"] if "path_pattern" in now else None),
-                                 ("weekday", sch.get("weekday") if "weekday" in now else None)) if v is not None}
+                                 ("weekday", sch.get("weekday") if "weekday" in now or (new and new.get("weekday") != sch.get("weekday")) else None),
+                                 ("available_after_hours", sch.get("available_after_hours") if new and new.get("cadence") != sch.get("cadence") else None),
+                                 ("cadence", sch.get("cadence") if new and new.get("cadence") != sch.get("cadence") else None)) if v is not None}
         until = (dt.date.fromisoformat(a["since"]) - dt.timedelta(days=1)).isoformat()
         out["earlier"] = [*(out.get("earlier") or []), {"until": until, **was}]
+    if "schedule" in now:
+        out["schedule"] = sch = dict(now["schedule"])
     if "weekday" in now:
         out["schedule"] = {**sch, "weekday": now["weekday"]}
     out.update({k: now[k] for k in ("path_pattern", "time_zone") if k in now})

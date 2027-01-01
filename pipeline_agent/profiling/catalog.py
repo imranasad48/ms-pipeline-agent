@@ -97,6 +97,7 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
     groups: dict[str, dict] = {}
     tables = []
     late: dict[tuple, list] = {}
+    two: dict[tuple, list] = {}                       # a year and two digits: a month, or a season over two years (2010-11)
     for rel in _files(root, restricted):
         folder, name = rel.rsplit("/", 1) if "/" in rel else ("", rel)
         if Path(name).suffix.lower() in SQLITE_EXT:
@@ -107,31 +108,57 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
         tokenised, granularity, text = P.infer_pattern(name)
         pattern = name.replace(text, "*", 1) if text else name
         key = f"{folder}/{pattern}" if folder else pattern
+        path = f"{folder}/{tokenised}" if folder else tokenised
         if not text and folder:                       # the date may be in the folders: 2027/03/01/file, 2027-03-01/file
             ftok, granularity, text = dated_folder(folder)
             if text:
                 head, tail = folder.split(text, 1)
                 folder, pattern = head.rstrip("/"), f"*{tail}/{name}"
                 key = f"{head}{pattern}"
-                tokenised = f"{ftok[len(head):]}/{name}"
+                path = f"{ftok}/{name}"
         if not text and (y := P.year_last(name)):      # 31-12-2027 or 12-31-2027: the whole set decides, below
             a, z, d1, sep, d2, year = y
             late.setdefault((folder, name[:a], sep, name[z:]), []).append((rel, (d1, d2, year)))
             continue
+        if not text and (m := _TWO.search(name)):
+            two.setdefault((folder, name[:m.start()], m[0][4:-2], name[m.end():]), []).append((rel, m[0]))
+            if not 1 <= int(m[0][-2:]) <= 12:
+                groups[rel] = _by_itself(rel, folder, name)
+                continue
+        if not text:                                  # no day anywhere: a month, a quarter or a year, the finer of name and folder
+            tokenised, granularity, text = P.coarse(name)
+            ftok, fgran, ftext = coarse_folder(folder)
+            if ftext and (not text or P.FINEST.index(fgran) < P.FINEST.index(granularity)):
+                at = folder.rindex(ftext)
+                head, tail, text, granularity = folder[:at], folder[at + len(ftext):], ftext, fgran
+                folder, pattern = head.rstrip("/"), f"*{tail}/{name}"
+                key, path = f"{head}{pattern}", f"{ftok}/{name}"
+            elif text:
+                at = name.rindex(text)
+                pattern = name[:at] + "*" + name[at + len(text):]
+                key = f"{folder}/{pattern}" if folder else pattern
+                path = f"{folder}/{tokenised}" if folder else tokenised
+            if text:
+                text = P.span_label(P.parse(path, rel).day, granularity)
         g = groups.setdefault(key, {"key": key, "kind": "files", "folder": folder, "name": pattern,
-                                    "path_pattern": "${DATA_ROOT}/" + (f"{folder}/{tokenised}" if folder
-                                                                        else tokenised),
+                                    "path_pattern": "${DATA_ROOT}/" + path,
                                     "cadence_hint": P.GRANULARITY_CADENCE[granularity],
                                     "files": [], "dates": []})
         g["files"].append(rel)
         g["dates"] += [text] if text else []
+    for (folder, head, sep, tail), found in two.items():      # every name of this shape says together which of the two it is
+        if P.seasons(t for _, t in found) or len({(t[:4], t[-2:]) for _, t in found if not 1 <= int(t[-2:]) <= 12}):
+            for rel, _ in found:
+                for k in [k for k, g in groups.items() if rel in g["files"]]:
+                    groups.pop(k)
+            for rel, _ in found:
+                groups[rel] = _by_itself(rel, folder, rel.rsplit("/", 1)[-1])
     for (folder, head, sep, tail), found in late.items():
         first, why = P.order_of(p for _, p in found)
         if first is None:                             # each file by itself, with the reason (setup/survey.py says it)
             for rel, _ in found:
                 name = rel.rsplit("/", 1)[-1]
-                groups[rel] = {"key": rel, "kind": "files", "folder": folder, "name": name, "path_pattern": "${DATA_ROOT}/" + rel,
-                               "cadence_hint": "static", "files": [rel], "dates": [], "no_date": why}
+                groups[rel] = {**_by_itself(rel, folder, name), "no_date": why}
             continue
         tok = sep.join(("{DD}", "{MM}", "{YYYY}") if first == "day" else ("{MM}", "{DD}", "{YYYY}"))
         pre = f"{folder}/" if folder else ""
@@ -159,6 +186,14 @@ def build_catalog(data_root: Path, manifests_dir: Path, restricted=()) -> list[d
             m["covered_by"], m["suggest"] = s["covered_by"], suggest_id(m)
     out.sort(key=lambda s: (bool(s["covered_by"]), s["key"]))
     return out
+
+
+_TWO = re.compile(r"(?<!\d)(?:19|20)\d{2}[-_. ]?\d{2}(?!\d|[-_.]\d)")
+
+
+def _by_itself(rel: str, folder: str, name: str) -> dict:
+    return {"key": rel, "kind": "files", "folder": folder, "name": name, "path_pattern": "${DATA_ROOT}/" + rel,
+            "cadence_hint": "static", "files": [rel], "dates": []}
 
 
 # ------------------------------------------------------------------ folders with the same layout are one source
@@ -262,6 +297,16 @@ def dated_folder(folder: str) -> tuple[str, str | None, str | None]:
         tok = "{YYYY}/{MM}/{DD}" + ("/{HH}" if h is not None else "")
         return folder[:m.start()] + tok + folder[m.end():], "hour" if h is not None else "day", m.group(0)
     return P.infer_pattern(folder)
+
+
+_NESTED_MONTH = re.compile(r"(?:^|(?<=/))((?:19|20)\d{2})/(0[1-9]|1[0-2])(?=/|$)")
+
+
+def coarse_folder(folder: str) -> tuple[str, str | None, str | None]:
+    """The same for a folder path that carries a month (2027/03, 2027-03), a quarter or a year and nothing finer."""
+    if m := next(iter(_NESTED_MONTH.finditer(folder)), None):
+        return folder[:m.start()] + "{YYYY}/{MM}" + folder[m.end():], "month", m.group(0)
+    return P.coarse(folder)
 
 
 def _matcher(pat: str):
