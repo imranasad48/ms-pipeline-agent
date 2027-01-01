@@ -428,7 +428,7 @@ def render_table(w: M.World, table: str, eng: bool, query: dict | None = None) -
         "See its activity", f"/activity?table={quote(t['table'])}")
     preview = preview_section(w, t, eng, base, query) if want else ""
     body = (K.head(t["name"], meaning or _first_sentences(t["brief"]), acts) + tiles + preview + overview + asks + rows_section(w, t, eng) + columns
-            + values_section(w, list(t["sources"]), base) + whole_sec + recent + better + engineer)
+            + values_section(w, list(t["sources"]), base, reads=_reads(w, t, [c for c, *_ in cols])) + whole_sec + recent + better + engineer)
     return K.shell(t["name"], "data", body, eng, K.Ctx.of(w, base), crumb=[("Data", "/data")])
 
 
@@ -494,9 +494,20 @@ def delivery_section(w: M.World, spec, sid: str, back: str) -> str:
 VALUES_SHOWN = 12
 
 
-def values_section(w: M.World, sids: list, back: str, form: bool = False) -> str:
+def _reads(w: M.World, t: dict, columns: list):
+    """Does this table read that column of a cleaned table? A name that stands in the queries that build it, or among its own
+    columns (a query may take all of them with a star). None when no query builds it: then nothing is left out."""
+    texts = [p.read_text() for p in sorted((Path(w.paths.root) / "pipelines" / str(t["pipeline_id"]) / "models").glob("*.sql"))]
+    if not texts:
+        return None
+    words = {x.lower() for s in texts for x in re.findall(r"\w+", s)} | {str(c).lower() for c in columns}
+    return lambda stored: str(stored).lower() in words
+
+
+def values_section(w: M.World, sids: list, back: str, form: bool = False, reads=None) -> str:
     """The books on values (dbt/values.py): what reading made of the delivered text, and the owner's answer about a word
-    (brief AC2, stage 2). ``form``: on the page of the source, where any word of any column can be named."""
+    (brief AC2, stage 2). ``form``: on the page of the source, where any word of any column can be named. ``reads``: on the
+    page of a table, whether it reads a column; the others are told on the page of the source, and this one says so."""
     from ... import columns as COL
     from ...dbt import values as V
     from ...healing import owner_says as OW
@@ -512,25 +523,33 @@ def values_section(w: M.World, sids: list, back: str, form: bool = False) -> str
         answer = lambda c, word, means, text, sid=sid: K.Raw(                              # noqa: E731
             f'<form method="post" action="/source-says">{K.hidden({"source_id": sid, "back": back, "column": c, "word": word, "means": means})}'
             f'<button class="btn ghost sm" type="submit">{text}</button></form>')
-        rows = []
+        rows, others = [], set()
         for stored, kind, was, n in V.lines(doc or {}):
             c = own.get(stored, stored)
+            if reads is not None and not reads(stored):
+                others.add(stored)
+                continue
             text = (decl.get("expected_schema") or {}).get(c) == "string"
             lost += n if kind in V.LOSES else 0
             rows.append([name(c), V.said(kind, was, n), answer(c, was, "value", "It is a value") if kind == V.WORD and text else
                          K.Raw('<span class="faint">it cannot be a number or a date</span>') if kind == V.WORD else ""])
         for c, words in (decl.get("read_as_values") or {}).items():
+            if reads is not None and not reads(COL.stored(decl).get(c, c)):
+                continue
             rows += [[name(c), f"“{x}” is a value: you said so", answer(c, x, "none", "It means no value")] for x in words]
         head = f'<div class="bd" style="padding-bottom:0"><b>{e(w.source_name(sid))}</b></div>' if len(sids) > 1 else ""
         if doc is None:
             body += head + '<div class="bd"><p class="muted">Nothing is known about its values before its next load.</p></div>'
         elif not rows:
-            body += head + f'<div class="bd"><p class="muted">Every one of its {W.count(int(doc.get("rows") or 0), "row")} was read exactly as it was delivered.</p></div>'
+            body += head + f'<div class="bd"><p class="muted">Every one of its {W.count(int(doc.get("rows") or 0), "row")} was read exactly as it was delivered{", in the columns this table uses" if others else ""}.</p></div>'
         else:
             body += head + K.table(["Column", f"In {W.count(int(doc.get('rows') or 0), 'row')}", ""], rows[:VALUES_SHOWN])
             if len(rows) > VALUES_SHOWN:
                 body += (f'<details><summary class="btn ghost sm">Show all {len(rows):,}</summary>'
                          + K.table(["Column", f"In {W.count(int(doc.get('rows') or 0), 'row')}", ""], rows[VALUES_SHOWN:]) + "</details>")
+        if others:
+            body += (f'<div class="bd"><p class="muted">{W.count(len(others), "other column")} this table does not use '
+                     f'{"was" if len(others) == 1 else "were"} changed by reading too: <a href="/data/in/{quote(sid)}#values">see the page of the source</a>.</p></div>')
         if form:
             cols = [c for c, t in (decl.get("expected_schema") or {}).items()]
             body += ('<div class="bd"><details class="ask"><summary class="btn">Another word means “no value”</summary><div class="askbox">'

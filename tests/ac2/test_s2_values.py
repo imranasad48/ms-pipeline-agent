@@ -189,6 +189,15 @@ def test_the_pages_show_it_and_take_the_answer(running):
         assert "How the values were read" in visible(text) and "3 values “N/A” are read as “no value”" in visible(text)
         assert 'name="means" value="value"' in text and 'action="/source-says"' in text
     assert "Another word means “no value”" in visible(source) and "Another word means" not in visible(table)
+    # a column this table does not read is told on the page of the source, and this page says where
+    f = running.ws.pipelines / "trips" / "models"
+    with_dock = {p: p.read_text() for p in f.glob("*.sql")}
+    assert DP._reads(w, {"pipeline_id": "trips"}, [])("dock_to") and DP._reads(w, {"pipeline_id": "no-such"}, []) is None
+    for p, text in with_dock.items():
+        p.write_text(text.replace("dock_to", "dock_from"))
+    assert DP._reads(w, {"pipeline_id": "trips"}, ["dock_to"])("dock_to")          # all columns taken with a star: it is in the table
+    only = DP.values_section(w, ["rides"], "/data/trips", reads=DP._reads(w, {"pipeline_id": "trips"}, []))
+    assert "“N/A”" not in visible(only) and "1 other column this table does not use was changed by reading too" in visible(only) and "lost something" not in only
 
 
 # ------------------------------------------------------------------ the same word is treated the same way in every table
