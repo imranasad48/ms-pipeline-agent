@@ -60,6 +60,20 @@ def test_a_share_of_empty_values_that_breaks_is_told_while_nothing_is_learned(tm
     assert (NOTE in s.found(2)) is told
 
 
+def test_a_smaller_rise_is_worth_knowing_while_nothing_is_learned(tmp_path):
+    from pipeline_agent import worth
+    s = shop(tmp_path, {"empty": 0.0}, {"empty": 0.05}, {"empty": 0.2}, {"empty": 0.2}, {"empty": 0.08}, learned=2)
+    told = []
+    for i in range(5):
+        ctx = s.ctx()
+        found = check_source(s.spec, s.day(i), ctx)
+        assert NOTE not in {f.check_id for f in found}
+        told.append([n for n in notable.of_delivery(s.spec, ctx, profile_source(s.spec, s.day(i), ctx), found) if n["kind"] == "more_empty"])
+    assert [len(x) for x in told] == [0, 0, 1, 0, 0]                 # once: the delivery after it has this one before it
+    title, text = worth.says({**told[2][0], "period": s.day(2)}, "Shop")
+    assert title == "More empty values than so far" and "(20% now, 5% in the one before)" in text and "nothing was held" in text
+
+
 @pytest.mark.parametrize("rows, told", [(50, True), (700, True), (100, False), (500, False)])
 def test_a_number_of_rows_that_breaks_is_told_at_the_second_delivery(tmp_path, rows, told):
     s = shop(tmp_path, {}, {"rows": rows}, learned=1)

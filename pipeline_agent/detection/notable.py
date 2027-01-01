@@ -3,7 +3,8 @@ history the limits come from (recent.py): a number of rows inside its limits but
 from the delivery before, than the source's own ups and downs go; and a value of a column that is the largest or
 the smallest of every delivery so far; and a column that may be missing, that the delivery before still filled and
 this one does not have: allowed, and the end of something all the same (brief AC, stage 1); and a column no table loads
-that comes without values all at once, or stops coming (brief AC2, stage 2). It is told as one line and is never a finding: no status, no hold, no agent
+that comes without values all at once, or stops coming; and, while a source is too new for limits of its own, a column with
+more empty values than limits would let pass (brief AC2, stage 2). It is told as one line and is never a finding: no status, no hold, no agent
 run, and no count of data faults takes it in. What a check raised about the same thing is not said again here."""
 from __future__ import annotations
 
@@ -12,10 +13,11 @@ from . import recent as RC
 
 ROWS_LOW, ROWS_HIGH, VALUE_HIGH, VALUE_LOW = "rows_low", "rows_high", "value_high", "value_low"
 STOPPED, UNREAD_EMPTY, UNREAD_STOPPED = "column_stopped", "unread_empty", "unread_stopped"
+EMPTIER = "more_empty"
 KINDS = {ROWS_LOW: "Fewer rows than usual", ROWS_HIGH: "More rows than usual",
          VALUE_HIGH: "The largest value so far", VALUE_LOW: "The smallest value so far",
          STOPPED: "A column stopped coming", UNREAD_EMPTY: "A column no table uses lost its values",
-         UNREAD_STOPPED: "A column no table uses stopped coming"}
+         UNREAD_STOPPED: "A column no table uses stopped coming", EMPTIER: "More empty values than so far"}
 
 
 def of_delivery(spec, ctx, profiles, findings) -> list:
@@ -38,6 +40,8 @@ def of_delivery(spec, ctx, profiles, findings) -> list:
                     out[(kind, "")] = note
         if gone := _stopped(spec, ctx, p):
             out[(STOPPED, "")] = {"kind": STOPPED, "column": "", "file": rel, "columns": gone}
+        if more := _emptier(spec, ctx, p, raised):
+            out[(EMPTIER, "")] = {"kind": EMPTIER, "column": "", "file": rel, "columns": list(more), "shares": more}
         for kind, cols in _unread(spec, ctx, p, raised).items():
             if cols:
                 out[(kind, "")] = {"kind": kind, "column": "", "file": rel, **cols}
@@ -65,6 +69,28 @@ def _stopped(spec, ctx, p) -> list:
         return []                                               # no file with a place in the history
     had = (before or {}).get("nulls") or {}
     return [c for c in spec.expected_schema if c in may and c not in p.columns and had.get(c, 1) < 1]
+
+
+def _emptier(spec, ctx, p, raised) -> dict:
+    """{column: [share of empty values in the delivery before, now]}: no limits are learned for it yet, and more is empty than
+    the usual margin over every delivery so far. A finding begins further out (``previous``); a source that delivers four
+    times a year would otherwise say nothing of it for two years."""
+    from .checks.volume_nulls import learned_value, null_threshold
+    if not p.row_count:
+        return {}
+    cfg, out = ctx.cfg(spec), {}
+    was = [f["nulls"] for _, f, _ in RC.before(spec, ctx, p.rel) if f.get("nulls")]
+    learned, _ = learned_value(cfg, spec, "null_rates")
+    for c in p.columns:
+        shares = [f[c] for f in was if c in f]
+        if c not in spec.expected_schema or not shares or c in ((learned or {}).get("rates") or {}) or f"nulls.spike:{c}" in raised or RC.band(
+                ctx, spec, "nulls", f"nulls.spike:{c}", p.rel, lambda f, c=c: (f.get("nulls") or {}).get(c), 0,
+                spec.null_tolerance.get(c, cfg["nulls"]["abs_delta"])) is not None:
+            continue
+        now = p.null_counts.get(c, 0) / p.row_count
+        if now > null_threshold(max(shares), p.row_count, cfg, spec, c):
+            out[c] = [shares[-1], now]
+    return out
 
 
 def _unread(spec, ctx, p, raised) -> dict:

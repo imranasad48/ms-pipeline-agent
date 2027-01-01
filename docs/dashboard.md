@@ -216,7 +216,8 @@ distance, so one odd delivery does not widen it). No fixed share decides a fall.
 only the limit it was outside of, and exactly to itself; the Rules page shows from where to where, and takes it back.
 
 **Worth knowing** (`detection/notable.py`, `worth.py`). Unusual and still inside the limits: far fewer or more rows than
-usual, or a value larger or smaller than every one before it. One line in Activity and in the daily summary. No job, no
+usual, or a value larger or smaller than every one before it; a column no table uses that loses its values or stops coming;
+and, while a source is too new for limits of its own, more empty values than the usual margin lets pass (brief AC2, stage 2). One line in Activity and in the daily summary. No job, no
 hold, no colour, no count as a fault. Each kind can be switched off on Rules; it is still recorded and counted.
 
 **Sentences.** What a page or a mail says is read from the state it speaks of:

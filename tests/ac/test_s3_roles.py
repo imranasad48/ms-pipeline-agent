@@ -125,9 +125,14 @@ def test_the_contract_says_both_and_refuses_what_makes_no_sense():
         raw = {"contract_version": 2, "pipeline_id": "p", "version": 1, "brief": "x", "sources": [{**src, **over}],
                "orchestration": {"schedule": "@daily", "start_date": "2027-01-01", "retries": 1, "retry_delay_minutes": 5},
                "destination": {"table": "p"}, "validation_checks": [{"id": "c", "type": "not_null", "params": {"columns": ["a"]}, "description": "d"}]}
-        return [e for e in CS.validate_contract(raw) if "missing_values" in e or "roles" in e]
+        return [e for e in CS.validate_contract(raw) if "missing_values" in e or "roles" in e or "read_as_values" in e]
     assert errors(missing_values={"b": ["NA"]}, roles={"b": "identifier"}) == []
-    assert "text column" in errors(missing_values={"a": ["NA"]})[0]
+    # brief AC2, stage 2: a word may stand for no value among texts too (the same word is read the same way in every column);
+    # what makes no sense is a word that is a value in a column of numbers, and one that is said to be both
+    assert errors(missing_values={"a": ["NA"]}) == []
+    assert "a word cannot be a value in it" in errors(read_as_values={"b": ["NA"]})[0]
+    assert "no value as well" in errors(missing_values={"a": ["NA"]}, read_as_values={"a": ["NA"]})[0]
+    assert errors(missing_values={"c": ["NA"]}) and errors(missing_values={"a": [""]})
     assert "must be one of" in errors(roles={"b": "price"})[0]
 
 

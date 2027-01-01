@@ -7,7 +7,7 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from .detection.notable import KINDS, ROWS_HIGH, ROWS_LOW, STOPPED, UNREAD_EMPTY, UNREAD_STOPPED, VALUE_HIGH
+from .detection.notable import EMPTIER, KINDS, ROWS_HIGH, ROWS_LOW, STOPPED, UNREAD_EMPTY, UNREAD_STOPPED, VALUE_HIGH
 
 FILE = "notable.jsonl"
 SHOWN = 12                       # names of columns in one line; the rest is a count
@@ -101,6 +101,10 @@ def says(n: dict, source: str, column: str = "", period: str = "") -> tuple:
         cols = n["columns"]
         text = (f"{where}: the file does not have {'the column' if len(cols) == 1 else f'{len(cols):,} columns:'} {_named(cols)}, which the delivery "
                 f"before still had. No table uses {'it' if len(cols) == 1 else 'them'}")
+    elif n["kind"] == EMPTIER:
+        cols = n["columns"]
+        text = (f"{where}: more values are empty than in any delivery before in {', '.join(f'{c} ({100 * n['shares'][c][1]:.0f}% now, {100 * n['shares'][c][0]:.0f}% in the one before)' for c in cols[:SHOWN])}"
+                + (f" and {len(cols) - SHOWN:,} more columns" if len(cols) > SHOWN else "") + ". Limits of its own come with more deliveries")
     elif n["kind"] == UNREAD_EMPTY:
         cols = n["columns"]
         was, now = n["shares"][cols[0]]
