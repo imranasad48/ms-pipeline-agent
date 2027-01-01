@@ -81,6 +81,8 @@ class Additions:
         eng = self._engine(loc, run_id, ())
         kept = None if isinstance(eng, E.WarehouseEngine) else A.kept_says(eng, self._keep_file(loc))
         work = ON.decide(stores, raw, project, build, state, plan, self._fp, kept, others)
+        # read here, where what the project depends on is known: each step of a load is a program of its own
+        work["words_sql"] = ON.words_of(M.storage(loc.warehouse), self.id, self._fp) if work["rule_sql"] and kept is None else None
         self._keep_work(loc, run_id, work)
         for sid, w in sorted(work["sources"].items()):
             n = sum(w["parts"][p][0] for p in w["moved"])
@@ -157,11 +159,7 @@ class Additions:
         if not work["rule_sql"] and area.eng.dialect == "duckdb":
             work["rule_sql"] = sql
         if area.eng.dialect != "duckdb":                       # a warehouse is asked once, for all that is read now
-            words = ON.words_of(M.storage(loc.warehouse), self.id, self._fp) if work["rule_sql"] else None
-            work["words_sql"] = words
-            if words is None:
-                here, work["words_sql"] = self._read_here(loc, raw, run_id, log)
-                work["rule_sql"] = work["rule_sql"] or here
+            self._own_words(loc, raw, run_id, work, log)
             asked = self._asked_once(loc, raw, run_id, area, work, columns, sql if how != RL.REBUILD else None)
         if how != RL.REBUILD:
             off = self._reconcile(loc, area, sql, columns) if asked is None else asked["reconcile"]
@@ -226,6 +224,12 @@ class Additions:
                            lambda s, t: f'"{s}"."{t}"', lambda q: area.do([{"ask": "x", "sql": q}])["x"]["rows"], log)
 
     # ------------------------------------------------------------ a warehouse is asked once (brief AC2, stage 6)
+    def _own_words(self, loc, raw, run_id, work, log) -> None:
+        """The model as the local engine reads it, and with the warehouse's words in it: kept by the last load, or put together now."""
+        if not work["rule_sql"] or not work.get("words_sql"):
+            here, work["words_sql"] = self._read_here(loc, raw, run_id, log)
+            work["rule_sql"] = work["rule_sql"] or here
+
     def _asked_once(self, loc, raw, run_id, area, work, columns, reconcile: str | None) -> dict:
         """What is read of a table once it is built: whether it is what the whole query gives (``reconcile``: that query,
         where only new rows were added), where its rows went, and the figures it works out."""

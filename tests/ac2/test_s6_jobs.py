@@ -288,3 +288,23 @@ def test_no_macro_reads_a_row_under_a_name_a_caller_may_use():
         names = set(rx.findall(r"(?:\bas|\boffset as|\blambda) ([a-z_]+)\b(?=[),: ]|$)", text, rx.M)) - {"timestamp", "timestamptz", "string", "varchar", "datetime",
                                                                                                 "date", "double", "bigint", "integer", "entry", "an"}
         assert all(n.startswith("pa_") for n in names), (f, names)
+
+
+def test_the_words_of_the_warehouse_are_kept_by_a_load_and_read_by_the_next_whose_steps_know_nothing_of_each_other(tmp_path):
+    from pipeline_agent.dbt import onlynew as ON
+    from pipeline_agent.dbt.pipeline import DbtPipeline
+    from pipeline_agent.runtime.storage import open_storage
+    st = open_storage(tmp_path / "w.db")
+    assert ON.words_of(st, "visits", "f1") is None
+    st.execute([["INSERT OR REPLACE INTO _pa_table_words VALUES (?,?,?)", ["visits", "f1", "select 2"]]], ddl=ON.DDL)
+    assert ON.words_of(st, "visits", "f1") == "select 2" and ON.words_of(st, "visits", "f2") is None       # of this very model only
+    step = object.__new__(DbtPipeline)                                       # the step that builds: another program than the one that planned
+    made = []
+    step._read_here = lambda *_: made.append(1) or ("select 1", "select 2 as made")
+    known = {"rule_sql": "select 1", "words_sql": "select 2"}
+    step._own_words(None, None, "r", known, print)
+    assert known["words_sql"] == "select 2" and not made
+    for work in ({"rule_sql": None}, {"rule_sql": "select 0", "words_sql": None}):      # a first load; a table from before the words were kept
+        step._own_words(None, None, "r", work, print)
+        assert work["words_sql"] == "select 2 as made" and work["rule_sql"] in ("select 1", "select 0")
+    assert len(made) == 2
