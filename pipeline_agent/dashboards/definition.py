@@ -24,7 +24,8 @@ SQL (runtime/storage/charts.py turns it into one SELECT):
 A value compared with a time column is a day ("2026-10-01"), or "today", "today-7", "today+30": the
 workspace's day at the moment the chart is read (charts.day_value). ``fixed_days`` refuses, in a new
 draft, today's date written as a fixed one: it would be wrong tomorrow. "latest" and "latest-7" are the newest
-day the column has, and seven days before it (charts.latest_back): what the data holds, whether or not today's came.
+day the column has, and seven days before it (charts.latest_back): what the data holds, whether or not today's came;
+"latest" in a number column is its largest value (the year of the newest delivery).
 
 A column of a joined table is written "<table>.<column>". AI decides WHAT a chart shows; it never
 writes the query (charts.py does), never decides whether a chart may be shown (checks.py does).
@@ -37,7 +38,7 @@ import re
 import uuid
 from pathlib import Path
 
-from ..runtime.storage.charts import GRAINS, MEASURES, OPS, TOP_LIMIT, day_value
+from ..runtime.storage.charts import GRAINS, MEASURES, OPS, TOP_LIMIT, day_value, latest_back
 
 MAX_CHARTS = 10
 KINDS = ("number", "line", "bars", "table")
@@ -170,7 +171,7 @@ def chart_errors(chart: dict, catalog: dict) -> list:
             out.append("a filter is a column, a comparison and a value")
             continue
         info = col(f.get("column"))
-        if info and info["kind"] == "number" and f.get("op") not in ("is empty", "is not empty"):
+        if info and info["kind"] == "number" and f.get("op") not in ("is empty", "is not empty") and latest_back(f.get("value")) != 0:
             try:
                 float(f.get("value"))
             except (TypeError, ValueError):

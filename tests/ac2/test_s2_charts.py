@@ -150,6 +150,20 @@ def test_what_a_number_belongs_to_comes_from_the_declarations():
     assert AG.parts_of([["card", "word"]], cols, {"cards": spec()}) == {}                             # entries of one card
 
 
+def test_a_chart_of_one_delivery_says_which_one_or_follows_the_newest(library):
+    """A chart fixed to the year of the first file goes on showing that year when the next has come."""
+    st, cat, v, _ = library()
+    def year(value, sentence="Visits by desk."):
+        return {**ch("visits", "count", None, "desk", [("year", "=", value)]), "measure": {"kind": "count"}, "sentence": sentence}
+    for drafting, value, sentence, right in ((True, 2026, "Visits by desk.", False), (True, 2026, "Visits by desk in 2026.", True), (True, "latest", "Visits by desk.", True),
+                                             (False, 2025, "Visits by desk.", False), (False, 2026, "Visits by desk.", True), (False, 2025, "Visits in 2025.", True)):
+        r = CK.run(year(value, sentence), cat, st, drafting=drafting, after_load=not drafting)
+        assert r["passed"] is right, (value, sentence, r["reason"])
+        if not right:
+            assert "does not say so" in r["reason"] and '"latest"' not in AG.for_reader(r["reason"])
+    assert dict(CK.run(year("latest"), cat, st)["rows"]) == dict(v[v.year == 2026].groupby("desk").size())
+
+
 # ------------------------------------------------------------------ asked again after every load
 def test_a_chart_that_is_wrong_since_a_load_is_not_shown_and_told_until_it_is_right(system, monkeypatch):  # noqa: F811
     from pipeline_agent.dashboards import agent as DA

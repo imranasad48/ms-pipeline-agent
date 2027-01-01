@@ -29,7 +29,7 @@ import math
 import time
 
 from ..runtime.storage import ScanTooLarge
-from ..runtime.storage.charts import OPS, ROW_LIMIT, TODAY, ChartError, compile_chart, latest_back, newest_day, period_edges
+from ..runtime.storage.charts import OPS, ROW_LIMIT, TODAY, ChartError, compile_chart, latest_back, newest_day, newest_value, period_edges
 from ..dashboard.ui.words import count as _count
 from . import again as AG
 from . import definition as D
@@ -152,6 +152,36 @@ def days_named(chart: dict, catalog: dict, live, select, drafting: bool) -> tupl
     return errs, " ".join(dict.fromkeys(said))
 
 
+def _day_in_words(val: str) -> list:
+    """"2027-03-05" as a sentence would say it."""
+    try:
+        d = dt.date.fromisoformat(val[:10])
+    except ValueError:
+        return []
+    return [f"{d.day} {d:%B %Y}", f"{d:%B} {d.day}, {d.year}", f"{d.day} {d:%b %Y}"]
+
+
+def stands_still(chart: dict, catalog: dict, live, select, drafting: bool) -> list:
+    """What is wrong with a condition that names one delivery (its year, its day): the chart goes on showing that one when the
+    next has come. Right when its title or sentence says which one it shows. A chart in use is wrong only once there is a
+    newer one (brief AC2, stage 2)."""
+    from ..dbt.figures import PERIOD, ROW
+    cols, errs, words = D._cols_of(chart, catalog), [], f"{chart.get('title') or ''} {chart.get('sentence') or ''}"
+    for c in chart.get("filters") or []:
+        ref, val = str(c.get("column") or ""), str(c.get("value") if c.get("value") is not None else "")
+        info = cols.get(ref) or {}
+        if c.get("op") != "=" or info.get("made") != ROW or (info.get("of") or ["", ""])[1] not in PERIOD or latest_back(val) is not None or TODAY.match(val) \
+                or val in words or any(x in words for x in _day_in_words(val)):
+            continue
+        q = newest_value(ref, chart, catalog, live.chart_engine())
+        newest = str(select(q.sql, q.params, q.tables)["rows"][0][0])
+        if drafting or newest != val:
+            name = f"“{info.get('name') or ref}”"
+            errs.append(f"it shows {name} {val} only and does not say so" + (f", and the newest is {newest}" if newest != val else
+                        ", and goes on showing that one when the next has come") + AG.HINT + f'write "latest" as the value of {ref!r}, or name {val} in its sentence when it is meant to stay')
+    return errs
+
+
 def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_bytes: int = MAX_SCAN_BYTES,
         label: str = "dashboards", drafting: bool = False, after_load: bool = False) -> dict:
     """Every check, in order; the chart's rows when they all pass. ``drafting``: a chart being drawn
@@ -185,6 +215,8 @@ def run(chart: dict, catalog: dict, live, day_range: tuple | None = None, max_by
         try:
             errs, said = days_named(chart, catalog, live, select, drafting)
             out["left_out"] = " ".join(x for x in (out["left_out"], said) if x)
+            if not errs and (drafting or after_load):
+                errs = stands_still(chart, catalog, live, select, drafting)
         except Exception as ex:                                  # noqa: BLE001  (as above)
             print(f"[charts] the days of {chart.get('title')!r} could not be judged: {type(ex).__name__}: {str(ex)[:160]}")
     if not errs:

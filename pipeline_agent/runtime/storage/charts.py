@@ -229,6 +229,15 @@ def newest_day(ref: str, chart: dict, catalog: dict, engine: Engine) -> Compiled
                     params=[("p0", str(day_value("today", catalog.get("today"))))], tables=[t], columns=["newest", "latest"])
 
 
+def newest_value(ref: str, chart: dict, catalog: dict, engine: Engine) -> Compiled:
+    """The largest value of a column that says which delivery a row is of (a year, a number, a day)."""
+    _, t, c, info = _resolve(ref, chart, catalog)
+    expr = engine.col("l", c)
+    if info["kind"] == "time":
+        expr = replace(engine, zone=str(catalog.get("timezone") or "UTC")).day_of(expr, info.get("type", ""))
+    return Compiled(sql=f"SELECT MAX({expr}) AS a FROM {engine.table(t)} AS l", params=[], tables=[t], columns=["newest"])
+
+
 def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple | None = None) -> Compiled:
     """The chart's statement and the statements its checks run. ``day_range``: (first, last) day,
     "YYYY-MM-DD", applied to the chart's time grouping (a chart grouped by time only)."""
@@ -249,6 +258,8 @@ def compile_chart(chart: dict, catalog: dict, engine: Engine, day_range: tuple |
         if op in ("is empty", "is not empty"):
             return f"{expr} {OPS[op]}"
         if info["kind"] == "number":
+            if latest_back(val) == 0:              # the newest delivery, where its year or its number stands in a column
+                return f"{expr} {OPS[op]} (SELECT MAX({engine.col('l', c)}) FROM {engine.table(table)} AS l)"
             try:
                 val = float(val) if "." in str(val) else int(val)
             except (TypeError, ValueError):

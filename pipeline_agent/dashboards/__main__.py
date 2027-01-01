@@ -51,6 +51,8 @@ each time the chart is read. For expired, overdue, due soon, the last 30 days an
 it: a chart with today's date written as a fixed date is refused.
 "latest" and "latest-7" are the newest day the column has, and days before it. For how things stand now, the last
 day, the newest figures, use "latest": today's data may not have come yet, and "today" would show nothing.
+In a number column that says which delivery a row is of (a year), "latest" is the newest one. A chart fixed to one year or
+one day by its value must say so in its sentence; for the newest figures write "latest".
 A number that already holds all that came before it (a total so far, a level) is never added over days: take it on
 one day ("latest"), or draw it by day.
 A column whose "figure" (in `tables`) says that it stands for a group of rows (an average, a middle value, a rate) is

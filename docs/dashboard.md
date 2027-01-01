@@ -259,6 +259,8 @@ the warehouse and is kept. `pa workspaces add FOLDER` puts an existing workspace
   holds exactly one of them. A number that names a row only together with other columns is not counted alone: the measure names
   them (`"with"`), or the chart is grouped or filtered by them.
 - **"median"** is a measure: the middle value, worked out from the rows, the same on both storages.
+- **One delivery**: a chart whose condition names one delivery (its year, its day) either says which one in its title or sentence,
+  or uses "latest", which in a number column is the newest delivery. Otherwise it would go on showing an old year unsaid.
 - **After every load** all charts of the accepted dashboards go through their checks again (`dashboards/agent.py` `follow`). One
   that fails is not shown: a note stands in its place in Grafana, its page says why and offers a change, the reporting endpoint
   gives no figure, and it is a finding (`run_health.chart_not_right`) until the chart is right again, changed or taken away. A
