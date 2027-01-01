@@ -490,3 +490,35 @@ def test_an_answer_that_took_long_is_not_old_at_once(monkeypatch):
         at[0] += 12
         return "answer"
     assert [HD.cached(("slow",), slow, ttl=3) for _ in range(20)] == ["answer"] * 20 and len(asked) == 1
+
+
+# ------------------------------------------------------------------ the first file holds the years before it too (found in the proof)
+def seasons(path: Path, years, rows=40, empty=()):
+    path.write_text("year,club,points,judge\n" + "".join(f"{y},c{i},{(y * 7 + i * 3) % 50},{'' if y in empty else 'j' + str(i % 4)}\n"
+                                                            for y in years for i in range(rows)))
+
+
+def told_of(root: Path) -> list:
+    src = {**source("yearly", "table_{YYYY}.csv", 9672), "expected_schema": {"year": "int64", "club": "string", "points": "int64", "judge": "string"}}
+    ctx = Context(root, root / "w.db", load_config(workspace=False))
+    out = watch.run_pass([build_manifest(contract(src))], ctx, None, dt.datetime(2026, 12, 20))
+    return sorted((f["check_id"], f["files"][0]) for u in out["units"] for f in u["findings"] if f["files"] and f["family"] != "freshness")
+
+
+def test_a_file_of_one_year_after_one_with_the_whole_history_is_no_break(tmp_path):
+    seasons(tmp_path / "table_2024.csv", range(1980, 2025), empty=(2023, 2024))             # the column is no longer filled in
+    seasons(tmp_path / "table_2025.csv", [2025], rows=42, empty=(2025,))
+    assert told_of(tmp_path) == []
+    seasons(tmp_path / "table_2025.csv", [2025], rows=3, empty=(2025,))                      # much less than ITS year had: told
+    assert ("volume.row_count", "table_2025.csv") in told_of(tmp_path)
+    seasons(tmp_path / "table_2024.csv", range(1980, 2025))
+    seasons(tmp_path / "table_2025.csv", [2025], rows=40, empty=(2025,))                     # filled in last year, empty now: told
+    assert told_of(tmp_path) == [("nulls.spike:judge", "table_2025.csv")]
+
+
+def test_files_that_all_hold_the_whole_history_are_compared_as_they_are(tmp_path):
+    seasons(tmp_path / "table_2024.csv", range(1980, 2025))
+    seasons(tmp_path / "table_2025.csv", range(1980, 2026))
+    assert told_of(tmp_path) == []
+    seasons(tmp_path / "table_2025.csv", range(2018, 2026))                                  # most of the history is missing in the new one
+    assert [c for c, _ in told_of(tmp_path)] == ["volume.row_count"]

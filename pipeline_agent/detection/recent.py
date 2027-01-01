@@ -15,7 +15,47 @@ from .limits import Point, Rule, walk
 from .readers import CONTENT_FORMATS, profile_file
 from .schedule import due_dates, expected_files
 
-VERSION = 4          # 3: the mix of the categories and the steps of the moments (checks/lasting.py); 4: the columns nobody loads
+VERSION = 5          # 5: the part of a file that holds the years before it too (_own); 3: the mix of the categories and the steps of the moments (checks/lasting.py); 4: the columns nobody loads
+
+
+def _moment(v, years: bool) -> dt.date | None:
+    """The day a value says, or the first day of the year it is (``years``: where a year is as fine as the files are)."""
+    t = str(v).strip()
+    try:
+        if len(t) == 4 and t.isdigit():
+            return dt.date(int(t), 1, 1) if years else None
+        return dt.date.fromisoformat(t[:10]) if len(t) >= 10 and t[4] == t[7] == "-" else None
+    except ValueError:
+        return None
+
+
+def _own(p, spec, tokens) -> dict | None:
+    """The first file of a source often holds everything up to its day, and the files after it one day, one month or one year
+    each. What can be put beside them is the part of it that belongs to its own day, month or year (brief AC2, stage 5).
+    A column tells it: every value is a date (or a year), the newest lies in the file's own period, and most of the rows
+    lie in the periods before. {"by": column, "rows": how many rows are its own, "nulls": {column: share empty in them}}."""
+    from .readers import _is_null
+    per = P.place(spec, p.rel.split("#", 1)[0])[0] if spec.dated else None
+    first, end = (P.first_day(per), P.ends(per)) if per is not None and per.hour is None else (None, None)
+    if first is None or end is None or not p.row_count:
+        return None
+    days, end, tokens = (end.date() - first).days, end.date(), frozenset(tokens)
+    for c in p.columns:
+        held, at = [], []
+        for rec in p.records:
+            v = rec.get(c)
+            d = None if _is_null(v, tokens) else _moment(v, per.span == "year")
+            if d is None and v is not None and not _is_null(v, tokens) or d is not None and d >= end:
+                break                                # no date, or a day after the file's own: not this column
+            at.append(d)
+            if d is not None and d >= first:
+                held.append(rec)
+        else:
+            earlier = {(first - d).days // max(days, 1) for d in at if d is not None and d < first}
+            if held and len(earlier) >= 2 and len(held) * 2 < len(at):
+                return {"by": c, "rows": len(held),
+                        "nulls": {x: sum(_is_null(r.get(x), tokens) for r in held) / len(held) for x in p.columns}}
+    return None
 
 
 def _facts_of(p, spec, cfg: dict) -> dict:
@@ -37,7 +77,22 @@ def _facts_of(p, spec, cfg: dict) -> dict:
             out["repeats"] = repeated_rows(p.records) / p.row_count
         from .checks.lasting import facts
         out.update(facts(p, spec, cfg))
+        if own := _own(p, spec, cfg["nulls"]["null_tokens"]):
+            out["own"] = own
     return out
+
+
+def _comparable(spec, out: list) -> list:
+    """The deliveries as they can be put beside each other: of a file with the whole history in it, followed by one without,
+    the part that belongs to its own period. Files that all hold the whole history stay as they are."""
+    got, after = [], {}
+    for day, hour, rel, f in reversed(out):
+        part = per.parts if spec.parts and (per := P.place(spec, rel.split("#", 1)[0])[0]) else ()
+        if (own := f.get("own")) and part in after and not after[part]:
+            f = {**f, "rows": own["rows"], **{k: {c: own["nulls"].get(c, x) for c, x in f[k].items()} for k in ("nulls", "beside") if k in f}}
+        after[part] = bool(own)
+        got.append((day, hour, rel, f))
+    return got[::-1]
 
 
 def _tag(spec, tokens) -> str:
@@ -96,7 +151,7 @@ def history(spec, ctx) -> list:
             tmp.replace(store)
         except OSError:
             pass                                     # read again next time
-    ctx.limits[k] = out
+    ctx.limits[k] = out = _comparable(spec, out)
     return out
 
 
