@@ -18,6 +18,8 @@ import copy
 import json
 import re
 
+from . import words as WD
+
 DDL = """
 CREATE TABLE IF NOT EXISTS _pa_row_flow (
   pipeline_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, doc_json TEXT NOT NULL, recorded_at TEXT);
@@ -174,6 +176,23 @@ def driven(turns, ask):
         return end.value
 
 
+def following_both(sql: str, words: str, helper, label, place):
+    """``following`` for a warehouse: what is counted is asked in its words (dbt/words.py), what is told is told in the
+    query's own."""
+    told, asked = following(sql, helper, label, place, bigquery=True), following(words, helper, label, place, bigquery=True)
+    try:
+        mine = next(told)
+    except StopIteration as end:                               # its query could not be followed: why
+        return end.value
+    theirs = next(asked)
+    if set(mine) != set(theirs):
+        return {"why": "its query in the warehouse's words is not built as the query itself"}
+    try:
+        told.send((yield theirs))
+    except StopIteration as end:
+        return end.value
+
+
 def follow(sql: str, helper, ask, label, place=None, bigquery: bool = False) -> dict:
     """``following``, answered by ``ask({id: sql})``: {id: a number}, from where the tables are."""
     return driven(following(sql, helper, label, place, bigquery), ask)
@@ -235,7 +254,9 @@ def following(sql: str, helper, label, place=None, bigquery: bool = False):
         queries[k] = (f"{clean(k + 'h')} WHERE EXISTS (SELECT 1 FROM {FROM_HEAD.sub('', clean(k + 'r'))} WHERE "
                       f"{SELECT_HEAD.sub('', clean(k + 'c'))})") if k in put else clean(k)
     if bigquery:
-        queries = {k: _for_bigquery(q) for k, q in queries.items()}
+        for k, q in queries.items():
+            bare, held = WD.split(q)
+            queries[k] = WD.opened(_for_bigquery(bare), held)
     for schema, table, there in names.values():
         for a in ('"{}"', "{}") if not bigquery else ("`{}`", "{}"):
             for b in ('"{}"', "{}") if not bigquery else ("`{}`", "{}"):

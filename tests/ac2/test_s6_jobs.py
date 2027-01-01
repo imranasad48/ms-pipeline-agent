@@ -217,3 +217,74 @@ def test_the_list_of_activity_says_what_a_load_asked(monkeypatch, tmp_path):
     w = N(paths=N(warehouse=db), scope=None, table_name=lambda t: t, pipeline_table=lambda p: p)
     [one] = activity.load_entries(w)
     assert "2 queries in the warehouse, 20 MB billed" in one["text"]
+
+
+# ------------------------------------------------------------------ the row book in the warehouse's words
+MODEL = """with seen as (
+    select r.ride_id, {{ pa_date(pa_from_unix('r.minutes', 'seconds', 'rides')) }} as day, {{ pa_strip('e.entry') }} as entry
+    from {{ ref('cleaned_rides') }} r
+    join {{ pa_entries(ref('cleaned_rides'), 'station_id', "it's") }} e on e.ride_id = r.ride_id
+    where {{ pa_matches('r.ride_id', '^[a-z]+\\\\.$') }} and cast(r.ride_id as {{ pa_type('string') }}) <> 'it''s "so"'
+)
+select day, entry, count(*) as rides from seen group by day, entry
+"""
+
+
+def test_where_the_rows_went_is_asked_in_the_words_of_the_warehouse_that_has_them(tmp_path):
+    from pipeline_agent.dbt import checking as CHK
+    from pipeline_agent.dbt import engine as E
+    from pipeline_agent.dbt import flow as FL
+    from pipeline_agent.dbt import project as P
+    from pipeline_agent.dbt import words as WD
+    from tests.dbt.test_x9_new_rows import Rig
+    r = Rig(tmp_path, days=3)
+    [model] = (r.pipes / "trips" / "models").glob("trips.sql")
+    model.write_text(MODEL)
+    from pipeline_agent.detection.manifest import read_contract
+    raw = read_contract(r.contracts / "trips.yaml")
+    d = tmp_path / "here"
+    P.assemble(d, {"trips": raw}, {"trips": r.pipes / "trips"})
+    WD.add(d, "trips")
+    eng = E.DuckEngine({}, "trips", tmp_path / "rule")
+    eng.scratch.mkdir(parents=True, exist_ok=True)
+    eng.extra = {"pa_places": {P.cleaned_name(str(s["id"])): {"schema": "seen", "prefix": ""} for s in raw["sources"]}}
+    names = ["trips", "trips" + WD.END]
+    got = E.run_dbt(d, ["compile", *CHK.QUIET_START, "--select", *names], eng.env(), eng.variables(), print)
+    both = CHK.compiled(d, names)
+    assert set(both) == set(names), got["output"][-800:]
+    turns = FL.following_both(both["trips"], both["trips" + WD.END], lambda steps: eng._helper({"op": "do", "steps": steps}),
+                              lambda _s, t: t, lambda _s, t: f"`p.d.{t}`")
+    asked = next(turns)
+    text = "\n".join(asked.values())
+    for local in ("try_cast", "strftime", "make_timestamp", "regexp_matches", "'g'", "string_split", "list_filter", "VARCHAR", "pa_asis", "pa_closed"):
+        assert local.lower() not in text.lower(), local
+    for there in ("safe_cast(", "format_timestamp(", "regexp_contains(r.ride_id, r'^[a-z]+\\.$')", "`p.d.rides`", "split(cast(pa_l.`station_id` as string), 'it\\'s')",
+                  "LEFT JOIN UNNEST(array(", "'it\\'s \"so\"'"):
+        assert there in text, there
+    try:
+        turns.send({k: 7 for k in asked})
+    except StopIteration as end:
+        doc = end.value
+    words = json.dumps(doc)
+    assert "why" not in doc and doc["rows"] == 7 and "regexp_matches" in words and "pa_asis" not in words       # told in the query's own words
+
+
+def test_a_moment_that_has_its_offset_is_never_read_as_a_wall_clock():
+    """A warehouse works a query inside out: a CASE does not keep a row from a conversion that would fail for it."""
+    from pipeline_agent.dbt import project as P
+    text = (P.LIB / "macros" / "pa_types.sql").read_text()
+    zoned = text[text.index("macro pa_zoned"):]
+    assert '"safe_cast(replace(" ~ iso' in zoned and '"cast(replace(' not in zoned
+
+
+def test_no_macro_reads_a_row_under_a_name_a_caller_may_use():
+    """What a macro gives stands inside the caller's query: a name inside a subquery of it hides the caller's table of the
+    same name ("o.genres" was then a field of a number)."""
+    import re as rx
+
+    from pipeline_agent.dbt import project as P
+    for f in ("pa_types.sql", "pa_sql.sql"):
+        text = rx.sub(r"\{#.*?#\}", "", (P.LIB / "macros" / f).read_text(), flags=rx.S)
+        names = set(rx.findall(r"(?:\bas|\boffset as|\blambda) ([a-z_]+)\b(?=[),: ]|$)", text, rx.M)) - {"timestamp", "timestamptz", "string", "varchar", "datetime",
+                                                                                                "date", "double", "bigint", "integer", "entry", "an"}
+        assert all(n.startswith("pa_") for n in names), (f, names)

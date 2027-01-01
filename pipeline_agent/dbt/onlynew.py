@@ -41,6 +41,8 @@ DDL = """
 CREATE TABLE IF NOT EXISTS _pa_table_rule (
   pipeline_id TEXT PRIMARY KEY, table_name TEXT NOT NULL, fingerprint TEXT, how TEXT NOT NULL, words TEXT NOT NULL,
   rule_sql TEXT, parts_json TEXT NOT NULL, identity TEXT, run_id TEXT, recorded_at TEXT);
+CREATE TABLE IF NOT EXISTS _pa_table_words (
+  pipeline_id TEXT PRIMARY KEY, fingerprint TEXT, words_sql TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS _pa_load_work (
   pipeline_id TEXT NOT NULL, run_id TEXT NOT NULL, how TEXT NOT NULL, why TEXT, rows_read INTEGER, rows_added INTEGER,
   rows_removed INTEGER, same INTEGER, detail_json TEXT, recorded_at TEXT, PRIMARY KEY (pipeline_id, run_id));
@@ -98,6 +100,12 @@ def rule_of(store, pipeline_id: str) -> dict | None:
     """How the table of this pipeline is brought up to date, as its last load recorded it."""
     r = _row(store, "_pa_table_rule", "SELECT * FROM _pa_table_rule WHERE pipeline_id=?", (pipeline_id,))
     return {**r, "parts": json.loads(r.pop("parts_json"))} if r else None
+
+
+def words_of(store, pipeline_id: str, fp: str) -> str | None:
+    """The model in the words of the warehouse that builds it (dbt/words.py), as a load of this very model kept it."""
+    r = _row(store, "_pa_table_words", "SELECT * FROM _pa_table_words WHERE pipeline_id=?", (pipeline_id,))
+    return r["words_sql"] if r and r["fingerprint"] == fp else None
 
 
 def work_of(store, pipeline_id: str, run_id: str | None = None, loads_only: bool = False) -> dict | None:

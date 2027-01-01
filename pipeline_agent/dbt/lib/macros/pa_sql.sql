@@ -98,15 +98,16 @@
     without the white space around them; of a text in brackets also without brackets and quotes. A piece with nothing
     in it is no entry. ``x`` is a column of the row (SQL text) -#}
 {%- macro pa_entries_of(x, separator) -%}
+  {#- the names inside are the system's own: a short one would hide a table the caller reads under the same name -#}
   {%- set text = "cast(" ~ x ~ " as " ~ pa_type('string') ~ ")" -%}
   {%- set around = "[\\[\\]{}\"' ]" -%}
-  {%- set bare = pa_strip("p") -%}
-  {%- set inner = pa_strip(pa_regex_replace("p", "^" ~ around ~ "+|" ~ around ~ "+$", "")) -%}
+  {%- set bare = pa_strip("pa_piece") -%}
+  {%- set inner = pa_strip(pa_regex_replace("pa_piece", "^" ~ around ~ "+|" ~ around ~ "+$", "")) -%}
   {%- set one = "case when " ~ pa_matches(text, "^ *[\\[{].*[]}] *$") ~ " then " ~ inner ~ " else " ~ bare ~ " end" -%}
   {%- if target.type == 'bigquery' -%}
-    array(select e from (select {{ one }} as e, o from unnest(split({{ text }}, {{ pa_quote(separator) }})) as p with offset as o) where e <> '' order by o)
+    array(select pa_one from (select {{ one }} as pa_one, pa_at from unnest(split({{ text }}, {{ pa_quote(separator) }})) as pa_piece with offset as pa_at) where pa_one <> '' order by pa_at)
   {%- else -%}
-    list_filter(list_transform(string_split({{ text }}, {{ pa_quote(separator) }}), lambda p: {{ one }}), lambda e: e <> '')
+    list_filter(list_transform(string_split({{ text }}, {{ pa_quote(separator) }}), lambda pa_piece: {{ one }}), lambda pa_one: pa_one <> '')
   {%- endif -%}
 {%- endmacro -%}
 

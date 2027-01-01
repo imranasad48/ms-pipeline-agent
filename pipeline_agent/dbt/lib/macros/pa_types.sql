@@ -132,11 +132,12 @@
     through twice is the second one (moments.py: `with_offset` gives the same) -#}
 {%- macro pa_zoned(iso, zone) -%}
   {%- if target.type == 'bigquery' -%}
-    {%- set local = "cast(replace(" ~ iso ~ ", 'T', ' ') as datetime)" -%}
+    {#- safe_cast: a warehouse works the query inside out for every row, also for those the case does not send there -#}
+    {%- set local = "safe_cast(replace(" ~ iso ~ ", 'T', ' ') as datetime)" -%}
     {%- set mins = "least(timestamp_diff(timestamp(" ~ local ~ ", 'UTC'), timestamp(" ~ local ~ ", '" ~ zone ~ "'), minute), datetime_diff(datetime(timestamp_add(timestamp(" ~ local ~ ", '" ~ zone ~ "'), interval 1 hour), '" ~ zone ~ "'), datetime(timestamp_add(timestamp(" ~ local ~ ", '" ~ zone ~ "'), interval 1 hour)), minute))" -%}
     case when {{ iso }} is null or {{ pa_matches(iso, '(Z|[+-][0-9]{2}:[0-9]{2})$') }} then {{ iso }}
-         else (select {{ iso }} || if(m < 0, '-', '+') || lpad(cast(div(abs(m), 60) as string), 2, '0') || ':' || lpad(cast(mod(abs(m), 60) as string), 2, '0')
-               from (select {{ mins }} as m)) end
+         else (select {{ iso }} || if(pa_mins < 0, '-', '+') || lpad(cast(div(abs(pa_mins), 60) as string), 2, '0') || ':' || lpad(cast(mod(abs(pa_mins), 60) as string), 2, '0')
+               from (select {{ mins }} as pa_mins)) end
   {%- else -%}
     {%- set mins = "cast(round((epoch(try_cast(" ~ iso ~ " as timestamp)) - epoch(timezone('" ~ zone ~ "', try_cast(" ~ iso ~ " as timestamp)))) / 60) as integer)" -%}
     case when {{ iso }} is null or {{ pa_matches(iso, '(Z|[+-][0-9]{2}:[0-9]{2})$') }} then {{ iso }}

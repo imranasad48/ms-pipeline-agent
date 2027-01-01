@@ -24,6 +24,7 @@ from . import project as P
 from . import rule as RL
 from . import unfit as UF
 from . import values as V
+from . import words as WD
 
 WORK = "work.json"
 REBUILD_WORDS = "worked out again as a whole"
@@ -153,9 +154,14 @@ class Additions:
         area.as_it_will_be(how, keys, old)
         sql = CHK.compiled(project, [table])[table]
         same, off, asked = None, [], None
-        if not work["rule_sql"]:
-            work["rule_sql"] = sql if area.eng.dialect == "duckdb" else self._read_here(loc, raw, run_id, log)
+        if not work["rule_sql"] and area.eng.dialect == "duckdb":
+            work["rule_sql"] = sql
         if area.eng.dialect != "duckdb":                       # a warehouse is asked once, for all that is read now
+            words = ON.words_of(M.storage(loc.warehouse), self.id, self._fp) if work["rule_sql"] else None
+            work["words_sql"] = words
+            if words is None:
+                here, work["words_sql"] = self._read_here(loc, raw, run_id, log)
+                work["rule_sql"] = work["rule_sql"] or here
             asked = self._asked_once(loc, raw, run_id, area, work, columns, sql if how != RL.REBUILD else None)
         if how != RL.REBUILD:
             off = self._reconcile(loc, area, sql, columns) if asked is None else asked["reconcile"]
@@ -195,7 +201,7 @@ class Additions:
             try:
                 doc = found()
             except Exception as ex:                            # noqa: BLE001
-                doc = {"why": f"the counting itself failed ({type(ex).__name__}: {str(ex).strip().splitlines()[-1][:200] if str(ex).strip() else ''})"}
+                doc = {"why": f"the counting itself failed ({type(ex).__name__}: {next((x.strip() for x in str(ex).splitlines() if x.strip()), '')[:200]})"}
         M.storage(loc.warehouse).execute([FL.record(self.id, run_id, {**doc, "table": table}, M.utc_now())], ddl=FL.DDL)
         for x in FL.words(doc):
             log(f"[transform] rows of {table}: {x['text']}" + (f" [{x['rule']}]" if x["rule"] else ""))
@@ -228,7 +234,7 @@ class Additions:
         if reconcile:
             tol = float(self._loading(loc)["reconcile_tolerance"])
             turns["reconcile"] = self._comparing(ON.reconcile_sql(reconcile, area.name("will", area.table), columns, area, tol))
-        turns["rows"] = self._rows_turns(loc, run_id, work["rule_sql"], lambda _s, t: area.name("ready" if "__kept__" in t else "seen", t))
+        turns["rows"] = self._rows_turns(loc, run_id, work["rule_sql"], work["words_sql"], lambda _s, t: area.name("ready" if "__kept__" in t else "seen", t))
         turns["figures"] = self._figure_turns(loc, raw, run_id, work["rule_sql"], columns, area.name("will", work["table"]),
                                               lambda _s, t: area.name("seen", t))
         with TL.span("the built table: asked once"):
@@ -242,9 +248,9 @@ class Additions:
         rows = (yield {"periods": sql})["periods"]
         return sorted(rows, key=lambda r: str(r[0] or ""))
 
-    def _rows_turns(self, loc, run_id, sql, place):
+    def _rows_turns(self, loc, run_id, sql, words, place):
         here = self._parser(loc, run_id)[1]
-        turns = FL.following(sql, lambda steps: here._helper({"op": "do", "steps": steps}), self._label, place, bigquery=True)
+        turns = FL.following_both(sql, words, lambda steps: here._helper({"op": "do", "steps": steps}), self._label, place)
         try:
             queries = next(turns)
             said = yield {k: f"select ({q}) as n" for k, q in queries.items()}
@@ -341,11 +347,11 @@ class Additions:
             p = (var.get("pa_places") or {}).get(P.cleaned_name(t)) or {"schema": var["pa_cleaned_schema"], "prefix": var["pa_cleaned_prefix"]}
             return f"`{area.project}.{p['schema']}.{p['prefix']}{t}`"
         try:
-            sql = self._read_here(loc, raw, run_id, log)
+            sql, words = self._read_here(loc, raw, run_id, log)
         except Exception as ex:                                # noqa: BLE001  (a book is not worth failing a load)
             self._keep_asked(loc, run_id, table, {"rows": ex}, log)
             return
-        turns = {"rows": self._rows_turns(loc, run_id, sql, place)}
+        turns = {"rows": self._rows_turns(loc, run_id, sql, words, place)}
         if not raw.get("quarantine"):
             turns["figures"] = self._figure_turns(loc, raw, run_id, sql, area.columns("ready", table), area.name("ready", table), place)
         with TL.span("the built table: asked once"):
@@ -400,9 +406,9 @@ class Additions:
             got = {"how": RL.REBUILD, "why": "the value its rows meet on is worked out from a column", "keys": []}
         return {"how": got["how"], "words": RL.words(work["table"], got)}
 
-    def _read_here(self, loc, raw, run_id, log) -> str:
+    def _read_here(self, loc, raw, run_id, log) -> tuple:
         """The ready model as the local engine would be asked it (a warehouse's own words are not ones the
-        rule reads): put together, never run."""
+        rule reads), and the same with the warehouse's words closed in it (dbt/words.py): put together, never run."""
         d = self._scratch(loc, run_id) / "dbt_here"
         P.assemble(d, {self.id: raw}, {self.id: self.folder}, self._known(loc, raw))
         eng = E.DuckEngine({}, self.id, self._scratch(loc, run_id) / "rule")
@@ -410,12 +416,14 @@ class Additions:
         eng.scratch.mkdir(parents=True, exist_ok=True)
         eng.extra = {"pa_places": {P.cleaned_name(str(s["id"])): {"schema": "seen", "prefix": ""} for s in raw["sources"]}}
         table = raw["destination"]["table"]
-        got = E.run_dbt(d, ["compile", *CHK.QUIET_START, "--select", table], eng.env(), eng.variables(), log)
-        out = CHK.compiled(d, [table]).get(table)
+        WD.add(d, self.id)
+        got = E.run_dbt(d, ["compile", *CHK.QUIET_START, "--select", table, table + WD.END], eng.env(), eng.variables(), log)
+        both = CHK.compiled(d, [table, table + WD.END])
+        out, words = both.get(table), both.get(table + WD.END)
         shutil.rmtree(d, ignore_errors=True)
-        if out is None:
+        if out is None or words is None:
             raise E.DbtFailed("the model could not be put together: " + _last(got["output"]))
-        return out
+        return out, words
 
     def _reconcile(self, loc, area, sql, columns) -> list:
         """The periods in which the table as it will be differs from the whole query over every cleaned row."""
@@ -483,6 +491,8 @@ class Additions:
         record += [["INSERT OR REPLACE INTO _pa_table_rule VALUES (?,?,?,?,?,?,?,?,?,?)",
                     [self.id, table, plan.fingerprint, done["words"]["how"], done["words"]["words"], work["rule_sql"],
                      json.dumps({s: w["parts"] for s, w in work["sources"].items()}, sort_keys=True), CHECK, run_id, at]],
+                   *([["INSERT OR REPLACE INTO _pa_table_words VALUES (?,?,?)", [self.id, plan.fingerprint, work["words_sql"]]]]
+                     if work.get("words_sql") else []),
                    ["INSERT OR REPLACE INTO _pa_load_work VALUES (?,?,?,?,?,?,?,?,?,?)",
                     [self.id, run_id, "whole" if done["whole"] else done["how"], done["why"], done["rows_read"], done["added"],
                      done["gone"], None if done["same"] is None else int(done["same"]),

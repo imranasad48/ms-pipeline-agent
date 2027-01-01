@@ -82,7 +82,7 @@ with t as (select coalesce(sum(cast({{ adapter.quote(column) }} as {{ f }})), 0)
 {%- set me = adapter.quote(named or 'pa_rows') %}
 {%- if times and times.get('of') %}
 pa_lists as (select {% for c in times['on'].values() %}{{ adapter.quote(c) }} as pa_k{{ loop.index }}, {% endfor %}min(pa_n) as pa_times, max(pa_n) as pa_most
-  from (select o.*, {{ pa_entry_count('o.' ~ adapter.quote(times['list']), times['separator']) }} as pa_n from {{ ref(times['of']) }} o) x
+  from (select pa_r.*, {{ pa_entry_count('pa_r.' ~ adapter.quote(times['list']), times['separator']) }} as pa_n from {{ ref(times['of']) }} pa_r) x
   group by {% for c in times['on'] %}{{ loop.index }}{{ ", " if not loop.last }}{% endfor %}),
 {%- endif %}
 s as (select coalesce(sum(cast(({{ equals }}) as {{ f }}){% if times %} * {{ "coalesce(pa_lists.pa_times, 1)" if times.get('of') else pa_entry_count(me ~ '.' ~ adapter.quote(times['list']), times['separator']) }}{% endif %}), 0) as v
