@@ -46,7 +46,8 @@ def main(argv=None) -> int:
     p.add_argument("--force-drift", action="store_true")
     p.add_argument("--confirm-redefined", default="", metavar="A,B",
                    help="the second confirmation for a proposal that redefines checks: name each of them")
-    p.add_argument("--unproven", default="", metavar="WORDS", help="for a change that was tried and not proven: \"approve without proof\"")
+    p.add_argument("--tried", "--unproven", dest="unproven", default="", metavar="WORDS",
+                   help="for a change there is an objection to: \"approve all the same\"")
     p = sub.add_parser("run-job", help="(used by the service's worker) heal the incidents of one group")
     p.add_argument("--incidents", required=True, help="comma-separated incident ids (one pipeline, one period)")
     p.add_argument("--result", type=Path, required=True)
@@ -69,7 +70,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("release", help="rows set aside pending confirmation are real: the rule is removed "
                                        "(validated first) and they load")
     p.add_argument("incident_id"); p.add_argument("--note", required=True, help="why the values are real")
-    p = sub.add_parser("leave-out", help="leave out rows of one file of a finding: the change is prepared and proven, "
+    p = sub.add_parser("leave-out", help="leave out rows of one file of a finding: the change is prepared and tried, "
                                          "and waits for your approval")
     p.add_argument("incident_id"); p.add_argument("--rows", required=True, help="row numbers, the first row of the file is 1: 3, 7-9")
     p.add_argument("--file", default="", help="the file, when the finding names several"); p.add_argument("--note", default="")
@@ -207,7 +208,7 @@ def main(argv=None) -> int:
                "meant_table": f"{a.incident_id}: recorded as made on purpose by you; the next full load of "
                               f"{out.get('pipeline_id')} replaces the change with what its sources give",
                "leave_out": f"{a.incident_id}: leaving out {out.get('left_out')} of {out.get('file')} is being prepared and "
-                            "tried; it waits for your approval when it is proven",
+                            "tried; it waits for your approval when it is tested",
                "reopen": f"{a.incident_id}: open again; it waits for you",
                "resolve": f"{a.incident_id}: closed by you"}[action])
     elif a.cmd == "set-aside":

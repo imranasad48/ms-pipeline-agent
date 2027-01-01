@@ -75,7 +75,7 @@ def test_a_change_the_trial_cannot_prove_is_shown_as_tried_and_not_failed(tmp_pa
     assert v["outcome"] == V.TRIED and not v["target_keys"]
     cmp = json.loads((case.root / "preview_compare.json").read_text())
     assert cmp["test_rows"] and cmp["others"]["places"]["test_rows"]        # every table that reads the source is compared
-    with pytest.raises(SystemExit, match="not proven"):                    # never by the one click
+    with pytest.raises(SystemExit, match="there is an objection to it"):                    # never by the one click
         PR.apply_proposal(w.settings, case.proposal_id)
     assert "- 10" not in (w.root / "pipelines/lands/models/lands.sql").read_text()
     PR.apply_proposal(w.settings, case.proposal_id, unproven="Approve without  proof")

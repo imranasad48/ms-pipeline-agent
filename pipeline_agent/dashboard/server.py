@@ -448,11 +448,21 @@ def make_handler(paths: Paths, settings: Settings, jobs: JobManager | None = Non
                     if self._generating():
                         return self._redirect(GENERATING_REFUSAL + " Nothing was applied.", True)
                     named = [c for c in (form.get("confirm_check") or []) if c]
-                    from .ui import frame as _UF          # approving without proof exists in the Engineer view only
+                    from .ui import frame as _UF          # approving in spite of an objection exists in the Engineer view only
                     words = (form.get("unproven") or [""])[0] if _UF.engineer_on(self.headers.get("Cookie")) else ""
-                    files = apply_proposal(settings, pid, channel="dashboard", confirm_redefined=named,
-                                           lifecycle=lifecycle, unproven=words)
+                    from ..healing import approving as APR
                     table = self._table_of(pid)
+                    end = APR.start(pid, lambda: apply_proposal(settings, pid, channel="dashboard", confirm_redefined=named,
+                                                                lifecycle=lifecycle, unproven=words))
+                    from .health_data import clear_cache
+                    clear_cache()                                 # the next page shows what is so now
+                    if end["state"] == "running":
+                        self._back = None                         # not the page it was pressed on: this one shows how it ends
+                        return self._redirect(f"Approved. Something came since the change was tested, so every table it touches is loaded with it "
+                                              f"once more in the test area first. {table} is changed when that passes, and this page says how it "
+                                              "ended. You need not wait here.", to=f"/review/{pid}")
+                    if end["state"] == "refused":
+                        raise end["error"]
                     return self._redirect(f"Approved. The change to {table} is installed and the table is being loaded with it now. "
                                           "It is closed when that load shows that what was seen is gone. "
                                           "Recorded with your name.")

@@ -143,7 +143,7 @@ def test_heal_ready_for_approval(toy):
     v = json.loads((case.root / "validation.json").read_text())
     assert v["after"]["step:extract"] == "pass" and v["after"]["validate:has_rows"] == "pass"
     text = (case.root / "proposal.md").read_text()
-    assert "READY_FOR_APPROVAL" in text and "```diff" in text and "| step:extract |" in text
+    assert "TESTED, and it waits for your approval" in text and "```diff" in text and "| step:extract |" in text
     assert list_proposals(toy.settings)[0]["status"] == V.READY
     # live repo untouched until apply
     assert "amt" not in (toy.repo / "dags/toy/pipeline.py").read_text()

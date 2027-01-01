@@ -322,7 +322,7 @@ class World:
         self.feed = self.d.get("feed") or []
         self.business = self.d.get("business") or {}
         self.ready = self.d.get("ready") or []
-        self.tried = self.d.get("tried") or []           # tried in the test area and not proven: a person may still take it
+        self.tried = self.d.get("tried") or []           # tried in the test area, with an objection: a person may still take it
         self.pipelines = self.d.get("pipelines") or []
         self.by_pid = {p["pipeline_id"]: p for p in self.pipelines}
         self.runs = {p["pipeline_id"]: _safe(lambda p=p: self._latest_run(p["pipeline_id"]), None) for p in self.pipelines}
@@ -535,8 +535,8 @@ class World:
                 return {"word": "being worked on, as you asked", "next": "The system is writing a change and trying it in the "
                         "test area; when it is ready you are asked to approve it.", "review": review, "need": need}
             if prop:
-                return {"word": "a change was tried and is not proven: you decide", "next": "Open the change to see what was tried, "
-                        "what speaks against it, and every table before and after. It can be approved without proof in the Engineer "
+                return {"word": "a change was tried, and there is an objection to it: you decide", "next": "Open the change to see what was tried, "
+                        "what speaks against it, and every table before and after. It can be approved all the same in the Engineer "
                         "view; or send it back with your own words, or close it.", "review": review, "need": need}
             return {"word": "waiting for you", "next": P.goes_away(inc), "review": review, "need": need}
         if any((x.get("incident") or {}).get("incident_id") == iid for x in self.working):
@@ -585,10 +585,10 @@ class World:
                 elif not any(x["proposal"] is change for x in out):      # one change, however many findings it is for
                     asked = str(back.get("instruction") or "").strip()
                     out.append({"key": "proposal:" + change["proposal_id"], "kind": "stuck", "at": seen_at(inc),
-                                "title": f"What you asked for in {self.where(inc)} was tried and is not proven",
+                                "title": f"What you asked for in {self.where(inc)} was tried, and there is an objection to it",
                                 "text": (f"You asked: “{asked}”" + ("" if asked[-1:] in ".!?" else ".") + " " if asked else "")
                                 + "The change is ready to look at, with what speaks against it and the tables before and after. "
-                                  "You can approve it without proof, ask for something else, or close it.",
+                                  "You can approve it all the same, ask for something else, or close it.",
                                 "table": self.pipeline_table(str(inc.get("pipeline_id") or "")), "pipeline_id": inc.get("pipeline_id"),
                                 "source_id": inc.get("source_id") or "", "incident": inc, "proposal": change,
                                 "choices": self.ways_out(inc), "hold": None})
@@ -879,8 +879,8 @@ class World:
                 if isinstance(c, dict) and c.get("description")}
         why = C.refused(v, self.source_name, desc, self.tables_by_pipeline())
         if why:
-            head = ("A change was tried in the test area: all the files load with it and every check of the tables passes, but it is not "
-                    "proven. " if v.get("outcome") == "TRIED_NOT_PROVEN" else "The change was tried in the test area and is not offered. ")
+            head = ("A change was tried in the test area: all the files load with it and every check of the tables passes, but there is an "
+                    "objection to it. " if v.get("outcome") == "TRIED_NOT_PROVEN" else "The change was tried in the test area and is not offered. ")
             return head + " ".join(why[:4]) + (
                 f" And {len(why) - 4} more." if len(why) > 4 else "")
         return "The trial of the change did not pass."

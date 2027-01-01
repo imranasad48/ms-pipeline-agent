@@ -442,8 +442,8 @@ EVENTS = (
      "Checked: the system could not show that nothing needs to change."),
     (r"^the healing agent escalated: a human must decide.*$",
      "The system could not make a fix it is allowed to stage: a person must decide."),
-    (r"^a change was tried in the test area and is not proven.*$",
-     "A change was tried in the test area. It loads and passes every check, and the trial could not prove it: you decide."),
+    (r"^a change was tried in the test area(?: and is not proven|, and there is an objection to it).*$",
+     "A change was tried in the test area. It loads and passes every check, and there is an objection to it: you decide."),
     (r"^the heal did not produce an approvable fix.*$",
      "The fix the system made did not pass its checks, so it was not offered to you."),
     (r"^waiting for a person: your treatment policy .*$", "It waits for you: your rules say to ask first."),
@@ -633,12 +633,19 @@ def said(inc: dict, table: str | None = None, names=None) -> str:
     return f["what"] if f else seen(inc, names)
 
 
+def tested(contain: bool) -> str:
+    """What the test of a change that waits for approval showed, and what it did not."""
+    return ("I tested the rule in the test area: every table loads with it, and the rows it takes out are kept for you. Whether they are "
+            "wrong or real is for you to say: the page shows what they amount to." if contain else
+            "I tested a fix in the test area: every table that reads these files loads with it and passes its checks. The page shows "
+            "what it does to your rows and totals.")
+
+
 def fix_ready(inc: dict, contain: bool, where: str, names=None) -> tuple[str, str]:
     """(title, text) of a change that waits for approval: Home's card and the email."""
     return ("A rule to set rows aside is ready for your approval" if contain else "A fix is ready for your approval",
             f"{said(inc, where, names)} Found in {where}. "
-            + ("I tested the rule in the test area: the good rows load and the others are kept for you." if contain else
-               "I tested a fix in the test area and it passed every check."))
+            + tested(contain))
 
 
 def not_settled(inc: dict, found: str = "", tried: str = "") -> str:

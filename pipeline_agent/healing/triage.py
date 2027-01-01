@@ -50,6 +50,7 @@ from ..contracts import rowrules as RR
 from ..contracts import shared as SH
 from ..runtime.storage.samerows import unmatched
 from .checks import trial as _trial
+from .judge import answered
 from .verdict import FAIL, PASS
 
 COUNTERFACTUAL = ("layout", "arrival", "extra_column", "order", "repeat", "misfiled", "null", "orphan",
@@ -528,6 +529,9 @@ def basis_proof(settings, case, basis: dict | None) -> dict | None:
       * does not merely identify who or when (the source's entity and time columns), and
       * separates the rows: no value it takes on a flagged row occurs on an unflagged row.
 
+    What the owner answered to the finding is a stated basis too (brief AC2, stage 3): the page shows their words
+    beside what the change does to the values.
+
     None when no finding of the case is about cell values (reading, naming, parsing and ordering
     are not value changes). What cannot be checked here, that the column really states the basis, is
     the approver's to judge: the proposal shows the column and its values."""
@@ -537,10 +541,13 @@ def basis_proof(settings, case, basis: dict | None) -> dict | None:
     cfg = settings.detection_config()
     tokens = tuple(cfg["nulls"]["null_tokens"])
     specs = {s.source_id: s for s in load_manifest(case.originals / case.contract_rel, cfg).sources}
-    flagged_cols, per_file, ident = set(), [], set()
+    flagged_cols, per_file, ident, said = set(), [], set(), []
     for inc in case.targets or [case.incident]:
         rule, spec = rule_of(inc), specs.get(inc["source_id"])
         if rule is None or spec is None or rule["rule"] not in VALUE_RULES:
+            continue
+        if words := answered(inc):                          # how these values are to be read is the owner's to say
+            said.append(words)
             continue
         flagged_cols |= {c for c in [rule.get("column"), *(rule.get("columns") or [])] if c}
         ident |= {c for c in ((spec.series or {}).get("entity_column"), (spec.series or {}).get("time_column")) if c}
@@ -553,7 +560,7 @@ def basis_proof(settings, case, basis: dict | None) -> dict | None:
             if picked:
                 per_file.append((prof.rel, prof.records, picked))
     if not per_file:
-        return None
+        return {"ok": True, "basis": None, "by_owner": True, "why": f"the owner said how: “{said[0]}”"} if said else None
     rec = {"flagged_columns": sorted(flagged_cols), "flagged_rows": sum(len(p) for _, _, p in per_file),
            "basis": basis, "ok": False}
     col = (basis or {}).get("column") if isinstance(basis, dict) else None
@@ -731,6 +738,10 @@ def declared_key_proof(settings, case) -> dict:
             continue
         rec = {"old": old, "new": None, "ok": False, "old_check": cid, "new_check": ""}
         new = next((k for k in after if k not in before and set(old) < set(k)), None)
+        if new is None and set(map(tuple, after)) <= set(map(tuple, before)) and (words := answered(inc)):      # nothing else is put in its place
+            out[sid] = {**rec, "ok": True, "by_owner": True, "why": f"the key {' + '.join(old)} is taken away, as the owner said "
+                        f"(“{words}”). Nothing names a row of this source any more, so a row delivered twice is not noticed"}
+            continue
         if new is None:
             out[sid] = {**rec, "why": f"the key {' + '.join(old)} is taken away and no key that holds it and more is "
                                       "put in its place: rows would be repeated and nothing would say so"}
@@ -932,8 +943,10 @@ PROBE = {"string": "optional-column-probe", "int64": 1, "float64": 1.5, "bool": 
          "date": "2000-01-01", "datetime": "2000-01-01T00:00:00"}
 
 
-def optional_proof(settings, case, run_pipeline) -> dict:
-    """A column the pipeline already read may be marked optional only if nothing uses it. The patched pipeline is run twice on
+def optional_proof(settings, case, run_pipeline, patched: dict | None = None) -> dict:
+    """A column the pipeline already read may be marked optional only if nothing uses it, or if the owner answered what
+    becomes of it (then it is empty for the files without it; that the earlier rows stay is shown elsewhere). ``patched``:
+    how each check went on the files as they are. The patched pipeline is run twice on
     the case data: with the column removed from EVERY file of its source, and with the column
     present in every record holding a probe value of its declared type. If both runs pass every
     check and build the same table, no destination column and no check depends on the column."""
@@ -943,6 +956,9 @@ def optional_proof(settings, case, run_pipeline) -> dict:
     table, ignore = destination(case.staging / case.contract_rel)
     schemas = {s["id"]: s.get("expected_schema") or {} for s in raw["sources"]}
     new = set(added_columns(case))
+    failing = {k for k, v in (patched or {}).items() if v != PASS}         # what fails with the column as delivered says nothing of it
+    said = {t["source_id"]: w for t in case.targets or [case.incident] if (w := answered(t)) and str(t["check_id"]).startswith(
+        ("schema.columns_changed", "schema.missing_column"))}
     for sid, col in added_optional(case):
         if (sid, col) in new:
             # a column this proposal starts loading: files from before it appeared do not have it.
@@ -957,8 +973,8 @@ def optional_proof(settings, case, run_pipeline) -> dict:
             plan_path.write_text(json.dumps([op]))
             runs[name] = run_pipeline(settings, case.staging, case.pipeline_id, case.steps, case.scoped_root,
                                       case.work, f"optional_{name}", rewrite=plan_path)
-        if not all(all_pass(r["results"]) for r in runs.values()):
-            bad = sorted(k for r in runs.values() for k, v in r["results"].items() if v != PASS)
+        bad = sorted({k for r in runs.values() for k, v in r["results"].items() if v != PASS and k not in failing})
+        if bad:
             out[f"{sid}.{col}"] = {"ok": False, "why": "a check or phase depends on the column: " + ", ".join(bad[:4])}
             continue
         cmp_ = compare(_trial(settings, case.work, "optional_absent"), _trial(settings, case.work, "optional_present"),
@@ -967,4 +983,6 @@ def optional_proof(settings, case, run_pipeline) -> dict:
                                "why": "no destination column and no check uses it (the table is the same with "
                                       "the column absent and with it filled)" if cmp_["equal"]
                                else "the destination changes with the column's values: it is used"}
+        if not cmp_["equal"] and sid in said:
+            out[f"{sid}.{col}"].update(ok=True, by_owner=True, why=f"it is used, and it is empty for the files without it, as the owner said (“{said[sid]}”)")
     return out

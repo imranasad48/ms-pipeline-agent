@@ -213,6 +213,7 @@ class Api:
                         svc.load_arrivals(body or {})
                     except Exception as ex:            # noqa: BLE001
                         svc.log(f"loads: {type(ex).__name__}: {ex}")
+                    svc.follow_waiting(body or {})
                 return 200, doc
             if (method, path) == ("POST", "/internal/pipelines/submit"):
                 return 200, svc.submit_pipeline_job(body or {})

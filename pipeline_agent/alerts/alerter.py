@@ -153,7 +153,7 @@ class Alerter:
         page = f"/review/{pid}" if trigger == STAGED and pid else f"/evidence/{first.get('incident_id')}" if first.get("incident_id") else "/"
         if trigger == STAGED:
             head, _ = P.fix_ready(first, contain, where(first), words)
-            tail = [P.fix_ready(first, contain, where(first), words)[1].rsplit(". ", 1)[-1],
+            tail = [P.tested(contain),
                     "Nothing is changed until you approve it."]
             ask = "Review it, then approve or reject it"
         elif stage == "raised":
@@ -165,7 +165,7 @@ class Alerter:
                     + (f" {W.scrub(p['detail'])}" if p.get("detail") else "")]
         else:
             head, ask = "The system could not fix this by itself", "See what was found and what you can do"
-            tail = ["No fix could be proven, so nothing was changed.", P.CAN_DO]
+            tail = ["No change could be offered, so nothing was changed.", P.CAN_DO]
         body = [*lines, *(["", "What the system found: " + "\n".join(found)] if found else []), "", *tail, "",
                 f"{ask}: {self.dashboard}{page}"]
         return f"[datAutonomic] {head}: {about}", "\n".join(body) + "\n" + self._ids(incs, heals), pid

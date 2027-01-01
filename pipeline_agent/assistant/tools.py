@@ -244,7 +244,7 @@ def proposals(w: M.World) -> dict:
     return {"attempts": len(allp), "findings": len(findings), "waiting_for_approval": len(waiting),
             "waiting": [{"proposal_id": p["proposal_id"], "for": P.name(p.get("check_id") or ""),
                          "table": w.table_name(w.pipeline_table(p.get("pipeline_id") or "")),
-                         "proven": str(p.get("status")) == "READY_FOR_APPROVAL",
+                         "outcome": "tested" if str(p.get("status")) == "READY_FOR_APPROVAL" else "tried, with an objection to it",
                          "page": f"/review/{quote(p['proposal_id'])}"} for p in waiting[:20]],
             "note": "Approving or rejecting a proposal is done by the person on its review page, never through the assistant.",
             "page": "/proposals"}
@@ -265,7 +265,10 @@ def review(w: M.World, proposal_id: str) -> dict:
             "what_would_change": {"purpose": f["purpose"], "changes": list(f["changes"]),
                                   "rules_it_changes": [{"rule": label, "what": list(x)} for _, label, x in f["rewrites"]],
                                   "note": "Nothing is changed until the person approves."},
+            "what_it_does_to_the_tables": {"read_first": f["costs"]["first"], "counted": f["costs"]["lines"], "on_files_since": f["costs"]["later"]},
+            "second_look": list(f["look"]), "objections": list(f["objections"]),
             "how_it_was_tested": list(f["tested"]),
+            "note": "Tested means that it loads and does what it declares, not that it is right for the business.",
             "compared_with_the_table_in_use": list(f["compared"]) or ["The fixed table was not compared with the table in use."],
             "decision": "Approving or rejecting is done by the person on this page, never through the assistant.",
             "page": f"/review/{quote(proposal_id)}"}

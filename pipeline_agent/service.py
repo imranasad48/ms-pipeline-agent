@@ -80,7 +80,7 @@ class Service:
                                  max_wait_s=float(det.get("max_wait_seconds", 30)), log=log)
         self.triggers: list = []                     # the detection runs started because files became ready
         self.loads: list = self._saved_loads()                        # the pipeline runs started because their files arrived
-        self._trig_lock = threading.Lock()
+        self._trig_lock, self._following = threading.Lock(), threading.Lock()
         self._not_again: dict = {}                   # pipeline -> (run, why) last said not to be started again
         self.arrivals_deciding = 0                   # detection reports applied whose loads are not started yet
         self._warehouse_lock = threading.Lock()
@@ -628,6 +628,26 @@ class Service:
         finally:
             with self._trig_lock:
                 self.arrivals_deciding -= 1
+
+    def follow_waiting(self, result: dict) -> threading.Thread | None:
+        """After a detection pass that saw new files: every change that waits for approval and would set rows aside is held
+        against them too, so its page says what the same rule does to them (brief AC2, stage 3). Beside the loads, which
+        never wait for it."""
+        if not any(u.get("cause") in ("new", "data") for u in result.get("units") or []):
+            return None
+        from .healing import consequences as CQ
+        from .healing.proposals import list_proposals
+        from .healing.verdict import READY, TRIED
+
+        def go():
+            with self._following:                         # one at a time; the files are listed anew each time
+                try:
+                    CQ.follow(self.settings, [p["proposal_id"] for p in list_proposals(self.settings) if p.get("status") in (READY, TRIED)])
+                except Exception as ex:                   # noqa: BLE001  (figures for a page; nothing waits for them)
+                    self.log(f"changes that wait: {type(ex).__name__}: {ex}")
+        t = threading.Thread(target=go, name="follow-waiting", daemon=True)
+        t.start()
+        return t
 
     def load_arrivals(self, result: dict) -> list:
         """After a detection pass is applied: every pipeline that consumes a source whose new or

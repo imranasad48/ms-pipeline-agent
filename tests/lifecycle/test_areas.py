@@ -100,11 +100,11 @@ def test_an_approved_change_reaches_live_by_the_normal_load_and_is_compared_with
     before = live_bytes(s)
     s.client.post("/internal/proposals/apply", {"proposal_id": pid})
     assert live_bytes(s) == before                       # approving installs the change; the load follows
-    assert any(x.endswith("__apply") for x in SW.scopes(s.ws))
+    assert any(x.endswith("__preview") for x in SW.scopes(s.ws))      # nothing changed since the test that was shown: it stands (AC2)
     assert s.work() == 1                                 # the verify job: the pipeline runs through Airflow
     assert live_bytes(s) != before
     inc = s.inc()
     assert (inc["status"], inc["resolution"]) == ("resolved", "fix_verified")
     [vj] = s.store.jobs(kind="verify")
-    assert "live now holds exactly the table that was proven in the test area" in json.dumps(vj["result"])
+    assert "live now holds exactly the table that was tested" in json.dumps(vj["result"])
     assert SW.scopes(s.ws) == []

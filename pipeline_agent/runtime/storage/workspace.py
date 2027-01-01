@@ -534,8 +534,13 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
     ki, named, fresh = [shared.index(k) for k in key], ([], []), [[0, 0, 0] for _ in shared]
     was = [held_l[c] for c in shared]
 
+    apart_rows = ({}, {})                     # by key, as long as there are not too many to hold
+
     def apart(only_t, only_l):
         _outside(only_t, was, fresh)
+        for into, rows in zip(apart_rows, (only_t, only_l)):
+            if key and len(into) <= HELD_APART:
+                into.update({tuple(r[i] for i in ki): r for r in rows})
         for into, rows in zip(named, (only_t, only_l)):
             into += [mark(tuple(r[i] for i in ki)) for r in rows] if key else []
     diff = differences(test, live, apart)
@@ -566,4 +571,21 @@ def compare(test_storage: Storage, live_storage: Storage, table: str, ignore=(),
     return {"test_rows": n_test, "live_rows": n_live, "columns_added": added_cols,
             "columns_removed": removed_cols, "columns_retyped": retyped, "added": added, "removed": removed, "changed": changed, "same": same,
             "columns_empty": [c for c in added_cols if n_test and not held_t[c].n],
-            "identical": identical, "text": " ".join(bits), "figures": figures}
+            "identical": identical, "text": " ".join(bits), "figures": figures, "key": key,
+            "cells": _cells(shared, *apart_rows) if key and max(map(len, apart_rows)) <= HELD_APART else None}
+
+
+HELD_APART = 200_000              # rows that differ, held in memory to say which of their cells do (some 100 MB at most)
+
+
+def _cells(cols: list, test: dict, live: dict) -> dict:
+    """{column: in how many rows that both have its value differs}."""
+    n = Counter()
+    for k in test.keys() & live.keys():
+        n.update(c for c, a, b in zip(cols, test[k], live[k]) if a != b and not _nearly(a, b))
+    return dict(n)
+
+
+def _nearly(a, b) -> bool:
+    """The same number but for a rounding at the last places."""
+    return isinstance(a, float) and isinstance(b, (int, float)) and abs(a - b) <= 1e-9 * max(abs(a), abs(b))

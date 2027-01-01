@@ -43,8 +43,9 @@ def records(paths, ws, proposal_id: str) -> dict:
     """{"validation", "compare", "trial", "full_load_failed"} of one proposal ({} parts when absent).
     ``trial``: (rows as it is, rows with the fix) on the case's own files, None when not recorded."""
     dirs = folders(paths, ws, proposal_id)
-    out = {"validation": None, "compare": None, "trial": None, "full_load_failed": False, "test_area": []}
-    for key, name in (("validation", "validation.json"), ("compare", "preview_compare.json")):
+    out = {"validation": None, "compare": None, "consequences": None, "second_look": None, "trial": None, "full_load_failed": False, "test_area": []}
+    for key, name in (("validation", "validation.json"), ("compare", "preview_compare.json"), ("consequences", "consequences.json"),
+                      ("second_look", "second_look.json")):
         f = _first(dirs, name)
         out[key] = _json(f) if f else None
     try:
@@ -393,7 +394,7 @@ def refused(v: dict, source_name, descriptions: dict, tables: dict | None = None
     for cid, p in (proofs.get("shown") or {}).items():
         told.add(f"shown:{cid}")
         if not p.get("ok"):
-            out.append(f"The check that was to show the problem (“{say(p.get('says') or W.name(cid))}”) does not prove it: {say(p.get('why'))}.")
+            out.append(f"The check that was to show the problem (“{say(p.get('says') or W.name(cid))}”) does not show it: {say(p.get('why'))}.")
     for pid, p in (proofs.get("shared") or {}).items():
         told.add(f"shared:{pid}:table_unchanged")
         if not p.get("ok"):
@@ -401,7 +402,7 @@ def refused(v: dict, source_name, descriptions: dict, tables: dict | None = None
     for pid, p in (proofs.get("tables") or {}).items():
         told.add(f"table:{pid}")
         if not p.get("ok"):
-            why = ("these do not come out right there: " + "; ".join(words(k) for k in p["keys"][:4])) if p.get("keys") else say(p.get("why"))
+            why = ("these do not come out right there: " + "; ".join(dict.fromkeys(words(k) for k in p["keys"][:6]))) if p.get("keys") else say(p.get("why"))
             out.append(f"For the table {say(pid)}, which reads the same source: {why}.")
     for name, label, prefix in (("column", "The new column", "load_column:"), ("identifier", "What identifies a record", "identifier"),
                                 ("declared_key", "What identifies a row", "declared_key"),

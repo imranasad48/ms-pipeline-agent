@@ -9,15 +9,21 @@ import getpass
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 
 import yaml
 
 from .case import content, fingerprint
 from .settings import Settings
-from .verdict import READY, TRIED, table_rows
+from . import asbefore as AB
+from .tried import TYPED
+from .verdict import FAILED, READY, TRIED, table_rows
 
 APPLIED, REJECTED, SUPERSEDED = "APPLIED", "REJECTED", "SUPERSEDED"
+_APPROVED = threading.Lock()                 # the tables of one change are looked at side by side
+# what a person is told of the outcome of a trial (the codes stay in the records, so those of older workspaces can be read)
+SAID = {READY: "TESTED, and it waits for your approval", TRIED: "TRIED, with an objection", FAILED: "FAILED: it cannot be approved"}
 
 
 # ------------------------------------------------------------------ index
@@ -47,7 +53,7 @@ def update_index(settings: Settings, proposal_id: str, **fields) -> None:
 
 
 # ------------------------------------------------------- tracked records
-RECORD_FILES = ("proposal.md", "case.json", "baseline.json", "validation.json", "diff.patch",
+RECORD_FILES = ("proposal.md", "case.json", "baseline.json", "validation.json", "diff.patch", "consequences.json", "second_look.json",
                 "rejection.json", "agent_transcript.txt", "decision.json", "redefined.json")
 RECORD_CASE_FILES = ("staging/agent_out/diagnosis.md", "staging/agent_out/decision.json")
 
@@ -122,12 +128,12 @@ def manifest_policy(root: Path, pipeline_id: str, rel: str | None = None) -> dic
 # ------------------------------------------------------------ proposal.md
 def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
                     diff: str, validation: dict | None, notes: list, redefined: dict | None = None,
-                    test_area: list | None = None) -> str:
+                    test_area: list | None = None, costs: dict | None = None, look: dict | None = None) -> str:
     from . import redefined as R
     inc = case.incident
     targets = case.targets or [inc]
     L = [f"# Proposal {case.proposal_id}", "",
-         f"**Verdict: {verdict}**", ""]
+         f"**Verdict: {SAID.get(verdict, verdict)}**", ""]
     L += [f"- Incident: `{t['incident_id']}`  ({t['severity']})  `{t['check_id']}`" for t in targets]
     L += [f"- Pipeline: `{case.pipeline_id}`   Source: `{inc['source_id']}`   "
          f"Period: {inc['period']}" + (f"   (occurrence {inc['occurrence']})" if inc.get("occurrence", 1) > 1 else ""),
@@ -192,6 +198,13 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
         L += ["_Scope note: the case runs on one source period's files with other incidents' "
               "files removed. Checks that also fail on a control run without this incident's "
               "files are marked 'scope artifact' and do not block approval._", ""]
+    if costs:
+        from .consequences import words as said
+        w = said(costs)
+        L += ["## What it does to the tables", ""] + ([f"**{w['first']}**", ""] if w["first"] else []) + [f"- {x}" for x in w["lines"]] + [""]
+    if look:
+        from .reviewer import words as note
+        L += ["## A second look at the change", ""] + [f"- {x}" for x in note(look)] + [""]
     if test_area:
         L += ["## In the test area", ""] + [f"- {ln}" for ln in test_area] + [""]
     L += ["## Decision", ""]
@@ -203,7 +216,7 @@ def render_proposal(case, verdict: str, decision: dict | None, diagnosis: str,
         need = R.names(redefined or {})
         L.append(f"Approve:  `pa heal apply {case.proposal_id}`"
                  + (f" `--confirm-redefined {','.join(need)}`" if need else "")
-                 + (" `--unproven \"approve without proof\"`: it was tried and is not proven, and is recorded as such" if verdict == TRIED else ""))
+                 + (f" `--tried \"{TYPED}\"`: there is an objection to it, and that you approved it all the same is recorded" if verdict == TRIED else ""))
         L.append(f"Decline:  `pa heal reject {case.proposal_id} --reason \"...\"`")
     elif verdict == "NO_CHANGE_NEEDED":
         L.append("No change proposed and none needed: the incident is closed as \"no change needed\". "
@@ -235,16 +248,16 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
     """Copy changed staged files over the live ones (human-run). A proposal that redefines checks
     is applied only with ``confirm_redefined`` naming exactly those checks (the second confirmation).
     With ``lifecycle``, the proposal's incidents become `applied` and a verify job is queued. ``unproven``: what the
-    person typed to approve a change that was tried and not proven (tried.py TYPED); it is recorded as such."""
-    from .tried import TYPED
+    person typed to approve a change there is an objection to (tried.py TYPED); it is recorded as such."""
+    from .tried import typed
     root = proposal_dir(settings, proposal_id)
     entry = _read_index(settings).get(proposal_id, {})
     status = entry.get("status")
     if status not in (READY, TRIED):
         raise SystemExit(f"{proposal_id} is {status}; only {READY} proposals can be applied")
-    if status == TRIED and " ".join(str(unproven or "").lower().split()) != TYPED:
-        raise SystemExit(f"{proposal_id} was tried and is not proven. Approving it anyway needs the words “{TYPED}”, typed on its "
-                         f"review page in the Engineer view (or --unproven \"{TYPED}\"). Nothing was applied.")
+    if status == TRIED and not typed(unproven):
+        raise SystemExit(f"{proposal_id} was tried, and there is an objection to it. Approving it all the same needs the words “{TYPED}”, typed "
+                         f"on its review page in the Engineer view (or --tried \"{TYPED}\"). Nothing was applied.")
     need = redefined_names(settings, proposal_id)
     if need and set(confirm_redefined or []) != set(need):
         raise SystemExit(f"{proposal_id} changes the definition of: {', '.join(need)}. Approving it needs the "
@@ -273,15 +286,21 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
         from .heal import for_each
 
         def tried(pid):
+            if not moved and (scope := AB.still(settings, root, pid)):        # the test that was shown is this very load
+                _tested_in(root, pid, scope)
+                return
             with slot(settings):
                 validate_runtime_proposal(settings, root, pid)
         try:
             for_each(settings, pids if changed else [], tried)
         except SystemExit as ex:
-            if not moved:
-                raise
-            raise _again(settings, proposal_id, "together they do not pass the checks: " + " ".join(str(ex).split())[:600],
-                         lifecycle, channel, decided) from None
+            why = " ".join(str(ex).split())[:600]
+            if not moved:                     # it was tested, and the files that came since are in the way: never offered as it is again
+                update_index(settings, proposal_id, refused_at_install=why, refused_with=AB.refused_with(settings))
+                raise _again(settings, proposal_id, why, lifecycle, channel, decided, said=(
+                    "Since this change was tested something came that it does not fit, so it was not installed. Nothing was applied. "
+                    f"What was in the way: {why}. ")) from None
+            raise _again(settings, proposal_id, "together they do not pass the checks: " + why, lifecycle, channel, decided) from None
         for pid in pids if changed else []:
             install_runtime_proposal(settings, root, pid, checked=True)
         install_shared(settings, root, changed)
@@ -297,9 +316,10 @@ def apply_proposal(settings: Settings, proposal_id: str, force_drift: bool = Fal
     return changed
 
 
-def _again(settings: Settings, proposal_id: str, why: str, lifecycle, channel: str, decided: dict | None) -> SystemExit:
-    """An approved change that cannot be put on top of the one approved before it: it is worked out again by itself."""
-    said = ("The table was changed after this change was worked out: another change was approved in between, and the two do not fit "
+def _again(settings: Settings, proposal_id: str, why: str, lifecycle, channel: str, decided: dict | None, said: str = "") -> SystemExit:
+    """An approved change that cannot be put on top of the one approved before it, or that does not fit what came since it
+    was tested (``said``): it is worked out again by itself."""
+    said = said or ("The table was changed after this change was worked out: another change was approved in between, and the two do not fit "
             f"together as they are ({why}). Nothing was applied. ")
     if lifecycle is not None and lifecycle.worked_out_again(proposal_id, why, decided or decision_record(channel, settings.actor)):
         return SystemExit(said + "It is being worked out again now, on the table as it is; you will be shown the new one.")
@@ -384,6 +404,25 @@ def install_runtime_proposal(settings: Settings, root: Path, pid: str, checked: 
     return G.install(root, contracts.parent, pid)
 
 
+def _tested_in(root: Path, pid: str, scope: str) -> None:
+    """The approval stands on the test that was shown: where its table is, for the look at live after the load."""
+    f = root / "approved_on.json"
+    with _APPROVED:
+        got = json.loads(f.read_text()) if f.is_file() else {}
+        f.write_text(json.dumps({**got, pid: scope}, indent=1))
+    with open(root / "apply_validation.txt", "a") as fh:
+        fh.write(f"{pid}: nothing has changed since the change was tested with all the files; that test stands\n")
+
+
+def _tested_scope(settings: Settings, root: Path, pid: str):
+    """The address of the table the approval stands on: the test that was shown, or the approval's own load."""
+    from .checks import trial
+    try:
+        return json.loads((root / "approved_on.json").read_text())[pid]
+    except (OSError, ValueError, KeyError):
+        return trial(settings, root / "work", _apply_tag(root, pid))
+
+
 def _apply_tag(root: Path, pid: str) -> str:
     """The test load of an approval, one per table it is for: each keeps its own until live was held beside it."""
     try:
@@ -455,7 +494,7 @@ def same_input(trial_db, live_db, pipeline_id: str) -> bool | None:
 
 
 class NotAsProven(Exception):
-    """The live table is not the one that was proven, although both were loaded from the same files."""
+    """The live table is not the one that was tested, although both were loaded from the same files."""
 
 
 def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str, also=()) -> str:
@@ -465,39 +504,39 @@ def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str, a
     each held beside its own test load; one that could not be compared is said."""
     from ..generation.validate import beside_live
     from ..contracts import shared as SH
-    from .checks import clean_trials, trial
+    from .checks import clean_trials
     text, more = "", []
     try:
         root = proposal_dir(settings, proposal_id)
         for other in also:
             raw = SH.load(settings.live_path(f"contracts/{other}.yaml"))
-            tested = trial(settings, root / "work", _apply_tag(root, other))
+            tested = _tested_scope(settings, root, other)
             same = same_input(tested, settings.warehouse_db, other)      # asked first: a load may end in between
             cmp_ = beside_live(tested, settings.warehouse_db, raw)
             if not cmp_ or cmp_.get("test_rows") is None:
                 more.append(f"{other} could not be held beside a table of the approval's test load")
                 continue
             if not cmp_.get("identical") and same:
-                raise NotAsProven(f"the live table of {other} is not the one that was proven in the test area, although both were "
+                raise NotAsProven(f"the live table of {other} is not the one that was tested, although both were "
                                   "loaded from the same files: " + cmp_["text"])
-            more.append(f"{other} holds exactly the table that was proven" if cmp_.get("identical") else
-                        f"{other} differs from the table proven in the test area (files may have arrived since)")
+            more.append(f"{other} holds exactly the table that was tested" if cmp_.get("identical") else
+                        f"{other} differs from the table that was tested (files may have arrived since)")
         raw = SH.load(settings.live_path(f"contracts/{pipeline_id}.yaml"))
-        tested = trial(settings, root / "work", "apply")
+        tested = _tested_scope(settings, root, pipeline_id)
         same = same_input(tested, settings.warehouse_db, pipeline_id)
         cmp_ = beside_live(tested, settings.warehouse_db, raw)
         if not cmp_ or cmp_.get("test_rows") is None:
             text = "live could not be held beside the table of the approval's test load"
         else:
-            text = ("live now holds exactly the table that was proven in the test area" if cmp_.get("identical")
-                    else "live differs from the table proven in the test area (files may have arrived since): "
+            text = ("live now holds exactly the table that was tested" if cmp_.get("identical")
+                    else "live differs from the table that was tested (files may have arrived since): "
                          + cmp_["text"])
             (root / "live_after_apply.json").write_text(json.dumps(cmp_, indent=1, default=str))
             if not cmp_.get("identical") and same:
-                raise NotAsProven("the live table is not the one that was proven in the test area, although both were loaded "
+                raise NotAsProven("the live table is not the one that was tested, although both were loaded "
                                   "from the same files: " + cmp_["text"])
     except (SystemExit, OSError, ValueError, KeyError) as ex:
-        text = f"live could not be compared with the proven table ({type(ex).__name__})"
+        text = f"live could not be compared with the table that was tested ({type(ex).__name__})"
     finally:
         clean_trials(settings, proposal_id)
     return "; ".join([x for x in [text, *more] if x])

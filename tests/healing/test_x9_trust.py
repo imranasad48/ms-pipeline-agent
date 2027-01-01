@@ -322,6 +322,6 @@ def test_every_table_an_approval_is_for_is_held_beside_what_was_proven(tmp_path,
             PR.proven_beside_live(s, "p-1", "a", ["b"])
         return
     said = PR.proven_beside_live(s, "p-1", "a", ["b"])
-    assert "exactly the table that was proven" in said and "b holds exactly" in said
+    assert "exactly the table that was tested" in said and "b holds exactly" in said
     (root / "work" / "apply_b_warehouse.db").unlink()
     assert "b could not be held beside" in PR.proven_beside_live(s, "p-1", "a", ["b"])

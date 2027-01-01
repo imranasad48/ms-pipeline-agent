@@ -146,7 +146,7 @@ renamed column is fixed in the declaration, which is the only fix a dbt pipeline
 file without a declared column is refused when it is landed. When the values under the other name are in
 another unit, the entry says how they become the column's own: `fare_eur: [{name: fare_cents, divide_by: 100}]`
 (or `multiply_by`). A pair a proposal adds is compared with what the column held before; where the content
-differs, the proposal states why, or it is not proven.
+differs, the proposal states why, or that is an objection to it.
 
 A column's key in `expected_schema` is its permanent identity ([columns.md](columns.md)): a rename adds a
 name under `aliases` and never changes the key. The name the raw and cleaned layer keep a column in
@@ -247,7 +247,7 @@ sources:
   that reads the source.
 * A finding about a file of a shared source is **one** finding, with one healing run and at most one
   proposal, whichever pipelines read it. That proposal may change the shared declaration and the
-  models of every pipeline that reads it; it is proven for each of them (a table it does not concern
+  models of every pipeline that reads it; it is tried for each of them (a table it does not concern
   must be built as before) and approved once.
 * A renamed column is paired with the declared one by name first (equal but for capitals and
   separators), then by content, then by likeness of the names, and only then by position. The

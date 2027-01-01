@@ -1,12 +1,13 @@
 """What a proposed change has to show, where nothing had failed (brief AC, stage 4).
 
-Every proposed change is tried in the test area, and there are three outcomes, never a silent refusal:
+Every proposed change is tried in the test area, and there are three outcomes, never a silent refusal (judge.py):
 
-  PROVEN              READY_FOR_APPROVAL: what was wrong is right with the change, and nothing else is worse
-  TRIED, NOT PROVEN   the change loads all the files and passes every check of the tables, but the trial could not
-                      show the fault, or a rule of the proof objects. The exact objection is shown with the rows
-                      and figures of every table; a person can approve it in the Engineer view, by typing so
-  FAILED              it does not build or load, or breaks a rule no approval can lift: never approvable
+  TESTED    (READY_FOR_APPROVAL in the records) every table that reads the source loads all the files with it, what failed
+            passes, and what differs is what the change declares. It says nothing about whether the change is right for
+            the business: what it costs stands beside it (consequences.py), and a second look at it (reviewer.py)
+  TRIED     (TRIED_NOT_PROVEN in the records) the same, but there is an objection: it is shown word for word with the rows
+            and figures of every table; a person can approve it in the Engineer view, by typing so
+  FAILED    it does not build or load with every table, or breaks a rule no approval can lift: never approvable
 
 Two faults no check sees by itself are made visible here:
 
@@ -31,7 +32,12 @@ from .verdict import FAIL, PASS
 
 ADDED = "added:"                 # a phase or check of the load that adds the new files to the table that is there
 SHOWN = "shown:"                 # a check the change brings, which has to fail without it
-TYPED = "approve without proof"  # what a person types to approve a change that was tried and not proven
+TYPED = "approve all the same"   # what a person types to approve a change there is an objection to
+TYPED_BEFORE = "approve without proof"                   # what it was until brief AC2
+
+
+def typed(words) -> bool:
+    return " ".join(str(words or "").lower().split()) in (TYPED, TYPED_BEFORE)
 
 
 # ------------------------------------------------------------------ the table as it is, plus the new files

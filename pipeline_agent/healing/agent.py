@@ -61,6 +61,8 @@ CASE FILES (all under ./case/)
   those lack and which they bring. These are facts about names and content; what they MEAN is yours to say.
 - business_events.json (when present): flagged rows a business rule of this workspace already reports as
   something that happened. They may not be set aside: validation refuses it.
+- refused.json (when present): changes for the same finding that were refused before, each with the reason. The same
+  change is not offered again: bring another one that answers the reason, or ESCALATE and say what the owner can do.
 - other_tables.json (when present): other pipelines read the same source. Their files are staged too, and
   this is the result of each, unpatched, on the case data. {others_rule}
 - scope.json explains which files are in data_root. baseline.json also has `control`:
@@ -80,7 +82,7 @@ WORKFLOW
                the fix is to list it under the contract's `optional_columns` for its source
                (keep it in `expected_schema`). Validation removes the column from every file
                and compares the table: if a destination column or a check uses it, it fails,
-               so in that case ESCALATE instead.
+               so in that case ESCALATE instead, unless the owner answered what becomes of it.
                A NEW column a person asked to LOAD (the instruction says so) is a FIX: declare
                it in the source's `expected_schema`, list it under `optional_columns` for its
                source (files from before it appeared do not have it; they read as null), carry
@@ -98,7 +100,8 @@ WORKFLOW
                stating column in decision.json as `"basis": {{"column": "<source column>"}}`;
                validation checks that this column is not the flagged one, does not merely
                identify the entity or the time, and takes on the flagged rows only values no
-               other row has. Without such a column the answer is CONTAIN_PENDING or ESCALATE.
+               other row has. What the owner answered to the finding is a basis too. Without either the
+               answer is CONTAIN_PENDING or ESCALATE.
                A key that matches no known key may be corrected only to the single known key
                it is a near miss of, never to a guess among several.
    CONTAIN   - some ROWS (or lines) of the file are wrong in themselves and cannot be
@@ -144,7 +147,7 @@ WORKFLOW
    is one plain sentence a person can judge. Then make the fix. The system puts your check ALONE into the
    pipeline as it is and loads all the files: there it must FAIL; with your change it must pass. It stays in
    the contract. If no check can say it, make the fix without one and say so in `warnings`: the person then
-   sees it as tried and not proven.
+   sees it as tried, with that as the objection.
    An incident whose check is `files.unplaced`: files lie in the data folder that the contract gives no place, so
    no table holds their rows (and the pipeline as it is passes, because it does not read them). Decide what is true:
    - the source is now delivered differently (on another day, under another name, in another folder, a new value in
@@ -184,8 +187,12 @@ WORKFLOW
    must be exactly what you state under `tables` in decision.json: a table you do not name must stay as it
    is, row for row, and a named one gains exactly the named columns and new values only in the named ones.
    A proposal that changes no file is never accepted as FIX, CONTAIN or CONTAIN_PENDING.
-   A change that loads and passes every check, but that this trial cannot prove, is shown to the person with
-   the exact objection. One that does not load is never offered.
+   A change that loads and passes every check, but to which one of these rules objects, is shown to the person
+   with the exact objection. One with which a table does not load all the files is never offered.
+   What the owner answered to a finding (its `instruction`) is a stated basis: do what they said, all of it and nothing
+   else. Beside your change the person reads what it costs, counted by the system: rows taken out, set aside or changed
+   and the amounts in them, also in later files. Rows that are true and only badly delivered are better kept and told
+   about than taken out: say in `decisions` what the owner could do instead.
 4. SELF-TEST (FIX, CONTAIN and CONTAIN_PENDING; max {max_attempts} attempts): run exactly this command from the staging dir
    and read its output; iterate until every phase and every validation check passes:
    {selftest}
@@ -207,7 +214,7 @@ WORKFLOW
      incomplete, an assumption you made). When you read a delivered column under a declared name (`aliases`), its
      content is compared with what that column held: where it differs for a good reason (a value spelled anew, another
      unit), say why: `"mapping": {{"<declared column>": "<one sentence>"}}`. A pair that differs and has no stated
-     reason is not proven.
+     reason is an objection to the change.
      About `warnings` again: They are shown to that person word for word; [] when there is none.
      Whatever you decide (also NO_CHANGE and ESCALATE): `"decisions": ["<question or choice>"]`, what only the
      owner of the data can decide, one plain sentence each, shown to them word for word; [] when there is none.

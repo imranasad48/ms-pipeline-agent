@@ -383,9 +383,10 @@ class Worker:
         summary = self.life.apply_pass(result, verifying=set(ids))
         new = [self.store.incident(i) for i in summary.raised]
         new = [i for i in new if i and i["pipeline_id"] == pid]
+        from .healing import judge as JD
         said = self._surfaced(proposal)     # what the approved proposal said would be seen once the file can be read
         seen = sorted({i["check_id"] for i in new if f"detect:{i['source_id']}:{i['check_id']}" in said})
-        new = [i for i in new if i["check_id"] not in seen]
+        new = [i for i in new if i["check_id"] not in seen and i["check_id"] != JD.ORDER]      # no fault of the change
         if new:
             self._verify_failed(job, proposal, "the re-evaluated periods are not clean: "
                                       + ", ".join(f"{i['source_id']} {i['period']} {i['check_id']}" for i in new[:5]))
@@ -394,7 +395,7 @@ class Worker:
         checks = ("nothing new to build; the checks of the load that built the table are carried" if carried else
                   f"{run['checks_total']} validation checks passed" if run else "the run succeeded")
         try:
-            proven = self._proven(proposal, pid, [o for o in p.get("also") or [] if o not in self._left(proposal)])
+            proven = self._as_tested(proposal, pid, [o for o in p.get("also") or [] if o not in self._left(proposal)])
         except NotAsProven as ex:
             self._verify_failed(job, proposal, f"Airflow run {run_id} succeeded, but {ex}")
             return
@@ -451,7 +452,8 @@ class Worker:
 
     def _surfaced(self, proposal: str | None) -> set:
         """The findings the approved proposal said could only be seen once the change made the file readable."""
-        return set(self._validation(proposal).get("surfaced") or ())
+        v = self._validation(proposal)
+        return {*(v.get("surfaced") or ()), *(v.get("settled") or {}), *(k for p in ((v.get("proofs") or {}).get("tables") or {}).values() for k in p.get("settled") or {})}
 
     def _verify_failed(self, job: dict, proposal: str | None, why: str) -> None:
         """The verification did not hold: say so, and leave nothing of the proposal in the test area."""
@@ -464,8 +466,8 @@ class Worker:
                 self.log(f"verify {proposal}: test area: {type(ex).__name__}: {ex}")
         self.life.verify_finished(job, False, why)
 
-    def _proven(self, proposal: str | None, pid: str, also=()) -> str:
-        """Live beside the table the approval proved in the test area; the test area is then cleaned."""
+    def _as_tested(self, proposal: str | None, pid: str, also=()) -> str:
+        """Live beside the table that was tested; the test area is then cleaned."""
         from .healing.proposals import NotAsProven
         settings = getattr(self.life, "settings", None)
         if not proposal or settings is None or not getattr(settings, "workspace_root", None):

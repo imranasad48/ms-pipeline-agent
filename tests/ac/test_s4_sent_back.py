@@ -22,7 +22,7 @@ def test_a_change_from_a_persons_words_is_shown_once_and_can_be_opened():
                          ways_out=lambda i: [("treat", "stuck")], _sent_back_need=lambda i, b: pytest.fail("told as impossible"))
     got = World._needs(me)
     assert len(got) == 1 and got[0]["proposal"] is change                 # its review page opens from this
-    assert "tried and is not proven" in got[0]["title"] and "Leave them empty." in got[0]["text"]
+    assert "tried, and there is an objection to it" in got[0]["title"] and "Leave them empty." in got[0]["text"]
 
 
 def case(tmp_path, before, after, *checks):

@@ -95,7 +95,7 @@ NEVER_HEALED = (NEVER_HEALED_PREFIX, WAREHOUSE_PREFIX, RESULT_PREFIX)
 REBUILD = "rebuild:"                          # meta key prefix: a rebuild from the sources was chosen for this occurrence
 BROKE, STAGED, HUMAN = "PIPELINE BROKE", "FIX STAGED", "NEEDS A HUMAN"
 READY_VERDICT, ESCALATED_VERDICT = "READY_FOR_APPROVAL", "ESCALATED"
-TRIED_VERDICT = "TRIED_NOT_PROVEN"         # it loads and passes every check, and the trial did not prove it: a person decides
+TRIED_VERDICT = "TRIED_NOT_PROVEN"         # it loads and passes every check, and there is an objection to it: a person decides
 NO_CHANGE_VERDICT, POLICY_VERDICT = "NO_CHANGE_NEEDED", "ESCALATED_BY_POLICY"
 EVENT_VERDICT = "BUSINESS_EVENT"            # healing/verdict.py: every flagged row is an event a business rule reports
 POLICY_REASON = "policy: this check is not healed automatically"
@@ -932,7 +932,7 @@ class Lifecycle:
                 self._supersede(pid, "the condition disappeared without the fix")
 
     def _offered(self, inc: dict) -> bool:
-        """Does a change for this finding wait for a person: proven, or tried and not proven?"""
+        """Does a change for this finding wait for a person: tested, or tried with an objection?"""
         if inc["status"] == S.PROPOSAL_READY:
             return True
         if inc["status"] != S.ESCALATED or not inc.get("proposal_id") or self.settings is None:
@@ -1149,7 +1149,7 @@ class Lifecycle:
         to, human, why = {
             READY_VERDICT: (S.PROPOSAL_READY, 0, "a fix is staged for approval"),
             ESCALATED_VERDICT: (S.ESCALATED, 1, "the healing agent escalated: a human must decide"),
-            TRIED_VERDICT: (S.ESCALATED, 1, "a change was tried in the test area and is not proven: a person must decide"),
+            TRIED_VERDICT: (S.ESCALATED, 1, "a change was tried in the test area, and there is an objection to it: a person must decide"),
         }.get(verdict, (S.HEAL_FAILED, 1, f"the heal did not produce an approvable fix ({verdict})"))
         if job["payload"].get("policy_quarantine") and verdict != READY_VERDICT:
             human, why = 1, ("your treatment policy says to set the affected rows aside, but that could not be done "

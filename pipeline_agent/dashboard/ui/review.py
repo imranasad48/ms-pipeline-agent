@@ -20,7 +20,7 @@ from . import words as W
 
 
 TRIED = "TRIED_NOT_PROVEN"
-UNPROVEN = "<b>The trial did not prove this change.</b> It is recorded that you approved it without proof. "
+OBJECTION = "<b>There is an objection to this change.</b> It is recorded that you approved it all the same. "
 
 
 def typed() -> str:
@@ -49,6 +49,8 @@ def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | 
     files = list(dict.fromkeys(re.sub(r"^(?:live|staged)/", "", f) for f in diff_files(r.get("diff") or "")))
     from ..render import redefined_names
     red = r.get("redefined") or {}
+    from ...healing import consequences as CQ
+    from ...healing import reviewer as RV
     rec = C.records(w.paths, w.ws, proposal_id)
     desc = {str(c.get("id")): str(c.get("description") or "") for c in (w.contracts.get(pid) or {}).get("checks") or []
             if isinstance(c, dict) and c.get("description")}
@@ -57,6 +59,8 @@ def review_facts(w: M.World, proposal_id: str, n: dict | None = None) -> dict | 
     dec = C.decision(w.paths, w.ws, proposal_id)
     return {"tried": tried, "objections": C.refused(rec["validation"] or {}, w.source_name, desc, names) if tried else [],
             "decisions": C.decide(dec, names), "warnings": C.warned(dec, names), "tables": C.all_compared(rec["compare"], table, names),
+            "costs": CQ.words(rec["consequences"] or {}, lambda t: w.table_name(t), w.source_name), "counted": bool(rec["consequences"]),
+            "look": RV.words(rec["second_look"] or {}),
             "proposal": r, "incident": inc, "pipeline_id": pid, "table": table, "contain": contain, "pending": pending,
             "files": files, "redefined": red, "need": redefined_names(red), "records": rec,
             "seen": P.seen(inc, w.names), "found_in": w.where(inc), "period": period, "seen_when": seen_line(inc, w.now),
@@ -73,8 +77,11 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
         if row is None:
             return None
         said = {"APPLIED": "approved", "REJECTED": "rejected"}.get(row.get("status"), "no longer waiting")
+        from ...healing import approving as APR
+        why = APR.refusal(proposal_id)
         body = (U.heading("This change is no longer waiting", f"It was {said}"
                           + (f" by {row['decided_by']}" if row.get("human_decision") else "") + ".")
+                + (U.card("Your approval was not carried out", f"<p data-refused>{e(W.scrub(why))}</p>") if why else "")
                 + U.card("Nothing to decide", '<p class="empty">You can find it in the decision record under '
                          '<a href="/governance#record">Governance</a>.</p>'))
         return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now, refresh=True,
@@ -103,9 +110,23 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
         "What only you can decide", "<ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in f["decisions"]) + "</ul>",
         lead="Written by the system. Answer with your approval, or send it back with your own words.")
     against = "" if not f["tried"] else U.card(
-        "Tried, not proven: what speaks against it", "<ul class=plain data-objections>" + "".join(f"<li>{e(x)}</li>" for x in f["objections"]) + "</ul>"
-        "<p>With this change all the files load and every check of the tables passes. What the trial could not do is prove that it "
-        "repairs what was found and changes nothing else. Compare the tables below before you decide.</p>")
+        "Tried: what speaks against it", "<ul class=plain data-objections>" + "".join(f"<li>{e(x)}</li>" for x in f["objections"]) + "</ul>"
+        "<p>With this change all the files load and every check of the tables passes. The point above is what the test could not settle. "
+        "Look at what the change does to your tables before you decide.</p>")
+    from ...healing import refused as RF
+    v_before = ((f["records"]["validation"] or {}).get("refused_before")) or None
+    before = "" if not v_before else U.card("You have seen this change before", f"<p data-refused-before>{e(RF.words(v_before))}</p>")
+    costs = f["costs"]
+    first = "" if not costs["first"] else U.card("Read this first", f'<p data-first><b>{e(costs["first"])}</b></p>')
+    does = U.card("What it does to your tables",
+                  (("<ul class=plain data-costs>" + "".join(f"<li>{e(x)}</li>" for x in costs["lines"]) + "</ul>") if costs["lines"] else
+                   '<p class="empty">It could not be counted. Compare the tables below yourself.</p>' if not f["counted"] else "<p>Nothing changes in what they hold.</p>")
+                  + ("<p><b>On the files that came while you decide:</b></p><ul class=plain data-later>" + "".join(f"<li>{e(x)}</li>" for x in costs["later"][-12:])
+                     + "</ul>" if costs["later"] else ""),
+                  lead="Counted by the system from the tables of the test and from the files themselves.")
+    look = U.card("A second look at it", "<ul class=plain data-look>" + "".join(f"<li>{e(x)}</li>" for x in f["look"]) + "</ul>",
+                  lead="Written by another run of the agent, which saw the change, its test and the figures above, and not how the change came about. "
+                       "It decides nothing.")
     what = f["changes"]
     rules = ("" if not rewrites else
              f"<p><b>The fix also changes {W.count(len(rewrites), 'rule')} that the data is checked against.</b> "
@@ -130,7 +151,9 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                                       + ("<p>In the test area, as recorded:</p><ul>"
                                          + "".join(f"<li>{e(x)}</li>" for x in rec["test_area"]) + "</ul>"
                                          if rec["test_area"] else ""), eng, "For engineers: every check, before and after"),
-                    lead="The fix was tried in the test area first, on a copy. Your live tables were not touched.")
+                    lead="The change was tried in the test area first, on a copy. Your live tables were not touched. Tested means: every table that reads "
+                         "the source loads all the files with it, what failed passes, and what differs is what the change says. It does not mean "
+                         "that it is right for your business: that is yours to say.")
     cmp_lines = f["compared"]
     compared = U.card("Compared with the table in use",
                       "".join((f"<p><b>{e(name)}</b></p>" if len(f["tables"]) > 1 else "") + sentences(x) for name, x in f["tables"])
@@ -139,7 +162,11 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                       lead=("The fix was also loaded from all the files in the test area, as "
                             + (f"every one of the {len(f['tables'])} tables that read this source" if len(f["tables"]) > 1 else table)
                             + " would be loaded after you approve.") if cmp_lines else "")
-    if generating:
+    from ...healing import approving as APR
+    if APR.running(proposal_id):
+        approve = ('<p class="sm-note" data-approving>You approved it. Something came since it was tested, so every table it touches is loaded with it once '
+                   "more in the test area. It is installed when that passes; this page shows how it ended.</p>")
+    elif generating:
         approve = ('<p class="sm-note warn">A new pipeline is being built right now. You can approve when it has finished; '
                    "rejecting is possible now.</p>")
     else:
@@ -149,14 +176,14 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
                   + "".join(f'<label class="tick"><input type="checkbox" name="confirm_check" value="{e(x)}" required> '
                             f'{e(labels.get(x) or W.name(x))}</label>' for x in need)) if need else ""
         if f["tried"] and not eng:
-            approve = ('<p class="sm-note">A change that is not proven is approved in the Engineer view only, by typing that you approve '
-                       f'it without proof. <a class="btn" href="/view?mode=engineer&amp;back={quote("/review/" + proposal_id, safe="")}">'
+            approve = ('<p class="sm-note">A change there is an objection to is approved in the Engineer view only, by typing that you approve '
+                       f'it all the same. <a class="btn" href="/view?mode=engineer&amp;back={quote("/review/" + proposal_id, safe="")}">'
                        "Open this page in the Engineer view</a></p>")
         else:
-            approve = U.ask("Approve without proof" if f["tried"] else "Approve", (UNPROVEN if f["tried"] else "") + f"<b>This changes your live data pipeline.</b> The change is installed, {e(table)} is "
+            approve = U.ask("Approve all the same" if f["tried"] else "Approve", (OBJECTION if f["tried"] else "") + f"<b>This changes your live data pipeline.</b> The change is installed, {e(table)} is "
                         "loaded again, and the system checks that what was seen is gone. It is closed only if that "
-                        "check is clean. Before anything is installed, every table it changes is loaded once more in the test area: "
-                        "the answer to your press can take some minutes. Recorded with your name.", "/approve",
+                        "check is clean. If something came since it was tested, every table it changes is loaded once more in the test area "
+                        "first. Recorded with your name.", "/approve",
                         {"proposal_id": r["proposal_id"], "confirm": "apply"}, back, "Yes, approve and apply it",
                             primary=not f["tried"], extra=checks + (typed() if f["tried"] else ""))
     reject = U.ask("Reject", "Nothing is changed. What was seen stays open and waits for you.", "/reject",
@@ -171,10 +198,12 @@ def render_review(w: M.World, proposal_id: str, eng: bool, generating: dict | No
         + (", ".join(f"<code>{e(f)}</code>" for f in files) or "none") + ".</p>"
         + (f'<p>Compared with live, as recorded: {e(str(rec["compare"].get("text") or ""))}</p>' if rec["compare"] else ""),
         eng)
-    body = (U.heading("A change that was tried and is not proven" if f["tried"] else
+    last = "" if APR.running(proposal_id) or not (why := APR.refusal(proposal_id)) else U.card(
+        "Your approval was not carried out", f"<p data-refused>{e(W.scrub(why))}</p>")
+    body = (U.heading("A change that was tried, with an objection to it" if f["tried"] else
                       "A rule to set rows aside, for your approval" if contain else "A fix, for your approval",
                       f"{P.name(inc.get('check_id') or '')} in {w.where(inc)}.")
-            + seen + against + ask + warn + change + tested + compared + decide + engineer)
+            + last + seen + before + first + against + ask + change + does + look + warn + tested + compared + decide + engineer)
     return U.page("Review", "home", body, eng, f"/review/{quote(proposal_id)}", now=w.now, refresh=True,
                   crumb=[("Proposals", "/proposals")] if eng else [("Home", "/")])
 

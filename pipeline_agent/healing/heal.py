@@ -20,6 +20,11 @@ from .settings import Settings
 from . import claims as CL
 from . import owner_says as OW
 from . import source_change as SC
+from . import asbefore as AB
+from . import consequences as CQ
+from . import judge as JD
+from . import refused as RF
+from . import reviewer as RV
 from . import tried as TR
 from . import triage as T
 from ..runtime import quarantine as Q
@@ -367,7 +372,7 @@ class FullLoadAhead:
     produces; only whether its result is USED depends on the verdict. A proposal that is not ready
     for approval drops it: the load is ended and its scope is removed with the proposal's others."""
 
-    def __init__(self, settings: Settings, case: Case, later: bool = False):
+    def __init__(self, settings: Settings, case: Case, later: bool = False, other: str | None = None):
         import contextlib
         import threading
         self.stop, self.box = threading.Event(), {}
@@ -376,7 +381,7 @@ class FullLoadAhead:
             try:
                 # ``later``: the validation starts two loads of its own, which take their places first
                 with (can_wait() if later else contextlib.nullcontext()):
-                    self.box["report"] = full_load(settings, case, self.stop)
+                    self.box["report"] = full_load(settings, case, self.stop, **({"other": other} if other else {}))
             except BaseException as e:                        # noqa: BLE001  (raised where the result is asked)
                 self.box["error"] = e
         self.thread = threading.Thread(target=go, name="test-load-all-files", daemon=True)
@@ -393,13 +398,14 @@ class FullLoadAhead:
         self.thread.join()
 
 
-def compare_others(settings: Settings, case: Case) -> dict:
+def compare_others(settings: Settings, case: Case, ahead: dict | None = None) -> dict:
     """{pipeline: how its table would differ from the one in use} for every OTHER table that reads the source:
     a check says whether a rule holds, not whether the numbers are the ones somebody expects, so a person sees
-    the rows and the figures of all of them before they approve (brief X9, A3)."""
+    the rows and the figures of all of them before they approve (brief X9, A3). ``ahead``: the loads of them that were
+    started while the change was still being looked at."""
     def one(other: str) -> dict:
         try:
-            rep = full_load(settings, case, other=other)
+            rep = ahead[other].result() if other in (ahead or {}) else full_load(settings, case, other=other)
             cmp_ = rep.compare or {"identical": False, "text": "It could not be compared with the table in use."}
             return {**cmp_, "ok": rep.ok, "why": "; ".join(map(str, rep.errors[:2]))[:400], **per_delivery(settings, case, cmp_)}
         except Exception as ex:                               # noqa: BLE001  (said, never left out)
@@ -445,10 +451,11 @@ def never(validation: dict) -> str:
     return str(c.get("why") or "") if c.get("never") else ""
 
 
-def not_proven(settings: Settings, case: Case, validation: dict, full: "FullLoadAhead | None") -> tuple:
-    """(is a change the trial did not prove still one that builds, loads and passes every check of every table it
-    reaches?, why not, the comparison of the other tables). Then a person sees the objection and the figures and may
-    decide; else it is never offered (brief AC, stage 4)."""
+def every_table(settings: Settings, case: Case, validation: dict, full: "FullLoadAhead | None", ahead: dict | None = None) -> tuple:
+    """(does every table the change reaches build, load all the files and pass its checks with it?, why not, the comparison
+    of the other tables). It is what an approval does again before it installs, so a change for which it does not hold
+    cannot be installed and is never offered. For one it holds for, a person sees the figures of every table and decides
+    (brief AC, stage 4; AC2, stage 3)."""
     why = never(validation)
     if why or not case.runtime or not getattr(settings, "workspace_root", None):
         return False, why or "there is no test area to load all the files into", {}
@@ -460,7 +467,7 @@ def not_proven(settings: Settings, case: Case, validation: dict, full: "FullLoad
         return False, f"it could not be loaded from all the files ({type(ex).__name__}: {str(ex)[:200]})", {}
     if not rep.ok:
         return False, "loaded from all the files it does not pass: " + "; ".join(map(str, rep.errors[:2]))[:500], {}
-    others = compare_others(settings, case)
+    others = compare_others(settings, case, ahead)
     own = {o for o, p in ((validation.get("proofs") or {}).get("tables") or {}).items() if p.get("left")}
     bad = [o for o, c in others.items() if not c.get("ok") and o not in own]
     if bad:
@@ -513,13 +520,26 @@ def test_area_evidence(settings: Settings, case: Case, verdict: str, full: FullL
         lines.append("That full test load did not pass (" + "; ".join(rep.errors[:3])[:400] + "). Approving runs the "
                      "same load again and refuses the change while it fails.")
     elif verdict == TRIED:
-        lines.append("The trial did not prove this change. It can be approved in the Engineer view only, by typing that it is approved "
-                     "without proof; then it is applied and loaded like any other. Rejecting leaves live exactly as it is.")
+        lines.append("There is an objection to this change. It can be approved in the Engineer view only, by typing that it is approved "
+                     "all the same; then it is applied and loaded like any other. Rejecting leaves live exactly as it is.")
     else:
         lines.append("Approving applies the change and loads live through the normal path; live is then compared "
                      "with this test table, and the test area is cleaned. Rejecting cleans the test area and "
                      "leaves live exactly as it is.")
     return lines
+
+
+def consequences(settings: Settings, case: Case, others: dict | None) -> dict:
+    """What the change does to the tables, in numbers ({} when it cannot be counted: the page says so)."""
+    try:
+        first = json.loads((case.root / "preview_compare.json").read_text())
+    except (OSError, ValueError):
+        first = {}
+    try:
+        return CQ.work_out(settings, case, first, others or first.get("others") or {})
+    except Exception as ex:                                    # noqa: BLE001  (said on the page, not a gate)
+        print(f"[consequences] could not be counted: {type(ex).__name__}: {str(ex)[:300]}")
+        return {}
 
 
 def output_checks(settings: Settings, case: Case, tag: str) -> dict:
@@ -679,7 +699,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
                 for k, v in now["results"].items():
                     before[TR.ADDED + k], after[TR.ADDED + k] = PASS, v
     if case.runtime and T.added_optional(case) and res["results"].get("step:load") == PASS:
-        proofs["optional"] = T.optional_proof(settings, case, ahead.run)
+        proofs["optional"] = T.optional_proof(settings, case, ahead.run, res["results"])
         for name, p in proofs["optional"].items():
             before[f"optional:{name}:unused"], after[f"optional:{name}:unused"] = PASS, PASS if p["ok"] else FAIL
     if decision == FIX and case.runtime:
@@ -696,7 +716,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
             before[f"{DECLARED_KEY}:{sid}"], after[f"{DECLARED_KEY}:{sid}"] = FAIL, PASS if p["ok"] else FAIL
             if p["ok"]:                      # the old key is no question any more, of the file or of the table
                 before.pop(f"output:{sid}:{p['old_check']}", None), after.pop(f"output:{sid}:{p['old_check']}", None)
-                if p["left"]:                # repeated before, and still: said with its count, and it stays a finding
+                if p.get("left"):                # repeated before, and still: said with its count, and it stays a finding
                     still_repeated.append(f"detect:{sid}:{p['new_check']}")
         if not proofs["declared_key"]:
             proofs.pop("declared_key")
@@ -724,7 +744,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
         delivered = bool((proofs.get("basis") or {}).get("values_unchanged"))
         for other, rec in for_each(settings, case.others, lambda o: other_table(
                 settings, case, o, decision, basis, as_delivered=delivered, claims=claims)).items():
-            proofs["tables"][other] = {k: rec[k] for k in ("ok", "why", "left", "keys") if k in rec}
+            proofs["tables"][other] = {k: rec[k] for k in ("ok", "why", "left", "keys", "newly", "settled") if k in rec}
             before[f"table:{other}"], after[f"table:{other}"] = PASS, PASS if rec["ok"] else FAIL
     if decision == FIX and case.runtime and res["results"].get("step:load") == PASS and not isinstance(case, _OneOf):
         # asked last: it judges the column in every table that gains it, so each must have been built
@@ -777,6 +797,7 @@ def _validation(settings: Settings, case: Case, baseline: dict, decision: str, b
     d = decide(before, after, targets, baseline.get("scope_artifacts", []),
                excuse_targets=baseline.get("control_mode") in ("emptied_source", "reduced_source"),
                non_evidence=non_evidence)
+    d = JD.settle(d, proofs, res.get("checks") or [])
     if pol_status != PASS:
         d["verdict"] = FAILED
         d["regressions"] = sorted(d["regressions"] + ["policy:manifest_versioned"])
@@ -842,7 +863,7 @@ def other_table(settings: Settings, case: Case, other: str, decision: str, basis
     still += [k for k in damaged if v["after"].get(k) != PASS and k not in still] if not left else []
     bad = v["regressions"] + still + ([] if left else v["unmasked_failures"])
     errs = "; ".join(f"{k}: {e}" for k, e in list((v.get("errors_after") or {}).items())[:2])[:300]
-    return {"ok": not bad, "left": left, "keys": bad[:8],
+    return {"ok": not bad, "left": left, "keys": bad, "newly": v["unmasked_failures"], "settled": v.get("settled") or {},
             "why": (f"with the change it fails: {', '.join(bad[:5])}" if bad else
                     f"the change is right for it as far as it goes, and its load still stops for a reason of its own ({errs or ', '.join(left[:3])})"
                     if left else "with the change it loads these files and passes every check")}
@@ -1016,7 +1037,8 @@ def record_triage(settings: Settings, case: Case, rec: dict, only: list | None =
 
 
 def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
-             policy_quarantine: dict | None = None, told: dict | None = None, leave_out: dict | None = None) -> tuple[Case, str]:
+             policy_quarantine: dict | None = None, told: dict | None = None, leave_out: dict | None = None,
+             look_fn=None) -> tuple[Case, str]:
     """One heal for one finding, whatever number of tables read its source (brief X8, D3). "Nothing needs to
     change" is said only when the triage shows it for every one of them; the first table it cannot be shown for
     is the one the agent starts from, and the others are part of the same case.
@@ -1026,11 +1048,11 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
     first = load_incident(settings, ids[0])
     pids = readers(settings, first) if is_runtime(settings, first["pipeline_id"]) else [first["pipeline_id"]]
     for n, pid in enumerate(pids):
-        case, verdict = heal_table(settings, incident_id, agent_fn, on_case, agent, policy_quarantine, pid, told, leave_out)
+        case, verdict = heal_table(settings, incident_id, agent_fn, on_case, agent, policy_quarantine, pid, told, leave_out, look_fn)
         if verdict == PART_EVENTS:
             left = [i for i in ids if i not in case.told["findings"]]
             print(f"[triage] {len(ids) - len(left)} finding(s) recorded as business events; going on with the other {len(left)}")
-            return run_heal(settings, left, agent_fn, on_case, agent, policy_quarantine, case.told, leave_out)
+            return run_heal(settings, left, agent_fn, on_case, agent, policy_quarantine, case.told, leave_out, look_fn)
         if verdict != NO_CHANGE or case.root.exists() or n + 1 == len(pids):
             break                                              # an agent's answer is kept: it is the answer for all
         print(f"[triage] nothing needs to change for {pid}; next, the table {pids[n + 1]} that reads the same source")
@@ -1043,7 +1065,7 @@ def run_heal(settings: Settings, incident_id, agent_fn=None, on_case=None, agent
 
 def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, agent: bool = True,
                policy_quarantine: dict | None = None, pipeline_id: str | None = None,
-               told: dict | None = None, leave_out: dict | None = None) -> tuple[Case, str]:
+               told: dict | None = None, leave_out: dict | None = None, look_fn=None) -> tuple[Case, str]:
     """Run the whole flow for one incident, or for every incident of one group and pipeline (a list
     of ids: all of them are the heal's targets). `agent_fn(settings, case)` is injectable (tests use
     a fake); `on_case(case)` is called as soon as the proposal folder exists.
@@ -1059,7 +1081,11 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
     evidence and does not end the heal.
 
     ``leave_out`` ({"file", "rows", "note", "by"}): a person named rows of one file to leave out. No agent runs
-    either: exactly those rows are written into the staged contract(s) (healing/leave_out.py) and proven."""
+    either: exactly those rows are written into the staged contract(s) (healing/leave_out.py) and tried.
+
+    ``look_fn(folder)``: the second look at a change (healing/reviewer.py); with a made-up ``agent_fn`` there is none
+    unless one is given too."""
+    second = look_fn is not None or agent_fn is None
     if leave_out:
         from .leave_out import stage_named
         agent, agent_fn = True, (lambda s, c: stage_named(s, c, leave_out))
@@ -1161,6 +1187,7 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         with TL.span("heal: the other tables of the source, as they are"):
             (case.staging / "case" / "other_tables.json").write_text(json.dumps(
                 for_each(settings, case.others, lambda o: other_baseline(settings, case, o)), indent=1))
+    refused = [] if leave_out or policy_quarantine or OW.asked(case) else RF.tell(settings, case)
     before_snap, began = _live_snapshot(settings, case), time.time()
     agent_fn = agent_fn or (lambda s, c: anyio.run(agent_mod.run_agent, s, c))
     print("[3/5] agent session ...")
@@ -1180,7 +1207,7 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
     diag_path = case.staging / "agent_out" / "diagnosis.md"
     diagnosis = diag_path.read_text() if diag_path.exists() else ""
     diff = unified_diff(settings, case.root)
-    notes, validation, full, others = [], None, None, None
+    notes, validation, full, others, rest, was = [], None, None, None, {}, {}
 
     if violations:
         verdict = FAILED
@@ -1232,9 +1259,12 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
         print(f"[4/5] no change proposed ({verdict})")
     else:
         print("[4/5] validating patched pipeline ...")
+        if case.runtime and getattr(settings, "workspace_root", None) and diff.strip():
+            was = AB.began(settings, case)
         if (at_once(settings) > 1 and case.runtime and getattr(settings, "workspace_root", None)
                 and diff.strip()):
             full = FullLoadAhead(settings, case, later=decision["decision"] in CONTAINS)
+            rest = {o: FullLoadAhead(settings, case, later=True, other=o) for o in case.others}
         try:
             with TL.span("heal: validation", decision=decision["decision"]):
                 validation = run_validation(settings, case, baseline, decision["decision"], decision.get("basis"),
@@ -1245,29 +1275,52 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
                     full = validation.pop("_full", full)
                 (case.root / "validation.json").write_text(json.dumps(validation, indent=1))
         except BaseException:
-            if full is not None:
-                full.drop()
+            for x in [full, *rest.values()]:
+                if x is not None:
+                    x.drop()
             raise
         verdict = validation["verdict"]
-        if verdict == FAILED and diff.strip():
-            with TL.span("heal: not proven, does it load?"):
-                could, why, others = not_proven(settings, case, validation, full)
+        if diff.strip() and (verdict == FAILED or case.runtime and getattr(settings, "workspace_root", None)):
+            with TL.span("heal: does every table load all the files with it?"):
+                could, why, others = every_table(settings, case, validation, full, rest)
                 full = validation.pop("_full", full)
-            verdict = TRIED if could else FAILED
+            if could:
+                validation = JD.on_all_files(validation, others)
+            verdict = FAILED if not could else READY if validation["verdict"] == READY else TRIED
             validation.update(outcome=verdict, stopped=why)
             (case.root / "validation.json").write_text(json.dumps(validation, indent=1))
             if verdict == TRIED:
-                notes.append("Tried, not proven: with this change all the files load and every check of the tables passes, but the "
-                             "trial could not show that it repairs what was found, or a rule of the proof objects (see Validation).")
+                notes.append("Tried: with this change all the files load and every check of the tables passes, but there is an "
+                             "objection to it (see Validation).")
+        if x := RF.as_before(case, refused):        # the file is another one since, so it may be right now: offered, and said
+            validation["refused_before"] = {k: x[k] for k in ("period", "by", "why")}
+            (case.root / "validation.json").write_text(json.dumps(validation, indent=1))
+            notes.append(RF.words(validation["refused_before"]))
+        if verdict in (READY, TRIED) and (x := RF.again(settings, case, refused)):
+            verdict = FAILED
+            validation.update(outcome=FAILED, stopped=f"it is the same change that could not be installed before: “{x['why']}”. Nothing it depends on has "
+                              "changed since, so it is not offered again as it was")
+            (case.root / "validation.json").write_text(json.dumps(validation, indent=1))
+            notes.append("The same change could not be installed before, so it is not offered again.")
         if not diff.strip():                    # an empty diff is never ready for approval
             verdict = FAILED
             notes.append(f"Agent said {decision['decision']} but staged files are identical to live.")
     red = (validation or {}).get("redefined") or (redefined_by(case) if diff.strip() else {})
     with TL.span("heal: test-area evidence (load of all files, compared with live)"):
         area = test_area_evidence(settings, case, verdict, full, others)
-    if full is not None:
-        full.drop()                       # ended, whatever became of it, before the proposal's scopes are judged
-    proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes, red, test_area=area)
+    costs, look = {}, {}
+    if verdict in (READY, TRIED) and case.runtime and getattr(settings, "workspace_root", None):
+        with TL.span("heal: what the change does to the tables"):
+            costs = consequences(settings, case, others)
+            AB.keep(settings, case, was)
+        if second:
+            print("[second look] another run reads the change, its test and what it does to the tables ...")
+            with TL.span("heal: second look"):
+                look = RV.look(settings, case, validation or {}, costs, others, look_fn)
+    for x in [full, *rest.values()]:
+        if x is not None:
+            x.drop()                      # ended, whatever became of it, before the proposal's scopes are judged
+    proposal = render_proposal(case, verdict, decision, diagnosis, diff, validation, notes, red, test_area=area, costs=costs, look=look)
     (case.root / "proposal.md").write_text(proposal)
     if verdict not in (READY, TRIED):           # nothing here can be approved: its tries are over
         clean_trials(settings, case.proposal_id)
@@ -1279,7 +1332,8 @@ def heal_table(settings: Settings, incident_id, agent_fn=None, on_case=None, age
                  pipeline_id=case.pipeline_id, check_id=case.incident["check_id"],
                  check_ids=[t["check_id"] for t in case.targets],
                  redefined_checks=R.names(red),
-                 status=verdict, decision=(decision or {}).get("decision"),
+                 status=verdict, decision=(decision or {}).get("decision"), change_mark=RF.of(case) if diff.strip() else "",
+                 change_kind=RF.of(case, loose=True) if diff.strip() else "",
                  created_at=json.loads((case.root / "case.json").read_text())["created_at"])
     print(f"[5/5] verdict: {verdict}  -> {case.root / 'proposal.md'}")
     return case, verdict

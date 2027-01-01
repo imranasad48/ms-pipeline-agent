@@ -103,7 +103,7 @@ def clear_trial(holds_path, pipeline_id: str) -> None:
 
 
 def trial_reason(trial: dict) -> str:
-    return (f"held: this pipeline's first run is being proven in the test area (job {trial.get('job')}); "
+    return (f"held: this pipeline's first run is being tested in the test area (job {trial.get('job')}); "
             "live is loaded when that run has succeeded")
 
 

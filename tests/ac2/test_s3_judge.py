@@ -1,0 +1,211 @@
+"""Brief AC2, stage 3: what counts against a tried change, and what does not; nothing that cannot be installed is offered."""
+from __future__ import annotations
+
+import json
+import os
+
+import pytest
+
+from pipeline_agent.healing import proposals as PR
+from pipeline_agent.healing import verdict as V
+from pipeline_agent.healing.heal import run_heal
+from tests.ac.test_s4_proof import CLAIM, World, index, less_ten, model, report, with_check
+from tests.healing.x8_world import done, edit, said
+
+ORDER, SAME = "detect:counts:schema.column_order", "detect:counts:duplicates.row"
+UNFIT = "validate:cleaned.counts.types_hold"
+
+
+def result(**more):
+    return {"verdict": V.FAILED, "target_keys": ["detect:counts:schema.missing_column:x"], "target_resolved": True, "unresolved_targets": [],
+            "regressions": [], "unmasked_failures": [], **more}
+
+
+# ------------------------------------------------------------------ rules of the verdict
+def test_another_order_of_columns_is_no_objection():
+    from pipeline_agent.healing import judge as JD
+    got = JD.settle(result(regressions=[ORDER]), {}, [])
+    assert got["verdict"] == V.READY and got["regressions"] == [] and "by their names" in got["settled"][ORDER]
+
+
+def test_a_cell_nobody_could_read_is_said_and_is_no_objection_when_it_is_seen_for_the_first_time():
+    from pipeline_agent.healing import judge as JD
+    checks = [{"check_id": UNFIT.partition(":")[2], "failing_rows": 7}]
+    got = JD.settle(result(unmasked_failures=[UNFIT]), {}, checks)
+    assert got["verdict"] == V.READY and "7" in got["settled"][UNFIT] and "stops no load" in got["settled"][UNFIT]
+    worse = JD.settle(result(regressions=[UNFIT]), {}, checks)                                  # it held before the change
+    assert worse["verdict"] == V.FAILED and worse["regressions"] == [UNFIT]
+
+
+@pytest.mark.parametrize("by_owner,verdict", [(True, V.READY), (False, V.FAILED)])
+def test_rows_alike_are_no_objection_only_when_the_owner_took_the_key_away(by_owner, verdict):
+    from pipeline_agent.healing import judge as JD
+    got = JD.settle(result(unmasked_failures=[SAME]), {"declared_key": {"counts": {"ok": True, "by_owner": by_owner}}}, [])
+    assert got["verdict"] == verdict
+
+
+def test_the_one_thing_a_change_has_to_put_right_is_never_taken_out():
+    from pipeline_agent.healing import judge as JD
+    got = JD.settle(result(target_keys=[ORDER], unresolved_targets=[ORDER], target_resolved=False), {}, [])
+    assert got["verdict"] == V.FAILED and got["unresolved_targets"] == [ORDER]
+
+
+def test_a_check_that_holds_on_all_the_files_is_no_objection_and_one_of_the_files_themselves_stays():
+    from pipeline_agent.healing import judge as JD
+    v = result(unmasked_failures=["validate:some_rows", "detect:counts:types.changed:y"], proofs={"tables": {
+        "places": {"ok": False, "why": "x", "keys": ["validate:keyed"], "newly": ["validate:keyed"]}}})
+    got = JD.on_all_files(v, {"places": {"ok": True}})
+    assert got["unmasked_failures"] == ["detect:counts:types.changed:y"] and got["verdict"] == V.FAILED
+    assert got["proofs"]["tables"]["places"]["ok"]
+
+
+# ------------------------------------------------------------------ the whole way
+def test_a_change_with_which_another_table_does_not_load_is_failed_and_not_tried(tmp_path):
+    w = World(tmp_path)
+    iid = report(w)
+
+    def agent(settings, case):
+        less_ten(case)
+        model(case, "places", lambda t: t.replace("Head_Count", "No_Such_Column"))
+        return done(case, tables={**CLAIM["tables"], "places": {"columns_added": [], "columns_changed": ["heads"]}})
+    case, verdict = run_heal(w.settings, iid, agent_fn=agent)
+    assert verdict == V.FAILED, said(case)
+    with pytest.raises(SystemExit):
+        PR.apply_proposal(w.settings, case.proposal_id, unproven="approve all the same")
+
+
+def test_a_change_there_is_an_objection_to_is_approved_with_the_words_of_now_and_of_before(tmp_path):
+    for n, words in enumerate(("approve all the same", "approve without proof")):
+        w = World(tmp_path / str(n))
+        case, verdict = run_heal(w.settings, report(w), agent_fn=lambda s, c: (less_ten(c), done(c, **CLAIM))[1])
+        assert verdict == V.TRIED
+        with pytest.raises(SystemExit, match="objection"):
+            PR.apply_proposal(w.settings, case.proposal_id)
+        PR.apply_proposal(w.settings, case.proposal_id, unproven=words)
+        assert index(w, case)["status"] == PR.APPLIED
+    assert "proven" not in said(case).lower() and "without proof" not in said(case)
+
+
+def test_the_proposal_says_tested_and_not_right(tmp_path):
+    w = World(tmp_path)
+
+    def agent(settings, case):
+        with_check(case, "select * from {{ ref('lands') }} where heads > 266\n")
+        less_ten(case)
+        return done(case, **CLAIM)
+    case, verdict = run_heal(w.settings, report(w), agent_fn=agent)
+    assert verdict == V.READY, said(case)
+    assert "TESTED" in said(case) and "READY_FOR_APPROVAL" not in said(case).split("##")[0]
+
+
+# ------------------------------------------------------------------ an approval stands on the test that was shown
+def ready(w, monkeypatch):
+    """A tested change that waits; and a list of the pipelines an approval loads again."""
+    def agent(settings, case):
+        with_check(case, "select * from {{ ref('lands') }} where heads > 266\n")
+        less_ten(case)
+        return done(case, **CLAIM)
+    case, verdict = run_heal(w.settings, report(w), agent_fn=agent)
+    assert verdict == V.READY, said(case)
+    loads, real = [], PR.validate_runtime_proposal
+    monkeypatch.setattr(PR, "validate_runtime_proposal", lambda s, r, pid: (loads.append(pid), real(s, r, pid))[1])
+    return case, loads, PR.redefined_names(w.settings, case.proposal_id)
+
+
+def test_nothing_is_loaded_again_when_nothing_has_changed(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    case, loads, names = ready(w, monkeypatch)
+    PR.apply_proposal(w.settings, case.proposal_id, confirm_redefined=names)
+    assert loads == [] and index(w, case)["status"] == PR.APPLIED
+    assert "that test stands" in (PR.proposal_dir(w.settings, case.proposal_id) / "apply_validation.txt").read_text()
+
+
+@pytest.mark.parametrize("what", ["a file", "a contract", "the change"])
+def test_everything_is_loaded_again_when_something_came(tmp_path, monkeypatch, what):
+    w = World(tmp_path)
+    case, loads, names = ready(w, monkeypatch)
+    if what == "a file":
+        w.write(4, rows=w.rows(0))
+    elif what == "a contract":
+        edit(w.root / "contracts" / "places.yaml", lambda d: d.update(brief="the places, one by one"))
+    else:
+        p = case.staging / "pipelines" / "lands" / "models" / "lands.sql"
+        p.write_text(p.read_text() + "\n")
+    PR.apply_proposal(w.settings, case.proposal_id, confirm_redefined=names)
+    assert "lands" in loads
+
+
+def test_a_tested_change_that_no_longer_fits_is_refused_and_not_offered_again_as_it_was(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    case, _, names = ready(w, monkeypatch)
+    f = w.data / w.write(4, rows=[["Mill", "Land0", 9000, 0]])                       # above the limit of the change's own check
+    os.utime(f, (1.7e9, 1.7e9))                                                      # and complete
+    with pytest.raises(SystemExit, match="not installed"):
+        PR.apply_proposal(w.settings, case.proposal_id, confirm_redefined=names)
+    rec = index(w, case)
+    assert rec["status"] != PR.APPLIED and rec["refused_at_install"]
+    assert "- 10" not in (w.root / "pipelines/lands/models/lands.sql").read_text()
+
+
+def test_a_file_that_was_still_arriving_when_the_change_was_tested_is_in_no_test(tmp_path, monkeypatch):
+    """Its size and its time are the same afterwards, and the test did not read it."""
+    w = World(tmp_path)
+    edit(w.root / "workspace.yaml", lambda d: d.update(detection={"settle_seconds": 600}))
+    for f in (w.data / "counts").iterdir():
+        os.utime(f, (1.7e9, 1.7e9))
+    w.write(4, rows=w.rows(0))                                                        # just written: left out of the test
+    case, loads, names = ready(w, monkeypatch)
+    import time
+    monkeypatch.setattr(time, "time", lambda real=time.time: real() + 3600)           # an hour later nobody touched it
+    PR.apply_proposal(w.settings, case.proposal_id, confirm_redefined=names)
+    assert "lands" in loads
+
+
+# ------------------------------------------------------------------ refused changes
+def test_a_change_the_owner_refused_comes_again_with_their_reason_on_it_and_the_agent_was_told(tmp_path):
+    w = World(tmp_path)
+    agent = lambda s, c: (less_ten(c), done(c, **CLAIM))[1]                          # noqa: E731
+    first, verdict = run_heal(w.settings, report(w), agent_fn=agent)
+    assert verdict == V.TRIED
+    PR.reject_proposal(w.settings, first.proposal_id, "the ten are real heads")
+    w.write(4)
+    other = w.finding("person.report", 4, family="person", pid="lands", iid="inc_0b0b0b0b", report="ten too high again")
+    got = {}
+
+    def again(settings, case):
+        got.update(told=json.loads((case.staging / "case" / "refused.json").read_text()))
+        model(case, "lands", lambda t: "-- written in other words\n" + t)
+        return agent(settings, case)
+    second, verdict = run_heal(w.settings, other, agent_fn=again)
+    assert got["told"][0]["why"] == "the ten are real heads" and "- 10" in got["told"][0]["the change"]
+    assert verdict == V.TRIED and "the ten are real heads" in said(second) and "refused before" in said(second)
+
+
+@pytest.mark.parametrize("since,offered", [("nothing", False), ("a file", True)])
+def test_what_could_not_be_installed_is_offered_again_only_when_something_else_has_changed(tmp_path, since, offered):
+    from pipeline_agent.healing import asbefore as AB
+    w = World(tmp_path)
+    agent = lambda s, c: (less_ten(c), done(c, **CLAIM))[1]                          # noqa: E731
+    first, _ = run_heal(w.settings, report(w), agent_fn=agent)
+    PR.update_index(w.settings, first.proposal_id, refused_at_install="the places do not load with it", refused_with=AB.around(w.settings))
+    PR.reject_proposal(w.settings, first.proposal_id, "could not be installed")
+    if since == "a file":
+        w.write(4)
+    iid = w.finding("person.report", 1, family="person", pid="lands", iid="inc_0b0b0b0b", report="ten too high here too")
+    second, verdict = run_heal(w.settings, iid, agent_fn=agent)
+    v = json.loads((second.root / "validation.json").read_text())
+    assert (verdict == V.TRIED) is offered
+    assert offered or ("could not be installed before" in v["stopped"] and "the places do not load with it" in v["stopped"])
+
+
+@pytest.mark.parametrize("a,b,same,alike", [
+    ("quarantine:\n- {id: one, rule: out_of_range, source: s, column: c, max: 10}\n", "quarantine:\n- {id: two, description: other, rule: out_of_range, source: s, column: c, max: 10}\n", True, True),
+    ("quarantine:\n- {id: one, rule: out_of_range, source: s, column: c, max: 10}\n", "quarantine:\n- {id: one, rule: out_of_range, source: s, column: c, max: 11}\n", False, True),
+    ("quarantine:\n- {id: one, rule: out_of_range, source: s, column: c, max: 10}\n", "quarantine:\n- {id: one, rule: out_of_range, source: s, column: d, max: 10}\n", False, False)])
+def test_what_a_change_is_does_not_hang_on_how_it_is_described(tmp_path, a, b, same, alike):
+    from pipeline_agent.healing import refused as RF
+    for d, text in (("live", "version: 1\nquarantine: []\n"), ("a", "version: 2\nchange_log: [x]\n" + a), ("b", "version: 2\nchange_log: [y]\n" + b)):
+        (tmp_path / d / "contracts").mkdir(parents=True)
+        (tmp_path / d / "contracts" / "t.yaml").write_text(text)
+    marks = [[RF.mark(tmp_path / "live", tmp_path / d, ["contracts/t.yaml"], loose) for d in "ab"] for loose in (False, True)]
+    assert (marks[0][0] == marks[0][1], marks[1][0] == marks[1][1]) == (same, alike) and all(map(all, marks))

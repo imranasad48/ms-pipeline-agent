@@ -51,7 +51,7 @@ def test_the_exact_objection_is_said():
     assert "Nothing failed before the change" in refused({"target_keys": [], "outcome": "TRIED_NOT_PROVEN"})[0]
     got = refused({"target_keys": ["shown:limit"], "unresolved_targets": ["shown:limit"], "proofs": {
         "shown": {"limit": {"ok": False, "says": "The heads stay under the limit", "why": "it passes on the table as it is too"}}}})
-    assert got == ["The check that was to show the problem (“The heads stay under the limit”) does not prove it: "
+    assert got == ["The check that was to show the problem (“The heads stay under the limit”) does not show it: "
                    "it passes on the table as it is too."]
     assert refused({"target_keys": ["x"], "stopped": "it could not be loaded"})[0].startswith("It cannot be offered at all")
 
@@ -123,7 +123,8 @@ def test_the_review_page_of_a_tried_change(tmp_path):
     f = {"proposal": prop, "incident": inc, "pipeline_id": "lands", "table": "Lands", "contain": False, "pending": False, "files": [],
          "redefined": {}, "need": [], "records": {"compare": None, "test_area": [], "validation": None}, "rewrites": [], "tried": True,
          "objections": ["Nothing failed before the change"], "decisions": ["Is ten right?"], "warnings": ["Old figures move"],
-         "changes": [], "purpose": "It loads.", "tested": [], "compared": [], "tables": []}
+         "changes": [], "purpose": "It loads.", "tested": [], "compared": [], "tables": [],
+         "costs": {"first": "", "lines": [], "later": []}, "counted": False, "look": []}
     w = SimpleNamespace(needs=[{"proposal": prop, "incident": inc, "kind": "stuck", "choices": []}], now=None, names=None,
                         where=lambda i: "Counts", diagnosis_of=lambda p: "", d={}, paths=None, ws=None)
     import datetime as dt
@@ -132,7 +133,7 @@ def test_the_review_page_of_a_tried_change(tmp_path):
     with m.patch.object(R, "review_facts", lambda *a, **k: f), m.patch.object(R.P, "seen", lambda *a: "too high"), \
             m.patch.object(R.U, "page", lambda *a, **k: a[2]):
         plain, eng = R.render_review(w, "p-1", False), R.render_review(w, "p-1", True)
-    for text in ("Nothing failed before the change", "Is ten right?", "Old figures move", "not proven"):
+    for text in ("Nothing failed before the change", "Is ten right?", "Old figures move", "objection"):
         assert text in plain and text in eng
     assert 'action="/approve"' not in plain and "mode=engineer" in plain
-    assert 'action="/approve"' in eng and 'name="unproven"' in eng and "approve without proof" in eng
+    assert 'action="/approve"' in eng and 'name="unproven"' in eng and "approve all the same" in eng

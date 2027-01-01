@@ -1,13 +1,37 @@
-# The proof of a change
+# The test of a change
 
 Every change the agent proposes is tried in the test area. The trial is evidence for the person who decides; it never ends in
-silence. There are three outcomes.
+silence. There are three outcomes (`healing/judge.py`). None of them says that a change is right for the business.
 
 | Outcome | When | What a person can do |
 | --- | --- | --- |
-| Proven (`READY_FOR_APPROVAL`) | What was wrong is right with the change, and nothing that was right is worse. | Approve with one click, or reject. |
-| Tried, not proven (`TRIED_NOT_PROVEN`) | All the files load with the change and every check of every table passes, but the trial could not show the fault, or a rule of the proof objects. | See the exact objection and every table that reads the source before and after. Approve it in the Engineer view by typing `approve without proof` (or `pa heal apply <id> --unproven "approve without proof"`), which is recorded; send it back in other words; or reject it. |
-| Failed (`FAILED_VALIDATION`) | It does not build or load, or it breaks a rule no approval can lift. | Read the reason; send it back in other words. It can never be approved. |
+| Tested (`READY_FOR_APPROVAL`) | Every table that reads the source builds and loads all the files with it, what failed passes, and what differs is what the change declares. | Approve with one click, or reject. |
+| Tried (`TRIED_NOT_PROVEN`) | All the files load with the change, and there is an objection: the trial could not show the fault, or a rule of the test objects. | See the exact objection and every table that reads the source before and after. Approve it in the Engineer view by typing `approve all the same` (or `pa heal apply <id> --tried "approve all the same"`), which is recorded; send it back in other words; or reject it. |
+| Failed (`FAILED_VALIDATION`) | It does not build or load with every table that reads the source, or it breaks a rule no approval can lift. | Read the reason; send it back in other words. It can never be approved. |
+
+No objection is: another order of the columns; cells that could not be read, seen for the first time because the file can be read now
+(the page says how many); and what the owner answered to the finding (how a value is to be read, that a key is taken away, that a
+column may be empty).
+
+## What it costs
+
+Beside the change its page says what it does to the tables (`healing/consequences.py`, `consequences.json`): rows gone, come and
+changed, in which columns, totals before and after, and for a rule that sets rows aside how many rows of which files with which
+amounts. When such rows are counted by a total, a chart or an alert, that is said first. The same rule is held against every file
+that comes while the change waits.
+
+## The second look
+
+Another run of the agent (`healing/reviewer.py`) is given the change without its author's remarks, how its test went, what it costs,
+the finding and the owner's words, and not the diagnosis. It can only read, and writes a note for the owner: the cost, and the reasons
+against the change if it sees any. It decides nothing. When it does not come, the page says so.
+
+## Approving
+
+An approval stands on the test that was shown while the files of the change, the contracts, the delivered files and the day are the
+same (`healing/asbefore.py`). Otherwise every table is loaded once more first; the page says so and shows how it ended. A change that
+then does not pass is not installed, is worked out again, and is not offered again as it was. The agent reads which changes for the
+same finding were refused, and why (`case/refused.json`); one the owner refused says so on its page when it comes again.
 
 ## What a trial is made of
 
