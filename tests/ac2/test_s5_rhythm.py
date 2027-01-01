@@ -440,3 +440,19 @@ def test_an_identifier_of_three_columns_is_counted_and_taken_for_every_source_on
     assert got[S_]["key"] == [] and got[S_]["asked"]["columns"] == key and got[S_]["asked"]["shared"] == 2      # asked, with the rows
     assert got[C]["key"] == [] and "asked" not in got[C]                             # only a guess, and a wrong one
     assert len([x for x in s.doc()["dropped"]["understand"] if "does not identify a row: " in x]) == 2
+
+
+def test_a_sentence_that_an_identifier_is_right_confirms_it_and_no_other(fresh, tmp_path):
+    G, H = "goals_*.csv", "halves_*.csv"
+    key = ["player", "season", "spell"]
+    (tmp_path / "empty").mkdir(exist_ok=True)
+    for n in ("goals_2026.csv", "halves_2026.csv"):
+        spells(tmp_path / "empty" / n)
+    text = "In the halves the player, the season and the spell are right as they are"
+    s = fresh([], more={G: {"key": key}, H: {"key": key}}, identifier="named", corrected={H: {"identified": {"said": text}}})
+    s.explained("We run a league.")
+    assert not any(x["understanding"].get("key_confirmed") for x in s.doc()["sources"].values())
+    s.post("/setup/say", text=text + ".")
+    got = {k: x["understanding"] for k, x in s.doc()["sources"].items()}
+    assert got[H]["key"] == got[G]["key"] == key
+    assert got[H]["key_confirmed"] and not got[G].get("key_confirmed")

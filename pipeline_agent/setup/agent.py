@@ -381,7 +381,7 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
     surveyed source with its facts}; ``previous``: {key: understanding} kept where the answer says
     nothing usable. ``correction`` ({"source", "text"}): the answer to a person's correction: only
     the source they corrected may change. An identifier the profile did not find is returned under
-    "wanted" for the caller to measure (flow.py), with the person's words for it, if there are any, under "wanted_said". ``said``: everything they wrote so far;
+    "wanted" for the caller to measure (flow.py), with the person's words for it, if there are any, under "identified_said". ``said``: everything they wrote so far;
     what the answer gives as their words has to stand there."""
     out, dropped = {}, []
     given = answer.get("sources") if isinstance(answer.get("sources"), dict) else {}
@@ -406,8 +406,13 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
                 u[field] = _one_line(a[field], limit)
         if "key" in a:
             key_cols = [str(c) for c in a["key"]] if isinstance(a.get("key"), list) else None
+            if isinstance(a.get("identified"), dict):
+                from .. import rhythm as R
+                u["identified_said"] = R.quoted(a["identified"].get("said"), said, (correction or {}).get("text") or "")
             if key_cols == []:
                 u["key"] = []
+            elif key_cols and correction and key_cols == list(base.get("key") or []):
+                u["key"] = key_cols                      # as it stands
             elif key_cols is not None and len(set(key_cols)) == len(key_cols) <= 4 \
                     and set(key_cols) <= {c["name"] for c in f.get("columns") or []} \
                     and any(set(c) <= set(key_cols) for c in f.get("keys") or []):
@@ -416,10 +421,7 @@ def check_understanding(answer: dict, sources: dict, previous: dict | None = Non
                 could = key_cols and len(set(key_cols)) == len(key_cols) <= 8 and set(key_cols) <= {c["name"] for c in f.get("columns") or []}
                 if could:
                     u["wanted"] = key_cols
-                if could and not correction:             # the profile tries no more than two columns together: counted by the caller
-                    from .. import rhythm as R
-                    u["wanted_said"] = R.quoted((a.get("identified") or {}).get("said") if isinstance(a.get("identified"), dict) else "", said)
-                else:
+                if not could or correction:              # (else the profile, which tries two columns at most, does not know it: counted by the caller)
                     dropped.append(f"{key}: {a.get('key')!r} does not identify a row in the data (the profile found: "
                                    f"{f.get('keys') or 'no key'})")
         if "links" in a and isinstance(a.get("links"), list):

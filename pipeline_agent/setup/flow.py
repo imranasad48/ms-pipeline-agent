@@ -464,6 +464,7 @@ class Setup:
             measured = self._found(srcs, checked, dropped)
         for u in checked.values():
             u.pop("counted_now", None)
+            u.pop("identified_said", None)
         reply, left = "", []
         if res["ok"]:
             known = FG.Counts({k: {**s, "understanding": checked.get(k) or {}} for k, s in srcs.items()}, about=about,
@@ -514,8 +515,10 @@ class Setup:
         one that is only a guess is not kept."""
         measured = []
         for k, u in checked.items():
-            columns, said = u.pop("wanted", None), u.pop("wanted_said", "")
+            columns, said = u.pop("wanted", None), u.pop("identified_said", "")
             if not columns:
+                if said and u.get("key") and not u.get("asked"):
+                    u["key_confirmed"] = True            # the profile found it, and the person's own words name it
                 continue
             m = ID.measure(self.ws.data_root, srcs[k], columns, self.ws.restricted_files)
             measured.append(m)
@@ -557,6 +560,8 @@ class Setup:
                     u.pop(f, None)
                     if f in before:
                         u[f] = before[f]
+                if said == "named" and unchanged and columns and u.get("identified_said") and not u.get("asked"):
+                    u["key_confirmed"] = True            # their sentence says that it is right as it stands
                 continue
             for f in ("asked", "key_confirmed", "repeats"):
                 u.pop(f, None)

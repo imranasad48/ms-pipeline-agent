@@ -67,8 +67,8 @@ def understand(task, facts, current, script):
         reply = "I changed it as you said."
         if script.get("declines"):                        # an agent that changes nothing and says why
             return {"reply": script["declines"], "sources": json.loads(json.dumps(current)), "identifier": script.get("identifier", "")}
-        if rejected:
-            return {"reply": reply, "sources": out, "identifier": "rejected"}
+        if rejected or script.get("identifier"):
+            return {"reply": reply, "sources": out, "identifier": "rejected" if rejected else script["identifier"]}
     return {"reply": reply, "sources": out}
 
 
