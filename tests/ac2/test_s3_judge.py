@@ -250,3 +250,34 @@ def test_what_a_change_is_does_not_hang_on_how_it_is_described(tmp_path, a, b, s
         (tmp_path / d / "contracts" / "t.yaml").write_text(text)
     marks = [[RF.mark(tmp_path / "live", tmp_path / d, ["contracts/t.yaml"], loose) for d in "ab"] for loose in (False, True)]
     assert (marks[0][0] == marks[0][1], marks[1][0] == marks[1][1]) == (same, alike) and all(map(all, marks))
+
+
+# ------------------------------------------------------------------ two right changes one after the other
+@pytest.mark.parametrize("second,fails", [
+    (None, True),
+    ({"status": "APPLIED", "decided_at": "2027-03-01T10:05:00", "applied_files": ["pipelines/a/models/a.sql"]}, False),
+    ({"status": "APPLIED", "decided_at": "2027-03-01T10:05:00", "applied_files": ["contracts/shared/sources.yaml"]}, False),
+    ({"status": "APPLIED", "decided_at": "2027-03-01T10:05:00", "applied_files": ["pipelines/other/models/other.sql"]}, True),
+    ({"status": "APPLIED", "decided_at": "2027-03-01T09:00:00", "applied_files": ["pipelines/a/models/a.sql"]}, True),
+    ({"status": "REJECTED", "decided_at": "2027-03-01T10:05:00", "applied_files": ["pipelines/a/models/a.sql"]}, True)])
+def test_a_change_approved_just_after_another_is_no_sign_that_the_first_did_not_work(tmp_path, monkeypatch, second, fails):
+    """Seen: two approvals in a row, both right, and the mail "An approved fix did not work" for the first."""
+    from pipeline_agent.generation import validate as GV
+    from pipeline_agent.healing import checks as HC
+    from pipeline_agent.healing.settings import Settings
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "proposals" / "p-1").mkdir(parents=True)
+    (tmp_path / "contracts" / "a.yaml").write_text("pipeline_id: a\ndestination: {table: a}\nsources: []\n")
+    s = Settings(repo_root=tmp_path, data_root=tmp_path, incidents_db=tmp_path / "i.db", proposals_dir=tmp_path / "proposals",
+                 warehouse_db=tmp_path / "w.db", pipelines_dir=tmp_path / "pipelines", contracts_dir=tmp_path / "contracts")
+    index = {"p-1": {"status": "APPLIED", "decided_at": "2027-03-01T10:00:00", "applied_files": ["pipelines/a/models/a.sql"]}}
+    monkeypatch.setattr(PR, "_read_index", lambda settings: {**index, **({"p-2": second} if second else {})})
+    monkeypatch.setattr(PR, "_tested_scope", lambda *a: tmp_path / "t.db")
+    monkeypatch.setattr(PR, "same_input", lambda *a: True)
+    monkeypatch.setattr(HC, "clean_trials", lambda *a: None)
+    monkeypatch.setattr(GV, "beside_live", lambda *a, **k: {"identical": False, "test_rows": 3, "live_rows": 3, "text": "a column more"})
+    if fails:
+        with pytest.raises(PR.NotAsProven):
+            PR.proven_beside_live(s, "p-1", "a")
+    else:
+        assert "another change too" in PR.proven_beside_live(s, "p-1", "a")

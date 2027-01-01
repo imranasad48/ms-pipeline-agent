@@ -497,8 +497,24 @@ def same_input(trial_db, live_db, pipeline_id: str) -> bool | None:
     return files[0] == files[1] and str(a.get("started_at"))[:10] == str(b.get("started_at"))[:10]
 
 
+SINCE = "holds another change too that was approved after this one, and is held beside the test of that one"
+
+
 class NotAsProven(Exception):
     """The live table is not the one that was tested, although both were loaded from the same files."""
+
+
+def approved_since(settings: Settings, proposal_id: str, pipeline_id: str) -> str:
+    """Another approved change to the same table that was installed after this one ("" when there is none). Live then has
+    both, and the test of this one knew nothing of the other: a difference is no sign that this one did not work."""
+    try:
+        index = _read_index(settings)
+    except (AttributeError, OSError, ValueError):                 # no record of it: then the difference has no other explanation
+        return ""
+    mine = str(index.get(proposal_id, {}).get("decided_at") or "")
+    touches = lambda f: f in (f"contracts/{pipeline_id}.yaml", "contracts/shared/sources.yaml") or f.startswith(f"pipelines/{pipeline_id}/")      # noqa: E731
+    return next((k for k, v in index.items() if k != proposal_id and mine and v.get("status") == APPLIED and str(v.get("decided_at") or "") >= mine
+                 and any(touches(str(f)) for f in v.get("applied_files") or [])), "")
 
 
 def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str, also=()) -> str:
@@ -520,6 +536,9 @@ def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str, a
             if not cmp_ or cmp_.get("test_rows") is None:
                 more.append(f"{other} could not be held beside a table of the approval's test load")
                 continue
+            if not cmp_.get("identical") and same and approved_since(settings, proposal_id, other):
+                more.append(f"{other} {SINCE}")
+                continue
             if not cmp_.get("identical") and same:
                 raise NotAsProven(f"the live table of {other} is not the one that was tested, although both were "
                                   "loaded from the same files: " + cmp_["text"])
@@ -536,7 +555,9 @@ def proven_beside_live(settings: Settings, proposal_id: str, pipeline_id: str, a
                     else "live differs from the table that was tested (files may have arrived since): "
                          + cmp_["text"])
             (root / "live_after_apply.json").write_text(json.dumps(cmp_, indent=1, default=str))
-            if not cmp_.get("identical") and same:
+            if not cmp_.get("identical") and same and approved_since(settings, proposal_id, pipeline_id):
+                text = f"live {SINCE}"
+            elif not cmp_.get("identical") and same:
                 raise NotAsProven("the live table is not the one that was tested, although both were loaded "
                                   "from the same files: " + cmp_["text"])
     except (SystemExit, OSError, ValueError, KeyError) as ex:
