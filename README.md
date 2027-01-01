@@ -161,6 +161,10 @@ data), `pa learn` (learn every value detection needs from the data history), `pa
 `pa clock ...`, `pa dashboard ...`, `pa evaluation ...`.
 Each `python -m pipeline_agent.<component>` still works.
 
+Replays that run by themselves: `../.venv/bin/python tools/zoo.py <name> | all` makes a new workspace from a copy taken right
+after a first load, brings it forward with `pa up`, lays down the files that came later and compares the tables with a plan. It
+ends as equal, differs, waits for a person, or stuck. It answers and approves nothing.
+
 ## Workspace
 
 ```
