@@ -396,3 +396,22 @@ def test_the_newest_delivery_of_a_yearly_source_is_shown_long_after_it_came(tmp_
     put(tmp_path, "takings_2025.csv", at="2025-12-01T06:00")
     src = source("yearly", "takings_{YYYY}.csv", 8900)
     assert ("2025", "on time", "2025-12-01") in slots(tmp_path, src, "2026-07-10T09:00", days=7)
+
+
+# ------------------------------------------------------------------ the same months added up in another order (found in the proof)
+def test_a_total_of_many_rows_added_in_another_order_is_the_same_total():
+    import random
+    from pipeline_agent.runtime.storage.samerows import same_number, unmatched
+    rng = random.Random(4)
+    minutes = [round(rng.gammavariate(1, 1.1), 3) / 60 for _ in range(400_000)]
+    off = minutes[:]
+    rng.shuffle(off)
+    a, b = 0.0, 0.0
+    for x, y in zip(minutes, off):
+        a, b = a + x, b + y
+    b = b * (1 + 4e-13)                                          # as far as a few sums taken from each other go
+    assert a != b and unmatched([("May", a)], [("May", b)]) == ([], [])
+    assert unmatched([("May", a)], [("May", a * (1 + 1e-10))])[0]             # anything that is more than that stays a difference
+    assert not same_number(17_839_111_657.27, 17_839_111_657.28) and not same_number(1e12 + 0.25, 1e12 + 0.5)
+    left = unmatched([("x", 100.00000000000003)], [("x", 100.0), ("x", 100.00000000000001)])       # its counterpart is found among near ones
+    assert left[0] == [] and len(left[1]) == 1
